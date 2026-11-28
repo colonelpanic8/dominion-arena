@@ -1309,19 +1309,21 @@ export function downToOne(who, card) {
   };
 }
 
-/// `n` turns, each buying the first of `once` it can that its player hasn't bought yet,
-/// else the first of `then`; what is asked after buying X picks `piles[X]` if it can,
-/// and any other question the options naming `prefer` (a Way, an Ally).
+/// `n` turns, each buying the first of `once` it can that its player hasn't bought yet
+/// (a split pile's name: any of its cards), else the first of `then`; what is asked after
+/// buying X picks `piles[X]` if it can, and any other question the options naming
+/// `prefer` (a Way, an Ally).
 export function buyEach(n, once, then, piles = {}, prefer = []) {
   return async (d) => {
     const bought = {};
     d.prefer = prefer;
+    d.byPile = true;
     const answer = d.answer.bind(d);
     d.answer = async (dd, indices) => {
       for (const i of indices) {
         const o = (dd.decision.options ?? []).find((o) => o.index === i);
         if (o && (o.action === 'buy' || o.action === 'buy-landscape')) {
-          (bought[dd.name] ??= new Set()).add(o.card);
+          (bought[dd.name] ??= new Set()).add(o.card).add(d.piles.get(o.card) ?? o.card);
           d.prefer = [...(piles[o.card] ? [piles[o.card]] : []), ...prefer];
         }
       }
@@ -1336,6 +1338,7 @@ export function buyEach(n, once, then, piles = {}, prefer = []) {
       }
     } finally {
       d.answer = answer;
+      d.byPile = false;
     }
   };
 }
