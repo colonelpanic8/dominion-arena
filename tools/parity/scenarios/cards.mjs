@@ -16,11 +16,18 @@ function buyDearest(n, once, prefer = []) {
   };
 }
 
-/// The cards of `cards` nobody has played yet this game.
+const USED = new Set(['played', 'bought-landscape', 'used-way']);
+
+/// The cards of `cards` nobody has played (an Event or Project: bought; a Way: used) yet
+/// this game, the least bought first.
 async function unplayed(d, cards) {
   const { json } = await d.arena.api('GET', `/games/${encodeURIComponent(d.game)}/view?logFrom=0`, undefined, d.seats.Alice);
-  const played = new Set((json.view.sinceLastDecision ?? []).filter((e) => e.type === 'played').map((e) => d.piles.get(e.card) ?? e.card));
-  return cards.filter((c) => !played.has(c));
+  const entries = json.view.sinceLastDecision ?? [];
+  const pile = (e) => d.piles.get(e.card) ?? e.card;
+  const played = new Set(entries.filter((e) => USED.has(e.type)).map(pile));
+  const bought = new Map();
+  for (const e of entries) if (e.type === 'bought') bought.set(pile(e), (bought.get(pile(e)) ?? 0) + 1);
+  return cards.filter((c) => !played.has(c)).sort((a, b) => (bought.get(a) ?? 0) - (bought.get(b) ?? 0));
 }
 
 /// Turns until Alice starts one.
@@ -36,7 +43,7 @@ const BUYABLE = new Set(['event', 'project']);
 
 /// A batch: `kingdom` and `landscapes` (Events and Projects bought too), `n` turns; then
 /// up to `more` turns, buying the cards of `focus` nobody has played yet, until all have
-/// been played.
+/// been played (`focus: true`: every card that can be played and landscape bought).
 function batch(name, about, kingdom, landscapes = [], { n = 32, colonies = false, prefer = [], skip = [], first = [], focus = [], more = 24 } = {}) {
   return {
     name,
@@ -50,6 +57,8 @@ function batch(name, about, kingdom, landscapes = [], { n = 32, colonies = false
         const kind = new Map(json.map((c) => [c.name, c.kind]));
         const once = [...kingdom, ...landscapes.filter((l) => BUYABLE.has(kind.get(l)))].filter((c) => !skip.includes(c));
         const allies = landscapes.filter((l) => kind.get(l) === 'ally');
+        const playable = (c) => ['Action', 'Treasure', 'Night'].some((t) => d.is(c, t));
+        const focused = focus === true ? [...kingdom.filter(playable), ...landscapes.filter((l) => BUYABLE.has(kind.get(l)) || kind.get(l) === 'way')] : focus;
         const fallback = d.fallback.bind(d);
         let ways = 0;
         // Each Way question takes the next of: the card itself, then each Way.
@@ -60,7 +69,7 @@ function batch(name, about, kingdom, landscapes = [], { n = 32, colonies = false
         };
         try {
           await buyDearest(n, once, [...allies, ...prefer])(d);
-          for (let i = 0, left; i < more && (left = await unplayed(d, focus)).length; i++) await d.turn([...left, 'Gold', 'Silver']);
+          for (let i = 0, left; i < more && (left = await unplayed(d, focused)).length; i++) await d.turn([...left, 'Gold', 'Silver']);
         } finally {
           d.fallback = fallback;
         }
@@ -77,6 +86,11 @@ const K = {
   seaside: ['Astrolabe', 'Blockade', 'Corsair', 'Monkey', 'Pirate', 'Sailor', 'Sea Chart', 'Sea Witch', 'Tide Pools', 'Tactician'],
   seaside2: ['Bazaar', 'Cutpurse', 'Explorer', 'Salvager', 'Sea Hag', 'Smugglers', 'Treasure Map', 'Upgrade', 'Squire', 'Warehouse'],
   alchemy: ['Familiar', 'Herbalist', "Philosopher's Stone", 'Transmute', 'Vineyard', 'Alchemist', 'Apprentice', 'Golem', 'University', 'Scrying Pool'],
+  renaissance2: ['Inventor', 'Old Witch', 'Priest', 'Scholar', 'Seer', 'Villain', 'Research', 'Flag Bearer', 'Treasurer', 'Silk Merchant'],
+  menagerie2: ['Barge', 'Black Cat', 'Coven', 'Destrier', 'Falconer', 'Groom', 'Mastermind', 'Paddock', 'Sanctuary', 'Scrap'],
+  plunder3: ['Abundance', 'Cutthroat', 'Enlarge', 'Mapmaker', 'Siren', 'Stowaway', 'Trickster', 'Gondola', 'Longship', 'Quartermaster'],
+  leftovers: ['Carnival', 'Farming Village', 'Journeyman', 'Charlatan', 'Magnate', 'Vault', 'Grand Market', 'Charm', 'Groundskeeper', 'Skirmisher'],
+  leftovers2: ['Catacombs', 'Hunting Grounds', 'Junk Dealer', 'Mystic', 'Rogue', 'Samurai', 'Marchland', 'Counterfeit', 'Fortress', 'Market Square'],
   prosperity: ['Anvil', 'Bank', 'Collection', 'Hoard', 'Mint', 'Counting House', 'Rabble', 'Mountebank', 'Goons', "Worker's Village"],
   prosperity2: ['Bishop', 'City', 'Expand', 'Forge', 'Grand Market', "King's Court", 'Peddler', 'Monument', 'Venture', 'Quarry'],
   cornucopia: ['Hamlet', 'Harvest', 'Horn of Plenty', 'Hunting Party', 'Jester', 'Menagerie', 'Remake', 'Tournament', 'Fairgrounds', 'Joust'],
@@ -121,6 +135,12 @@ export const CARDS = [
   batch('nocturne-play-3', "Nocturne's Night cards played at night: Cemetery, Devil's Workshop, Crypt, Ghost Town, Raider, Exorcist", K.nocturne2, ['Wall', 'Tower', 'Triumphal Arch', 'Ritual', 'Salt the Earth'], { first: ['nights'], n: 40 }),
   batch('allies-play-2', 'Allies: split piles bought and played (Augurs, Clashes, Forts, Townsfolk), Courier, Modify, Swap', K.allies, ['Wolf Den', 'Windfall', 'Inherited', 'Cave Dwellers']),
   batch('adventures-play-2', 'Adventures: Reserves called, Ranger, Raze, Port, Storyteller; Events bought; Dismantle, Walled Village', K.adventures, ['Mission', 'Scouting Party', 'Trade', 'Alms', 'Bonfire', 'Save'], { n: 40, focus: ['Artificer'] }),
+  batch('renaissance-play-3', 'Renaissance: Inventor, Old Witch, Priest, Scholar, Seer, Villain played; Projects bought (two each, all a player has cubes for); Way of the Mole and the Horse', K.renaissance2, ['Academy', 'Barracks', 'Citadel', 'Way of the Mole', 'Way of the Horse'], { focus: true }),
+  batch('menagerie-play-2', 'Menagerie: Barge, Black Cat, Coven, Destrier, Falconer, Groom, Mastermind, Paddock, Sanctuary; Delay, Enclave, Exploration, Guildhall; Way of the Camel and the Worm', K.menagerie2, ['Delay', 'Enclave', 'Exploration', 'Guildhall', 'Way of the Camel', 'Way of the Worm'], { focus: true }),
+  batch('plunder-play-4', "Plunder's Durations and Reactions: Abundance, Cutthroat, Enlarge, Mapmaker, Siren, Stowaway, Trickster; Events; Hasty, Patient", K.plunder3, ['Deliver', 'Foray', 'Invasion', 'Prosper', 'Prepare', 'Hasty', 'Patient'], { focus: ['Abundance', 'Cutthroat', 'Enlarge', 'Mapmaker', 'Stowaway', 'Trickster', 'Invasion', 'Prosper'] }),
+  // Grand Market can't be bought with Copper in play, and every turn plays its Coppers.
+  batch('leftovers-play', 'Carnival, Farming Village, Journeyman, Charlatan, Magnate, Vault, Grand Market, Charm, Groundskeeper, Skirmisher; Empires Events', K.leftovers, ['Advance', 'Banquet', 'Annex', 'Donate', 'Wedding', 'Triumph', 'Expedition'], { focus: K.leftovers.filter((c) => c !== 'Grand Market') }),
+  batch('leftovers-play-2', 'Catacombs, Hunting Grounds, Junk Dealer, Mystic, Rogue, Samurai, Marchland; Adventures and Rising Sun Events', K.leftovers2, ['Ball', 'Borrow', 'Pilgrimage', 'Travelling Fair', 'Continue', 'Credit', 'Foresight'], { focus: true }),
   {
     name: 'unplayed-opening-2',
     about: "cards and landscapes whose questions the transport doesn't play yet, at the start",
