@@ -1,17 +1,26 @@
 // Card coverage: a game per batch of ten Kingdom cards, each player buying one of each
 // (dearest first) and playing what it draws, with a few landscapes, an Ally and a
-// Prophecy on the table. Ways and Allies are used whenever they can be (`prefer`).
+// Prophecy on the table. Allies are used whenever they can be (`prefer`), and Ways taken
+// in turn with playing the card itself.
 import { buyEach, playAsking } from '../scenarios.mjs';
 
 /// Turns, each buying the dearest card of `once` its player hasn't bought yet, else a
-/// Gold or Silver.
+/// Gold or Silver. Debt counts for nothing: a card costing Debt comes last, so paying it
+/// off doesn't take the turns meant for playing the others.
 function buyDearest(n, once, prefer = []) {
   return async (d) => {
     const { json } = await d.arena.api('GET', '/cards');
-    const cost = new Map(json.map((c) => [c.name, c.cost ? c.cost.coins + 2 * c.cost.potions + c.cost.debt : 0]));
+    const cost = new Map(json.map((c) => [c.name, c.cost ? c.cost.coins + 2 * c.cost.potions : 0]));
     const sorted = [...once].sort((a, b) => cost.get(b) - cost.get(a));
     await buyEach(n, sorted, ['Gold', 'Silver'], {}, prefer)(d);
   };
+}
+
+/// The cards of `cards` nobody has played yet this game.
+async function unplayed(d, cards) {
+  const { json } = await d.arena.api('GET', `/games/${encodeURIComponent(d.game)}/view?logFrom=0`, undefined, d.seats.Alice);
+  const played = new Set((json.view.sinceLastDecision ?? []).filter((e) => e.type === 'played').map((e) => d.piles.get(e.card) ?? e.card));
+  return cards.filter((c) => !played.has(c));
 }
 
 /// Turns until Alice starts one.
@@ -25,20 +34,36 @@ async function aliceNext(d) {
 
 const BUYABLE = new Set(['event', 'project']);
 
-/// A batch: `kingdom` and `landscapes` (Events and Projects bought too), `n` turns.
-function batch(name, about, kingdom, landscapes = [], { n = 32, colonies = false, prefer = [], skip = [], first = [] } = {}) {
+/// A batch: `kingdom` and `landscapes` (Events and Projects bought too), `n` turns; then
+/// up to `more` turns, buying the cards of `focus` nobody has played yet, until all have
+/// been played.
+function batch(name, about, kingdom, landscapes = [], { n = 32, colonies = false, prefer = [], skip = [], first = [], focus = [], more = 24 } = {}) {
   return {
     name,
     about,
     spec: { kingdom, landscapes, ...(colonies ? { colonies: true } : {}) },
     steps: [
       ...first,
+      'debts',
       async (d) => {
         const { json } = await d.arena.api('GET', '/cards');
         const kind = new Map(json.map((c) => [c.name, c.kind]));
         const once = [...kingdom, ...landscapes.filter((l) => BUYABLE.has(kind.get(l)))].filter((c) => !skip.includes(c));
-        const ways = landscapes.filter((l) => kind.get(l) === 'way' || kind.get(l) === 'ally');
-        await buyDearest(n, once, [...ways, ...prefer])(d);
+        const allies = landscapes.filter((l) => kind.get(l) === 'ally');
+        const fallback = d.fallback.bind(d);
+        let ways = 0;
+        // Each Way question takes the next of: the card itself, then each Way.
+        d.fallback = (x) => {
+          const opts = x.decision.options ?? [];
+          if (!opts.some((o) => /^Way of the /.test(o.label ?? ''))) return fallback(x);
+          return d.answer(x, [opts[ways++ % opts.length].index]);
+        };
+        try {
+          await buyDearest(n, once, [...allies, ...prefer])(d);
+          for (let i = 0, left; i < more && (left = await unplayed(d, focus)).length; i++) await d.turn([...left, 'Gold', 'Silver']);
+        } finally {
+          d.fallback = fallback;
+        }
       },
       aliceNext,
       'act',
@@ -73,29 +98,29 @@ const K = {
 };
 
 export const CARDS = [
-  batch('base-play', 'Base: Bandit, Bureaucrat, Council Room, Witch, Mine and the rest bought and played; Sickness, an Ally', K.base, ['Alliance', 'Commerce', 'Circle of Witches', 'Sickness']),
-  batch('intrigue-play', 'Intrigue: Baron, Courtyard, Mill, Replace, Steward and the rest bought and played; Progress, an Ally', K.intrigue, ['Demand', 'Desperation', 'City-state', 'Progress']),
-  batch('seaside-play', "Seaside's second-edition Durations bought and played: Astrolabe, Blockade, Corsair, Monkey, Pirate, Sea Witch, Tide Pools", K.seaside, ['Enhance', 'Gamble', 'Coastal Haven', 'Bureaucracy']),
-  batch('seaside-play-2', 'Seaside: Bazaar, Cutpurse, Explorer, Salvager, Sea Hag, Smugglers, Treasure Map bought and played', K.seaside2, ['Invest', 'March', "Crafters' Guild", 'Divine Wind']),
+  batch('base-play', 'Base: Bandit, Bureaucrat, Council Room, Witch, Mine and the rest bought and played; Sickness, an Ally', K.base, ['Alliance', 'Commerce', 'Circle of Witches', 'Sickness'], { focus: ['Moneylender', 'Poacher'] }),
+  batch('intrigue-play', 'Intrigue: Baron, Courtyard, Mill, Replace, Steward and the rest bought and played; Progress, an Ally', K.intrigue, ['Demand', 'Desperation', 'City-state', 'Progress'], { focus: ['Ironworks', 'Mill'] }),
+  batch('seaside-play', "Seaside's second-edition Durations bought and played: Astrolabe, Blockade, Corsair, Monkey, Pirate, Sea Witch, Tide Pools", K.seaside, ['Enhance', 'Gamble', 'Coastal Haven', 'Bureaucracy'], { focus: ['Tactician'] }),
+  batch('seaside-play-2', 'Seaside: Bazaar, Cutpurse, Explorer, Salvager, Sea Hag, Smugglers, Treasure Map bought and played', K.seaside2, ['Invest', 'March', "Crafters' Guild", 'Divine Wind'], { n: 40 }),
   batch('alchemy-play', 'Alchemy: Familiar, Herbalist, Philosopher\'s Stone, Transmute, Vineyard with Potions', K.alchemy, ['Populate', 'Pursue', 'Desert Guides', 'Growth'], { first: ['turns 4 Potion, Silver'] }),
   batch('prosperity-play-2', 'Prosperity: Anvil, Bank, Collection, Hoard, Mint, Counting House, Rabble, Mountebank, Goons, Worker\'s Village', K.prosperity, ['Reap', 'Seize the Day', 'Fellowship of Scribes', 'Panic'], { colonies: true }),
-  batch('prosperity-play-3', "Prosperity: Bishop, City, Expand, Forge, Grand Market, King's Court, Peddler", K.prosperity2, ['Stampede', 'Toil', 'Forest Dwellers', 'Flourishing Trade'], { colonies: true }),
-  batch('cornucopia-play', 'Cornucopia: Hamlet, Harvest, Horn of Plenty, Hunting Party, Jester, Menagerie, Remake, Tournament, Joust; two Ways', K.cornucopia, ['Way of the Butterfly', 'Way of the Chameleon', 'Gang of Pickpockets']),
-  batch('guilds-play', 'Guilds: Butcher, Candlestick Maker, Doctor, Farrier, Infirmary, Merchant Guild, Plaza, Soothsayer, Stonemason, Taxman; two Ways', K.guilds, ['Way of the Frog', 'Way of the Goat', 'Island Folk']),
-  batch('hinterlands-play', "Hinterlands: Berserker, Border Village, Cache, Cauldron, Crossroads, Develop, Duchess, Fool's Gold, Haggler; two Ways", K.hinterlands, ['Way of the Monkey', 'Way of the Mule', 'League of Bankers']),
+  batch('prosperity-play-3', "Prosperity: Bishop, City, Expand, Forge, Grand Market, King's Court, Peddler", K.prosperity2, ['Stampede', 'Toil', 'Forest Dwellers', 'Flourishing Trade'], { colonies: true, focus: ["King's Court"] }),
+  batch('cornucopia-play', 'Cornucopia: Hamlet, Harvest, Horn of Plenty, Hunting Party, Jester, Menagerie, Remake, Tournament, Joust; two Ways', K.cornucopia, ['Way of the Butterfly', 'Way of the Chameleon', 'Gang of Pickpockets'], { first: ['turns 4 Silver'], focus: ['Jester', 'Joust'] }),
+  batch('guilds-play', 'Guilds: Butcher, Candlestick Maker, Doctor, Farrier, Infirmary, Merchant Guild, Plaza, Soothsayer, Stonemason, Taxman; two Ways', K.guilds, ['Way of the Frog', 'Way of the Goat', 'Island Folk'], { first: ['turns 4 Silver'], focus: ['Stonemason'] }),
+  batch('hinterlands-play', "Hinterlands: Berserker, Border Village, Cache, Cauldron, Crossroads, Develop, Duchess, Fool's Gold, Haggler; two Ways", K.hinterlands, ['Way of the Monkey', 'Way of the Mule', 'League of Bankers'], { focus: ['Haggler'] }),
   batch('hinterlands-play-2', 'Hinterlands: Ill-Gotten Gains, Jack of All Trades, Margrave, Noble Brigand, Oasis, Scheme, Souk, Spice Merchant; two Ways', K.hinterlands2, ['Way of the Otter', 'Way of the Owl', 'Market Towns']),
   batch('hinterlands-play-3', 'Hinterlands: Stables, Trader, Trail, Tunnel, Weaver, Wheelwright, Nomads; Tragic Hero, Goatherd, Hunting Lodge; two Ways', K.hinterlands3, ['Way of the Rat', 'Way of the Sheep', 'Mountain Folk', 'Rapid Expansion']),
   batch('dark-ages-play-3', 'Dark Ages: Bandit Camp, Beggar, Feodum, Forager, Graverobber, Hermit, Pillage, Rats, Rebuild, Urchin; two Ways', K.darkAges, ['Way of the Squirrel', 'Way of the Turtle', 'Order of Astrologers']),
   batch('menagerie-play', 'Menagerie: Cardinal, Displace, Kiln, Snowy Village, Animal Fair, Bounty Hunter, Fisherman, Wayfarer, Livery, Supplies', K.menagerie, ['Way of the Pig', 'Way of the Seal', 'Banish', 'Bargain', 'Order of Masons']),
-  batch('empires-play-2', 'Empires: Chariot Race, City Quarter, Encampment, Forum, Overlord, Royal Blacksmith, Temple, Villa, Wild Hunt, Castles; Landmarks', K.empires, ['Bandit Fort', 'Fountain', 'Keep', 'Labyrinth', 'Conquest', 'Delve', 'Peaceful Cult']),
+  batch('empires-play-2', 'Empires: Chariot Race, City Quarter, Encampment, Forum, Overlord, Royal Blacksmith, Temple, Villa, Wild Hunt, Castles; Landmarks', K.empires, ['Bandit Fort', 'Fountain', 'Keep', 'Labyrinth', 'Conquest', 'Delve', 'Peaceful Cult'], { n: 40, focus: ['Wild Hunt'] }),
   batch('plunder-play-2', "Plunder's Treasures and Actions: Crucible, Figurine, First Mate, King's Cache, Maroon, Mining Road, Pendant, Pilgrim, Silver Mine, Swamp Shacks", K.plunder, ['Avoid', 'Bury', 'Journey', 'Fawning', 'Plateau Shepherds']),
-  batch('plunder-play-3', 'Plunder: Tools, Cage, Flagship, Harbor Village, Shaman, Grotto, Fortune Hunter, Crew, Buried Treasure, Cabin Boy', K.plunder2, ['Launch', 'Maelstrom', 'Mirror', 'Friendly', "Trappers' Lodge"]),
-  batch('rising-sun-play-2', 'Rising Sun: Aristocrat, Rice, Omens taking Sun off Enlightenment, Debt cards; Events', K.risingSun, ['Amass', 'Gather', 'Kintsugi', 'Enlightenment', "Woodworkers' Guild"]),
+  batch('plunder-play-3', 'Plunder: Tools, Cage, Flagship, Harbor Village, Shaman, Grotto, Fortune Hunter, Crew, Buried Treasure, Cabin Boy', K.plunder2, ['Launch', 'Maelstrom', 'Mirror', 'Friendly', "Trappers' Lodge"], { focus: ['Cabin Boy'] }),
+  batch('rising-sun-play-2', 'Rising Sun: Aristocrat, Rice, Omens taking Sun off Enlightenment, Debt cards; Events', K.risingSun, ['Amass', 'Gather', 'Kintsugi', 'Enlightenment', "Woodworkers' Guild"], { n: 40, focus: ['Change'] }),
   batch('renaissance-play-2', 'Renaissance: Ducat, Hideout, Sculptor, Swashbuckler, Cargo Ship; Projects bought', K.renaissance, ['Capitalism', 'Citadel', 'City Gate', 'Crop Rotation', 'League of Shopkeepers']),
   batch('nocturne-play-2', 'Nocturne: Fate cards receiving Boons, Doom cards giving Hexes, Heirlooms, Secret Cave', K.nocturne, ['Fleet', 'Innovation', 'Sewers', 'Star Chart']),
-  batch('nocturne-play-3', "Nocturne's Night cards played at night: Cemetery, Devil's Workshop, Crypt, Ghost Town, Raider, Exorcist", K.nocturne2, ['Wall', 'Tower', 'Triumphal Arch', 'Ritual', 'Salt the Earth'], { first: ['nights'] }),
+  batch('nocturne-play-3', "Nocturne's Night cards played at night: Cemetery, Devil's Workshop, Crypt, Ghost Town, Raider, Exorcist", K.nocturne2, ['Wall', 'Tower', 'Triumphal Arch', 'Ritual', 'Salt the Earth'], { first: ['nights'], n: 40 }),
   batch('allies-play-2', 'Allies: split piles bought and played (Augurs, Clashes, Forts, Townsfolk), Courier, Modify, Swap', K.allies, ['Wolf Den', 'Windfall', 'Inherited', 'Cave Dwellers']),
-  batch('adventures-play-2', 'Adventures: Reserves called, Ranger, Raze, Port, Storyteller; Events bought; Dismantle, Walled Village', K.adventures, ['Mission', 'Scouting Party', 'Trade', 'Alms', 'Bonfire', 'Save']),
+  batch('adventures-play-2', 'Adventures: Reserves called, Ranger, Raze, Port, Storyteller; Events bought; Dismantle, Walled Village', K.adventures, ['Mission', 'Scouting Party', 'Trade', 'Alms', 'Bonfire', 'Save'], { n: 40, focus: ['Artificer'] }),
   {
     name: 'unplayed-opening-2',
     about: "cards and landscapes whose questions the transport doesn't play yet, at the start",
