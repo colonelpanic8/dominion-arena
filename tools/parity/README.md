@@ -71,7 +71,10 @@ Read a scenario's lists in the report, worst first:
 - *paired but placed differently*: the same thing in another place or size. Its boxes
   are in viewport pixels, theirs then ours.
 
-Then the onion-skin slider and `diff.png` show where. Change the web client, run
+Then the onion-skin slider and `diff.png` show where. To see what a scenario's steps
+actually play (without either client), `node tools/parity/coverage.mjs --only <names>`
+tallies its game's log by entry type and card, and lists the kingdom and landscape
+cards it never played, bought or used. Change the web client, run
 `just parity` again, and keep changes that raise the score without lowering another
 scenario's.
 
