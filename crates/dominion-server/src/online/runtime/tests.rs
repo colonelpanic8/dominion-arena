@@ -1085,6 +1085,73 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    // Nobody is at the seat now. Its owner may attach an agent to it, and then plays it
+    // with the agent advising; an admin is offered nothing.
+    let seats = |token: &str| {
+        let request = http.get(format!("{manager}/model")).bearer_auth(token);
+        async move {
+            let seats: Vec<dominion_protocol::api::ModelSeat> =
+                request.send().await.unwrap().json().await.unwrap();
+            seats
+        }
+    };
+    assert!(seats(&admin).await.is_empty());
+    let idle = seats(&owner).await.remove(0);
+    assert!(idle.attach && idle.own && !idle.holding && !idle.controlled);
+    let attach = serde_json::json!({"type":"attach","agent":"fixture-agent"});
+    assert_eq!(
+        action(&admin, attach.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    let shared: Vec<dominion_protocol::api::ModelSeat> = action(&owner, attach.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let attached = &shared[0];
+    assert!(attached.own && attached.holding && !attached.attach);
+    assert_eq!(attached.agent.as_deref(), Some("fixture-agent"));
+    assert!(attached.playing.as_ref().unwrap().decision.is_some());
+    assert!(
+        arena
+            .official_job(crate::online::LEGACY_ID)
+            .unwrap()
+            .attached
+    );
+    assert_eq!(
+        action(&owner, attach).send().await.unwrap().status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    // Sent away, the agent leaves the seat to its owner, who plays on alone.
+    let alone: Vec<dominion_protocol::api::ModelSeat> =
+        action(&owner, serde_json::json!({"type":"detach"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    assert!(arena.official_job(crate::online::LEGACY_ID).is_none());
+    assert!(alone[0].holding && alone[0].attach && alone[0].agent.is_none());
+    assert!(alone[0].playing.as_ref().unwrap().decision.is_some());
+    assert_eq!(
+        action(&owner, serde_json::json!({"type":"release"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
     let mut searching = client.current();
     searching.reducer.running = false;
     searching.reducer.invalidate();
@@ -3082,6 +3149,25 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
     let mut requests = backend.await.unwrap();
     assert_eq!(job(), Some(kept.clone()));
     assert!(file.is_file());
+    // Its owner takes the seat, and a restart keeps it theirs with its agent advising.
+    let seat = |action: &str| {
+        let body = serde_json::json!({
+            "game": game, "seat": kept.seat, "action": { "type": action },
+        });
+        let request = http.post(format!("{base}/model")).bearer_auth(&owner);
+        async move { request.json(&body).send().await.unwrap().status() }
+    };
+    assert_eq!(seat("take").await, reqwest::StatusCode::OK);
+    let restarted = crate::online::Hosted::new(
+        client.clone(),
+        crate::online::LEGACY_ID.into(),
+        "fixture-42".into(),
+        "resign-owner".into(),
+    )
+    .keep_job(file.clone());
+    let held = restarted.advising(&client.current().view().unwrap().unwrap());
+    assert_eq!(held, Some(crate::hub::Advising { wanted: false }));
+    assert_eq!(seat("release").await, reqwest::StatusCode::OK);
     // Draining: the running game goes on, and no new one starts.
     assert_eq!(
         arena.drain(true),

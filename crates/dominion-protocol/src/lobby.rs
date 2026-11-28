@@ -1032,6 +1032,9 @@ pub struct RecordPlayer {
     /// The model its player had attached to the seat, if they had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// For a model's own seat: the account that held it for a time, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
 }
 
 /// What played a seat for one of the server's agents: its setup when it first started,
@@ -1369,6 +1372,9 @@ pub struct PastPlayer {
     /// The model its player had attached to the seat, if they had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// For a model's own seat: the account that held it for a time, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
 }
 
 /// What played a seat.

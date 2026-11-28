@@ -274,6 +274,7 @@ mod tests {
                     level: None,
                     agent: None,
                     model: None,
+                    held_by: None,
                 })
                 .collect(),
             seed: None,

@@ -104,6 +104,16 @@ impl GameState {
         };
     }
 
+    /// The seat shown is held here and deciding, and its decision hasn't come yet: it
+    /// comes with the seat, after the view.
+    pub fn awaits_decision(&self) -> bool {
+        let Some(view) = &self.view else { return false };
+        matches!(self.hold, Hold::Taken { .. })
+            && view.decision.is_none()
+            && view.seat.is_some()
+            && self.deciding == view.seat
+    }
+
     /// The `logFrom` to ask for next: the seq after the last one held.
     pub fn log_from(&self) -> usize {
         self.log.last().map_or(0, |e| e.seq + 1)

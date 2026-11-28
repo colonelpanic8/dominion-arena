@@ -133,7 +133,7 @@ impl PlaySeat for Session {
     fn advise(&self, text: &str) -> Result<(), String> {
         let view = self.client.current().view()?;
         match (&self.managed, view) {
-            (Some((hosted, _)), Some(view)) => hosted.advise(&view, text),
+            (Some((hosted, _)), Some(view)) => hosted.write(&view, None, text),
             _ => Err("REFUSED: nobody holds this seat for you to advise".into()),
         }
     }
@@ -141,7 +141,7 @@ impl PlaySeat for Session {
     fn note(&self, from: &str, text: &str) -> Result<(), String> {
         let view = self.client.current().view()?;
         match (&self.managed, view) {
-            (Some((hosted, _)), Some(view)) => hosted.note(&view, from, text),
+            (Some((hosted, _)), Some(view)) => hosted.write(&view, Some(from), text),
             _ => Err("REFUSED: this seat keeps no notes".into()),
         }
     }

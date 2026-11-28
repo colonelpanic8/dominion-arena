@@ -1,9 +1,10 @@
 //! A seat a person and a model share (README "Sharing a seat with a model"). `Models`
 //! keeps the game's such seats as the viewer may see them and tells the page's state who
-//! answers the seat shown. The viewer's own seat gets `ModelPane`, beside the chat: who
-//! holds it, what its model wrote, asking it, handing the seat over. Models' own seats
-//! keep `ModelControls`: live instructions and the admin's manual decisions.
-use super::plain::DecisionControls;
+//! answers the seat shown. The seat the viewer shares where it is shown gets `ModelPane`,
+//! beside the chat: who holds it, what its model wrote, asking it, handing the seat
+//! over, attaching a model to it. The models' other seats keep `ModelControls`: live
+//! instructions, and taking one over. Every source's server says what the viewer may do
+//! with a seat (`ModelSeat`), so nothing here asks which source it is.
 use super::state::Hold;
 use super::{GameState, Offers, use_game};
 use crate::account::use_account;
@@ -13,6 +14,7 @@ use crate::{api, platform};
 use dioxus::prelude::*;
 use dominion_protocol::api::{AdviseMode, ModelAction, ModelNote, ModelRequest, ModelSeat};
 use dominion_protocol::lobby::AgentSelection;
+use dominion_protocol::view::Answer;
 
 const CSS: &str = include_str!("../../assets/model.css");
 
@@ -24,27 +26,46 @@ pub struct Models {
     pub busy: Signal<bool>,
     pub error: Signal<Option<String>>,
     pub act: Callback<(u8, ModelAction)>,
-    /// The viewer's own seat with no model at it, in a game one may be attached in.
-    pub attachable: Memo<Option<u8>>,
     /// The decision the viewer last answered for a seat they hold, which a reading of
     /// the seat from before the answer still carries.
     pub answered: Signal<Option<String>>,
 }
 
 impl Models {
-    /// The seat the viewer shares with a model: their own with one attached, or a
-    /// model's they hold where the page shows that seat's own view.
+    /// The seat the viewer shares with a model, or may: their own with one attached or
+    /// to attach, or a model's they hold where the page shows that seat's own view.
     pub fn shared(&self, shown: Option<u8>) -> Option<ModelSeat> {
         let seats = self.seats.read();
         let found = (seats.iter()).find(|s| Some(s.seat) == shown && (s.own || s.holding));
         found.cloned()
+    }
+
+    /// The models' own seats the viewer holds: each is played where its view is shown.
+    pub fn held(&self) -> Vec<ModelSeat> {
+        let seats = self.seats.read();
+        let held = seats.iter().filter(|s| s.playing.is_some());
+        held.cloned().collect()
+    }
+
+    /// Answers for the seat `state` shows, where the viewer holds it and its view
+    /// carries no decision of their own. Whether it was theirs to answer so.
+    pub fn answer(&self, state: Signal<GameState>, answer: Answer) -> bool {
+        let st = state.peek();
+        let seat = st.view.as_ref().and_then(|v| v.seat);
+        let (Some(seat), Hold::Taken { .. }) = (seat, &st.hold) else {
+            return false;
+        };
+        let mut answered = self.answered;
+        answered.set(Some(answer.decision.clone()));
+        self.act.call((seat, ModelAction::Answer { answer }));
+        true
     }
 }
 
 /// Who answers the seat shown, given the seats with models and the decision just answered.
 fn hold_of(seats: &[ModelSeat], shown: Option<u8>, answered: Option<&str>) -> Hold {
     match seats.iter().find(|s| Some(s.seat) == shown) {
-        Some(s) if s.own && !s.controlled => Hold::Model,
+        Some(s) if s.own && !s.controlled && !s.attach => Hold::Model,
         Some(ModelSeat {
             holding: true,
             playing: Some(playing),
@@ -98,7 +119,9 @@ pub fn use_models(
     use_future(move || async move {
         loop {
             refresh.call(());
-            platform::sleep(if seats.peek().is_empty() { 15000 } else { 2000 }).await;
+            // A seat only offered a model has nothing to follow.
+            let quiet = seats.peek().iter().all(|s| s.attach);
+            platform::sleep(if quiet { 15000 } else { 2000 }).await;
         }
     });
     // A note, a request and a change of holder all bump the game's version.
@@ -136,23 +159,11 @@ pub fn use_models(
             busy.set(false);
         });
     });
-    let attachable = use_memo(move || {
-        let me = account.me.read();
-        let name = &me.as_ref()?.user.name;
-        let arena = endpoint().is_some_and(|url| url.starts_with("/api/games/"));
-        let st = state.read();
-        let view = st.view.as_ref().filter(|v| v.game.running && arena)?;
-        let seat = view.seat.filter(|_| !view.spectating && !st.meta.rated)?;
-        let user = st.meta.users.get(usize::from(seat))?.as_ref()?;
-        let free = seats.read().iter().all(|s| s.seat != seat);
-        (free && user.name == *name).then_some(seat)
-    });
     Models {
         seats,
         busy,
         error,
         act,
-        attachable,
         answered,
     }
 }
@@ -247,15 +258,16 @@ fn ModelPane() -> Element {
     let act = models.act;
     let error = (models.error)();
     let Some(current) = models.shared(shown) else {
-        let Some(seat) = (models.attachable)() else {
-            return rsx! {};
-        };
+        return rsx! {};
+    };
+    let seat = current.seat;
+    if current.attach {
         let offered = lobby.lobby.read().as_ref().map(|l| l.house.models.clone());
         let offered = offered.unwrap_or_default();
         return rsx! {
             div { class: "model-pane", "data-model": "none",
                 p { class: "model-about",
-                    "Attach one of the server's agents to your seat. You keep playing; it sees what you see and writes you a note when you ask. You can hand it the seat and take it back."
+                    "Attach one of the server's agents to your seat. You play it; the agent sees what you see and writes you a note when you ask. You can hand it the seat and take it back."
                 }
                 if offered.is_empty() {
                     p { class: "model-about", "The server's agents aren't available now." }
@@ -285,8 +297,7 @@ fn ModelPane() -> Element {
                 if let Some(message) = error { p { class: "game-chat-error", role: "alert", "{message}" } }
             }
         };
-    };
-    let seat = current.seat;
+    }
     let model = current
         .agent
         .clone()
@@ -353,7 +364,7 @@ pub fn Aside(heading: bool) -> Element {
     let transcript = offers.read().transcript.clone();
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
     let shared = models.shared(shown);
-    let has_model = shared.is_some() || (models.attachable)().is_some();
+    let has_model = shared.is_some();
     let mut tab = use_signal(|| "chat");
     // The transcript is loaded once its tab is first opened, and followed from then on.
     let mut agents_opened = use_signal(|| false);
@@ -397,7 +408,9 @@ pub fn Aside(heading: bool) -> Element {
             }
         };
     }
-    let name = (shared.as_ref()).map(|s| s.agent.clone().unwrap_or_else(|| s.name.clone()));
+    // A seat with no model at it has only one to attach.
+    let name = (shared.as_ref().filter(|s| !s.attach))
+        .map(|s| s.agent.clone().unwrap_or_else(|| s.name.clone()));
     let (busy, act) = ((models.busy)(), models.act);
     let tab_title = match &name {
         Some(name) => format!("{name}, the model at your seat"),
@@ -438,7 +451,7 @@ pub fn Aside(heading: bool) -> Element {
                         button { class: "toggle", "data-action": "hand-over", disabled: busy,
                             title: "Let {name} play your seat until you take it back",
                             onclick: move |_| act.call((s.seat, ModelAction::Release)), "Hand over" }
-                    } else if !s.controlled {
+                    } else if !s.controlled && s.can_hold {
                         button { class: "toggle", "data-action": "take-seat", disabled: busy,
                             title: "Play your seat yourself again",
                             onclick: move |_| act.call((s.seat, ModelAction::Take)), "Take back" }
@@ -467,7 +480,8 @@ pub fn HeldNotice(#[props(default)] style: String) -> Element {
     let ctx = use_game();
     let models = ctx.models;
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let Some(seat) = models.shared(shown).filter(|s| s.own && !s.controlled) else {
+    let playing = |s: &ModelSeat| s.own && !s.controlled && !s.attach;
+    let Some(seat) = models.shared(shown).filter(playing) else {
         return rsx! {};
     };
     let model = seat.agent.clone().unwrap_or_else(|| "The model".into());
@@ -481,16 +495,11 @@ pub fn HeldNotice(#[props(default)] style: String) -> Element {
     }
 }
 
-/// A model's own seat that the viewer holds and that has a decision open.
-fn waiting(s: &ModelSeat) -> bool {
-    s.playing.as_ref().is_some_and(|p| p.decision.is_some())
-}
-
 /// Who plays a model's own seat, said shortly for the seat's tab and at length for its
 /// status line.
 fn seat_status(s: &ModelSeat) -> (&'static str, &'static str) {
-    if s.playing.is_some() {
-        ("You", "You are playing")
+    if s.holding {
+        ("You", "You are playing it on the table")
     } else if s.controlled {
         ("A person", "A person is playing")
     } else {
@@ -498,16 +507,14 @@ fn seat_status(s: &ModelSeat) -> (&'static str, &'static str) {
     }
 }
 
-/// Live instructions for the models' own seats, and the manual decisions of whoever may
-/// hold them (`take`: an admin, a dominion.games account's owner). One seat is open at a
-/// time; after an answer it goes to a held seat waiting on a decision, if one is.
+/// Live instructions for the models' seats the page doesn't show as the viewer's, and
+/// taking one over, for whoever may hold it. One seat is open at a time.
 #[component]
-pub fn ModelControls(take: bool) -> Element {
+pub fn ModelControls() -> Element {
     let ctx = use_game();
     let models = ctx.models;
     let mut open = use_signal(|| false);
     let mut selected = use_signal(|| None::<u8>);
-    let mut follow = use_signal(|| true);
     let mut draft = use_signal(String::new);
     let mut notice = use_signal(|| None::<String>);
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
@@ -516,44 +523,23 @@ pub fn ModelControls(take: bool) -> Element {
     // The seat the viewer shares on the page itself has its pane beside the chat.
     let pane = models.shared(shown).map(|s| s.seat);
     let available: Vec<ModelSeat> = (models.seats.read().iter())
-        .filter(|s| Some(s.seat) != pane)
+        .filter(|s| Some(s.seat) != pane && !s.attach)
         .cloned()
         .collect();
     let picked = available.iter().find(|s| Some(s.seat) == selected());
-    let current = picked
-        .filter(|s| waiting(s))
-        .or_else(|| {
-            (follow() || picked.is_none())
-                .then(|| available.iter().find(|s| waiting(s)))
-                .flatten()
-        })
-        .or(picked)
-        .or_else(|| available.iter().find(|s| s.playing.is_some()))
-        .or(available.first())
-        .cloned();
-    let Some(current) = current else {
+    let Some(current) = picked.or(available.first()).cloned() else {
         return rsx! {};
     };
     let seat = current.seat;
-    let yours = current.playing.is_some();
     let controlled = current.controlled;
     let status = seat_status(&current).1;
-    let held = available.iter().filter(|s| s.playing.is_some()).count();
-    let decisions = available.iter().filter(|s| waiting(s)).count();
-    let label = match held {
-        0 => "Model controls",
-        1 => "Play model seat",
-        _ => "Play model seats",
-    };
     let tabs = (available.len() > 1).then(|| available.clone());
     let error = (models.error)();
     rsx! {
         style { {CSS} }
-        button { class: if held > 0 { "copper" } else { "toggle" }, "aria-haspopup": "dialog",
-            title: if decisions > 0 { "{decisions} of your model seats waiting on a decision" },
-            onclick: move |_| { follow.set(true); open.set(true); },
-            "{label}"
-            if decisions > 0 { span { class: "model-unread", "data-waiting": "{decisions}", "{decisions}" } }
+        button { class: "toggle", "aria-haspopup": "dialog",
+            onclick: move |_| open.set(true),
+            "Model controls"
         }
         if open() {
             dialog {
@@ -580,32 +566,20 @@ pub fn ModelControls(take: bool) -> Element {
                                     move |_| {
                                         if pick != seat { draft.set(String::new()); notice.set(None); }
                                         selected.set(Some(pick));
-                                        follow.set(false);
                                     }
                                 },
                                 span { "{s.name}" }
                                 small { "{seat_status(&s).0}" }
-                                if waiting(&s) {
-                                    span { class: "model-unread", title: "Waiting on your decision", "!" }
-                                }
                             }
                         }
                     }
                 }
                 div { class: "model-status", span { class: "model-dot", "aria-hidden":"true" } "{status}" }
-                if yours {
-                    Notes { notes: current.notes.clone(), empty: "The model reads along and writes here when you ask." }
-                    div { class: "model-send",
-                        small { if current.requested { "It is writing about your next decision." } else { "One note, on the decision you are at or reach next." } }
-                        button { class: "copper", "data-action": "request-advice", disabled: busy() || current.requested,
-                            onclick: move |_| act.call((seat, ModelAction::Request)), "Advise my next decision" }
-                    }
-                }
-                label { r#for: "model-prompt", if yours { "Ask the model" } else { "Prompt the model" } }
+                label { r#for: "model-prompt", if current.holding { "Ask the model" } else { "Prompt the model" } }
                 textarea { id: "model-prompt", rows: 3, maxlength: 2000, value: "{draft}",
                     placeholder: "What should {current.name} consider?",
                     disabled: busy(),
-                    oninput: move |e| { selected.set(Some(seat)); follow.set(false); draft.set(e.value()); notice.set(None); },
+                    oninput: move |e| { selected.set(Some(seat)); draft.set(e.value()); notice.set(None); },
                 }
                 div { class: "model-send",
                     small { if controlled { "It answers in a note for whoever plays the seat." } else { "Included in its next game observation." } }
@@ -624,37 +598,80 @@ pub fn ModelControls(take: bool) -> Element {
                         ol { for text in current.prompts.iter().rev() { li { "{text}" } } }
                     }
                 }
-                if let Some(playing) = current.playing {
-                    div { class: "model-hand",
-                        h3 { "Hand" }
-                        if playing.hand.count == 0 { span { "Empty" } }
-                        for (card, count) in playing.hand.known {
-                            span { key: "{card}", "{card}" if count > 1 { " ×{count}" } }
-                        }
-                        if playing.hand.unknown > 0 { span { "{playing.hand.unknown} unknown" } }
-                    }
-                    if let Some(d) = playing.decision {
-                        DecisionControls { key: "{seat}-{d.id}", decision: d, busy: busy(),
-                            on_answer: move |answer| {
-                                selected.set(Some(seat));
-                                follow.set(true);
-                                act.call((seat, ModelAction::Answer { answer }));
-                            } }
-                    } else { p { role: "status", "Waiting for this seat’s next decision." } }
-                }
-                if take {
+                if current.can_hold {
                     footer {
-                        if yours {
+                        if current.holding {
                             span { "Resume automatic play." }
-                            button { class: "copper", disabled: busy(), onclick: move |_| act.call((seat, ModelAction::Release)), "Return to model" }
+                            button { class: "copper", "data-action": "return-seat", disabled: busy(),
+                                onclick: move |_| act.call((seat, ModelAction::Release)), "Return to model" }
                         } else if !controlled {
-                            span { "Play this seat yourself; its model reads along." }
-                            button { class: "copper", disabled: busy(), onclick: move |_| act.call((seat, ModelAction::Take)), "Take over seat" }
+                            span { "Play this seat yourself on the table; its model reads along." }
+                            button { class: "copper", "data-action": "take-seat", disabled: busy(),
+                                onclick: move |_| act.call((seat, ModelAction::Take)), "Take over seat" }
                         }
                     }
                 }
                 if let Some(message) = error { p { class:"error", role:"alert", "{message}" } }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dominion_protocol::api::HeldDecision;
+
+    fn seat() -> ModelSeat {
+        ModelSeat {
+            seat: 1,
+            name: "Ann".into(),
+            controlled: false,
+            playing: None,
+            prompts: vec![],
+            agent: None,
+            own: false,
+            holding: false,
+            can_hold: true,
+            attach: false,
+            advise: AdviseMode::Off,
+            requested: false,
+            notes: vec![],
+        }
+    }
+
+    #[test]
+    fn the_seat_shown_is_answered_by_whoever_holds_it() {
+        let hold = |s: ModelSeat| hold_of(&[s], Some(1), None);
+        // A model's seat watched, and a seat only offered a model, are as served.
+        assert_eq!(hold(seat()), Hold::Served);
+        let offered = ModelSeat {
+            own: true,
+            attach: true,
+            ..seat()
+        };
+        assert_eq!(hold(offered), Hold::Served);
+        // The model attached to the viewer's seat plays it.
+        let handed = ModelSeat {
+            own: true,
+            ..seat()
+        };
+        assert_eq!(hold(handed), Hold::Model);
+        // The viewer holds the seat from a view with no decision of theirs.
+        let held = ModelSeat {
+            controlled: true,
+            holding: true,
+            playing: Some(HeldDecision {
+                decision: None,
+                version: 7,
+            }),
+            ..seat()
+        };
+        let taken = Hold::Taken {
+            decision: None,
+            version: 7,
+        };
+        assert_eq!(hold(held.clone()), taken);
+        assert_eq!(hold_of(&[held], Some(0), None), Hold::Served);
     }
 }

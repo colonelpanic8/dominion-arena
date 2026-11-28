@@ -4,6 +4,7 @@ mod hosted;
 mod mcp;
 pub mod recordings;
 mod runtime;
+pub(crate) use hosted::Shared;
 pub use hosted::{Hosted, router};
 
 use crate::{config::Config, store::Store};

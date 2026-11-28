@@ -1,6 +1,8 @@
 //! A seat a person and a model share: which of them holds it, what the person tells the
 //! model, and what the model writes for the person holding it. A model's own seat taken
-//! over and a person's seat with a model attached are the same thing from either side.
+//! over and a person's seat with a model attached are the same thing from either side,
+//! and so are Arena's seats and an official account's: each backend keeps the seat
+//! (`SharedSeat`), and what is done with it is written here once.
 use crate::hub::HubError;
 use dominion_protocol::api::{AdviseMode, ModelAction, ModelNote, ModelSeat};
 use dominion_protocol::lobby::LaunchOptions;
@@ -12,14 +14,27 @@ const MAX_NOTES: usize = 40;
 const MAX_NOTE_CHARS: usize = 4000;
 const MAX_FROM_CHARS: usize = 60;
 
-/// Who directs a seat's model.
+/// What someone may do with the model at a seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Director {
-    Admin,
-    /// The game's host: may prompt, never play.
-    Host,
-    /// The person whose own seat the model is attached to.
-    Player,
+pub enum Standing {
+    /// Tell it things, never play: a game's host.
+    Prompt,
+    /// Hold its seat as well: an admin, the seat's own player.
+    Hold,
+}
+
+/// Which of a shared seat's two a caller is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Party {
+    Person,
+    Model,
+}
+
+/// What a seat's model is told while a person holds the seat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Advising {
+    /// It owes the person a note now.
+    pub wanted: bool,
 }
 
 /// A model attached to a person's seat.
@@ -28,7 +43,7 @@ pub struct Attached {
     /// The agent's account id.
     pub user: String,
     pub name: String,
-    /// What the model reaches the seat with: the seat's own token is its player's.
+    /// What the model reaches the seat with, where the seat's own token is its player's.
     pub token: String,
     #[serde(default)]
     pub options: LaunchOptions,
@@ -45,6 +60,10 @@ pub struct ModelControl {
     /// record: kept once the model is sent away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aided: Option<String>,
+    /// The account that held the seat, a model's own, at some point of the game, for
+    /// its record: kept once the seat is handed back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
     #[serde(default)]
     pub advise: AdviseMode,
     /// The holder asked for a note on the seat's next decision.
@@ -61,6 +80,54 @@ pub struct ModelControl {
     pub advised_turn: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<ModelNote>,
+}
+
+/// A seat a person and a model share, as its backend keeps it: Arena's hub in a game's
+/// `Meta`, an official account beside its job.
+pub(crate) trait SharedSeat {
+    /// The game and the seat, for the server's log.
+    fn at(&self) -> (String, u8);
+    fn control(&self) -> ModelControl;
+    /// Where the game stands, as the seat sees it.
+    fn moment(&self) -> Moment;
+    /// Keeps `control` as the seat's, and tells whoever follows the seat.
+    fn keep(&mut self, control: ModelControl) -> Result<(), HubError>;
+}
+
+/// `who` does `action` to `seat`'s model, with `standing` toward it. An answer is only
+/// checked: its backend gives it to the game.
+pub(crate) fn direct(
+    seat: &mut impl SharedSeat,
+    who: &str,
+    standing: Standing,
+    action: &ModelAction,
+) -> Result<(), HubError> {
+    let mut control = seat.control();
+    control.update(who, standing, action)?;
+    if !matches!(action, ModelAction::Answer { .. }) {
+        seat.keep(control)?;
+    }
+    if let Some(change) = holding_change(action) {
+        let (game, at) = seat.at();
+        log_change(&game, at, who, change);
+    }
+    Ok(())
+}
+
+/// Keeps what `seat`'s model wrote for the person holding it, or with `from` what an
+/// analyst working beside the model wrote.
+pub(crate) fn write(
+    seat: &mut impl SharedSeat,
+    from: Option<&str>,
+    text: &str,
+    at: u64,
+) -> Result<(), HubError> {
+    let (mut control, now) = (seat.control(), seat.moment());
+    match from {
+        Some(from) => control.helper_note(&now, from, text, at)?,
+        None => control.note(&now, text, at)?,
+    }
+    seat.keep(control)
 }
 
 /// Says in the server's log that who holds a seat changed: nothing else keeps when.
@@ -101,7 +168,7 @@ impl ModelControl {
     pub fn update(
         &mut self,
         who: &str,
-        role: Director,
+        standing: Standing,
         action: &ModelAction,
     ) -> Result<(), HubError> {
         let holding = self.controller.as_deref() == Some(who);
@@ -117,12 +184,17 @@ impl ModelControl {
                 self.prompts.push(text.into());
                 self.asked = self.controller.is_some();
             }
-            _ if role == Director::Host => {
+            _ if standing == Standing::Prompt => {
                 return Err(HubError::Forbidden(
                     "Only an admin can play a model seat".into(),
                 ));
             }
-            ModelAction::Take if self.controller.is_none() => self.controller = Some(who.into()),
+            ModelAction::Take if self.controller.is_none() => {
+                self.controller = Some(who.into());
+                if self.attached.is_none() {
+                    self.held_by = Some(who.into());
+                }
+            }
             ModelAction::Release if holding => {
                 self.controller = None;
                 (self.requested, self.asked) = (false, false);
@@ -132,7 +204,7 @@ impl ModelControl {
             ModelAction::Request if holding => self.requested = true,
             ModelAction::Attach { .. } | ModelAction::Detach => {
                 return Err(HubError::BadRequest(
-                    "a model is attached and sent away through the arena".into(),
+                    "a model is attached and sent away by the seat's backend".into(),
                 ));
             }
             _ => return Err(changed()),
@@ -140,60 +212,64 @@ impl ModelControl {
         Ok(())
     }
 
-    /// The seat as `who` may see it. `view` is the seat's own view, read only for whoever
-    /// holds it.
-    pub fn seat(
-        &self,
-        who: &str,
-        seat: u8,
-        name: String,
-        version: u64,
-        view: impl FnOnce() -> AgentView,
-    ) -> ModelSeat {
+    /// `who` attaches `model` to the seat, their own, and holds it.
+    pub fn attach(&mut self, who: &str, model: Attached) {
+        self.controller = Some(who.into());
+        self.aided = Some(model.name.clone());
+        self.attached = Some(model);
+    }
+
+    /// The seat with its model sent away: what the game's record keeps of it.
+    pub fn detached(&self) -> ModelControl {
+        ModelControl {
+            aided: self.aided.clone(),
+            held_by: self.held_by.clone(),
+            ..ModelControl::default()
+        }
+    }
+
+    /// The seat as `who` sees it. What only its backend knows (what they may do with
+    /// it, its decision for a holder whose view carries none) is the backend's to add.
+    pub fn seat(&self, who: &str, seat: u8, name: String) -> ModelSeat {
         let holding = self.controller.as_deref() == Some(who);
         ModelSeat {
             seat,
             name,
             controlled: self.controller.is_some(),
-            playing: (holding && self.attached.is_none()).then(|| {
-                let view = view();
-                dominion_protocol::api::ModelHand {
-                    hand: view.you.map(|p| p.hand).unwrap_or_default(),
-                    decision: view.decision,
-                    version,
-                }
-            }),
+            playing: None,
             prompts: self.prompts.clone(),
             agent: self.attached.as_ref().map(|a| a.name.clone()),
             own: self.attached.is_some(),
             holding,
+            can_hold: false,
+            attach: false,
             advise: self.advise,
             requested: holding && self.requested,
             notes: if holding { self.notes.clone() } else { vec![] },
         }
     }
 
-    /// Whether the seat's model may answer for it.
-    pub fn model_turn(&self) -> Result<(), HubError> {
-        if self.controller.is_some() {
-            return Err(HubError::Conflict(
+    /// Whether `party` may answer for the seat: whichever of the two holds it.
+    pub fn turn(&self, party: Party) -> Result<(), HubError> {
+        match (party, &self.controller, &self.attached) {
+            (Party::Model, Some(_), _) => Err(HubError::Conflict(
                 "A person is playing this seat and you are advising them: answer nothing; \
                  call wait until you are asked for advice or the seat is handed back"
                     .into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Whether the person a model is attached to may answer for their seat.
-    pub fn player_turn(&self) -> Result<(), HubError> {
-        match (&self.attached, &self.controller) {
-            (Some(model), None) => Err(HubError::Conflict(format!(
+            )),
+            (Party::Person, None, Some(model)) => Err(HubError::Conflict(format!(
                 "{} is playing your seat: take it back first",
                 model.name
             ))),
             _ => Ok(()),
         }
+    }
+
+    /// What the seat's model is told at `now` while a person holds the seat.
+    pub fn advising(&self, now: &Moment) -> Option<Advising> {
+        self.controller.as_ref().map(|_| Advising {
+            wanted: self.wants_advice(now),
+        })
     }
 
     /// Whether the seat's model owes its holder a note at `now`.
@@ -308,7 +384,7 @@ mod tests {
         };
         assert!(!control.wants_advice(&view(Some(("d1", "buy")), 1)));
         assert!(control.note(&view(None, 1), "Buy Gold", 0).is_err());
-        assert!(control.model_turn().is_ok());
+        assert!(control.turn(Party::Model).is_ok());
     }
 
     #[test]
@@ -316,7 +392,7 @@ mod tests {
         let mut control = held();
         let d1 = view(Some(("d1", "play")), 3);
         assert!(!control.wants_advice(&d1));
-        (control.update("ann", Director::Player, &ModelAction::Request)).unwrap();
+        (control.update("ann", Standing::Hold, &ModelAction::Request)).unwrap();
         assert!(!control.wants_advice(&view(None, 3)));
         assert!(control.wants_advice(&d1));
         control.note(&d1, " Play Village first. ", 7).unwrap();
@@ -333,7 +409,7 @@ mod tests {
         (models.helper_note(&d1, "Opening analyst", "Open Militia.", 5)).unwrap();
         assert!(models.helper_note(&d1, " ", "Open Militia.", 5).is_err());
         let mut control = held();
-        (control.update("ann", Director::Player, &ModelAction::Request)).unwrap();
+        (control.update("ann", Standing::Hold, &ModelAction::Request)).unwrap();
         (control.helper_note(&d1, "Strategy analyst", "Green now.", 5)).unwrap();
         assert!(control.wants_advice(&d1));
         let note = &control.notes[0];
@@ -347,7 +423,7 @@ mod tests {
         let set = ModelAction::Advise {
             mode: AdviseMode::Buys,
         };
-        control.update("ann", Director::Player, &set).unwrap();
+        control.update("ann", Standing::Hold, &set).unwrap();
         assert!(!control.wants_advice(&view(Some(("d1", "play")), 2)));
         let buying = view(Some(("d2", "buy")), 2);
         assert!(control.wants_advice(&buying));
@@ -362,7 +438,7 @@ mod tests {
         let ask = ModelAction::Prompt {
             text: "Can they end it next turn?".into(),
         };
-        control.update("ann", Director::Player, &ask).unwrap();
+        control.update("ann", Standing::Hold, &ask).unwrap();
         assert!(control.wants_advice(&view(None, 4)));
         control
             .note(&view(None, 4), "Not before turn 12.", 0)
@@ -374,20 +450,20 @@ mod tests {
     fn only_its_holder_changes_how_a_seat_is_advised_and_a_host_never_plays() {
         let mut control = held();
         let request = ModelAction::Request;
-        assert!(control.update("bob", Director::Admin, &request).is_err());
+        assert!(control.update("bob", Standing::Hold, &request).is_err());
         assert!(
             control
-                .update("bob", Director::Admin, &ModelAction::Take)
+                .update("bob", Standing::Hold, &ModelAction::Take)
                 .is_err()
         );
         let mut models = ModelControl::default();
         assert!(
             models
-                .update("hal", Director::Host, &ModelAction::Take)
+                .update("hal", Standing::Prompt, &ModelAction::Take)
                 .is_err()
         );
-        (models.update("bob", Director::Admin, &ModelAction::Take)).unwrap();
-        assert!(models.model_turn().is_err());
+        (models.update("bob", Standing::Hold, &ModelAction::Take)).unwrap();
+        assert!(models.turn(Party::Model).is_err());
     }
 
     #[test]
@@ -401,10 +477,10 @@ mod tests {
             }),
             ..held()
         };
-        assert!(control.player_turn().is_ok() && control.model_turn().is_err());
-        (control.update("ann", Director::Player, &ModelAction::Release)).unwrap();
-        assert!(control.player_turn().is_err() && control.model_turn().is_ok());
-        let seat = control.seat("ann", 0, "Ann".into(), 0, || unreachable!());
+        assert!(control.turn(Party::Person).is_ok() && control.turn(Party::Model).is_err());
+        (control.update("ann", Standing::Hold, &ModelAction::Release)).unwrap();
+        assert!(control.turn(Party::Person).is_err() && control.turn(Party::Model).is_ok());
+        let seat = control.seat("ann", 0, "Ann".into());
         assert!(seat.own && !seat.holding && seat.notes.is_empty());
     }
 }
