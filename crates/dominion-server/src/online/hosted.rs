@@ -24,6 +24,7 @@ use dominion_protocol::api::{
     OnlineStart, SeatView,
 };
 use dominion_protocol::lobby::{GameMeta, OfficialAccount, OfficialGame, SeatLevel, UserKind};
+pub(crate) use model::Shared;
 use model::{OfficialModel, model_action, model_seats};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -61,6 +62,8 @@ pub struct Hosted {
     /// Where the job of the game it plays is kept, so the same seat resumes it after a
     /// restart.
     job_file: Option<PathBuf>,
+    /// Where its seat's control is kept: who holds it, and what its model wrote.
+    model_file: Option<PathBuf>,
 }
 
 /// The dominion.games levels of a game's players by seat, asked of the official server as
@@ -159,12 +162,16 @@ impl Hosted {
             cache: None,
             min_opponent_level: None,
             job_file: None,
+            model_file: None,
         }
     }
 
-    /// The account keeps its game's job in `file`, to resume it after a restart.
+    /// The account keeps its game's job in `file` and its seat's control beside it, to
+    /// resume both after a restart.
     pub(crate) fn keep_job(mut self, file: PathBuf) -> Self {
+        self.model_file = Some(file.with_file_name("shared-seat.json"));
         self.job_file = Some(file);
+        self.load_model();
         self
     }
 
@@ -687,7 +694,10 @@ impl Web {
             game,
         };
         let result = view.as_ref().and_then(|v| v.game.result.as_ref());
-        self.access.arena.set_official(info, result);
+        let shared = (view.as_ref().and_then(|v| v.game.id.as_deref()))
+            .map(|game| self.hosted.shared(game))
+            .unwrap_or_default();
+        self.access.arena.set_official(info, result, shared);
     }
 }
 impl std::fmt::Debug for Hosted {
@@ -925,7 +935,7 @@ fn follow(web: &Web, update: &Update, resume: &mut Option<crate::house::Job>) {
     };
     match web.job() {
         Some(job) if job.game_id.is_empty() => {
-            if let Err(e) = assign(web, job.agent, job.options) {
+            if let Err(e) = assign(web, job.agent, job.options, job.attached) {
                 eprintln!(
                     "dominion: official account {}: assigning matched game: {e}",
                     web.hosted.id
@@ -935,9 +945,7 @@ fn follow(web: &Web, update: &Update, resume: &mut Option<crate::house::Job>) {
         Some(job) if job.game_id != game => web.set_job(None),
         Some(_) => {}
         None => {
-            if let Some(job) = resume.take_if(|j| j.game_id == game)
-                && web.hosted.check_assignment(&game).is_ok()
-            {
+            if let Some(job) = resume.take_if(|j| j.game_id == game) {
                 eprintln!(
                     "dominion: official account {}: {} resumes game {game} after a restart",
                     web.hosted.id, job.agent
@@ -956,10 +964,13 @@ fn refused(error: impl ToString) -> Response {
     )
         .into_response()
 }
+/// Gives the account's running game to `agent`: to play, or with `hold` attached to the
+/// seat its owner plays.
 fn assign(
     web: &Web,
     agent: String,
     options: dominion_protocol::lobby::LaunchOptions,
+    hold: bool,
 ) -> Result<(), String> {
     let view = web
         .hosted
@@ -970,7 +981,7 @@ fn assign(
     if !view.game.running {
         return Err("no running official game".into());
     }
-    let game_id = view.game.id.ok_or("game has no id")?;
+    let game_id = view.game.id.clone().ok_or("game has no id")?;
     if let Some(playing) = (web.access.arena).official_game_agent(&web.hosted.id, &game_id)
         && playing != agent
     {
@@ -986,7 +997,6 @@ fn assign(
     {
         return Err("the running game must resume with the same launch options".into());
     }
-    web.hosted.check_assignment(&game_id)?;
     // The seat playing the game goes on: a new job would stop it and start another
     // with the clock where it is.
     if web
@@ -995,25 +1005,44 @@ fn assign(
     {
         return Ok(());
     }
+    if hold {
+        (web.access.arena.can_advise(&agent)).map_err(|e| e.to_string())?;
+    }
+    let owner = match hold {
+        true => Some(
+            (web.access.arena.user_id(&web.hosted.owner))
+                .ok_or("the official account's owner has no account here")?,
+        ),
+        false => None,
+    };
     web.set_job(Some(crate::house::Job {
         options,
         official: true,
         official_account: Some(web.hosted.id.clone()),
         transcript: true,
         configuration: None,
-        agent,
+        agent: agent.clone(),
         brief: None,
         debrief: None,
         game_id,
         seat: view.seat.ok_or("no playing seat")?,
-        name: view.you.ok_or("no playing account")?.name,
+        name: view.you.clone().ok_or("no playing account")?.name,
         token: format!(
             "{:032x}{:032x}",
             rand::random::<u128>(),
             rand::random::<u128>()
         ),
-        attached: false,
+        attached: hold,
     }));
+    if let Some(owner) = owner {
+        let model = crate::model_control::Attached {
+            user: String::new(),
+            name: agent,
+            token: String::new(),
+            options,
+        };
+        web.hosted.attach(&view, &owner, model);
+    }
     Ok(())
 }
 async fn start_game(
@@ -1070,7 +1099,7 @@ async fn start_game(
         }
         let update = web.hosted.client.current();
         if update.reducer.running {
-            if let Err(e) = assign(&web, start.agent, start.options) {
+            if let Err(e) = assign(&web, start.agent, start.options, start.hold) {
                 return refused(e);
             }
         } else if update.searching {
@@ -1087,7 +1116,7 @@ async fn start_game(
                 seat: 0,
                 name: web.hosted.owner.clone(),
                 token: String::new(),
-                attached: false,
+                attached: start.hold,
             }));
         }
         drop(reservation);
@@ -1102,7 +1131,7 @@ async fn start_game(
     if let Err(e) = web.hosted.client.new_game(options).await {
         return refused(e);
     }
-    if let Err(e) = assign(&web, start.agent, start.options) {
+    if let Err(e) = assign(&web, start.agent, start.options, start.hold) {
         return refused(e);
     }
     drop(reservation);
@@ -1182,10 +1211,10 @@ async fn start_paired(
     if let Err(e) = paired {
         return refused(e);
     }
-    if let Err(e) = assign(web, start.agent, start.options) {
+    if let Err(e) = assign(web, start.agent, start.options, start.hold) {
         return refused(e);
     }
-    if let Err(e) = assign(&peer, against.agent, against.options) {
+    if let Err(e) = assign(&peer, against.agent, against.options, false) {
         return refused(e);
     }
     axum::Json(management(web)).into_response()
@@ -1209,7 +1238,7 @@ async fn attach_agent(
         Ok(r) => r,
         Err(e) => return refused(e),
     };
-    if let Err(e) = assign(&web, body.agent, options) {
+    if let Err(e) = assign(&web, body.agent, options, false) {
         return refused(e);
     }
     drop(reservation);
@@ -1334,7 +1363,7 @@ async fn cancel_matchmaking(State(web): State<Web>) -> Response {
             if update.reducer.running {
                 if let Some(job) = web.job()
                     && job.game_id.is_empty()
-                    && let Err(e) = assign(&web, job.agent, job.options)
+                    && let Err(e) = assign(&web, job.agent, job.options, job.attached)
                 {
                     return refused(e);
                 }

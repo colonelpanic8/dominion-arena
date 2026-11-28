@@ -298,7 +298,7 @@ mod tests {
             hub.model_action(
                 &job.game_id,
                 "host",
-                Some(crate::model_control::Director::Host),
+                Some(crate::model_control::Standing::Prompt),
                 &ModelRequest {
                     game: job.game_id.clone(),
                     seat: 1,

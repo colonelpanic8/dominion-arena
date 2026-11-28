@@ -402,15 +402,10 @@ impl Arena {
         if self.may_seat_agents(&self.user(&who.user)?) {
             self.summon(agent)?;
         }
+        self.can_advise(agent)?;
         let found = {
             let state = lock(&self.state);
             state.house.check_options(agent, options)?;
-            let program = (state.house.offer_named(agent))
-                .and_then(|o| Some(o.model.as_ref()?.program.as_str()));
-            // Its conversation answers decisions only: it has no way to write a note.
-            if program == Some(crate::runner::Program::T3Code.label()) {
-                return super::bad("a T3 Code agent can't be attached to a seat");
-            }
             state.house.agent_named(agent).cloned().ok_or_else(|| {
                 Error::BadRequest(format!("the server's agent {agent:?} is unavailable"))
             })?
@@ -418,6 +413,18 @@ impl Arena {
         let reservation = self.reserve(&who.user, 1)?;
         (self.hub).attach_model(id, seat, &who.user, (found.user, found.name), options)?;
         reservation.keep();
+        Ok(())
+    }
+
+    /// Whether the server's agent `agent` can be attached to a seat a person holds.
+    pub(crate) fn can_advise(&self, agent: &str) -> Result<()> {
+        let state = lock(&self.state);
+        let program =
+            (state.house.offer_named(agent)).and_then(|o| Some(o.model.as_ref()?.program.as_str()));
+        // Its conversation answers decisions only: it has no way to write a note.
+        if program == Some(crate::runner::Program::T3Code.label()) {
+            return super::bad("a T3 Code agent can't be attached to a seat");
+        }
         Ok(())
     }
 

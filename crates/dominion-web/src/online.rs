@@ -256,6 +256,7 @@ fn OfficialPanel(account: String) -> Element {
     let mut against_agent = use_signal(String::new);
     let mut management = use_signal(|| None::<OnlineManagement>);
     let mut agent = use_signal(String::new);
+    let mut hold = use_signal(|| false);
     let mut kingdom = use_signal(String::new);
     let mut landscapes = use_signal(String::new);
     let mut bots = use_signal(|| 1_u8);
@@ -337,6 +338,7 @@ fn OfficialPanel(account: String) -> Element {
                 vec![]
             },
             bots: *bots.peek(),
+            hold: *hold.peek() && opponent.is_none(),
         };
         let account = id.peek().clone();
         spawn(async move {
@@ -498,6 +500,14 @@ fn OfficialPanel(account: String) -> Element {
                             }
                         }
                     }
+                    if against().is_none() {
+                        label { class: "check",
+                            title: "You play the account's seat on the table here; the agent reads along and writes you notes. You can hand it the seat and take it back.",
+                            input { r#type: "checkbox", checked: hold(), disabled: busy(), "data-action": "hold-seat",
+                                onchange: move |e| hold.set(e.checked()) }
+                            "Play it myself, with the agent advising"
+                        }
+                    }
                     button {
                         class: "primary",
                         disabled: busy() || agent.read().is_empty() || !status.connected || status.agents.is_empty()
@@ -512,7 +522,7 @@ fn OfficialPanel(account: String) -> Element {
                     }
                 } else {
                     if let Some(playing) = &status.agent {
-                        p { "Playing agent: {playing}" }
+                        p { "Agent at the seat: {playing}" }
                         button { disabled: busy(), onclick: move |_| execute.call(Action::Pause), "Pause agent" }
                     } else if let Some(paused) = status.game_agent.clone() {
                         p { "{paused} is paused" }

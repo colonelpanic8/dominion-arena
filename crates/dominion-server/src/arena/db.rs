@@ -1103,6 +1103,7 @@ mod venue_tests {
                 agent: None,
                 owner: None,
                 model: None,
+                held_by: None,
             };
             let games = [
                 ("g1", true, [("Ada", 1), ("Bo", 2)]),

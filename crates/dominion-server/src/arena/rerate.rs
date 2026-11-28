@@ -329,6 +329,7 @@ mod tests {
             agent: None,
             owner: None,
             model: None,
+            held_by: None,
         }
     }
 

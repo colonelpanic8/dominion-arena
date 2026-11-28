@@ -715,7 +715,7 @@ pub fn TableGame(controls: Element) -> Element {
     use_effect(move || {
         let st = game.state.read();
         let Some(r) = run.read().clone() else { return };
-        if st.answering {
+        if st.answering || st.awaits_decision() {
             return;
         }
         if st.error.is_some() {

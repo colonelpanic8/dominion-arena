@@ -92,6 +92,7 @@ impl Arena {
                     )?,
                     None => (None, None),
                 };
+                let control = meta.model_controls.get(usize::from(p.index));
                 players.push(RecordPlayer {
                     seat: p.index,
                     name: p.name.clone(),
@@ -107,8 +108,11 @@ impl Arena {
                     level: None,
                     agent,
                     owner: bot_owner,
-                    model: (meta.model_controls.get(usize::from(p.index)))
-                        .and_then(|c| c.aided.clone()),
+                    model: control.and_then(|c| c.aided.clone()),
+                    held_by: match control.and_then(|c| c.held_by.as_ref()) {
+                        Some(id) => db::user_in(tx, id)?.map(|u| u.name),
+                        None => None,
+                    },
                 });
             }
             let record = GameRecord {
@@ -404,6 +408,7 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
                     level: p.level,
                     agent: p.agent,
                     model: p.model,
+                    held_by: p.held_by,
                 }
             })
             .collect(),

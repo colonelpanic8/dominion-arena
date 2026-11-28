@@ -40,8 +40,6 @@ dialog.model-controls {
 @media (max-width: 380px) {
   .model-controls footer, .model-send { flex-wrap: wrap; }
 }
-.model-hand { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .7rem; }
-.model-hand h3 { width: 100%; margin: 0; color: var(--text-soft); font: 600 .9rem var(--ui); }
 
 /* What the model wrote, in the dialog and in the pane beside the chat. */
 .model-notes { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 3em; max-height: 14em; user-select: text; }

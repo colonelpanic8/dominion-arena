@@ -67,9 +67,15 @@ pub(super) fn played_by(state: &mut super::State, account: &str, job: &crate::ho
 }
 
 impl Arena {
-    /// Notes official account `info.id` as it stands, `result` being how its game ended.
-    /// A game seen finished for the first time is recorded.
-    pub(crate) fn set_official(&self, mut info: OfficialAccount, result: Option<&GameResult>) {
+    /// Notes official account `info.id` as it stands, `result` being how its game ended
+    /// and `shared` how its seat was shared. A game seen finished for the first time is
+    /// recorded.
+    pub(crate) fn set_official(
+        &self,
+        mut info: OfficialAccount,
+        result: Option<&GameResult>,
+        shared: crate::online::Shared,
+    ) {
         let game = info.game.as_ref().map(|g| g.id.clone());
         let finished = {
             let mut state = lock(&self.state);
@@ -113,7 +119,7 @@ impl Arena {
             finished.and(game).map(|game| (game, started, agent, owner))
         };
         if let (Some((game, started, agent, owner)), Some(result)) = (finished, result) {
-            match self.record_official(&game, result, started, agent, &owner) {
+            match self.record_official(&game, result, started, agent, &owner, shared) {
                 Ok(true) => self.bump(),
                 Ok(false) => {}
                 Err(e) => eprintln!("dominion: recording an official game: {e}"),
@@ -171,8 +177,9 @@ impl Arena {
     }
 
     /// Records a finished official game for the agent that played it (its account), else
-    /// for the official account's owner. Nobody's stats or rating here change. Whether it
-    /// was recorded now.
+    /// for the official account's owner: theirs too when they played it with the agent
+    /// attached (`shared.aided`). Nobody's stats or rating here change. Whether it was
+    /// recorded now.
     fn record_official(
         &self,
         game: &OfficialGame,
@@ -180,7 +187,9 @@ impl Arena {
         started: Option<u64>,
         agent: Option<(String, LaunchOptions)>,
         owner: &str,
+        shared: crate::online::Shared,
     ) -> Result<bool> {
+        let agent = agent.filter(|_| shared.aided.is_none());
         let id = official_game_id(&game.id);
         let strategy = agent
             .as_ref()
@@ -205,6 +214,10 @@ impl Arena {
                 Some(user) => who_played(tx, user, &setups, None, strategy)?,
                 None => (None, None),
             };
+            let held_by = match &shared.held_by {
+                Some(id) => db::user_in(tx, id)?.map(|u| u.name),
+                None => None,
+            };
             let mut users = vec![];
             let players = (result.players.iter())
                 .map(|p| {
@@ -223,7 +236,8 @@ impl Arena {
                         level: game.levels.get(usize::from(p.index)).copied().flatten(),
                         agent: user.and(agent.clone()),
                         owner: user.and(bot_owner.clone()),
-                        model: None,
+                        model: user.and(shared.aided.clone()),
+                        held_by: user.and(held_by.clone()),
                     }
                 })
                 .collect();
@@ -287,7 +301,7 @@ mod tests {
             agent: None,
             game: Some(game),
         };
-        arena.set_official(info.clone(), None);
+        arena.set_official(info.clone(), None, Default::default());
         assert_eq!(arena.lobby(None).official, [info.clone()]);
 
         info.game.as_mut().unwrap().running = false;
@@ -303,8 +317,13 @@ mod tests {
             reason: Some("provinces-gone".into()),
             players: vec![player(0, "Rival", 2), player(1, "OwnerOnline", 1)],
         };
-        arena.set_official(info.clone(), Some(&result));
-        arena.set_official(info, Some(&result));
+        // Its owner played it, with a model attached for a time.
+        let shared = crate::online::Shared {
+            aided: Some("Astra High".into()),
+            held_by: None,
+        };
+        arena.set_official(info.clone(), Some(&result), shared);
+        arena.set_official(info, Some(&result), Default::default());
 
         let games = arena.history(&HistoryQuery::default()).unwrap().games;
         assert_eq!(games.len(), 1);
@@ -316,6 +335,8 @@ mod tests {
         assert_eq!(record.others, ["Colony"]);
         assert_eq!(record.players[1].account.as_deref(), Some("Owner"));
         assert_eq!(record.players[1].played_by, PlayedBy::Person);
+        assert_eq!(record.players[1].model.as_deref(), Some("Astra High"));
+        assert_eq!(record.players[0].model, None);
         assert_eq!(record.players[0].played_by, PlayedBy::Official);
         assert_eq!(record.players[0].account, None);
         assert!(record.players.iter().all(|p| p.rating.is_none()));

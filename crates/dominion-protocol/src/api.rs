@@ -716,6 +716,9 @@ pub struct OnlineStart {
     /// table's timer, where 4 is Off; `kingdom` and `landscapes` apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub against: Option<OnlineOpponent>,
+    /// The account's owner plays its seat, with `agent` attached to advise them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -788,12 +791,14 @@ impl Default for OnlineStart {
             kingdom: vec![],
             landscapes: vec![],
             against: None,
+            hold: false,
         }
     }
 }
 
-/// A seat with a model at it, as the caller may see it: a model's own seat, or a
-/// person's seat with a model attached. One of the two holds it: plays it.
+/// A seat a person and a model share, as the caller may see it: a model's own seat, or
+/// a person's seat with a model attached or one to attach. One of the two holds it:
+/// plays it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSeat {
@@ -801,18 +806,25 @@ pub struct ModelSeat {
     pub name: String,
     /// A person holds the seat; else its model does.
     pub controlled: bool,
-    /// The seat's hand and decision, for the admin holding a model's own seat.
-    pub playing: Option<ModelHand>,
+    /// The seat's decision, for the caller holding a seat whose view carries none for
+    /// them: a model's own, an official account's.
+    pub playing: Option<HeldDecision>,
     pub prompts: Vec<String>,
     /// The model attached to a person's seat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// The seat is the caller's own, with a model attached.
+    /// The seat is the caller's own: its model is one they attached or may attach.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
     /// The caller holds the seat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub holding: bool,
+    /// The caller may hold the seat: take it from its model and hand it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_hold: bool,
+    /// No model is at the seat, and the caller may attach one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach: bool,
     /// When the model writes about the holder's decisions unasked.
     #[serde(default)]
     pub advise: AdviseMode,
@@ -857,9 +869,9 @@ pub struct ModelNote {
     pub at: u64,
 }
 
+/// The decision of a seat its holder plays.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ModelHand {
-    pub hand: crate::ZoneView,
+pub struct HeldDecision {
     pub decision: Option<crate::AgentDecision>,
     /// The game's version this was read at: `decision` is the seat's as of it.
     #[serde(default)]
@@ -887,13 +899,13 @@ pub enum ModelAction {
     Answer {
         answer: Answer,
     },
-    /// Attach one of the server's agents to your own seat: you go on holding it.
+    /// Attach one of the server's agents to your own seat: you hold it.
     Attach {
         agent: String,
         #[serde(default, flatten)]
         options: crate::lobby::LaunchOptions,
     },
-    /// Send away the model attached to your seat.
+    /// Send away the model attached to your seat: you play on without it.
     Detach,
     Advise {
         mode: AdviseMode,

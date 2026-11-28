@@ -918,17 +918,29 @@ fn model_access(
     api: &Api,
     id: &str,
     headers: &HeaderMap,
-) -> Result<(Ident, Option<crate::model_control::Director>)> {
-    use crate::model_control::Director;
+) -> Result<(Ident, Option<crate::model_control::Standing>)> {
+    use crate::model_control::Standing;
     let ident = api.signed_in(headers)?;
     let (_, admin) = api.arena.model_director(&ident)?;
     let host = api.hub.meta(id)?.host.as_deref() == Some(&ident.user);
     let standing = match (admin, host) {
-        (true, _) => Some(Director::Admin),
-        (false, true) => Some(Director::Host),
+        (true, _) => Some(Standing::Hold),
+        (false, true) => Some(Standing::Prompt),
         (false, false) => None,
     };
     Ok((ident, standing))
+}
+
+/// The seats of game `id` the caller shares with a model or may.
+fn shared_seats(
+    api: &Api,
+    id: &str,
+    who: &Ident,
+    standing: Option<crate::model_control::Standing>,
+) -> Json<Vec<dominion_protocol::api::ModelSeat>> {
+    // A bot plays its seat itself.
+    let seats = (api.hub).model_seats(id, &who.user, standing, !who.agent)?;
+    Ok(axum::Json(seats))
 }
 
 async fn model_seats(
@@ -937,7 +949,7 @@ async fn model_seats(
     headers: HeaderMap,
 ) -> Json<Vec<dominion_protocol::api::ModelSeat>> {
     let (who, standing) = model_access(&api, &id, &headers)?;
-    Ok(axum::Json(api.hub.model_seats(&id, &who.user, standing)?))
+    shared_seats(&api, &id, &who, standing)
 }
 
 async fn model_action(
@@ -959,7 +971,7 @@ async fn model_action(
         ModelAction::Detach => api.arena.detach_model(&who, &id, req.seat)?,
         _ => api.hub.model_action(&id, &who.user, standing, &req)?,
     }
-    Ok(axum::Json(api.hub.model_seats(&id, &who.user, standing)?))
+    shared_seats(&api, &id, &who, standing)
 }
 
 async fn view(
@@ -994,6 +1006,13 @@ async fn watch(
             from,
             view_query.as_seat,
         )?));
+    }
+    // Whoever holds a seat for its model plays it from that seat's view.
+    let held = (ident.as_ref())
+        .filter(|_| view_query.as_seat.is_some())
+        .and_then(|ident| api.hub.held_seat(&id, &ident.user, view_query.as_seat));
+    if let Some(seat) = held {
+        return Ok(axum::Json(api.hub.held_view(&id, seat, from)?));
     }
     let watched = api.hub.watch_view(&id, from, view_query.as_seat)?;
     if watched.view.game.running
@@ -1243,7 +1262,11 @@ async fn events(
         }
         Err(refused) => {
             let watchable = api.hub.meta(&id).is_ok_and(|m| m.watchable);
-            if !watchable {
+            let holder = || {
+                let ident = api.ident(&headers)?;
+                api.hub.held_seat(&id, &ident.user, None)
+            };
+            if !watchable && holder().is_none() {
                 return Err(refused);
             }
             let attendance = api.ident(&headers).map(|ident| api.arena.attend(&ident));

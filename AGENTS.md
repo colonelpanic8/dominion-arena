@@ -114,9 +114,17 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
   src/model_control.rs    a seat a person and a model share (`ModelControl`): who holds it,
                           the model attached to a person's seat, when it owes its holder a
                           note (`Moment`, `wants_advice`) and the notes, the runner's
-                          analysts' among them (`helper_note`). The hub's side is
-                          `hub/model.rs`: `Seat::model` marks the attached model's own
-                          token, and `Hosted::turn_of` is the one gate on who may answer
+                          analysts' among them (`helper_note`). Each backend keeps the seat
+                          (`SharedSeat`: Arena's `hub/model.rs` in a game's `Meta`, an
+                          official account's `online/hosted/model.rs` in
+                          `shared-seat.json`); what is done with one (`direct`, `write`,
+                          who may answer: `turn`, what its model is told: `advising`) is
+                          written here once, and a rule for shared seats goes here, never
+                          in a backend. Each backend says what a caller may do with a seat
+                          (`Standing`; `ModelSeat::can_hold`, `attach`, `own`), so the
+                          client never asks which backend it has. `Seat::model` marks the
+                          attached model's own token, and `Hosted::turn_of` is the hub's
+                          one gate on who may answer
   src/house.rs            the agent socket: the runner's messages and the server's end
   src/control.rs          the control socket: `dominion games` lists and retires hosted
                           games, voids finished rated games and drains official accounts
@@ -198,7 +206,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           alone has; a page feature goes in the shell, read from `GameCtx`,
                           never in one source's page. GamePage, this server's games: the
                           seat shown (one held here, else the account's from
-                          `/api/me/games`, else none: watching), keeping state current (the
+                          `/api/me/games`, a model's the account holds, else none:
+                          watching), keeping state current (the
                           feed for the game and its chat), `use_forfeit`, the notice when
                           the game waits on a seat nobody has joined
   src/game/meta.rs        what `SeatView.meta` makes the page say: the account on a bar,
@@ -207,10 +216,13 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/game/model.rs       a seat shared with a model (README "Sharing a seat with a model"):
                           `Models` (in `GameCtx`) keeps the game's such seats and tells the
                           state who answers the seat shown (`state::Hold`); `Aside` puts
-                          `ModelPane` (notes, asking, handing over) in a tab beside the
-                          chat, and the agents' transcript in another (`transcript::
-                          AgentsPane`, full screen in a dialog); `HeldNotice`;
-                          `ModelControls`, the window for models' own seats
+                          `ModelPane` (notes, asking, handing over, attaching one) in a
+                          tab beside the chat, and the agents' transcript in another
+                          (`transcript::AgentsPane`, full screen in a dialog);
+                          `HeldNotice`; `ModelControls`, the window for the models' seats
+                          the page doesn't show (prompts, taking one over). Whoever holds
+                          a seat plays it on the table from that seat's view, the
+                          decision coming with its `ModelSeat` (`Models::answer`)
   src/game/menu.rs        the game menu (Resign, Lobby) and the question before resigning
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
                           beside the chat, the dialog over the game, `/game/<id>/agents`

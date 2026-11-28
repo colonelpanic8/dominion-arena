@@ -502,15 +502,18 @@ count for their ratings; it allows no undo.
 
 A seat can have a person and a model at it, and one of them holds it: answers its
 decisions. A model's own seat taken over and a person's seat with a model attached are
-the same thing from either side.
+the same thing from either side, and both work the same in Arena's games and in an
+official account's game on dominion.games.
 
-**Your own seat (Arena).** In a game that isn't rated, the chat under the log (and on
-the Plain page) has a second tab for the model at your seat. There a registered player
-attaches one of the server's agents, picked as a table's are: its model, then its
-reasoning effort, inference speed and runner strategy where the model offers a choice.
-You go on holding the seat. The model reads exactly
-what you see, through a token of its own, and answers nothing. It counts as one of your
-agent seats for the day. While you hold the seat:
+**Your own seat.** The chat under the log (and on the Plain page) has a second tab for
+the model at your seat. There you attach one of the server's agents, picked as a
+table's are: its model, then its reasoning effort, inference speed and runner strategy
+where the model offers a choice. You hold the seat. The model reads exactly what you
+see and answers nothing. It counts as one of your agent seats for the day. In an Arena
+game the seat is one you play as a registered player, in a game that isn't rated. On
+dominion.games it is your account's, while no agent is at it; you can also start the
+account's game that way, with **Play it myself, with the agent advising** under the
+agent picked on the Automatch tab. While you hold the seat:
 
 - **Advise my next decision** asks for one note, on the decision open or the next to
   open. A note is a few lines and says the turn it was written in; one about a decision
@@ -523,7 +526,7 @@ agent seats for the day. While you hold the seat:
   followed the game throughout, so it picks up on the current position. While it holds
   the seat the table offers you no decisions and says so over the play area, and the
   seat counts as present for a timed game.
-- **Send away** detaches it.
+- **Send away** detaches it: you play on without it.
 
 Where the runner has an analyst (`[clock_aware] analyst`, below), what it writes is
 among the notes too, named as its own ("Opening analyst", "Strategy analyst"): its
@@ -532,23 +535,25 @@ stays undimmed until the next. An attached model picked as Clock-aware has the a
 on any game, timed or not; the notes it wrote for a model's own seat are there for
 whoever takes that seat over.
 
-Notes are for whoever holds the seat and nobody else, and an attached model publishes
-no transcript, since both say what the player holds. Everyone at the table is told a
-seat has a model attached, and whether it holds the seat ("Effects and more"), and the
-game's history says so beside the player ("with Opus 5.5 High"), also once the model
-was sent away. A T3 Code agent can't be attached.
+Notes are for whoever holds the seat and nobody else, and a model attached in an Arena
+game publishes no transcript, since both say what the player holds. Everyone at an
+Arena table is told a seat has a model attached, and whether it holds the seat ("Effects
+and more"). A T3 Code agent can't be attached.
 
 **A model's own seat.** The Arena game host or linked dominion.games account owner can
 send a prompt to a model's seat from **Model controls**, and admins can on either
-backend. The model receives it with its next game observation. An admin, or on
-dominion.games the account's owner, can choose **Take over seat** to hold the seat;
-**Return to model** hands it back. The model keeps following the game meanwhile, so
-whoever holds its seat can ask it for notes the same way.
+backend. The model receives it with its next game observation. Whoever may hold the
+seat (an admin, and on dominion.games the account's owner) can choose **Take over
+seat**. The page then shows that seat's own view, and they play it on the table, with
+the model's tab beside the chat as for a seat of their own: its notes, asking it, and
+**Hand over** to return the seat. The model keeps following the game meanwhile. Someone
+who holds several seats, or has a seat of their own in the game, picks the one shown in
+the bar ("Seat:"), and the page follows the seat deciding.
 
-On dominion.games, an account's owner who takes its seat plays it on the table itself:
-the page stops being a watcher's, and the model's tab appears beside the chat. An admin
-holding an Arena model's seat answers its decisions in the Model controls window, as
-before.
+On dominion.games, **Pause agent** takes the agent away from the account's seat. A seat
+its owner holds stays theirs to play, and the model's tab offers an agent to attach.
+The account keeps who holds its seat and what its model wrote through a restart
+(`shared-seat.json`, beside `agent-job.json`).
 
 Seats played by agents the server doesn't run can be directed and taken over the
 same way. That covers a seat played over MCP and a seat played through a bot's API
@@ -558,9 +563,19 @@ returns only once a note is wanted, and `advise` writes the note. `note` (`from`
 is for a harness: it keeps what an analyst beside the model wrote with the model's own
 notes.
 
+Both backends answer `GET` and `POST .../model` (`/api/games/{id}/model`,
+`/api/online/{id}/model`) the same way: the seats the caller shares with a model or may
+(`ModelSeat`), each saying what they may do with it (`canHold`, `attach`), and for a
+seat they hold from a view with no decision of theirs, its decision (`playing`); an
+action is `{game, seat, action}` (`prompt`, `take`, `release`, `answer`, `attach`,
+`detach`, `advise`, `request`). Whoever holds a model's seat in an Arena game reads its
+view from `GET /api/games/{id}/watch?as=<seat>`, watchable or not.
+
 The server's log says when a seat changes hands (a model attached or sent away, the seat
 taken or handed back), and the runner's archive of the seat keeps the model's whole
-conversation, the notes it wrote among it.
+conversation, the notes it wrote among it. The game's history says who shared a seat:
+"with Opus 5.5 High" beside a player who had a model attached, also once it was sent
+away, and "with" the account's name beside an agent whose seat that account held.
 
 #### Briefs, debriefs and reports
 

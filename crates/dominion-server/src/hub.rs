@@ -334,12 +334,7 @@ pub(crate) struct PlayObservation {
     pub advising: Option<Advising>,
 }
 
-/// What a seat's model is told while a person holds the seat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Advising {
-    /// It owes the person a note now.
-    pub wanted: bool,
-}
+pub(crate) use crate::model_control::Advising;
 
 fn current_entry(
     game: &Game,
@@ -498,32 +493,43 @@ impl std::fmt::Display for Unfit {
 }
 
 impl Hosted {
-    /// Whether `seat`'s caller may answer for it now: whoever holds the seat, of its
-    /// player and its model.
-    fn turn_of(&self, seat: &Seat) -> Result<(), HubError> {
-        let meta = lock(&self.meta);
-        let Some(control) = meta.model_controls.get(seat.seat.index()) else {
-            return Ok(());
-        };
-        if seat.model || control.attached.is_none() {
-            control.model_turn()
-        } else {
-            control.player_turn()
+    /// Which of seat `seat`'s two its caller is. A seat nobody shares is its model's: the
+    /// caller plays it unless someone takes it over.
+    fn party(&self, seat: &Seat) -> crate::model_control::Party {
+        use crate::model_control::Party;
+        let attached = (lock(&self.meta).model_controls.get(seat.seat.index()))
+            .is_some_and(|c| c.attached.is_some());
+        match attached && !seat.model {
+            true => Party::Person,
+            false => Party::Model,
         }
     }
 
-    /// Whether `seat`'s caller is its model, with a note owed to the person holding it.
-    fn advice_wanted(&self, table: &Table, seat: &Seat) -> bool {
-        let wanted = {
-            let meta = lock(&self.meta);
-            (meta.model_controls.get(seat.seat.index()))
-                .filter(|c| seat.model || c.attached.is_none())
-                .filter(|c| c.may_want_advice())
-                .cloned()
+    /// Whether `seat`'s caller may answer for it now: whoever holds the seat, of its
+    /// player and its model.
+    fn turn_of(&self, seat: &Seat) -> Result<(), HubError> {
+        let party = self.party(seat);
+        match lock(&self.meta).model_controls.get(seat.seat.index()) {
+            Some(control) => control.turn(party),
+            None => Ok(()),
+        }
+    }
+
+    /// What `seat`'s caller is told about who holds the seat, when it is the seat's
+    /// model and a person holds it.
+    fn advising(&self, table: &Table, seat: &Seat) -> Option<Advising> {
+        if self.party(seat) != crate::model_control::Party::Model {
+            return None;
+        }
+        let control = (lock(&self.meta).model_controls.get(seat.seat.index()))
+            .filter(|c| c.controller.is_some())
+            .cloned()?;
+        // The seat's view is read only where it could make the model owe a note.
+        let now = match control.may_want_advice() {
+            true => crate::model_control::Moment::of(&table.view(seat.seat)),
+            false => Default::default(),
         };
-        wanted.is_some_and(|control| {
-            control.wants_advice(&crate::model_control::Moment::of(&table.view(seat.seat)))
-        })
+        control.advising(&now)
     }
 
     /// When the game last changed or a seat last used its token. A seat's `seen` counts
@@ -2139,7 +2145,7 @@ impl Hub {
                 .into_iter()
                 .map(|entry| current_entry(table.game(), entry))
                 .collect();
-            let advising = self.advising(&game, &table, seat);
+            let advising = game.advising(&table, seat);
             PlayObservation {
                 prompts: lock(&game.meta)
                     .model_controls
@@ -2277,7 +2283,13 @@ impl Hub {
         log_from: usize,
         as_seat: Option<u8>,
     ) -> Result<SeatView, HubError> {
-        self.watched(id, None, log_from, as_seat)
+        self.watched(id, None, log_from, as_seat, false)
+    }
+
+    /// Seat `seat` of game `id` as whoever holds it for its model sees it: the seat's
+    /// own view without its decision, whether or not the game can be watched.
+    pub fn held_view(&self, id: &str, seat: u8, log_from: usize) -> Result<SeatView, HubError> {
+        self.watched(id, None, log_from, Some(seat), true)
     }
 
     /// [`Hub::watch_view`] of finished game `id` as it was after `step` answers.
@@ -2288,7 +2300,7 @@ impl Hub {
         log_from: usize,
         as_seat: Option<u8>,
     ) -> Result<SeatView, HubError> {
-        self.watched(id, Some(step), log_from, as_seat)
+        self.watched(id, Some(step), log_from, as_seat, false)
     }
 
     fn watched(
@@ -2297,12 +2309,13 @@ impl Hub {
         step: Option<usize>,
         log_from: usize,
         as_seat: Option<u8>,
+        holder: bool,
     ) -> Result<SeatView, HubError> {
         let game = self.read(id)?;
         let refused = || HubError::Forbidden(format!("game {id} can't be watched"));
         let (mut seat_view, owners) = {
             let real = lock(&game.table);
-            if !lock(&game.meta).watchable {
+            if !holder && !lock(&game.meta).watchable {
                 return Err(refused());
             }
             if let Some(seat) = as_seat
@@ -3104,7 +3117,7 @@ impl Hub {
                     Ok(()) => {
                         table.deciding() == Some(seat.seat) || lock(&game.undo).waits_for(seat.seat)
                     }
-                    Err(_) => game.advice_wanted(&table, seat),
+                    Err(_) => (game.advising(&table, seat)).is_some_and(|a| a.wanted),
                 }
         };
         let deadline = tokio::time::Instant::now() + timeout;

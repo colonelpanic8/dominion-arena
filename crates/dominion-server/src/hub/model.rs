@@ -1,5 +1,41 @@
 use super::*;
-use crate::model_control::{Director, ModelControl};
+use crate::model_control::{self, Attached, ModelControl, Moment, SharedSeat, Standing};
+
+/// Seat `i` of game `id` with the game's table held: its control is read from the game's
+/// `Meta` and committed to it.
+struct HubSeat<'a> {
+    hub: &'a Hub,
+    id: &'a str,
+    game: &'a Hosted,
+    table: &'a mut Table,
+    i: usize,
+}
+
+impl SharedSeat for HubSeat<'_> {
+    fn at(&self) -> (String, u8) {
+        (self.id.into(), self.i as u8)
+    }
+
+    fn control(&self) -> ModelControl {
+        let meta = lock(&self.game.meta);
+        meta.model_controls.get(self.i).cloned().unwrap_or_default()
+    }
+
+    fn moment(&self) -> Moment {
+        Moment::of(&self.table.view(PlayerId(self.i as u8)))
+    }
+
+    fn keep(&mut self, control: ModelControl) -> Result<(), HubError> {
+        let i = self.i;
+        (self.hub).commit(self.game, self.table, None, |meta, table| {
+            meta.model_controls
+                .resize_with(table.names().len(), Default::default);
+            meta.model_controls[i] = control;
+        })?;
+        self.game.version.send_modify(|v| *v += 1);
+        Ok(())
+    }
+}
 
 impl Hub {
     pub(crate) fn restore_model_host(
@@ -51,14 +87,30 @@ impl Hub {
             .unwrap_or_default()
     }
 
-    /// The seats of game `id` with a model at them, as `who` may see them: the models'
-    /// own seats for someone with `standing` toward them (the host, an admin), and the
-    /// seat of `who`'s own a model is attached to.
+    /// The seat of game `id` that `who` holds for its model and plays from a view that
+    /// carries no decision for them: `seat`, or the only one.
+    pub(crate) fn held_seat(&self, id: &str, who: &str, seat: Option<u8>) -> Option<u8> {
+        let game = self.game(id).ok()?;
+        let meta = lock(&game.meta);
+        let mut held = (meta.model_controls.iter().enumerate())
+            .filter(|(_, c)| c.attached.is_none() && c.controller.as_deref() == Some(who))
+            .map(|(i, _)| i as u8);
+        match seat {
+            Some(seat) => held.find(|&i| i == seat),
+            None => held.next(),
+        }
+    }
+
+    /// The seats of game `id` that `who` shares with a model or may: the models' own
+    /// seats for someone with `standing` toward them (the host, an admin), the seat of
+    /// `who`'s own a model is attached to and, with `attach`, the one they may attach
+    /// a model to.
     pub(crate) fn model_seats(
         &self,
         id: &str,
         who: &str,
-        standing: Option<Director>,
+        standing: Option<Standing>,
+        attach: bool,
     ) -> Result<Vec<dominion_protocol::api::ModelSeat>, HubError> {
         let game = self.game(id)?;
         let table = lock(&game.table);
@@ -66,26 +118,35 @@ impl Hub {
             return Ok(vec![]);
         }
         let meta = lock(&game.meta);
+        let own = |i: usize| meta.owners.get(i).and_then(Option::as_deref) == Some(who);
         Ok((0..table.names().len())
-            .filter(|&i| match attached(&meta, i) {
-                true => meta.owners.get(i).and_then(Option::as_deref) == Some(who),
-                false => standing.is_some() && model_seat(&meta, i),
-            })
-            .map(|i| {
+            .filter_map(|i| {
                 let seat = i as u8;
                 let control = meta.model_controls.get(i).cloned().unwrap_or_default();
-                let holding = control.controller.as_deref() == Some(who);
-                if holding && control.attached.is_none() {
+                let mut shown = control.seat(who, seat, table.names()[i].clone());
+                if control.attached.is_some() {
+                    shown.can_hold = own(i);
+                    return own(i).then_some(shown);
+                }
+                if !model_seat(&meta, i) {
+                    // Theirs to play, with nobody to share it with yet.
+                    (shown.own, shown.holding, shown.controlled) = (true, true, true);
+                    shown.attach = true;
+                    return (attach && own(i) && !meta.rated).then_some(shown);
+                }
+                shown.can_hold = standing? == Standing::Hold;
+                if shown.holding {
                     game.touch(&Seat {
                         game: id.into(),
                         seat: PlayerId(seat),
                         model: false,
                     });
+                    shown.playing = Some(dominion_protocol::api::HeldDecision {
+                        decision: table.view(PlayerId(seat)).decision,
+                        version: *game.version.borrow(),
+                    });
                 }
-                let version = *game.version.borrow();
-                control.seat(who, seat, table.names()[i].clone(), version, || {
-                    table.view(PlayerId(seat))
-                })
+                Some(shown)
             })
             .collect())
     }
@@ -96,7 +157,7 @@ impl Hub {
         &self,
         id: &str,
         who: &str,
-        standing: Option<Director>,
+        standing: Option<Standing>,
         req: &dominion_protocol::api::ModelRequest,
     ) -> Result<(), HubError> {
         use dominion_protocol::api::ModelAction;
@@ -104,7 +165,7 @@ impl Hub {
         self.in_time(&game, id)?;
         let mut table = lock(&game.table);
         let seat = PlayerId(req.seat);
-        let (role, mut control) = {
+        let standing = {
             let meta = lock(&game.meta);
             if req.game != id || table.is_over() || !model_seat(&meta, seat.index()) {
                 return Err(HubError::Conflict(
@@ -112,33 +173,28 @@ impl Hub {
                 ));
             }
             let own = meta.owners.get(seat.index()).and_then(Option::as_deref) == Some(who);
-            let role = match attached(&meta, seat.index()) {
-                true => own.then_some(Director::Player),
+            match attached(&meta, seat.index()) {
+                true => own.then_some(Standing::Hold),
                 false => standing,
-            };
-            let control = meta.model_controls.get(seat.index()).cloned();
-            (role, control.unwrap_or_default())
+            }
         };
-        let role = role.ok_or_else(|| {
+        let standing = standing.ok_or_else(|| {
             HubError::Forbidden("Only the game host and admins can direct its models".into())
         })?;
-        control.update(who, role, &req.action)?;
+        let mut shared = HubSeat {
+            hub: self,
+            id,
+            game: &game,
+            table: &mut table,
+            i: seat.index(),
+        };
+        model_control::direct(&mut shared, who, standing, &req.action)?;
         if let ModelAction::Answer { answer } = &req.action {
             let (next, _) = self.attempt(&table, |next| next.answer_with(seat, answer, None))?;
             let ended = self.changed(&game, &mut table, next, |_| {})?;
             self.answered(&game, &table, seat);
             drop(table);
             self.ended(ended);
-        } else {
-            self.commit(&game, &mut table, None, |meta, table| {
-                meta.model_controls
-                    .resize_with(table.names().len(), Default::default);
-                meta.model_controls[seat.index()] = control;
-            })?;
-            game.version.send_modify(|v| *v += 1);
-        }
-        if let Some(change) = crate::model_control::holding_change(&req.action) {
-            crate::model_control::log_change(id, req.seat, who, change);
         }
         Ok(())
     }
@@ -173,31 +229,32 @@ impl Hub {
             }
         }
         let token = token();
-        let attached = format!("attached {name} to their seat");
-        let control = ModelControl {
-            controller: Some(who.into()),
-            aided: Some(name.clone()),
-            attached: Some(crate::model_control::Attached {
+        let change = format!("attached {name} to their seat");
+        let mut shared = HubSeat {
+            hub: self,
+            id,
+            game: &game,
+            table: &mut table,
+            i,
+        };
+        let mut control = shared.control().detached();
+        control.attach(
+            who,
+            Attached {
                 user,
                 name,
                 token: token.clone(),
                 options,
-            }),
-            ..ModelControl::default()
-        };
-        self.commit(&game, &mut table, None, |meta, table| {
-            meta.model_controls
-                .resize_with(table.names().len(), Default::default);
-            meta.model_controls[i] = control;
-        })?;
+            },
+        );
+        shared.keep(control)?;
         let model = Seat {
             game: id.into(),
             seat: PlayerId(seat),
             model: true,
         };
         lock(&self.index).seats.insert(token, model);
-        game.version.send_modify(|v| *v += 1);
-        crate::model_control::log_change(id, seat, who, &attached);
+        model_control::log_change(id, seat, who, &change);
         Ok(())
     }
 
@@ -207,32 +264,28 @@ impl Hub {
         let game = self.game(id)?;
         let mut table = lock(&game.table);
         let i = usize::from(seat);
-        let token = {
-            let meta = lock(&game.meta);
-            let model = meta.model_controls.get(i).and_then(|c| c.attached.as_ref());
-            match model {
-                Some(model) if meta.owners[i].as_deref() == Some(who) => model.token.clone(),
-                _ => {
-                    return Err(HubError::Conflict(
-                        "No model is attached to that seat".into(),
-                    ));
-                }
-            }
+        let mut shared = HubSeat {
+            hub: self,
+            id,
+            game: &game,
+            table: &mut table,
+            i,
         };
-        self.commit(&game, &mut table, None, |meta, _| {
-            meta.model_controls[i] = ModelControl {
-                aided: meta.model_controls[i].aided.take(),
-                ..ModelControl::default()
-            };
-        })?;
-        lock(&self.index).seats.remove(&token);
-        game.version.send_modify(|v| *v += 1);
-        crate::model_control::log_change(id, seat, who, "sent their seat's model away");
+        let control = shared.control();
+        let own = lock(&game.meta).owners.get(i).and_then(Option::as_deref) == Some(who);
+        let Some(model) = control.attached.as_ref().filter(|_| own) else {
+            return Err(HubError::Conflict(
+                "No model is attached to that seat".into(),
+            ));
+        };
+        shared.keep(control.detached())?;
+        lock(&self.index).seats.remove(&model.token);
+        model_control::log_change(id, seat, who, "sent their seat's model away");
         Ok(())
     }
 
     /// Every seat of a running game a model is attached to, with the model.
-    pub(crate) fn attached(&self) -> Vec<(MyGame, crate::model_control::Attached)> {
+    pub(crate) fn attached(&self) -> Vec<(MyGame, Attached)> {
         let games: Vec<(String, Arc<Hosted>)> = {
             let index = lock(&self.index);
             (index.games.iter())
@@ -271,58 +324,30 @@ impl Hub {
 
     /// Keeps what `seat`'s model wrote for the person holding the seat.
     pub(crate) fn advise(&self, seat: &Seat, text: &str) -> Result<(), HubError> {
-        self.write_note(seat, |control, now| control.note(now, text, now_ms()))
+        self.write_note(seat, None, text)
     }
 
     /// Keeps what `from`, an analyst working beside `seat`'s model, wrote.
     pub(crate) fn helper_note(&self, seat: &Seat, from: &str, text: &str) -> Result<(), HubError> {
-        self.write_note(seat, |control, now| {
-            control.helper_note(now, from, text, now_ms())
-        })
+        self.write_note(seat, Some(from), text)
     }
 
-    fn write_note(
-        &self,
-        seat: &Seat,
-        write: impl FnOnce(&mut ModelControl, &crate::model_control::Moment) -> Result<(), HubError>,
-    ) -> Result<(), HubError> {
+    fn write_note(&self, seat: &Seat, from: Option<&str>, text: &str) -> Result<(), HubError> {
         let game = self.game(&seat.game)?;
         let mut table = lock(&game.table);
-        let i = seat.seat.index();
-        let mut control = {
-            let meta = lock(&game.meta);
-            let control = meta.model_controls.get(i).cloned().unwrap_or_default();
-            if table.is_over() || !(seat.model || control.attached.is_none()) {
-                return Err(HubError::Conflict(
-                    "Only the model of a seat a person holds writes advice".into(),
-                ));
-            }
-            control
+        if table.is_over() || game.party(seat) != model_control::Party::Model {
+            return Err(HubError::Conflict(
+                "Only the model of a seat a person holds writes advice".into(),
+            ));
+        }
+        let mut shared = HubSeat {
+            hub: self,
+            id: &seat.game,
+            game: &game,
+            table: &mut table,
+            i: seat.seat.index(),
         };
-        let now = crate::model_control::Moment::of(&table.view(seat.seat));
-        write(&mut control, &now)?;
-        self.commit(&game, &mut table, None, |meta, table| {
-            meta.model_controls
-                .resize_with(table.names().len(), Default::default);
-            meta.model_controls[i] = control;
-        })?;
-        game.version.send_modify(|v| *v += 1);
-        Ok(())
-    }
-
-    /// What `seat`'s caller is told about who holds the seat, when it is the seat's model
-    /// and a person holds it.
-    pub(super) fn advising(&self, game: &Hosted, table: &Table, seat: &Seat) -> Option<Advising> {
-        let control = {
-            let meta = lock(&game.meta);
-            (meta.model_controls.get(seat.seat.index()))
-                .filter(|c| seat.model || c.attached.is_none())
-                .filter(|c| c.controller.is_some())
-                .cloned()?
-        };
-        Some(Advising {
-            wanted: control.wants_advice(&crate::model_control::Moment::of(&table.view(seat.seat))),
-        })
+        model_control::write(&mut shared, from, text, now_ms())
     }
 }
 
@@ -380,7 +405,7 @@ mod tests {
         hub.model_action(
             &id,
             "host",
-            Some(Director::Host),
+            Some(Standing::Prompt),
             &request(ModelAction::Prompt {
                 text: "Buy Village".into(),
             }),
@@ -389,27 +414,32 @@ mod tests {
         hub.model_action(
             &id,
             "admin",
-            Some(Director::Admin),
+            Some(Standing::Hold),
             &request(ModelAction::Take),
         )
         .unwrap();
         drop(hub);
 
         let hub = open();
-        let admin = Some(Director::Admin);
-        let seat = hub.model_seats(&id, "admin", admin).unwrap().remove(0);
+        let admin = Some(Standing::Hold);
+        let seat = hub
+            .model_seats(&id, "admin", admin, true)
+            .unwrap()
+            .remove(0);
         assert_eq!(seat.prompts, ["Buy Village"]);
         assert!(seat.controlled && seat.playing.unwrap().decision.is_some());
-        let others = hub.model_seats(&id, "host", Some(Director::Host)).unwrap();
+        let others = hub
+            .model_seats(&id, "host", Some(Standing::Prompt), true)
+            .unwrap();
         assert!(others[0].playing.is_none());
         hub.model_action(
             &id,
             "admin",
-            Some(Director::Admin),
+            Some(Standing::Hold),
             &request(ModelAction::Release),
         )
         .unwrap();
-        assert!(!hub.model_seats(&id, "admin", admin).unwrap()[0].controlled);
+        assert!(!hub.model_seats(&id, "admin", admin, true).unwrap()[0].controlled);
     }
 
     #[tokio::test]
@@ -432,11 +462,11 @@ mod tests {
         let seat = (seats.into_iter())
             .find(|s| hub.view(s).unwrap().0.decision.is_some())
             .unwrap();
-        let host = Some(Director::Host);
-        assert!(hub.model_seats(&id, "host", host).unwrap().is_empty());
+        let host = Some(Standing::Prompt);
+        assert!(hub.model_seats(&id, "host", host, true).unwrap().is_empty());
 
         hub.mark_remote_agent(&seat);
-        let listed = hub.model_seats(&id, "host", host).unwrap();
+        let listed = hub.model_seats(&id, "host", host, true).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].seat, seat.seat.0);
 
@@ -448,7 +478,7 @@ mod tests {
         hub.model_action(
             &id,
             "admin",
-            Some(Director::Admin),
+            Some(Standing::Hold),
             &request(ModelAction::Take),
         )
         .unwrap();
@@ -460,11 +490,26 @@ mod tests {
         };
         assert!(hub.answer_with(&seat, &answer, None).is_err());
         assert!(!hub.wait(&seat, Duration::from_millis(20)).await.unwrap());
+        // The admin plays from the seat's view, which carries no decision: that comes
+        // with the seat, and the host may not hold it.
+        assert_eq!(hub.held_seat(&id, "admin", None), Some(seat.seat.0));
+        assert_eq!(hub.held_seat(&id, "host", None), None);
+        let held = hub.held_view(&id, seat.seat.0, 0).unwrap().view;
+        assert!(held.decision.is_none() && held.seat == Some(seat.seat.0));
+        let admin = Some(Standing::Hold);
+        let shown = hub
+            .model_seats(&id, "admin", admin, true)
+            .unwrap()
+            .remove(0);
+        let playing = shown.playing.unwrap().decision.unwrap();
+        assert!(shown.can_hold && playing.id == decision.id);
+        let hosts = hub.model_seats(&id, "host", host, true).unwrap().remove(0);
+        assert!(!hosts.can_hold && hosts.playing.is_none());
 
         hub.model_action(
             &id,
             "admin",
-            Some(Director::Admin),
+            Some(Standing::Hold),
             &request(ModelAction::Release),
         )
         .unwrap();
@@ -520,14 +565,23 @@ mod tests {
                 && model.seat == person.seat
                 && job.name == ["Ann", "Bo"][model.seat.index()]
         );
-        let admin = Some(Director::Admin);
-        assert!(hub.model_seats(&id, other, admin).unwrap().is_empty());
+        let admin = Some(Standing::Hold);
+        // The other player is offered a model for their own seat, and sees nothing of this one.
+        let theirs = hub.model_seats(&id, other, admin, true).unwrap();
+        assert!(theirs.len() == 1 && theirs[0].attach && theirs[0].seat != person.seat.0);
+        assert!(
+            hub.model_seats(&id, other, admin, false)
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             hub.model_action(&id, other, admin, &request(ModelAction::Take))
                 .is_err()
         );
-        let listed = hub.model_seats(&id, who, None).unwrap().remove(0);
+        let listed = hub.model_seats(&id, who, None, true).unwrap().remove(0);
         assert!(listed.own && listed.holding && listed.agent.as_deref() == Some("Astra"));
+        // Their own view carries their decisions.
+        assert!(listed.can_hold && !listed.attach && listed.playing.is_none());
 
         let decision = hub.view(&person).unwrap().0.decision.unwrap();
         let answer = Answer {
@@ -548,7 +602,7 @@ mod tests {
         assert_eq!(advising(&model), Some(Advising { wanted: true }));
         assert!(hub.advise(&person, "Buy Village.").is_err());
         hub.advise(&model, "Buy Village.").unwrap();
-        let listed = hub.model_seats(&id, who, None).unwrap().remove(0);
+        let listed = hub.model_seats(&id, who, None, true).unwrap().remove(0);
         assert_eq!(listed.notes[0].text, "Buy Village.");
         assert_eq!(listed.notes[0].decision.as_ref(), Some(&decision.id));
         assert!(!hub.wait(&model, soon).await.unwrap());
@@ -577,6 +631,7 @@ mod tests {
 
         hub.detach_model(&id, person.seat.0, who).unwrap();
         assert!(hub.find(&job.token).is_err() && hub.attached().is_empty());
-        assert!(hub.model_seats(&id, who, None).unwrap().is_empty());
+        let left = hub.model_seats(&id, who, None, true).unwrap().remove(0);
+        assert!(left.attach && left.own && left.agent.is_none());
     }
 }

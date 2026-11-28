@@ -144,6 +144,11 @@ impl Arena {
         })
     }
 
+    /// The id of the account named `name`.
+    pub(crate) fn user_id(&self, name: &str) -> Option<String> {
+        self.db.user_by_name(name).ok().flatten().map(|u| u.id)
+    }
+
     pub(crate) fn model_director(&self, ident: &Ident) -> Result<(String, bool)> {
         let user = self.user(&ident.user)?;
         let admin = !ident.agent && self.is_admin(&user);

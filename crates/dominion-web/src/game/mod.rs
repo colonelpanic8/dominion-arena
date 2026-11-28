@@ -105,14 +105,7 @@ pub fn use_watched_game(
     let models = model::use_models(game, state, offers);
     // Whoever holds the seat watched answers for it where it is drawn.
     let answer = Callback::new(move |answer: Answer| {
-        let st = state.peek();
-        let seat = st.view.as_ref().and_then(|v| v.seat);
-        if let (Some(seat), state::Hold::Taken { .. }) = (seat, &st.hold) {
-            let mut answered = models.answered;
-            answered.set(Some(answer.decision.clone()));
-            let action = dominion_protocol::api::ModelAction::Answer { answer };
-            models.act.call((seat, action));
-        }
+        models.answer(state, answer);
     });
     use_context_provider(|| GameCtx {
         game,
@@ -632,8 +625,7 @@ pub fn GameBar(title: String, table_on: Signal<bool>, children: Element) -> Elem
                 span { class: "muted", "data-watchers": "{watchers}", title: "People watching this game", "{watchers} watching" }
             }
             if running && let (Some(url), Some(me)) = (endpoint, me) {
-                model::ModelControls { key: "{url}-{game}-{me.user.name}",
-                    take: me.admin || !url.starts_with("/api/games/") }
+                model::ModelControls { key: "{url}-{game}-{me.user.name}" }
             }
             ViewToggle { table_on }
             menu::GameMenu {}
@@ -701,16 +693,11 @@ pub fn GamePage(id: String) -> Element {
         let meta = &state.read().meta;
         let agents = (meta.users.iter().flatten())
             .any(|u| u.kind == dominion_protocol::lobby::UserKind::Bot);
-        // An admin may take over any agent's seat, which only the server can tell.
-        let admin = account.me.read().as_ref().is_some_and(|me| me.admin);
+        // Which seats the account shares with a model, or may, only the server can tell.
+        let signed_in = account.me.read().is_some();
         Offers {
-            model_controls: summary
-                .read()
-                .as_ref()
-                .filter(|g| {
-                    let seated = seat.read().is_some() && !g.rated;
-                    g.running && (admin || agents || seated || g.agents.iter().any(Option::is_some))
-                })
+            model_controls: (summary.read().as_ref())
+                .filter(|g| g.running && signed_in)
                 .map(|_| format!("/api/games/{}/model", platform::encode(&game.read()))),
             chat: true,
             say: Some(Say::Arena),
@@ -725,10 +712,14 @@ pub fn GamePage(id: String) -> Element {
         state,
         deciding,
         submit: Callback::new(move |answer: Answer| {
-            spawn(send_answer(live, answer, None));
+            if !models.answer(state, answer.clone()) {
+                spawn(send_answer(live, answer, None));
+            }
         }),
         submit_way: Callback::new(move |(answer, way): (Answer, String)| {
-            spawn(send_answer(live, answer, Some(way)));
+            if !models.answer(state, answer.clone()) {
+                spawn(send_answer(live, answer, Some(way)));
+            }
         }),
         undo: Callback::new(move |()| {
             spawn(send_undo(live));
@@ -806,6 +797,40 @@ pub fn GamePage(id: String) -> Element {
         }
     });
 
+    // A model's seat the account holds is played here from that seat's view, which is
+    // watched: the decision comes with the seat (`Models`), not with the view.
+    let held_models = use_memo(move || models.held());
+    let playing_model = use_memo(move || {
+        let shown = watch_as().filter(|_| seat.read().is_none() && watch());
+        shown.filter(|n| held_models.read().iter().any(|s| s.seat == *n))
+    });
+    let mut show_model = move |n: u8| {
+        let mut live = live;
+        live.refused.set(None);
+        seat.set(None);
+        live.watch.set(true);
+        watch_as.set(Some(n));
+    };
+    let mut known_models = use_signal(Vec::<u8>::new);
+    use_effect(move || {
+        let now: Vec<u8> = held_models.read().iter().map(|s| s.seat).collect();
+        let before = known_models.peek().clone();
+        if now == before {
+            return;
+        }
+        known_models.set(now.clone());
+        let shown = watch_as.peek().filter(|_| seat.peek().is_none());
+        if let Some(taken) = now.iter().copied().find(|n| !before.contains(n)) {
+            show_model(taken);
+        } else if shown.is_some_and(|n| before.contains(&n) && !now.contains(&n)) {
+            // The seat shown went back to its model.
+            match seats.peek().first().cloned() {
+                Some(own) => seat.set(Some(own)),
+                None => watch_as.set(None),
+            }
+        }
+    });
+
     use_effect(move || {
         let Some(d) = deciding() else { return };
         if !follow() || seat.peek().as_ref().is_some_and(|s| s.seat == d) {
@@ -813,11 +838,18 @@ pub fn GamePage(id: String) -> Element {
         }
         if let Some(s) = seats.peek().iter().find(|s| s.seat == d) {
             seat.set(Some(s.clone()));
+        } else if *playing_model.peek() != Some(d) && held_models.peek().iter().any(|s| s.seat == d)
+        {
+            show_model(d);
         }
     });
 
     let held = seats();
     let shown = !held.is_empty() || watching();
+    // Every seat played here: the account's own, then the models' it holds.
+    let models_held = held_models();
+    let played = held.len() + models_held.len();
+    let current = (seat().map(|s| s.seat)).or(playing_model());
     let player_names = match summary.read().as_ref() {
         Some(g) => g.names.clone(),
         None => state
@@ -831,14 +863,24 @@ pub fn GamePage(id: String) -> Element {
     let table_on = use_signal(table::table_mode);
     let title = format!("Game {game}");
     let who = rsx! {
-            if held.len() > 1 {
+            if played > 1 {
                 span { class: "muted", "Seat:" }
                 for s in held.iter().cloned() {
                     button {
                         key: "{s.seat}",
-                        class: if seat().as_ref().is_some_and(|c| c.seat == s.seat) { "toggle on" } else { "toggle" },
+                        class: if current == Some(s.seat) { "toggle on" } else { "toggle" },
                         "data-seat-button": "{s.seat}",
                         onclick: move |_| seat.set(Some(s.clone())),
+                        "{s.name}"
+                    }
+                }
+                for s in models_held.iter().cloned() {
+                    button {
+                        key: "model-{s.seat}",
+                        class: if current == Some(s.seat) { "toggle on" } else { "toggle" },
+                        "data-seat-button": "{s.seat}",
+                        title: "{s.name}'s seat, which you hold",
+                        onclick: move |_| show_model(s.seat),
                         "{s.name}"
                     }
                 }
@@ -852,6 +894,8 @@ pub fn GamePage(id: String) -> Element {
                 }
             } else if let Some(s) = held.first() {
                 span { "playing as {s.name}" }
+            } else if let Some(s) = models_held.first() {
+                span { "data-holding": "1", "playing as {s.name}" }
             } else if watching() {
                 span { class: "watching-mark", "data-watching": "1", "watching" }
                 span { class: "watch-as", "data-watch-as": "{watch_as().map(i32::from).unwrap_or(-1)}",

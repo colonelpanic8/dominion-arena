@@ -1527,7 +1527,7 @@ mod tests {
         };
         let advised = session.advise(Parameters(advise)).await.unwrap();
         assert!(text(&advised).contains("No note is wanted now"));
-        let seat = hub.model_seats(&id, who, None).unwrap().remove(0);
+        let seat = hub.model_seats(&id, who, None, true).unwrap().remove(0);
         let notes: Vec<_> = (seat.notes.iter())
             .map(|n| (n.from.as_deref(), n.text.as_str()))
             .collect();
