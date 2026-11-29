@@ -30,8 +30,15 @@ impl HumanTable {
         }
         Ok(())
     }
-    pub fn validate(&self, table: &TableDetails, own: i32) -> Result<(), String> {
-        self.validate_players(&table.players.iter().map(|p| p.id).collect::<Vec<_>>(), own)?;
+    /// Whether `table` is this match's. While its game runs (`running`), the server may
+    /// leave a player out of the table's list, as it did the opponent of an account
+    /// coming back to its game: the list need only hold this account and none but the
+    /// roster's players, and the game's snapshot is held to the whole roster.
+    pub fn validate(&self, table: &TableDetails, own: i32, running: bool) -> Result<(), String> {
+        let listed: Vec<i32> = table.players.iter().map(|p| p.id).collect();
+        let roster: Vec<i32> = self.table.players.iter().map(|p| p.id).collect();
+        let partial = running && listed.contains(&own) && listed.iter().all(|p| roster.contains(p));
+        self.validate_players(if partial { &roster } else { &listed }, own)?;
         if table.table_id != self.table.table_id
             || !table.bots.is_empty()
             || self.mode == OnlineMode::Bots

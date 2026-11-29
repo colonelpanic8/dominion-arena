@@ -39,6 +39,12 @@ pub enum Input {
     /// The end of what arrived together: one frame from the official server, or an
     /// answer.
     Frame,
+    /// `input` arrived, and the client couldn't take it (`error`): kept to diagnose, and
+    /// not taken again.
+    Rejected {
+        input: Box<Input>,
+        error: String,
+    },
 }
 
 impl Reducer {
@@ -53,10 +59,12 @@ impl Reducer {
             Input::Snapshot { snapshot } => self.replace(model::Snapshot::clone(snapshot))?,
             Input::Event { event } => self.apply(event.clone())?,
             Input::Question { question } => self.ask(Question::clone(question))?,
-            Input::Log { change } => self.log(change)?,
+            Input::Log { change } => {
+                self.log(change)?;
+            }
             Input::Finish { result } => self.finish(result)?,
             Input::Cleared => self.invalidate(),
-            Input::Frame => {}
+            Input::Frame | Input::Rejected { .. } => {}
         }
         Ok(())
     }

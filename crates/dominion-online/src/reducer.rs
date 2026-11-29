@@ -1755,7 +1755,12 @@ impl Reducer {
                 .collect::<Vec<_>>()
                 .join(", "),
             LogArgument::Number(n) => n.to_string(),
-            LogArgument::Card(n) => self.card_name(*n)?,
+            // The official client names a card it can't see by its back.
+            LogArgument::Card(n) => self.card_name(*n).unwrap_or_else(|| {
+                self.catalog
+                    .card(0)
+                    .map_or("card".into(), |c| c.name.clone())
+            }),
             LogArgument::SingularCard(n) => self.catalog.card(*n).ok()?.name.clone(),
             LogArgument::Zone(n) => self.zone_name(*n)?,
             LogArgument::OwnZone { player, zone } => {
@@ -1787,19 +1792,21 @@ impl Reducer {
         })
     }
     /// Replaces the log from `change.start_index` on, and learns what the entries say of
-    /// cards that no event shows.
-    pub fn log(&mut self, change: &model::LogChange) -> Result<()> {
+    /// cards that no event shows. An entry it can't read is left out of the log, and its
+    /// index returned: the log only shows the game, so the game goes on without it.
+    pub fn log(&mut self, change: &model::LogChange) -> Result<Vec<usize>> {
         let start =
             usize::try_from(change.start_index).map_err(|_| invalid("negative log index"))?;
         self.logs.retain(|e| e.seq < start);
+        let mut unread = vec![];
         for (offset, entry) in change.entries.iter().enumerate() {
-            let line = self
-                .log_entry(start + offset, entry)
-                .ok_or_else(|| invalid("unknown or unsupported official log entry"))?;
-            self.logs.push(line);
+            match self.log_entry(start + offset, entry) {
+                Some(line) => self.logs.push(line),
+                None => unread.push(start + offset),
+            }
             self.learn(entry);
         }
-        Ok(())
+        Ok(unread)
     }
     /// Before the first turn every card a player has is one they are said to start with.
     fn learn(&mut self, entry: &model::LogEntry) {
@@ -1956,7 +1963,10 @@ impl Reducer {
                 });
             if let Some((prefix, digits)) = token {
                 let index = remaining[prefix..prefix + digits].parse::<usize>().ok()?;
-                result.push_str(&self.render_argument(args.get(index)?)?);
+                // As in the official client, an argument the entry doesn't have is nothing.
+                if let Some(arg) = args.get(index) {
+                    result.push_str(&self.render_argument(arg)?);
+                }
                 remaining = &remaining[prefix + digits..];
             } else {
                 let ch = remaining.chars().next()?;

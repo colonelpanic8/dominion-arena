@@ -244,7 +244,7 @@ impl Runtime {
             table,
             paired: true,
         };
-        human.validate(&human.table, human.owner)?;
+        human.validate(&human.table, human.owner, false)?;
         self.store
             .save("own-match", &human)
             .map_err(|e| e.to_string())?;

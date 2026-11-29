@@ -79,6 +79,21 @@ impl Recorder {
         self.write(input);
     }
 
+    /// `reducer` refused `input` with `error`: kept, and written out at once, since the
+    /// connection closes before the frame ends.
+    pub fn rejected(&mut self, input: Input, error: &str) {
+        self.write(Input::Rejected {
+            input: Box::new(input),
+            error: error.into(),
+        });
+        if let Some(g) = &mut self.game
+            && let Err(e) = g.file.flush()
+        {
+            eprintln!("dominion: recording dominion.games game {}: {e}", g.id);
+            self.game = None;
+        }
+    }
+
     /// The game ended with `result`: its recording is complete.
     pub fn finish(&mut self, result: model::GameResult) {
         if self.game.as_ref().is_none_or(|g| g.id != result.game_id) {
