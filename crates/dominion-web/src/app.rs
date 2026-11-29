@@ -35,6 +35,8 @@ pub enum Route {
     Invited { code: String },
     #[route("/user/:name")]
     User { name: String },
+    #[route("/dominion.games/:name")]
+    OfficialPlayer { name: String },
     #[route("/game/:id/agents")]
     Transcript { id: String },
     #[route("/game/:id/replay")]
@@ -176,6 +178,11 @@ fn Invited(code: String) -> Element {
 #[component]
 fn User(name: String) -> Element {
     rsx! { crate::lobby::UserPage { name } }
+}
+
+#[component]
+fn OfficialPlayer(name: String) -> Element {
+    rsx! { crate::lobby::OfficialPlayerPage { name } }
 }
 
 #[component]

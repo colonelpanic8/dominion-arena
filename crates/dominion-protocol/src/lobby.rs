@@ -1186,11 +1186,64 @@ pub struct Profile {
     /// Games they played on dominion.games, which `stats` doesn't count.
     #[serde(default)]
     pub official_games: u32,
+    /// The names they played those games under (the official accounts they were sent to
+    /// play as), most games first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub official_names: Vec<OfficialName>,
     /// For one of the server's agents: what it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<SeatAgent>,
     /// Their latest games, newest first.
     pub recent: Vec<PastGame>,
+}
+
+/// A name played under on dominion.games, and how many games recorded here it played.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialName {
+    pub name: String,
+    pub games: u32,
+}
+
+/// `GET /api/dominion.games/{name}`: a player on dominion.games as the games recorded here
+/// know them, one of the official accounts the server keeps or anyone they played.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialPlayer {
+    /// Their name on dominion.games, as their latest game here wrote it.
+    pub name: String,
+    /// For one of the official accounts the server keeps: its id (`/online/{id}`) and the
+    /// Arena account that manages it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<KeptAccount>,
+    pub games: u32,
+    /// Their dominion.games level as their latest game here began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
+    /// Who here played as them (an official account's agents, or its owner), most games
+    /// first; empty for anyone else on dominion.games.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub played_by: Vec<Sitter>,
+    /// Their record against each opponent, most games together first.
+    pub opponents: Vec<Matchup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptAccount {
+    pub id: String,
+    pub owner: String,
+}
+
+/// Someone here who played under an official account's name, and how they did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sitter {
+    /// Their seat in the latest of those games: its account and what played it.
+    pub seat: PastPlayer,
+    pub games: u32,
+    /// Games they finished first in, ties included.
+    pub wins: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1247,6 +1300,10 @@ pub struct HistoryQuery {
     /// Games against this opponent: a `Matchup::key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vs: Option<String>,
+    /// Games with a seat of this name in the game, whoever played it: a player on
+    /// dominion.games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<String>,
 }
 
 /// `GET /api/users/{name}/opponents`' query: which of their finished games to count.

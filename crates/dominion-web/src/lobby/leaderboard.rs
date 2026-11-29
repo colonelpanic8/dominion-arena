@@ -1,14 +1,16 @@
-//! The Leaderboard tab (the rated players, best first) and a player's page: their
-//! rating and tallies over their games.
+//! The Leaderboard tab (the rated players, best first), a player's page (their rating
+//! and tallies over their games) and a dominion.games player's page (who played as them
+//! here, their record, their games).
 
-use super::history::{GameBrowser, seat_of};
-use super::who::{Face, agent_title, effort_title, makers_line, model_title};
+use super::history::{GameBrowser, rival_route, seat_of};
+use super::who::{Face, SeatIcon, agent_title, caption, effort_title, makers_line, model_title};
 use super::{Fieldset, LobbyFrame, Tab};
 use crate::api;
 use crate::app::Route;
 use dioxus::prelude::*;
 use dominion_protocol::lobby::{
-    Beyond, Leader, Leaderboard, OfficialSkill, PastGame, PlayedBy, Profile, UserKind,
+    Beyond, Leader, Leaderboard, Matchup, OfficialPlayer, OfficialSkill, PastGame, PlayedBy,
+    Profile, Sitter, UserKind,
 };
 
 const OFFICIAL_TITLE: &str =
@@ -229,6 +231,7 @@ fn ProfileCard(profile: Profile) -> Element {
         rating,
         stats,
         official_games,
+        official_names,
         agent,
         recent,
     } = profile;
@@ -247,8 +250,23 @@ fn ProfileCard(profile: Profile) -> Element {
                     super::avatar::Avatar { user: user.clone(), size: "4vh" }
                 }
                 span { "{what}" }
-                if official_games > 0 {
-                    span { class: "lb-profile-sub", "· {official_games} dominion.games games" }
+                if !official_names.is_empty() {
+                    span { class: "lb-profile-sub",
+                        "· on dominion.games as "
+                        for (i, n) in official_names.iter().enumerate() {
+                            span { key: "{n.name}",
+                                if i > 0 { ", " }
+                                Link {
+                                    class: "lb-seat-link lb-profile-as",
+                                    to: Route::OfficialPlayer { name: n.name.clone() },
+                                    title: "{games(n.games)} as {n.name}",
+                                    "{n.name}"
+                                }
+                            }
+                        }
+                    }
+                } else if official_games > 0 {
+                    span { class: "lb-profile-sub", "· {games(official_games)} on dominion.games" }
                 }
                 Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
             }
@@ -282,6 +300,156 @@ pub fn UserPage(name: String) -> Element {
                         title: "Games",
                         user: Some(p.user.name.clone()),
                         top: rsx! { ProfileCard { profile: p.clone() } },
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn games(n: u32) -> String {
+    if n == 1 {
+        "1 game".into()
+    } else {
+        format!("{n} games")
+    }
+}
+
+/// How many of a dominion.games player's opponents the card lists.
+const RIVALS_SHOWN: usize = 8;
+
+#[component]
+fn OfficialCard(player: OfficialPlayer) -> Element {
+    let OfficialPlayer {
+        name,
+        kept,
+        games: count,
+        level,
+        played_by,
+        opponents,
+    } = player;
+    let more = opponents.len().saturating_sub(RIVALS_SHOWN);
+    rsx! {
+        Fieldset { title: name.clone(), class: "lb-profile lb-dg", "data-official-player": "{name}",
+            div { class: "lb-profile-who",
+                SeatIcon { played_by: PlayedBy::Official }
+                match &kept {
+                    Some(k) => rsx! {
+                        span {
+                            "dominion.games account kept here by "
+                            Link { class: "lb-seat-link", to: Route::User { name: k.owner.clone() }, "{k.owner}" }
+                        }
+                        Link { class: "lb-note-link", to: Route::OnlineAccount { account: k.id.clone() }, "Its game" }
+                    },
+                    None => rsx! { span { "dominion.games player" } },
+                }
+            }
+            div { class: "lb-dg-facts",
+                span { "{games(count)} recorded here" }
+                if let Some(l) = level {
+                    span { title: "dominion.games level as their latest game here began", "Level {l:.2}" }
+                }
+            }
+            if !played_by.is_empty() {
+                div { class: "lb-dg-head lb-list-head", "Played as them here by" }
+                div { class: "lb-dg-rows",
+                    for s in played_by.iter() {
+                        SitterRow { key: "{s.seat.account.clone().unwrap_or_default()}", sitter: s.clone() }
+                    }
+                }
+            }
+            if kept.is_none() && !opponents.is_empty() {
+                div { class: "lb-dg-head lb-list-head", "Their record against" }
+                div { class: "lb-dg-rows",
+                    for m in opponents.iter().take(RIVALS_SHOWN) {
+                        RecordRow { key: "{m.key}", matchup: m.clone() }
+                    }
+                    if more > 0 {
+                        span { class: "lb-caption lb-dg-more", "and {more} more" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Someone here who played as an official account: who, and how many games they won.
+#[component]
+fn SitterRow(sitter: Sitter) -> Element {
+    let Sitter {
+        seat,
+        games: n,
+        wins,
+    } = sitter;
+    let account = seat.account.clone().unwrap_or_default();
+    let label = match &seat.played_by {
+        PlayedBy::Agent(a) => agent_title(a),
+        _ => caption(&seat),
+    };
+    rsx! {
+        div { class: "lb-dg-row",
+            SeatIcon { played_by: seat.played_by.clone() }
+            span { class: "lb-dg-who",
+                Link { class: "lb-seat-link lb-dg-name", to: Route::User { name: account.clone() }, "{account}" }
+                span { class: "lb-caption", "{label}" }
+            }
+            span { class: "lb-dg-num", "{games(n)} · {wins} won" }
+        }
+    }
+}
+
+/// A dominion.games player's record against one opponent.
+#[component]
+fn RecordRow(matchup: Matchup) -> Element {
+    let Matchup {
+        seat,
+        wins,
+        losses,
+        ties,
+        ..
+    } = matchup;
+    let record = if ties > 0 {
+        format!("{wins}–{losses}–{ties}")
+    } else {
+        format!("{wins}–{losses}")
+    };
+    rsx! {
+        div { class: "lb-dg-row",
+            SeatIcon { played_by: seat.played_by.clone() }
+            span { class: "lb-dg-who",
+                match rival_route(&seat) {
+                    Some(to) => rsx! { Link { class: "lb-seat-link lb-dg-name", to, "{seat.name}" } },
+                    None => rsx! { span { class: "lb-dg-name", "{seat.name}" } },
+                }
+                span { class: "lb-caption", "{caption(&seat)}" }
+            }
+            span { class: "lb-dg-num", title: "Won – lost – tied", "{record}" }
+        }
+    }
+}
+
+/// A player on dominion.games: who played as them here, and the games recorded with them.
+#[component]
+pub fn OfficialPlayerPage(name: String) -> Element {
+    let player = use_resource(use_reactive!(|name| async move {
+        api::official_player(&name).await
+    }));
+    rsx! {
+        LobbyFrame { tab: Tab::History,
+            match &*player.read() {
+                None => rsx! {},
+                Some(Err(e)) => rsx! {
+                    div { class: "lb-column",
+                        p { class: "lb-error", "{e.message}" }
+                        Link { class: "lb-note-link", to: Route::History {}, "Game history" }
+                    }
+                },
+                Some(Ok(p)) => rsx! {
+                    GameBrowser {
+                        key: "{p.name}",
+                        title: "Games",
+                        player: Some(p.name.clone()),
+                        top: rsx! { OfficialCard { player: p.clone() } },
                     }
                 },
             }

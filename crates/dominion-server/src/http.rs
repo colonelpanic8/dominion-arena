@@ -23,8 +23,8 @@ use dominion_protocol::api::{
 use dominion_protocol::lobby::{
     BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
     HistoryQuery, Invite, JoinTable, Leaderboard, Lobby, LobbyChange, MatchRequest, Me, MyGame,
-    NewBot, NewInvite, NewPassword, NewTable, Profile, QueueStatus, Ready, Say, SeatEdit,
-    TableInfo, TableSpec,
+    NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready, Say,
+    SeatEdit, TableInfo, TableSpec,
 };
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
@@ -118,6 +118,7 @@ pub fn router(
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
         .route("/history", get(history))
+        .route("/dominion.games/{name}", get(official_player))
         .fallback(|| async { Error::new(StatusCode::NOT_FOUND, "no such route") })
         .method_not_allowed_fallback(|| async {
             Error::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
@@ -1630,6 +1631,10 @@ async fn opponents(
     q: Queried<HeadToHeadQuery>,
 ) -> Json<HeadToHead> {
     Ok(axum::Json(api.arena.head_to_head(&name, &query(q)?)?))
+}
+
+async fn official_player(State(api): State<Api>, Path(name): Path<String>) -> Json<OfficialPlayer> {
+    Ok(axum::Json(api.arena.official_player(&name)?))
 }
 
 async fn history(State(api): State<Api>, q: Queried<HistoryQuery>) -> Json<History> {

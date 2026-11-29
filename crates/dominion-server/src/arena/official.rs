@@ -348,5 +348,29 @@ mod tests {
             "Arena's stats count only its own games"
         );
         assert_eq!(owner.official_games, 1);
+        assert_eq!(owner.official_names.len(), 1);
+        assert_eq!(owner.official_names[0].name, "OwnerOnline");
+
+        // The account's page: kept here, played by its owner, against Rival.
+        let kept = arena.official_player("owneronline").unwrap();
+        assert_eq!(kept.name, "OwnerOnline");
+        assert_eq!(kept.kept.as_ref().map(|k| k.owner.as_str()), Some("Owner"));
+        assert_eq!(kept.games, 1);
+        assert_eq!(kept.played_by.len(), 1);
+        assert_eq!(kept.played_by[0].seat.account.as_deref(), Some("Owner"));
+        assert_eq!(kept.played_by[0].wins, 1);
+        assert_eq!(kept.opponents[0].key, "Rival");
+        // Its opponent's: their level, and their record against the account behind it.
+        let rival = arena.official_player("Rival").unwrap();
+        assert!(rival.kept.is_none() && rival.played_by.is_empty());
+        assert_eq!(rival.level, Some(41.25));
+        assert_eq!(rival.opponents[0].key, "Owner");
+        assert_eq!(rival.opponents[0].losses, 1);
+        let with_rival = HistoryQuery {
+            player: Some("rival".into()),
+            ..HistoryQuery::default()
+        };
+        assert_eq!(arena.history(&with_rival).unwrap().games.len(), 1);
+        assert!(arena.official_player("Nobody").is_err());
     }
 }

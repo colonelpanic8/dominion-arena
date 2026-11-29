@@ -9,8 +9,8 @@ use dominion_protocol::api::{
 use dominion_protocol::lobby::{
     BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
     Invite, JoinTable, Leaderboard, Lobby, LobbyChange, MatchRequest, Me, MyGame, NewBot,
-    NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, Profile, QueueStatus, Ready, Say,
-    SeatEdit, TableInfo, TableSpec, Venue,
+    NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer, Profile, QueueStatus,
+    Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
 use std::fmt;
 
@@ -360,6 +360,10 @@ pub async fn profile(name: &str) -> Result<Profile> {
     imp::get(&format!("/api/users/{}", encode(name)), None).await
 }
 
+pub async fn official_player(name: &str) -> Result<OfficialPlayer> {
+    imp::get(&format!("/api/dominion.games/{}", encode(name)), None).await
+}
+
 pub async fn leaderboard() -> Result<Leaderboard> {
     imp::get("/api/leaderboard", None).await
 }
@@ -389,6 +393,9 @@ pub async fn history(q: &HistoryQuery) -> Result<History> {
     }
     if let Some(vs) = &q.vs {
         url.push_str(&format!("&vs={}", encode(vs)));
+    }
+    if let Some(player) = &q.player {
+        url.push_str(&format!("&player={}", encode(player)));
     }
     imp::get(&url, None).await
 }
