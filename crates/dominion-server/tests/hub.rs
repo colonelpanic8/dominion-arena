@@ -161,7 +161,7 @@ fn followers_are_told_when_someone_starts_or_stops_watching() {
     let start = version();
     hub.notice_presence();
     assert_eq!(version(), start, "nothing has changed");
-    let watching = hub.watching(&game.game_id).unwrap();
+    let watching = hub.watching(&game.game_id, None).unwrap();
     hub.notice_presence();
     hub.notice_presence();
     assert_eq!(version(), start + 1);

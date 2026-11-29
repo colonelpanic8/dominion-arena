@@ -11,6 +11,7 @@ use crate::card::CardSize;
 use crate::game::board::{Board, Stack};
 use crate::game::logfmt::{LogLine, LogTurn, Span, initials, log_turns, tally_spans};
 use crate::game::{chat, menu, model, use_game};
+use crate::notes::{Note, Notes};
 use dioxus::prelude::*;
 use dominion_protocol::LogEntry;
 use std::collections::HashMap;
@@ -36,18 +37,58 @@ fn spans(spans: &[Span], short: &[String]) -> Element {
     }
 }
 
+/// A log line, marked when the agent that made it said why, or said its plan or its
+/// read of the game with it: the mark opens what it said under the line.
 #[component]
-fn LogRow(line: LogLine, short: Vec<String>) -> Element {
+fn LogRow(line: LogLine, short: Vec<String>, notes: Vec<Note>) -> Element {
     let l = &line;
     let pad = f64::from(l.depth) / (f64::from(l.depth) + 10.0) * 50.0;
+    let mut open = use_signal(|| false);
+    let hint = (notes.iter())
+        .map(|n| format!("{}: {}", n.kind.label(), n.text))
+        .collect::<Vec<_>>()
+        .join("\n");
     rsx! {
         li {
             class: "dt-log-line dt-log-{l.kind}",
             style: if l.depth > 0 { format!("padding-left:{pad:.1}%;") } else { String::new() },
             "data-seq": "{l.seq}",
             {spans(&l.spans, &short)}
+            if !notes.is_empty() {
+                button {
+                    class: if open() { "dt-log-note-mark on" } else { "dt-log-note-mark" },
+                    "data-notes": "{notes.len()}",
+                    "aria-expanded": "{open()}",
+                    "aria-label": "What the agent said with this move",
+                    title: "{hint}",
+                    onclick: move |e| { e.stop_propagation(); open.toggle(); },
+                    "✎"
+                }
+            }
+            if open() {
+                for (i, n) in notes.iter().enumerate() {
+                    div { key: "{i}", class: "dt-log-note {seat_class(n.seat)}", "data-note": "{n.kind.label()}",
+                        span { class: "dt-log-note-kind",
+                            "{n.kind.label()}"
+                            if let Some(standing) = n.standing { " · {standing.word()}" }
+                        }
+                        " {n.text}"
+                    }
+                }
+            }
         }
     }
+}
+
+/// The notes each of `lines` carries: a note belongs to the line its log entry is in,
+/// the last one starting at or before it.
+fn line_notes(lines: &[LogLine], until: usize, notes: &Notes) -> Vec<Vec<Note>> {
+    (lines.iter().enumerate())
+        .map(|(i, l)| {
+            let next = lines.get(i + 1).map_or(until, |n| n.seq);
+            notes.within(l.seq, next.max(l.seq + 1))
+        })
+        .collect()
 }
 
 /// A turn's header, which opens and closes it, with what each player gained (+) and
@@ -234,6 +275,7 @@ pub fn Column(
                 Tab::Agents => rsx! {
                     div { class: "dt-side-pane",
                         if let Some(game) = offers.transcript.clone() {
+                            crate::transcript::AgentNotes {}
                             crate::transcript::AgentsPane { feed, show, game }
                         }
                     }
@@ -280,6 +322,18 @@ fn Log(
         }
     }));
     let turns = turns.read();
+    let notes = crate::game::use_game().notes;
+    let notes = notes.read();
+    // Where each turn's lines end: at the next turn's first line, so that a note placed
+    // at that turn's header is on the line before it.
+    let ends: Vec<usize> = (turns.iter().skip(1))
+        .map(|t| match (t.lines.first(), &t.head) {
+            (Some(line), _) => line.seq,
+            (None, Some(head)) => head.seq + 1,
+            (None, None) => usize::MAX,
+        })
+        .chain([usize::MAX])
+        .collect();
     let headed = turns.iter().filter(|t| t.head.is_some()).count();
     let recent = headed.saturating_sub(names.len().max(1));
     rsx! {
@@ -300,14 +354,15 @@ fn Log(
                 li { class: "dt-log-line dt-log-meta", "{header[0]}" }
                 li { class: "dt-log-line dt-log-meta dt-log-meta-last", "{header[1]}" }
                 if let Some(before) = turns.first().filter(|t| t.head.is_none()) {
-                    for l in before.lines.iter() {
-                        LogRow { key: "{l.seq}", line: l.clone(), short: short.clone() }
+                    for (l, said) in before.lines.iter().zip(line_notes(&before.lines, ends[0], &notes)) {
+                        LogRow { key: "{l.seq}", line: l.clone(), short: short.clone(), notes: said }
                     }
                 }
-                for (i, t) in turns.iter().filter(|t| t.head.is_some()).enumerate() {
+                for (i, (t, end)) in turns.iter().zip(ends.iter().copied()).filter(|(t, _)| t.head.is_some()).enumerate() {
                     {
                         let key = t.head.as_ref().map_or(0, |h| h.seq);
                         let open = toggled.read().get(&key).copied().unwrap_or(i >= recent);
+                        let said = line_notes(&t.lines, end, &notes);
                         rsx! {
                             li { key: "{key}", class: "dt-log-group",
                                 TurnHead {
@@ -320,8 +375,8 @@ fn Log(
                                 }
                                 if open {
                                     ol { class: "dt-log-body",
-                                        for l in t.lines.iter() {
-                                            LogRow { key: "{l.seq}", line: l.clone(), short: short.clone() }
+                                        for (l, said) in t.lines.iter().zip(said) {
+                                            LogRow { key: "{l.seq}", line: l.clone(), short: short.clone(), notes: said }
                                         }
                                     }
                                 }

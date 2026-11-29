@@ -50,6 +50,22 @@ impl CardAssets {
         ]
     }
 
+    /// The picture dominion.games draws on a Way's button over the Action cards in hand
+    /// ("Card of the Frog"), beside the Way's own art: `.../way-of-the-frog.webp` gives
+    /// `.../card-of-the-frog.webp`.
+    pub fn way_button_art(&self) -> Option<String> {
+        let (dir, file) = self.art.as_deref()?.rsplit_once('/')?;
+        let animal = file.strip_prefix("way-of-the-")?;
+        Some(format!("{dir}/card-of-the-{animal}"))
+    }
+
+    /// The picture dominion.games draws, in place of its art, on a card whose instructions
+    /// Enchantress replaced (its "Pig"), beside Enchantress's own art.
+    pub fn pig_art(&self) -> Option<String> {
+        let (dir, file) = self.art.as_deref()?.rsplit_once('/')?;
+        (file == "enchantress.webp").then(|| format!("{dir}/pig.webp"))
+    }
+
     /// Keeps only the fields whose path `keep` accepts.
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         for field in [

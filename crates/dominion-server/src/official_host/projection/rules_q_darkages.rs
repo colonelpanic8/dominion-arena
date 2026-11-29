@@ -344,12 +344,12 @@ fn exercise(card: Card, admitted: &[Card], seeds: u64, steps: i32) {
             }
             let mut offered = vec![];
             for a in answers(&q.wire) {
-                let response = q
-                    .resolve_at(19, q.wire.index, &a)
+                let answer = q
+                    .answer_at(19, q.wire.index, &a)
                     .unwrap_or_else(|e| panic!("{card}: {d:?} {a:?}: {e:?}"));
-                d.validate(&response)
-                    .unwrap_or_else(|e| panic!("{card}: {d:?} {a:?} {response:?}: {e}"));
-                offered.push(response);
+                super::tests::apply(&mut game.clone(), &answer)
+                    .unwrap_or_else(|e| panic!("{card}: {d:?} {a:?} {answer:?}: {e}"));
+                offered.push(answer);
             }
             let response = match &d.kind {
                 DecisionKind::Turn { moves, .. } => {
@@ -362,7 +362,7 @@ fn exercise(card: Card, admitted: &[Card], seeds: u64, steps: i32) {
                         })
                         .collect();
                     if !mine.is_empty() && rng.below(3) != 0 {
-                        Response::Move(*mine[rng.below(mine.len())])
+                        Response::Move(*mine[rng.below(mine.len())]).into()
                     } else {
                         offered.swap_remove(rng.below(offered.len()))
                     }
@@ -372,14 +372,14 @@ fn exercise(card: Card, admitted: &[Card], seeds: u64, steps: i32) {
                 {
                     let picked = offered.swap_remove(rng.below(offered.len()));
                     if rng.below(3) == 0 {
-                        Response::option(Opt::No)
+                        Response::option(Opt::No).into()
                     } else {
                         picked
                     }
                 }
                 _ => offered.swap_remove(rng.below(offered.len())),
             };
-            game.respond(response).unwrap();
+            super::tests::apply(&mut game, &response).unwrap();
         }
     }
 }
@@ -506,8 +506,8 @@ fn asked(game: &Game) -> PreparedQuestion {
 /// Answers the pending question through the wire.
 fn answer(game: &mut Game, values: &[i32]) {
     let q = asked(game);
-    let response = q.resolve(q.wire.index, values).unwrap();
-    game.respond(response).unwrap();
+    let answer = q.answer(q.wire.index, values).unwrap();
+    super::tests::apply(game, &answer).unwrap();
 }
 
 fn story(q: &PreparedQuestion) -> i32 {
@@ -593,37 +593,137 @@ fn count_storeroom_and_remake_name_each_of_their_questions() {
     assert_eq!(story(&asked(&g)), sym("QuestionIds", "REMAKE_GAIN_SECOND"));
 }
 
+/// The selection of a question their client asks as one (`kind`, `story`): its cards,
+/// how many it takes and its decline button.
+fn selection(q: &Question, kind: &str, story: &str) -> (usize, i32, i32) {
+    assert_eq!(q.description.question_type, sym("QuestionTypes", kind));
+    assert_eq!(q.description.story.question_id, sym("QuestionIds", story));
+    let QuestionKind::Choice {
+        elements: QuestionElements::Cards(cards),
+        min,
+        max,
+        decline,
+        ..
+    } = &q.kind
+    else {
+        panic!("not a selection of cards: {q:?}");
+    };
+    assert_eq!(min, max);
+    (cards.len(), *min, *decline)
+}
+
+fn hand_size(g: &Game, p: u8) -> usize {
+    g.hand(PlayerId(p)).len()
+}
+
 #[test]
-fn mercenary_buttons_and_jester_players_answer_the_engine_options() {
+fn one_answer_of_theirs_answers_the_choice_and_the_cards_the_engine_asks_next() {
     use Card::*;
+    // Torturer: discarding 2 is a selection beside the Curse's button.
+    let fresh = || {
+        let mut g = table(
+            &[Torturer],
+            &[Torturer, Copper, Copper, Estate, Estate],
+            [&[], &[]],
+        );
+        super::tests::play(&mut g, Torturer);
+        g
+    };
+    let mut g = fresh();
+    let q = asked(&g);
+    assert_eq!(story(&q), sym("QuestionIds", "TORTURER_DISCARD_OR_CURSE"));
+    let QuestionKind::Complex(children) = &q.wire.kind else {
+        panic!("Torturer asks discard or Curse");
+    };
+    assert_eq!(
+        selection(&children[0], "DISCARD", "TORTURER_MAY_DISCARD"),
+        (5, 2, -1)
+    );
+    let QuestionKind::Choice { decline, .. } = children[1].kind else {
+        panic!("the Curse is a button");
+    };
+    assert_eq!(decline, sym("DeclineButtonIds", "TORTURER_GAIN_CURSE"));
+    let both = q.answer(q.wire.index, &[0, 1, 3]).unwrap();
+    assert_eq!(both.first, Response::option(Opt::Mode(0)));
+    assert_eq!(both.then.len(), 1);
+    assert!(q.answer(q.wire.index, &[0, 1]).is_err());
+    super::tests::apply(&mut g, &both).unwrap();
+    assert_eq!(hand_size(&g, 1), 3);
+    assert!(g.pending().is_none_or(|d| d.player == PlayerId(0)));
+    let mut g = fresh();
+    answer(&mut g, &[1]);
+    assert_eq!(hand_size(&g, 1), 6);
+    assert!(g.hand(PlayerId(1)).iter().any(|&id| g.card(id) == Curse));
+
+    // Mill, Mercenary, Secret Cave: the selection, or its decline button for not at all.
+    for (pile, card, kind, story_id, count, button, draws) in [
+        (Mill, Mill, "DISCARD", "MILL", 2, "DONT_DISCARD", 0),
+        (
+            Urchin,
+            Mercenary,
+            "TRASH",
+            "MERCENARY_MULTIPLE",
+            2,
+            "DONT_TRASH",
+            2,
+        ),
+        (
+            SecretCave,
+            SecretCave,
+            "DISCARD",
+            "SECRET_CAVE",
+            3,
+            "DONT_DISCARD",
+            0,
+        ),
+    ] {
+        let fresh = || {
+            let mut g = table(&[pile], &[card, Copper, Copper, Estate, Estate], [&[], &[]]);
+            super::tests::play(&mut g, card);
+            g
+        };
+        let mut g = fresh();
+        let hand = hand_size(&g, 0);
+        let q = asked(&g);
+        let wire = selection(&q.wire, kind, story_id);
+        assert_eq!(
+            wire,
+            (hand, count, sym("DeclineButtonIds", button)),
+            "{card}"
+        );
+        answer(&mut g, &[]);
+        assert_eq!(hand_size(&g, 0), hand, "{card} declined");
+        let mut g = fresh();
+        let values: Vec<i32> = (0..count).collect();
+        answer(&mut g, &values);
+        assert_eq!(hand_size(&g, 0), hand - count as usize + draws, "{card}");
+        assert!(
+            g.pending()
+                .is_none_or(|d| d.player != PlayerId(0) || d.source != Some(card)),
+            "{card}: nothing left to ask"
+        );
+    }
+
+    // Vault: each other player's discard of 2, or Vault's own No button.
     let mut g = table(
-        &[Urchin],
-        &[Mercenary, Copper, Copper, Estate, Estate],
+        &[Vault],
+        &[Vault, Copper, Copper, Estate, Estate],
         [&[], &[]],
     );
-    super::tests::play(&mut g, Mercenary);
+    super::tests::play(&mut g, Vault);
+    answer(&mut g, &[]);
     let q = asked(&g);
-    assert_eq!(story(&q), sym("QuestionIds", "MERCENARY_MULTIPLE"));
-    let QuestionKind::Complex(children) = &q.wire.kind else {
-        panic!("Mercenary asks with buttons");
-    };
-    let buttons: Vec<i32> = children
-        .iter()
-        .map(|c| match c.kind {
-            QuestionKind::Choice { decline, .. } => decline,
-            _ => panic!("button"),
-        })
-        .collect();
     assert_eq!(
-        buttons,
-        ["CONTINUE", "DONT_TRASH"].map(|b| sym("DeclineButtonIds", b))
+        selection(&q.wire, "DISCARD", "VAULT_OTHER"),
+        (5, 2, sym("DeclineButtonIds", "VAULT_NO_DISCARD"))
     );
-    assert_eq!(
-        q.resolve(q.wire.index, &[0]),
-        Ok(Response::option(Opt::Yes))
-    );
-    assert_eq!(q.resolve(q.wire.index, &[1]), Ok(Response::option(Opt::No)));
+    answer(&mut g, &[0, 4]);
+    assert_eq!(hand_size(&g, 1), 4);
+}
 
+#[test]
+fn jester_players_answer_the_engine_options() {
+    use Card::*;
     let mut g = table(&[Jester], &[Jester, Copper], [&[], &[Silver]]);
     super::tests::play(&mut g, Jester);
     let q = asked(&g);
@@ -763,4 +863,50 @@ fn overpay_reserve_calls_and_boons_by_name() {
         q.resolve(q.wire.index, &[1]),
         Ok(Response::option(options[1]))
     );
+}
+
+#[test]
+fn watchtower_offers_an_ability_per_outcome_and_one_answer_takes_it() {
+    use Card::*;
+    let fresh = || {
+        let mut g = table(
+            &[Workshop, Watchtower],
+            &[Workshop, Watchtower, Copper, Copper, Estate],
+            [&[], &[]],
+        );
+        super::tests::play(&mut g, Workshop);
+        pick(&mut g, Silver);
+        g
+    };
+    let g = fresh();
+    let q = asked(&g);
+    let QuestionKind::Choice {
+        elements: QuestionElements::Abilities(abilities),
+        decline,
+        ..
+    } = &q.wire.kind
+    else {
+        panic!("Watchtower's reaction: {:?}", q.wire);
+    };
+    let names: Vec<i32> = abilities.iter().map(|a| a.name).collect();
+    assert_eq!(
+        names,
+        ["WATCHTOWER_TRASH_REACTION", "WATCHTOWER_TOPDECK_REACTION"]
+            .map(|a| sym("AbilityNames", a))
+    );
+    assert_eq!(*decline, sym("DeclineButtonIds", "DONE_REACTING"));
+    let silver_on_deck = |g: &Game| {
+        let deck = g.view(PlayerId(0)).player(PlayerId(0)).deck_size();
+        (deck, g.trash().iter().any(|&id| g.card(id) == Silver))
+    };
+    let (deck, _) = silver_on_deck(&g);
+    let mut topdecked = fresh();
+    answer(&mut topdecked, &[1]);
+    assert_eq!(silver_on_deck(&topdecked), (deck + 1, false));
+    let mut trashed = fresh();
+    answer(&mut trashed, &[0]);
+    assert_eq!(silver_on_deck(&trashed), (deck, true));
+    let mut kept = fresh();
+    answer(&mut kept, &[]);
+    assert_eq!(silver_on_deck(&kept), (deck, false));
 }

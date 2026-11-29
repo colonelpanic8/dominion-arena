@@ -142,7 +142,8 @@ pub(super) fn apply(
             spec.timed = false;
         }
         (RuleValue::Group(Group::Everybody), 5) => spec.watchable = true,
-        (RuleValue::Group(Group::Nobody), 5) => spec.watchable = false,
+        // Arena keeps no friends, so "Friends only" lets nobody watch.
+        (RuleValue::Group(Group::Nobody | Group::FriendsOf(_)), 5) => spec.watchable = false,
         (RuleValue::Boolean(false), 13) => {}
         (RuleValue::Ints(ids), 12) if ids.is_empty() => spec.respect_banned = false,
         (RuleValue::PlayerOrder(order), 14) if order.is_empty() => spec.randomize_order = true,
@@ -160,6 +161,23 @@ pub(super) fn apply(
         _ => return bad("this official table rule has no equivalent Arena policy"),
     }
     Ok(())
+}
+
+/// The accounts watching game `game` without a seat, as their client names players.
+pub(super) fn spectators(arena: &Arena, game: Option<&str>) -> Result<Vec<NamedId>, String> {
+    let Some((_, users)) = game.and_then(|g| arena.hub.watchers(g).ok()) else {
+        return Ok(vec![]);
+    };
+    users
+        .iter()
+        .filter_map(|id| arena.account_ref(id).ok().map(|user| (id, user)))
+        .map(|(id, user)| {
+            Ok(NamedId {
+                id: identity::account(id, user.kind == UserKind::Bot)?,
+                name: user.name,
+            })
+        })
+        .collect()
 }
 
 pub(super) fn details(
@@ -289,7 +307,7 @@ pub(super) fn details(
         players,
         ready,
         bots,
-        spectators: vec![],
+        spectators: spectators(arena, info.game.as_deref())?,
         reconnecting: vec![],
         rules,
         division: String::new(),
@@ -317,7 +335,11 @@ pub(super) fn summary(arena: &Arena, info: &TableInfo) -> Result<transport::Tabl
             .iter()
             .filter(|s| s.kind == SeatKind::Agent)
             .count() as i32,
-        spectators: 0,
+        spectators: info
+            .game
+            .as_deref()
+            .and_then(|g| arena.hub.watchers(g).ok())
+            .map_or(0, |(n, _)| n as i32),
         min_players: info.seats.len() as i32,
         max_players: info.seats.len() as i32,
         observable: info

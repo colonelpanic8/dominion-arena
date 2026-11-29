@@ -23,6 +23,8 @@ const DRUID_BOONS: i32 = 20;
 const MOUSE_CARD: i32 = 22;
 const THE_BOX: i32 = 30;
 const SINISTER_PLOT: i32 = 13;
+/// The pile marker of a split pile.
+const SPLIT_PILE: i32 = 2;
 
 /// A zone as a snapshot gives it: each card's identity and name where it shows them.
 struct Stock {
@@ -840,10 +842,16 @@ impl Reducer {
                     .filter_map(|(id, name)| {
                         let card = self.catalog.card(name?).ok()?.name.clone();
                         let status = state.card_statuses.iter().find(|s| Some(s.card) == id);
+                        // Their server draws the card Enchantress replaced with the Pig.
+                        let pig = (state.temporary_effects.image_changes.iter())
+                            .find(|c| Some(c.id) == id)
+                            .and_then(|c| self.catalog.card(c.card_name).ok())
+                            .is_some_and(|c| c.key == "PIG");
                         Some(view::api::InPlay {
                             stays: status.is_some_and(|s| s.stays_out),
                             holds: card == "Garrison"
                                 || status.is_some_and(|s| !s.set_aside_card_lists.is_empty()),
+                            replaced_by: pig.then(|| "Enchantress".to_string()),
                             card,
                         })
                     })
@@ -947,7 +955,7 @@ impl Reducer {
                         kingdom: info.kingdom,
                         hidden: false,
                         members: Vec::new(),
-                        structure: None,
+                        structure: self.split_recipe(zone.index),
                         tokens: view::PileTokens {
                             embargo: state
                                 .counters
@@ -986,10 +994,7 @@ impl Reducer {
                                 .filter(|t| t.zone == zone.index && t.kind <= 5 && t.owner >= 0)
                                 .map(|t| view::PlayerToken {
                                     player: t.owner as u8,
-                                    token: self
-                                        .catalog
-                                        .label("TokenNames", t.kind)
-                                        .unwrap_or_else(|| format!("token {}", t.kind)),
+                                    token: adventure_token(t.kind),
                                 })
                                 .collect(),
                         },
@@ -1169,6 +1174,27 @@ impl Reducer {
             since_last_decision: self.logs.clone(),
         })
     }
+    /// The recipe of a pile the server marks as split, while its cards are seen to have
+    /// both names: by the rules five of each, the bottom card's under the other's.
+    fn split_recipe(&self, zone: i32) -> Option<view::PileStructure> {
+        let state = self.state().ok()?;
+        (state.pile_markers.iter()).find(|m| m.zone_index == zone && m.kind == SPLIT_PILE)?;
+        let known = &self.zones.get(&zone)?.exact;
+        let mut names = (self.pile_cards.get(&zone)?.iter()).filter_map(|id| known.get(id));
+        let bottom = names.next()?;
+        let top = names.find(|n| *n != bottom)?;
+        let group = |name: &i32| {
+            Some(view::PileGroup {
+                card: self.catalog.card(*name).ok()?.name.clone(),
+                count: 5,
+            })
+        };
+        Some(view::PileStructure {
+            kind: view::PileKind::Stacked,
+            cards: vec![group(top)?, group(bottom)?],
+            sample_size: None,
+        })
+    }
     fn notes(&self) -> Result<Vec<view::NoteView>> {
         let state = self.state()?;
         let mut notes = Vec::new();
@@ -1198,7 +1224,7 @@ impl Reducer {
             let (source, setup) = match marker.kind {
                 0 => ("Young Witch", Some(view::SetupRole::Bane)),
                 1 => ("Obelisk", Some(view::SetupRole::ChosenPile)),
-                2 => ("Split pile", None),
+                SPLIT_PILE => ("Split pile", None),
                 3 => ("Mixed pile", None),
                 4 => ("Ferryman", Some(view::SetupRole::ExtraPile)),
                 _ => ("Pile marker", None),
@@ -1523,9 +1549,7 @@ impl Reducer {
                 .filter(|t| t.owner == owner && t.kind <= 5)
                 .map(|t| {
                     Ok((
-                        self.catalog
-                            .label("TokenNames", t.kind)
-                            .unwrap_or_else(|| format!("token {}", t.kind)),
+                        adventure_token(t.kind),
                         self.zone(t.zone)
                             .ok()
                             .filter(|z| z.pile_name > 0)
@@ -1621,7 +1645,10 @@ impl Reducer {
                 debt,
             } => format!("${coins}, {potions} Potions, {debt} Debt"),
             LogArgument::Counter(n) => self.catalog.label("CounterNames", *n)?,
-            LogArgument::Token(n) => self.catalog.label("TokenNames", *n)?,
+            LogArgument::Token(n) => {
+                let token = self.state.as_ref()?.tokens.get(usize::try_from(*n).ok()?)?;
+                token_text(token.kind)?.into()
+            }
             LogArgument::Turn { owner, number, .. } => {
                 format!("{} turn {number}", self.player_name(*owner))
             }
@@ -1840,9 +1867,27 @@ impl QuestionContext for Reducer {
             .then_some(ordinal)
     }
     fn zone_name(&self, index: i32) -> Option<String> {
-        self.zone(index)
-            .ok()
-            .map(|z| format!("{} {}", self.player_name(z.owner), zone_label(z.kind)))
+        if let Some(card) = self.zone_card(index) {
+            return Some(card);
+        }
+        let z = self.zone(index).ok()?;
+        Some(if z.owner < 0 {
+            zone_label(z.kind).into()
+        } else {
+            format!("{}'s {}", self.player_name(z.owner), zone_label(z.kind))
+        })
+    }
+    fn zone_card(&self, index: i32) -> Option<String> {
+        let z = self.zone(index).ok()?;
+        if !matches!(z.kind, 4..=7 | 34) {
+            return None;
+        }
+        let name = if z.pile_name > 0 {
+            z.pile_name
+        } else {
+            self.disclosed(*z.cards.last()?).ok()??
+        };
+        Some(self.catalog.card(name).ok()?.name.clone())
     }
     fn enum_label(&self, catalog: &str, ordinal: i32) -> Option<String> {
         self.catalog.label(catalog, ordinal)
@@ -1953,6 +1998,36 @@ fn zone_key(kind: i32) -> &'static str {
         9 | 14..=19 | THE_BOX | 33 => "setAside",
         _ => zone_label(kind),
     }
+}
+
+/// An Adventures token's agent-view name, by its `TokenNames` ordinal.
+fn adventure_token(kind: i32) -> String {
+    match kind {
+        0 => "+action",
+        1 => "+buy",
+        2 => "+coin",
+        3 => "+card",
+        4 => "-cost",
+        5 => "trashing",
+        _ => return format!("token {kind}"),
+    }
+    .into()
+}
+
+/// A token as the official client's log names it (`EnglishTokenNames`).
+fn token_text(kind: i32) -> Option<&'static str> {
+    Some(match kind {
+        0 => "+Action token",
+        1 => "+Buy token",
+        2 => "+Coin token",
+        3 => "+Card token",
+        4 => "-Cost token",
+        5 => "Trashing token",
+        6 => "Journey token",
+        7 => "-Card token",
+        8 => "-Coin token",
+        _ => return None,
+    })
 }
 
 fn zone_label(kind: i32) -> &'static str {

@@ -76,12 +76,11 @@ pub fn ReplayPage(id: String) -> Element {
     let mut shown = use_signal(|| None::<(usize, Option<u8>)>);
     let summary = use_signal(|| None::<GameSummary>);
     use_context_provider(|| summary);
-    super::use_watched_game(
-        game,
-        state,
-        use_memo(super::Offers::default),
-        super::use_no_powers(),
-    );
+    let offers = use_memo(move || super::Offers {
+        notes: Some(game()),
+        ..Default::default()
+    });
+    super::use_watched_game(game, state, offers, super::use_no_powers());
 
     // Fetches the view whenever the step or seat wanted differs from the one shown.
     use_effect(move || {

@@ -200,6 +200,27 @@ fn action_game(hand: &[Card]) -> Game {
     }
     serde_json::from_value(state).unwrap()
 }
+/// Applies `answer` as the hub does ([`hub::Hub::respond_then`]): its response, then each
+/// follow-up the deciding seat is asked; nothing if any is refused.
+pub(super) fn apply(
+    game: &mut Game,
+    answer: &super::super::questions::Answer,
+) -> Result<(), String> {
+    let seat = game.pending().ok_or("nothing asked")?.player;
+    let mut next = game.clone();
+    next.respond(answer.first.clone())
+        .map_err(|e| e.to_string())?;
+    for f in &answer.then {
+        if !next.pending().is_some_and(|d| f.asks(d, seat)) {
+            break;
+        }
+        next.respond(f.response.clone())
+            .map_err(|e| format!("follow-up {f:?}: {e}"))?;
+    }
+    *game = next;
+    Ok(())
+}
+
 pub(super) fn play(game: &mut Game, card: Card) {
     let id = game
         .hand(PlayerId(0))
@@ -224,7 +245,7 @@ fn admission_checks_configuration_and_metadata_not_only_pending_question() {
     c.kingdom[0] = Card::Possession;
     cases.push(c);
     let mut c = cfg.clone();
-    c.landscapes.push(Card::Transport);
+    c.landscapes.push(Card::RoadNetwork);
     cases.push(c);
     let mut c = cfg.clone();
     c.shelters = Some(true);
@@ -241,7 +262,7 @@ fn admission_checks_configuration_and_metadata_not_only_pending_question() {
     for c in &cases {
         assert!(profile::check_supported(c, &meta, &catalog, false).is_err());
     }
-    // Admitting unreviewed cards admits Transport, never anything else refused.
+    // Admitting unreviewed cards admits Road Network, never anything else refused.
     for (i, c) in cases.iter().enumerate() {
         assert_eq!(
             profile::check_supported(c, &meta, &catalog, true).is_ok(),
@@ -1570,4 +1591,26 @@ fn the_face_down_loot_pile_shows_its_count_and_nothing_of_its_order() {
             (zone::NON_SUPPLY, vec![-1; size])
         );
     }
+}
+
+#[test]
+fn a_card_enchantress_replaced_reaches_the_client_drawn_as_the_pig() {
+    let catalog = catalog();
+    let mut game = action_game(&[Card::Smithy, Card::Copper]);
+    play(&mut game, Card::Smithy);
+    let mut state = serde_json::to_value(&game).unwrap();
+    state["turn"]["replaced"] = json!([[0, serde_json::to_value(Card::Enchantress).unwrap()]]);
+    let game: Game = serde_json::from_value(state).unwrap();
+    let update = update(&game, 0, &catalog, 1);
+    let pig = catalog.named("Pig").unwrap();
+    let changes = &update.snapshot.state.temporary_effects.image_changes;
+    assert_eq!(
+        changes.iter().map(|c| c.card_name).collect::<Vec<_>>(),
+        [pig]
+    );
+    let receiver = receive(&update, &catalog, 0);
+    let table = receiver.reducer.table().unwrap();
+    let in_play = &table.players[0].in_play;
+    assert_eq!(in_play.len(), 1);
+    assert_eq!(in_play[0].replaced_by.as_deref(), Some("Enchantress"));
 }

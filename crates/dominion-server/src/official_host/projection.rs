@@ -655,6 +655,16 @@ fn build(
             is_visible: true,
         });
     }
+    // Their client draws the card Enchantress replaced with the Pig's art.
+    let mut image_changes = vec![];
+    for (&card, &id) in &identities {
+        if view.replaced_by(card) == Some(Card::Enchantress) {
+            image_changes.push(model::ImageChange {
+                id,
+                card_name: catalog.named("Pig")?,
+            });
+        }
+    }
     let mut links: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     for lasting in view.lasting() {
         let Some(source) = lasting.source.and_then(|s| identities.get(&s).copied()) else {
@@ -768,7 +778,7 @@ fn build(
             temporary_effects: model::TemporaryEffects {
                 renames: vec![],
                 behaviour_changes: vec![],
-                image_changes: vec![],
+                image_changes,
                 card_type_changes: vec![],
             },
             associations,
@@ -1032,3 +1042,7 @@ mod rules_q_darkages;
 #[cfg(test)]
 #[path = "projection/late_sets.rs"]
 mod late_sets;
+
+#[cfg(test)]
+#[path = "projection/boards.rs"]
+mod boards;

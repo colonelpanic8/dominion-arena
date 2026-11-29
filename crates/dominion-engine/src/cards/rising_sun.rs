@@ -126,6 +126,7 @@ impl SetRules for Rules {
                 if let Some(st) = g.plays.last_mut() {
                     // Overrides a Highwayman resolved before it.
                     st.blocked = false;
+                    st.replaced_by = Some(Card::Enlightenment);
                     st.replaced = Some(Plus {
                         cards: 1,
                         actions: 1,

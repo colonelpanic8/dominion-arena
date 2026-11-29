@@ -45,6 +45,7 @@ pub enum CallError {
 pub struct Client {
     service: RunningService<RoleClient, ()>,
     clock_cues: bool,
+    note_cues: bool,
 }
 
 impl Client {
@@ -65,11 +66,18 @@ impl Client {
         Ok(Client {
             service,
             clock_cues: false,
+            note_cues: false,
         })
     }
 
     pub(crate) fn with_clock_cues(mut self, enabled: bool) -> Self {
         self.clock_cues = enabled;
+        self
+    }
+
+    /// Asks for the `NOTES` lines: for a seat whose transcript keeps what its model says.
+    pub(crate) fn with_note_cues(mut self, enabled: bool) -> Self {
+        self.note_cues = enabled;
         self
     }
 
@@ -85,6 +93,12 @@ impl Client {
                 .meta
                 .get_or_insert_with(Default::default)
                 .insert(crate::mcp::play::CLOCK_CUES_META.into(), Value::Bool(true));
+        }
+        if self.note_cues {
+            request
+                .meta
+                .get_or_insert_with(Default::default)
+                .insert(crate::mcp::play::NOTE_CUES_META.into(), Value::Bool(true));
         }
         let result = self.service.call_tool(request).await.map_err(|e| match e {
             ServiceError::McpError(e) => CallError::Refused(format!("{tool}: {}", e.message)),

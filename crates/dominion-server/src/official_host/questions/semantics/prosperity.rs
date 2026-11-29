@@ -57,7 +57,6 @@ pub(super) fn binding(
         (Rabble, P::TopDeck) if ordered => ("ORDER_CARDS", "RABBLE"),
         (Tiara, P::Play) => ("PLAY", "TIARA_PLAY"),
         (TradeRoute, P::Trash) => ("TRASH", "TRADE_ROUTE"),
-        (Vault, P::Discard) if choosing => ("COMPLEX_OR", "VAULT_OTHER"),
         (Vault, P::Discard) if own_turn => ("DISCARD", "VAULT_SELF"),
         (Vault, P::Discard) => ("DISCARD", "VAULT_OTHER"),
         (WarChest, P::Name) => {
@@ -114,9 +113,17 @@ pub(super) fn choice_shape(
         return None;
     }
     Some(Ok(match d.source? {
-        Card::Vault => {
-            ChoiceShape::Buttons(vec![(Opt::Yes, "CONTINUE"), (Opt::No, "VAULT_NO_DISCARD")])
-        }
+        Card::Vault => super::ChoiceShape::Select(
+            super::select_from_hand(
+                view,
+                Opt::Yes,
+                ("DISCARD", "VAULT_OTHER"),
+                Purpose::Discard,
+                2,
+                None,
+            ),
+            (Opt::No, "VAULT_NO_DISCARD"),
+        ),
         Card::Mountebank => {
             let curse = view
                 .hand()
@@ -140,7 +147,9 @@ pub(super) fn choice_shape(
 
 pub(super) fn ability_arguments(view: &View<'_>, t: &Trigger, c: &WireCatalog) -> AbilityArguments {
     match (t.card, t.ability) {
-        (Card::RoyalSeal | Card::Tiara, 0) => Some(ability_card(t, occasion_card(view, t), c)),
+        (Card::RoyalSeal | Card::Tiara | Card::Watchtower, 0) => {
+            Some(ability_card(t, occasion_card(view, t), c))
+        }
         // "gain Smithy (Talisman)"
         (Card::Talisman, 0) => Some(ability_card(t, occasion_card(view, t), c).and_then(
             |mut args| {
@@ -228,13 +237,14 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("QuestionTypes", "PLAY"),
         ],
         TradeRoute => &[("QuestionIds", "TRADE_ROUTE"), ("QuestionTypes", "TRASH")],
+        Watchtower => &[
+            ("AbilityNames", "WATCHTOWER_TOPDECK_REACTION"),
+            ("AbilityNames", "WATCHTOWER_TRASH_REACTION"),
+        ],
         Vault => &[
-            ("DeclineButtonIds", "CONTINUE"),
             ("DeclineButtonIds", "VAULT_NO_DISCARD"),
             ("QuestionIds", "VAULT_OTHER"),
             ("QuestionIds", "VAULT_SELF"),
-            ("QuestionTypes", "BUTTON"),
-            ("QuestionTypes", "COMPLEX_OR"),
             ("QuestionTypes", "DISCARD"),
         ],
         WarChest => &[
@@ -273,6 +283,7 @@ pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
         Tiara => &["repeated-play", "card-selection", "optional-ability"],
         TradeRoute => &["card-selection", "pile-tokens"],
         Vault => &["card-selection", "optional-effect"],
+        Watchtower => &["reaction-ability"],
         _ => return None,
     })
 }

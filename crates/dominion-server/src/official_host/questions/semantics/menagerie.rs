@@ -58,7 +58,10 @@ pub(super) fn binding(
         (WayOfTheButterfly, P::Gain) if pile => ("GAIN", "BUTTERFLY_GAIN"),
         (Wayfarer, P::Gain) if choose => ("CHOOSE_MODE", "WAYFARER"),
         (Kiln, P::Gain) if choose => ("RESOLVE_ABILITY", "GAME_MAY_REACT_WITH"),
-        (AnimalFair, P::Trash) if choose => ("COMPLEX_OR", "ANIMAL_FAIR_MAY_TRASH"),
+        (AnimalFair, P::Trash) if choose => ("TRASH", "ANIMAL_FAIR_MAY_TRASH"),
+        (Transport, P::Mode) if choose => ("COMPLEX_OR", "TRANSPORT_COMPLEX"),
+        (Transport, P::Exile) if pile => ("EXILE", "TRANSPORT_EXILE"),
+        (Transport, P::TopDeck) if cards => ("TOPDECK", "TRANSPORT_TOPDECK"),
         (AnimalFair, P::Trash) if cards => ("TRASH", "ANIMAL_FAIR_TRASH"),
         (Mastermind, P::Play) if cards => ("PLAY", "MASTERMIND"),
         (BountyHunter, P::Exile) if cards => ("EXILE", "BOUNTY_HUNTER"),
@@ -114,6 +117,81 @@ pub(super) fn binding(
     Some(Ok((kind, story, args)))
 }
 
+pub(super) fn choice_shape(
+    view: &View<'_>,
+    d: &Decision,
+) -> Option<Result<super::ChoiceShape, ProjectionError>> {
+    use dominion_engine::Opt;
+    let DecisionKind::Choose { options, .. } = &d.kind else {
+        return None;
+    };
+    match (d.source?, d.purpose, options.as_slice()) {
+        // Trashing an Action instead of paying for Animal Fair.
+        (Card::AnimalFair, Purpose::Trash, [Opt::Yes, Opt::No]) => {
+            Some(Ok(super::ChoiceShape::Select(
+                super::select_from_hand(
+                    view,
+                    Opt::Yes,
+                    ("TRASH", "ANIMAL_FAIR_MAY_TRASH"),
+                    Purpose::Trash,
+                    1,
+                    Some(dominion_engine::Types::ACTION),
+                ),
+                (Opt::No, "DONT_TRASH"),
+            )))
+        }
+        (Card::Transport, Purpose::Mode, [Opt::Mode(0), Opt::Mode(1)]) => Some(Ok(transport(view))),
+        _ => None,
+    }
+}
+
+/// Transport: exile an Action from the Supply, or put one from Exile onto the deck; an
+/// option with nothing to pick is the other one's decline button.
+fn transport(view: &View<'_>) -> super::ChoiceShape {
+    use super::{Branch, ChoiceShape, Selection, Targets};
+    use dominion_engine::{Mat, Opt, Types};
+    let action = |id| view.types(id).is_some_and(|t| t.intersects(Types::ACTION));
+    let piles: Vec<_> = view
+        .piles()
+        .filter(|p| p.in_supply())
+        .filter_map(|p| p.top().filter(|&top| action(top)).map(|top| (p.id(), top)))
+        .collect();
+    let exiled: Vec<_> = view
+        .me()
+        .and_then(|me| view.player(me).mat(Mat::Exile))
+        .unwrap_or(&[])
+        .iter()
+        .copied()
+        .filter(|&id| action(id))
+        .collect();
+    let (has_piles, has_exiled) = (!piles.is_empty(), !exiled.is_empty());
+    let exile = Selection {
+        select: Opt::Mode(0),
+        kind: "EXILE",
+        story: "TRANSPORT_MAY_EXILE",
+        purpose: Purpose::Exile,
+        targets: Targets::Piles(piles),
+        count: 1,
+    };
+    let topdeck = Selection {
+        select: Opt::Mode(1),
+        kind: "TOPDECK",
+        story: "TRANSPORT_MAY_TOPDECK",
+        purpose: Purpose::TopDeck,
+        targets: Targets::Cards(exiled),
+        count: 1,
+    };
+    match (has_piles, has_exiled) {
+        (true, true) => ChoiceShape::Branches(vec![Branch::Select(exile), Branch::Select(topdeck)]),
+        (true, false) => ChoiceShape::Select(exile, (Opt::Mode(1), "DONT_EXILE")),
+        (false, true) => ChoiceShape::Select(topdeck, (Opt::Mode(0), "DONT_TOPDECK")),
+        (false, false) => ChoiceShape::Buttons(vec![
+            (Opt::Mode(0), "DONT_EXILE"),
+            (Opt::Mode(1), "DONT_TOPDECK"),
+        ]),
+    }
+}
+
 pub(super) fn option_shape(
     view: &View<'_>,
     d: &Decision,
@@ -129,7 +207,6 @@ pub(super) fn option_shape(
         (HuntingLodge, Purpose::Discard) => {
             OptionShape::Button("DISCARD_ALL", "HUNTING_LODGE_KEEP")
         }
-        (AnimalFair, Purpose::Trash) => OptionShape::Button("CONTINUE", "DONT_TRASH"),
         (Kiln, Purpose::Gain) => match view.pending_source() {
             Some(card) => match view.card(card).map(|k| names(c, k)) {
                 Some(Ok(arg)) => OptionShape::Ability("KILN", card, vec![arg]),
@@ -219,6 +296,7 @@ pub(super) fn ability_arguments(
             .ok()
             .and_then(|i| Card::ALL.get(i).copied()),
         "GATEKEEPER_EXILE" | "TOPDECK_REACTION" => t.source.and_then(|id| view.card(id)),
+        "SLEIGH_PUT_IN_HAND_REACTION" | "SLEIGH_TOPDECK_REACTION" => super::occasion_card(view, t),
         "DELAY_PLAY" | "TURTLE_PLAY" => view
             .lasting()
             .into_iter()
@@ -239,10 +317,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         AnimalFair => &[
             ("QuestionIds", "ANIMAL_FAIR_MAY_TRASH"),
             ("QuestionIds", "ANIMAL_FAIR_TRASH"),
-            ("QuestionTypes", "COMPLEX_OR"),
-            ("QuestionTypes", "BUTTON"),
             ("QuestionTypes", "TRASH"),
-            ("DeclineButtonIds", "CONTINUE"),
             ("DeclineButtonIds", "DONT_TRASH"),
         ],
         Barge => &[
@@ -264,6 +339,10 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("QuestionTypes", "EXILE"),
         ],
         Cavalry => &[("AbilityNames", "CAVALRY")],
+        Sleigh => &[
+            ("AbilityNames", "SLEIGH_PUT_IN_HAND_REACTION"),
+            ("AbilityNames", "SLEIGH_TOPDECK_REACTION"),
+        ],
         Displace => &[
             ("QuestionIds", "DISPLACE_EXILE"),
             ("QuestionIds", "DISPLACE_GAIN"),
@@ -395,6 +474,18 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         WayOfTheSeal => &[("AbilityNames", "TOPDECK_REACTION")],
         WayOfTheSquirrel => &[("AbilityNames", "DRAW_FROM_SQUIRREL")],
         WayOfTheTurtle => &[("AbilityNames", "TURTLE_PLAY")],
+        Transport => &[
+            ("DeclineButtonIds", "DONT_EXILE"),
+            ("DeclineButtonIds", "DONT_TOPDECK"),
+            ("QuestionIds", "TRANSPORT_COMPLEX"),
+            ("QuestionIds", "TRANSPORT_EXILE"),
+            ("QuestionIds", "TRANSPORT_MAY_EXILE"),
+            ("QuestionIds", "TRANSPORT_MAY_TOPDECK"),
+            ("QuestionIds", "TRANSPORT_TOPDECK"),
+            ("QuestionTypes", "COMPLEX_OR"),
+            ("QuestionTypes", "EXILE"),
+            ("QuestionTypes", "TOPDECK"),
+        ],
         _ => &[],
     }
 }
@@ -404,12 +495,20 @@ pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
     use Card::*;
     Some(match card {
         AnimalFair => &["card-selection", "optional-effect"],
+        Transport => &[
+            "event",
+            "exile",
+            "semantic-modes",
+            "pile-selection",
+            "card-selection",
+        ],
         Barge | VillageGreen => &["semantic-modes", "duration-reminder", "duration-ability"],
         BlackCat => &["off-turn-attack", "reaction-ability"],
         BountyHunter | Sanctuary => &["exile", "card-selection"],
         CamelTrain => &["exile", "pile-selection", "duration-ability"],
         Cardinal => &["exile", "off-turn-attack", "looking", "card-selection"],
         Cavalry => &["non-supply-pile", "duration-ability"],
+        Sleigh => &["non-supply-pile", "reaction-ability"],
         Coven => &["exile", "off-turn-attack"],
         Displace => &[
             "exile",

@@ -835,6 +835,7 @@ fn enchant(g: &mut Game, f: &mut CardFrame) -> Flow {
     {
         // Overrides a Highwayman resolved before it.
         st.blocked = false;
+        st.replaced_by = Some(Card::Enchantress);
         st.replaced = Some(Plus {
             cards: 1,
             actions: 1,

@@ -71,7 +71,10 @@ Read a scenario's lists in the report, worst first:
 - *paired but placed differently*: the same thing in another place or size. Its boxes
   are in viewport pixels, theirs then ours.
 
-Then the onion-skin slider and `diff.png` show where. Change the web client, run
+Then the onion-skin slider and `diff.png` show where. To see what a scenario's steps
+actually play (without either client), `node tools/parity/coverage.mjs --only <names>`
+tallies its game's log by entry type and card, and lists the kingdom and landscape
+cards it never played, bought or used. Change the web client, run
 `just parity` again, and keep changes that raise the score without lowering another
 scenario's.
 
@@ -104,6 +107,10 @@ Village)"). When their client looks wrong, fix the projection, not our client.
   deck, so our deck composition window has nothing to be compared with.
 - A score page (after the end notice's Ok, `{ button: 'Ok' }`) is compared without its
   chat: their side bar's chat and Copy Chat have no counterpart in ours.
+- Our table is drawn here only from Arena's own views. A game watched on dominion.games
+  reaches it through the reducer (`dominion-online`), whose views are held to the engine's
+  without a browser: `cargo test -p dominion-server --lib official_host::projection::boards`
+  draws random games' piles and landscapes from both and lists where they differ.
 - A scenario with `watch` has both clients watch the game as an account with no seat
   (Wendy): theirs from its Tables tab's Spectate, ours at `/game/<id>`
   (`spectator-midgame`).

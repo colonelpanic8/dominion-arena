@@ -43,9 +43,6 @@ pub(super) fn binding(
         (HuntingGrounds, P::Either) => ("CHOOSE_MODE", "HUNTING_GROUNDS"),
         (Ironmonger, P::Discard) => ("CHOOSE_MODE", "IRONMONGER"),
         (JunkDealer, P::Trash) => ("TRASH", "JUNK_DEALER"),
-        (Mercenary, P::Trash) if matches!(d.kind, DecisionKind::Choose { .. }) => {
-            ("COMPLEX_OR", "MERCENARY_MULTIPLE")
-        }
         (Mercenary, P::Trash) => ("TRASH", "MERCENARY_MULTIPLE"),
         (Mercenary, P::Discard) => ("DISCARD", "MERCENARY_DISCARD"),
         (Mystic, P::Name) => ("WISH", "MYSTIC"),
@@ -132,9 +129,20 @@ pub(super) fn choice_shape(
         }
         Card::Ironmonger if yes_no => modes("IRONMONGER_DISCARD", "IRONMONGER_KEEP"),
         Card::Scavenger if yes_no => modes("SCAVENGER_DISCARD", "SCAVENGER_KEEP"),
-        Card::Mercenary if yes_no => {
-            ChoiceShape::Buttons(vec![(Opt::Yes, "CONTINUE"), (Opt::No, "DONT_TRASH")])
-        }
+        Card::Mercenary if yes_no => super::ChoiceShape::Select(
+            super::select_from_hand(
+                view,
+                Opt::Yes,
+                match view.hand().len() {
+                    1 => ("TRASH", "MERCENARY_ONE"),
+                    _ => ("TRASH", "MERCENARY_MULTIPLE"),
+                },
+                Purpose::Trash,
+                2,
+                None,
+            ),
+            (Opt::No, "DONT_TRASH"),
+        ),
         Card::Survivors if options.as_slice() == [Opt::Mode(0), Opt::Mode(1)] => {
             ChoiceShape::Buttons(vec![
                 (Opt::Mode(0), "DISCARD_ALL"),
@@ -296,13 +304,11 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         JunkDealer => symbols![QuestionIds.JUNK_DEALER, QuestionTypes.TRASH],
         MarketSquare => symbols![AbilityNames.MARKET_SQUARE_REACTION],
         Mercenary => symbols![
+            QuestionIds.MERCENARY_ONE,
             QuestionIds.MERCENARY_MULTIPLE,
             QuestionIds.MERCENARY_DISCARD,
-            QuestionTypes.COMPLEX_OR,
-            QuestionTypes.BUTTON,
             QuestionTypes.TRASH,
             QuestionTypes.DISCARD,
-            DeclineButtonIds.CONTINUE,
             DeclineButtonIds.DONT_TRASH,
         ],
         Mystic => symbols![QuestionIds.MYSTIC, QuestionTypes.WISH],

@@ -1,4 +1,5 @@
 use super::{catalog::WireCatalog, projection::ProjectionError};
+use crate::hub::FollowUp;
 use dominion_engine::{
     Card, CardId, Decision, DecisionKind, Move, Opt, Phase, Purpose, Response, View,
 };
@@ -21,27 +22,63 @@ pub(crate) struct PreparedQuestion {
     pub epoch: u64,
     plan: AnswerPlan,
 }
+
+/// What one of their answers says to the engine: a response to the open decision, then
+/// the follow-ups it also answers ([`crate::hub::Hub::respond_then`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub first: Response,
+    pub then: Vec<FollowUp>,
+}
+impl From<Response> for Answer {
+    fn from(first: Response) -> Self {
+        Self {
+            first,
+            then: vec![],
+        }
+    }
+}
+
 impl PreparedQuestion {
+    pub(crate) fn answer_at(
+        &self,
+        epoch: u64,
+        question_index: i32,
+        values: &[i32],
+    ) -> Result<Answer, AnswerRejection> {
+        if epoch != self.epoch {
+            return Err(AnswerRejection::StaleQuestion);
+        }
+        self.answer(question_index, values)
+    }
+    pub(crate) fn answer(
+        &self,
+        question_index: i32,
+        values: &[i32],
+    ) -> Result<Answer, AnswerRejection> {
+        if question_index != self.wire.index {
+            return Err(AnswerRejection::StaleQuestion);
+        }
+        self.plan.resolve(values)
+    }
+    /// The response to the open decision alone, without any follow-ups.
+    #[cfg(test)]
     pub(crate) fn resolve_at(
         &self,
         epoch: u64,
         question_index: i32,
         values: &[i32],
     ) -> Result<Response, AnswerRejection> {
-        if epoch != self.epoch {
-            return Err(AnswerRejection::StaleQuestion);
-        }
-        self.resolve(question_index, values)
+        self.answer_at(epoch, question_index, values)
+            .map(|a| a.first)
     }
+    #[cfg(test)]
     pub(crate) fn resolve(
         &self,
         question_index: i32,
         values: &[i32],
     ) -> Result<Response, AnswerRejection> {
-        if question_index != self.wire.index {
-            return Err(AnswerRejection::StaleQuestion);
-        }
-        self.plan.resolve(values)
+        self.answer(question_index, values).map(|a| a.first)
     }
 }
 
@@ -77,14 +114,70 @@ enum AnswerPlan {
     /// A COMPLEX_AND of the card being played and the Way to play it with, each part
     /// prefixed by how many values it has: no Way plays the card as itself.
     Way(Vec<Opt>),
+    /// No values answer `decline`; any others are `otherwise`'s.
+    Decline {
+        decline: Response,
+        otherwise: Box<AnswerPlan>,
+    },
+    /// How many values answers the open decision, and the values the question the engine
+    /// asks next (`purpose`'s, from `source`) if it asks one: a selection paid for.
+    Counted {
+        purpose: Purpose,
+        source: Option<Card>,
+        then: Box<AnswerPlan>,
+    },
+    /// `first` answers the open decision, and the values answer the question the engine
+    /// asks next (`purpose`'s, from `source`): one of their questions covering two of ours.
+    Then {
+        first: Response,
+        purpose: Purpose,
+        source: Option<Card>,
+        then: Box<AnswerPlan>,
+    },
 }
 impl AnswerPlan {
-    fn resolve(&self, values: &[i32]) -> Result<Response, AnswerRejection> {
+    fn resolve(&self, values: &[i32]) -> Result<Answer, AnswerRejection> {
         use AnswerRejection::Malformed as M;
-        Ok(match self {
+        let response = match self {
             Self::Or(children) => {
                 let (branch, rest) = values.split_first().ok_or(M("missing OR branch"))?;
                 return position(children, *branch)?.resolve(rest);
+            }
+            Self::Decline { decline, .. } if values.is_empty() => decline.clone(),
+            Self::Decline { otherwise, .. } => return otherwise.resolve(values),
+            Self::Counted {
+                purpose,
+                source,
+                then,
+            } => {
+                let count = i32::try_from(values.len()).map_err(|_| M("selection too large"))?;
+                let next = then.resolve(values)?;
+                let follow = FollowUp {
+                    purpose: *purpose,
+                    source: *source,
+                    response: next.first,
+                };
+                return Ok(Answer {
+                    first: Response::Number(count),
+                    then: std::iter::once(follow).chain(next.then).collect(),
+                });
+            }
+            Self::Then {
+                first,
+                purpose,
+                source,
+                then,
+            } => {
+                let next = then.resolve(values)?;
+                let follow = FollowUp {
+                    purpose: *purpose,
+                    source: *source,
+                    response: next.first,
+                };
+                return Ok(Answer {
+                    first: first.clone(),
+                    then: std::iter::once(follow).chain(next.then).collect(),
+                });
             }
             Self::Moves { targets, decline } => {
                 if values.is_empty() && *decline {
@@ -161,7 +254,8 @@ impl AnswerPlan {
                 }
                 response.clone()
             }
-        })
+        };
+        Ok(response.into())
     }
 }
 fn selected<T: Copy>(
@@ -631,7 +725,211 @@ fn shaped(
                 },
             )
         }
+        semantics::ChoiceShape::Select(selection, (no, button)) => {
+            let (question, then) = selected_question(c, d, &desc, selection, &id, &offered)?;
+            let question = with_decline(question, c.symbol("DeclineButtonIds", button)?);
+            (
+                question,
+                AnswerPlan::Decline {
+                    decline: Response::option(offered(&no)?),
+                    otherwise: Box::new(then),
+                },
+            )
+        }
+        semantics::ChoiceShape::Abilities(abilities, about) => {
+            let arguments = match about {
+                Some(card) => vec![semantics::names_of(c, [card])?],
+                None => vec![],
+            };
+            let elements = abilities
+                .iter()
+                .map(|(_, symbol)| {
+                    Ok(Ability {
+                        description_type: if arguments.is_empty() { 1 } else { 2 },
+                        name: c.symbol("AbilityNames", symbol)?,
+                        association: desc.association,
+                        arguments: arguments.clone(),
+                        optional: false,
+                        copy_index: 0,
+                        copy_total: 1,
+                    })
+                })
+                .collect::<Result<Vec<_>, ProjectionError>>()?;
+            let targets = abilities
+                .iter()
+                .map(|(o, _)| offered(o))
+                .collect::<Result<Vec<_>, _>>()?;
+            (
+                choice(desc, QuestionElements::Abilities(elements), 1, 1, -1)?,
+                AnswerPlan::Options {
+                    targets,
+                    min: 1,
+                    max: 1,
+                    decline: None,
+                },
+            )
+        }
+        semantics::ChoiceShape::Branches(branches) => {
+            let mut children = vec![];
+            let mut plans = vec![];
+            for branch in branches {
+                let story = |story| {
+                    described(
+                        c,
+                        "BUTTON",
+                        story,
+                        desc.association,
+                        desc.story.arguments.clone(),
+                    )
+                };
+                let (child, plan) = match branch {
+                    semantics::Branch::Select(selection) => {
+                        selected_question(c, d, &desc, selection, &id, &offered)?
+                    }
+                    semantics::Branch::Button(o, button, s) => (
+                        choice(
+                            story(s)?,
+                            QuestionElements::Cards(vec![]),
+                            0,
+                            0,
+                            c.symbol("DeclineButtonIds", button)?,
+                        )?,
+                        AnswerPlan::Constant(Response::option(offered(&o)?)),
+                    ),
+                    semantics::Branch::Mode(o, mode, s) => {
+                        let mut desc = story(s)?;
+                        desc.question_type = c.symbol("QuestionTypes", "CHOOSE_MODE")?;
+                        (
+                            choice(
+                                desc,
+                                QuestionElements::Modes(vec![c.symbol("CardModes", mode)?]),
+                                1,
+                                1,
+                                -1,
+                            )?,
+                            AnswerPlan::Options {
+                                targets: vec![offered(&o)?],
+                                min: 1,
+                                max: 1,
+                                decline: None,
+                            },
+                        )
+                    }
+                    semantics::Branch::Card(o, kind, s, card) => (
+                        choice(
+                            described(c, kind, s, desc.association, desc.story.arguments.clone())?,
+                            QuestionElements::Cards(vec![id(&card)?]),
+                            1,
+                            1,
+                            -1,
+                        )?,
+                        AnswerPlan::Options {
+                            targets: vec![offered(&o)?],
+                            min: 1,
+                            max: 1,
+                            decline: None,
+                        },
+                    ),
+                };
+                children.push(child);
+                plans.push(plan);
+            }
+            let mut desc = desc;
+            desc.question_type = c.symbol("QuestionTypes", "COMPLEX_OR")?;
+            (
+                Question {
+                    index: 0,
+                    description: desc,
+                    kind: QuestionKind::Complex(children),
+                },
+                AnswerPlan::Or(plans),
+            )
+        }
     })
+}
+
+/// A [`semantics::Selection`]: its question, and the plan answering its option and then
+/// the question the engine asks next.
+fn selected_question(
+    c: &WireCatalog,
+    d: &Decision,
+    desc: &QuestionDescription,
+    selection: semantics::Selection,
+    id: &dyn Fn(&CardId) -> Result<i32, ProjectionError>,
+    offered: &dyn Fn(&Opt) -> Result<Opt, ProjectionError>,
+) -> Result<(Question, AnswerPlan), ProjectionError> {
+    let semantics::Selection {
+        select,
+        kind,
+        story,
+        purpose,
+        targets,
+        count,
+    } = selection;
+    let (elements, then) = match targets {
+        semantics::Targets::Cards(cards) => {
+            let mut pairs = cards
+                .iter()
+                .map(|x| Ok((id(x)?, *x)))
+                .collect::<Result<Vec<_>, ProjectionError>>()?;
+            pairs.sort_by_key(|x| x.0);
+            (
+                pairs.iter().map(|x| x.0).collect(),
+                AnswerPlan::Cards {
+                    targets: pairs.iter().map(|x| x.1).collect(),
+                    min: count,
+                    max: count,
+                    reverse: false,
+                },
+            )
+        }
+        semantics::Targets::Piles(piles) => {
+            if count != 1 {
+                return Err(semantics::gap(d, "selection of more than one pile"));
+            }
+            let mut pairs = piles
+                .iter()
+                .map(|(pile, top)| Ok((id(top)?, *pile)))
+                .collect::<Result<Vec<_>, ProjectionError>>()?;
+            pairs.sort_by_key(|x| x.0);
+            (
+                pairs.iter().map(|x| x.0).collect(),
+                AnswerPlan::Piles {
+                    targets: pairs.iter().map(|x| x.1).collect(),
+                    optional: false,
+                },
+            )
+        }
+    };
+    let question = choice(
+        described(
+            c,
+            kind,
+            story,
+            desc.association,
+            desc.story.arguments.clone(),
+        )?,
+        QuestionElements::Cards(elements),
+        count,
+        count,
+        -1,
+    )?;
+    Ok((
+        question,
+        AnswerPlan::Then {
+            first: Response::option(offered(&select)?),
+            purpose,
+            source: d.source,
+            then: Box::new(then),
+        },
+    ))
+}
+
+fn with_decline(mut question: Question, button: i32) -> Question {
+    if let QuestionKind::Choice { decline, .. } = &mut question.kind {
+        *decline = button;
+    }
+    question
 }
 
 pub(super) fn prepare(
@@ -796,6 +1094,8 @@ pub(super) fn prepare(
             let triggers = view.pending_triggers();
             let mut abilities = vec![];
             let mut targets = vec![];
+            let mut plans = vec![];
+            let mut split = false;
             let mut optional = false;
             for &o in options {
                 match o {
@@ -803,9 +1103,19 @@ pub(super) fn prepare(
                         let t = triggers
                             .get(usize::from(i))
                             .ok_or(ProjectionError::Inconsistent("trigger index"))?;
-                        let symbol = semantics::ability(t.card, t.ability).ok_or_else(|| {
-                            semantics::gap(d, &format!("ability {}:{}", t.card.name(), t.ability))
-                        })?;
+                        let outcomes = semantics::split_ability(t.card, t.ability);
+                        let symbols: Vec<_> = match outcomes {
+                            Some((_, outcomes)) => outcomes.iter().map(|(s, _)| *s).collect(),
+                            None => {
+                                vec![semantics::ability(t.card, t.ability).ok_or_else(|| {
+                                    semantics::gap(
+                                        d,
+                                        &format!("ability {}:{}", t.card.name(), t.ability),
+                                    )
+                                })?]
+                            }
+                        };
+                        let symbol = symbols[0];
                         let arguments = if t.card == Card::Haven {
                             let lasting = view
                                 .lasting()
@@ -825,44 +1135,57 @@ pub(super) fn prepare(
                         } else {
                             semantics::ability_arguments(view, d, t, symbol, c)?
                         };
-                        abilities.push(Ability {
-                            description_type: if arguments.is_empty() { 1 } else { 2 },
-                            name: c.symbol("AbilityNames", symbol)?,
-                            association: t
-                                .source
-                                .and_then(|s| ids.get(&s).copied())
-                                .or_else(|| landscapes.get(&t.card).copied())
-                                .or_else(|| {
-                                    // A lasting effect's: its card, else the cards it holds.
-                                    let l = view
-                                        .lasting()
-                                        .into_iter()
-                                        .find(|l| Some(l.id) == t.lasting)?;
-                                    l.source
-                                        .into_iter()
-                                        .chain(l.data.cards.iter().copied())
-                                        .find_map(|id| ids.get(&id).copied())
-                                })
-                                // Another of that card's effects (Tiara's names none; a
-                                // second Scheme's card may be on the deck already).
-                                .or_else(|| {
-                                    view.lasting()
-                                        .iter()
-                                        .filter(|l| l.card == t.card && l.owner == t.owner)
-                                        .find_map(|l| ids.get(&l.source?).copied())
-                                })
-                                // A State is no card on the table to point at.
-                                .or_else(|| {
-                                    (t.card.kind() == dominion_engine::Kind::State).then_some(-1)
-                                })
-                                .ok_or_else(|| {
-                                    semantics::gap(d, "ability association unavailable")
-                                })?,
-                            arguments,
-                            optional: t.optional,
-                            copy_index: 0,
-                            copy_total: 1,
-                        });
+                        let association = t
+                            .source
+                            .and_then(|s| ids.get(&s).copied())
+                            .or_else(|| landscapes.get(&t.card).copied())
+                            .or_else(|| {
+                                // A lasting effect's: its card, else the cards it holds.
+                                let l = view
+                                    .lasting()
+                                    .into_iter()
+                                    .find(|l| Some(l.id) == t.lasting)?;
+                                l.source
+                                    .into_iter()
+                                    .chain(l.data.cards.iter().copied())
+                                    .find_map(|id| ids.get(&id).copied())
+                            })
+                            // Another of that card's effects (Tiara's names none; a
+                            // second Scheme's card may be on the deck already).
+                            .or_else(|| {
+                                view.lasting()
+                                    .iter()
+                                    .filter(|l| l.card == t.card && l.owner == t.owner)
+                                    .find_map(|l| ids.get(&l.source?).copied())
+                            })
+                            // A State is no card on the table to point at.
+                            .or_else(|| {
+                                (t.card.kind() == dominion_engine::Kind::State).then_some(-1)
+                            })
+                            .ok_or_else(|| semantics::gap(d, "ability association unavailable"))?;
+                        for (n, symbol) in symbols.iter().enumerate() {
+                            abilities.push(Ability {
+                                description_type: if arguments.is_empty() { 1 } else { 2 },
+                                name: c.symbol("AbilityNames", symbol)?,
+                                association,
+                                arguments: arguments.clone(),
+                                optional: t.optional,
+                                copy_index: 0,
+                                copy_total: 1,
+                            });
+                            plans.push(match outcomes {
+                                Some((purpose, outcomes)) => AnswerPlan::Then {
+                                    first: Response::option(o),
+                                    purpose,
+                                    source: Some(t.card),
+                                    then: Box::new(AnswerPlan::Constant(Response::option(
+                                        outcomes[n].1,
+                                    ))),
+                                },
+                                None => AnswerPlan::Constant(Response::option(o)),
+                            });
+                        }
+                        split |= outcomes.is_some();
                         targets.push(o);
                     }
                     Opt::No => optional = true,
@@ -886,11 +1209,22 @@ pub(super) fn prepare(
                         -1
                     },
                 )?,
-                AnswerPlan::Options {
-                    targets,
-                    min: *min,
-                    max: *max,
-                    decline: optional.then_some(Opt::No),
+                match (split, optional) {
+                    (false, _) => AnswerPlan::Options {
+                        targets,
+                        min: *min,
+                        max: *max,
+                        decline: optional.then_some(Opt::No),
+                    },
+                    // One ability per outcome: one of them at a time.
+                    _ if *max != 1 => {
+                        return Err(semantics::gap(d, "abilities by outcome, several at once"));
+                    }
+                    (true, false) => AnswerPlan::Or(plans),
+                    (true, true) => AnswerPlan::Decline {
+                        decline: Response::option(Opt::No),
+                        otherwise: Box::new(AnswerPlan::Or(plans)),
+                    },
                 },
             )
         }
@@ -974,6 +1308,38 @@ pub(super) fn prepare(
                         AnswerPlan::Names(names),
                     )
                 }
+                DecisionKind::Number { min: 0, max }
+                    if let Some((purpose, cards)) = semantics::counted_selection(view, d) =>
+                {
+                    let mut pairs = cards.iter().map(|x| Ok((id(x)?, *x))).collect::<Result<
+                        Vec<_>,
+                        ProjectionError,
+                    >>(
+                    )?;
+                    pairs.sort_by_key(|x| x.0);
+                    let max = usize::try_from(*max)
+                        .map_err(|_| ProjectionError::Inconsistent("negative count"))?
+                        .min(pairs.len());
+                    (
+                        choice(
+                            desc,
+                            QuestionElements::Cards(pairs.iter().map(|x| x.0).collect()),
+                            0,
+                            max,
+                            decline(c, purpose, 0)?,
+                        )?,
+                        AnswerPlan::Counted {
+                            purpose,
+                            source: d.source,
+                            then: Box::new(AnswerPlan::Cards {
+                                targets: pairs.iter().map(|x| x.1).collect(),
+                                min: 0,
+                                max,
+                                reverse: false,
+                            }),
+                        },
+                    )
+                }
                 DecisionKind::Number { min, max } => {
                     // A location counts from the bottom; an amount is itself.
                     let reverse = match kind {
@@ -1008,9 +1374,7 @@ pub(super) fn prepare(
                 } => {
                     if let Some(shape) = semantics::choice_shape(view, d).transpose()? {
                         shaped(c, d, desc, shape, &id)?
-                    } else if options.iter().all(|o| matches!(o, Opt::Mode(_)))
-                        && d.source != Some(Card::Torturer)
-                    {
+                    } else if options.iter().all(|o| matches!(o, Opt::Mode(_))) {
                         let source = d
                             .source
                             .ok_or_else(|| semantics::gap(d, "mode without source"))?;
@@ -1085,40 +1449,6 @@ pub(super) fn prepare(
                                 max: 1,
                                 decline: Some(Opt::No),
                             },
-                        )
-                    } else if matches!(d.source, Some(Card::Torturer | Card::Mill)) {
-                        let mut children = vec![];
-                        let mut plans = vec![];
-                        for &o in options {
-                            let (story, button) = match (d.source, o) {
-                                (Some(Card::Torturer), Opt::Mode(0)) => {
-                                    ("TORTURER_MAY_DISCARD", "CONTINUE")
-                                }
-                                (Some(Card::Torturer), Opt::Mode(1)) => {
-                                    ("TORTURER_MAY_CURSE", "TORTURER_GAIN_CURSE")
-                                }
-                                (Some(Card::Mill), Opt::Yes) => ("MILL", "CONTINUE"),
-                                (Some(Card::Mill), Opt::No) => ("MILL", "DONT_DISCARD"),
-                                _ => return Err(semantics::gap(d, "alternative binding")),
-                            };
-                            children.push(choice(
-                                description(c, "BUTTON", story, association)?,
-                                QuestionElements::Cards(vec![]),
-                                0,
-                                0,
-                                c.symbol("DeclineButtonIds", button)?,
-                            )?);
-                            plans.push(AnswerPlan::Constant(Response::option(o)));
-                        }
-                        let mut desc = desc;
-                        desc.question_type = c.symbol("QuestionTypes", "COMPLEX_OR")?;
-                        (
-                            Question {
-                                index: 0,
-                                description: desc,
-                                kind: QuestionKind::Complex(children),
-                            },
-                            AnswerPlan::Or(plans),
                         )
                     } else if let Some(shape) = semantics::option_shape(view, d, c) {
                         option_question(d, desc, options, *min, *max, shape?, &id, c)?

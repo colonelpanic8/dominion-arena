@@ -800,7 +800,7 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-fn card_info(card: Card, online: &crate::online::OnlineCards) -> CardInfo {
+pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> CardInfo {
     let d = card.def();
     CardInfo {
         name: d.name.into(),
@@ -1110,6 +1110,9 @@ async fn cancel_undo(
 struct TranscriptQuery {
     #[serde(default)]
     after: u64,
+    /// Only the entries the game's notes are worked out from.
+    #[serde(default)]
+    notes: bool,
 }
 
 fn transcript_access(api: &Api, id: &str, headers: &HeaderMap, q: &SeatQuery) -> Result<()> {
@@ -1133,9 +1136,9 @@ async fn transcript(
     seat: Queried<SeatQuery>,
 ) -> Json<dominion_protocol::transcript::TranscriptPage> {
     transcript_access(&api, &id, &headers, &query(seat)?)?;
-    let after = query(cursor)?.after;
+    let TranscriptQuery { after, notes } = query(cursor)?;
     let arena = api.arena.clone();
-    let page = blocking(move || arena.transcript(&id, after)).await?;
+    let page = blocking(move || arena.transcript(&id, after, notes)).await?;
     Ok(axum::Json(page))
 }
 
@@ -1269,8 +1272,12 @@ async fn events(
             if !watchable && holder().is_none() {
                 return Err(refused);
             }
-            let attendance = api.ident(&headers).map(|ident| api.arena.attend(&ident));
-            let held = (api.hub.watching(&id)?, attendance);
+            let ident = api.ident(&headers);
+            let watching = api
+                .hub
+                .watching(&id, ident.as_ref().map(|i| i.user.as_str()))?;
+            let attendance = ident.map(|ident| api.arena.attend(&ident));
+            let held = (watching, attendance);
             let f = feed_of(&api)?;
             Ok(feed(&api, f.version, f.chat, held, change))
         }

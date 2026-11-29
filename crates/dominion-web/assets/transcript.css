@@ -103,3 +103,25 @@ dialog.transcript-full .transcript-heading > button { padding: .5em 1.6em; font-
   .transcript-side { position: static; max-width: none; }
   .trace-block { grid-template-columns: 1fr; gap: .2em; }
 }
+
+.trace-why pre, .trace-plan pre, .trace-read pre, .trace-standing pre { display: inline-block; padding: .45em .9em; border-left: 3px solid var(--seat, var(--gold-deep)); background: rgba(255, 255, 255, .05); color: var(--text); white-space: pre-wrap; }
+
+.agent-notes { display: flex; flex-direction: column; gap: .6em; flex: none; margin-bottom: .6em; user-select: text; }
+.agent-notes > * { flex: none; }
+.agent-note-seat { padding: .5em .7em; border-left: 3px solid var(--seat, var(--gold-deep)); background: rgba(255, 255, 255, .05); }
+.agent-note-seat header { display: flex; align-items: center; justify-content: space-between; gap: .6em; }
+.agent-note { margin: .35em 0 0; line-height: 1.35; }
+.agent-note b { color: var(--gold-pale); }
+.agent-note-when { color: var(--text-muted); font-size: .9em; white-space: nowrap; }
+.agent-note-earlier summary { margin-top: .3em; color: var(--text-muted); cursor: pointer; }
+.standing { padding: .05em .55em; border-radius: 1em; font-size: .9em; font-weight: 700; color: #000; background: var(--text-muted); }
+.standing-far-ahead { background: var(--good); }
+.standing-ahead { background: color-mix(in srgb, var(--good) 55%, var(--text-muted)); }
+.standing-even { background: var(--gold-pale); }
+.standing-behind { background: color-mix(in srgb, var(--bad) 55%, var(--text-muted)); }
+.standing-far-behind { background: var(--bad); }
+.standing-chart { display: block; width: 100%; background: rgba(255, 255, 255, .05); }
+.standing-chart text { font: 5px var(--ui); fill: var(--text-muted); }
+.standing-even-line { stroke: var(--text-faint); stroke-width: .5; stroke-dasharray: 2 2; }
+.standing-chart polyline { fill: none; stroke: var(--seat, var(--gold-deep)); stroke-width: 1.1; stroke-linejoin: round; }
+.standing-chart circle { fill: var(--seat, var(--gold-deep)); }

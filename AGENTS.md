@@ -145,6 +145,10 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
   src/openai.rs           the direct OpenAI agent: the Responses API, game and playbook tools
   src/anthropic.rs        the direct Anthropic agent: the Messages API, the same tools, an
                           append-only history the API clears old game results from
+  src/usage.rs            a direct agent's tokens over its game and how much of them the
+                          prompt cache served: its archive's `direct_summary`. Whatever
+                          takes something out of a direct agent's conversation rewrites
+                          the cached conversation, so it waits for `context_tokens`
   src/t3.rs               T3 MCP client bridge: per-seat conversations, game tool calls,
                           OAuth sign-in
   src/solo.rs             `dominion solo`: a game kept in a file, its other seats idle
@@ -159,13 +163,23 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           reconstructed one of a history the game no longer has)
   src/http.rs             the HTTP API (/api), asset cache (/assets) and web client routes
   src/mcp.rs              the MCP tools, one `Session` per MCP session
-  src/mcp/play.rs         dominion/play@1: arguments, the text a session is shown
+  src/mcp/play.rs         dominion/play@1: arguments, the text a session is shown; the
+                          `NOTES` line saying when a seat's why, plan or read is wanted
+                          (`NotesAsked`, a session's own). The server keeps none of the
+                          notes: the runner's transcript does (`transcript.rs`)
     seat.rs               `PlaySeat`: how a backend's seat is observed, answered and
                           waited for (Arena's hub: `ArenaSeat`; an official account:
                           `online::mcp::Session`), and `Play`, the tools over any of
                           them. A check, result or error of state / step / wait / cards /
                           log / turns / play_treasures goes here, never in a backend
     conformance.rs        both backends' seats held to the same contract
+  src/official_host/      this server as a dominion.games server, for its client and ours
+    projection/boards.rs  one game drawn from both producers' views: the engine's, and the
+                          reducer's of the game as this transport projects it. Random games'
+                          piles and landscapes must come out alike on the table's board,
+                          but for its `KNOWN` list (each to fix, and taken off once fixed);
+                          `BOARD_SEEDS` plays more. A view the table reads one way for one
+                          producer only shows up here
   src/online/             dominion.games played through `dominion-online`: `runtime.rs`
                           keeps an account's connection, `hosted.rs` serves it from
                           `dominion serve` (watching as a `SeatView`, management),
@@ -232,7 +246,14 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           resigning
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
                           of the column's Agents tab, the dialog over the game,
-                          `/game/<id>/agents`
+                          `/game/<id>/agents`; `AgentNotes`, the agents' standings
+                          charted and each one's plan and read, over the pane
+  src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,
+                          `standing`, `read`), placed at the log line each move made
+                          (`Notes`, pure, folded from the transcript's notes page; what a
+                          model wrote before a move stands in for a missing `why`);
+                          `use_notes` keeps a game's in `GameCtx::notes`, which the log's
+                          marks and `AgentNotes` read
   src/game/undo.rs        the undo request waiting: withdraw yours, allow or refuse another's
   src/game/replay.rs      `/game/<id>/replay`: a finished game on the table at any answer, stepped
                           or played through, as everyone or one seat saw it

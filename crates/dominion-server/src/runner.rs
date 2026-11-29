@@ -130,9 +130,11 @@ pub struct AgentSpec {
     /// with Codex's ChatGPT login (`auth.json` in `auth_dir`, default `$CODEX_HOME`).
     /// anthropic: the one holding its API key (default `ANTHROPIC_API_KEY`).
     pub api_key_env: Option<String>,
-    /// openai: game updates kept verbatim in the conversation (default 60); older ones
-    /// are replaced by a note. anthropic: the game updates the API keeps when it clears
-    /// old ones (default 60).
+    /// openai, anthropic: the input tokens a conversation may reach before its old game
+    /// updates are left out (default: most of the model's context window, see the
+    /// README).
+    pub context_tokens: Option<u64>,
+    /// openai, anthropic: the game updates kept when old ones are left out (default 60).
     pub context_results: Option<usize>,
 }
 
@@ -207,9 +209,13 @@ impl AgentSpec {
         if direct && self.model.is_none() {
             return Err(format!("{}: a direct API agent needs a model", self.name));
         }
-        if !direct && (self.api_key_env.is_some() || self.context_results.is_some()) {
+        if !direct
+            && (self.api_key_env.is_some()
+                || self.context_results.is_some()
+                || self.context_tokens.is_some())
+        {
             return Err(format!(
-                "{}: api_key_env and context_results require program = \"openai\" or \"anthropic\"",
+                "{}: api_key_env, context_results and context_tokens require program = \"openai\" or \"anthropic\"",
                 self.name
             ));
         }
@@ -242,6 +248,7 @@ pub fn default_agents() -> Vec<AgentSpec> {
         history_turns: None,
         opening_analyst: None,
         api_key_env: None,
+        context_tokens: None,
         context_results: None,
         auth_dir: None,
         conversations_dir: None,

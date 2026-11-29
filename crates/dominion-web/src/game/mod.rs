@@ -66,6 +66,8 @@ pub struct GameCtx {
     pub offers: Memo<Offers>,
     /// The seats with a model at them, as the viewer may see them.
     pub models: model::Models,
+    /// What the game's agents said of their moves, plans and positions.
+    pub notes: Signal<crate::notes::Notes>,
 }
 
 /// What a game's source has besides its views. The page draws only what is offered.
@@ -78,6 +80,14 @@ pub struct Offers {
     pub say: Option<Say>,
     /// The id its agents' transcript is kept under.
     pub transcript: Option<String>,
+    /// The id its agents' notes are read under, where the transcript isn't shown too.
+    pub notes: Option<String>,
+}
+
+impl Offers {
+    fn notes(&self) -> Option<String> {
+        self.transcript.clone().or_else(|| self.notes.clone())
+    }
 }
 
 /// Where a game's chat is said in.
@@ -127,6 +137,7 @@ pub fn use_watched_game(
     let deciding = use_memo(move || state.read().deciding);
     let resigning = use_signal(|| false);
     let models = model::use_models(game, state, offers);
+    let notes = crate::notes::use_notes(use_memo(move || offers.read().notes()));
     // Whoever holds the seat watched answers for it where it is drawn.
     let answer = Callback::new(move |answer: Answer| {
         models.answer(state, answer);
@@ -148,6 +159,7 @@ pub fn use_watched_game(
         standby: powers.standby,
         offers,
         models,
+        notes,
     })
 }
 
@@ -731,6 +743,7 @@ pub fn GamePage(id: String) -> Element {
             chat: true,
             say: Some(Say::Arena),
             transcript: agents.then(|| game.read().clone()),
+            notes: None,
         }
     });
     let models = model::use_models(game, state, offers);
@@ -738,6 +751,7 @@ pub fn GamePage(id: String) -> Element {
         seat.read().is_some() && (state.read().view.as_ref()).is_some_and(|v| v.game.running)
     });
     let standby = use_memo(|| None);
+    let notes = crate::notes::use_notes(use_memo(move || offers.read().notes()));
     use_context_provider(|| GameCtx {
         game,
         seat,
@@ -771,6 +785,7 @@ pub fn GamePage(id: String) -> Element {
         standby,
         offers,
         models,
+        notes,
     });
 
     let take_token = move |token: String| {

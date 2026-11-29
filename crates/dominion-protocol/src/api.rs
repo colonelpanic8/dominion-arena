@@ -384,6 +384,10 @@ pub struct InPlay {
     /// Cards are set aside with it, or tokens lie on it.
     #[serde(default)]
     pub holds: bool,
+    /// The card whose effect replaced the instructions of the play that put it there
+    /// (Enchantress, Enlightenment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
 }
 
 /// The data of an SSE `change` event.

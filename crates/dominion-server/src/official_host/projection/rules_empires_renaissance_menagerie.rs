@@ -368,3 +368,65 @@ fn gladiators_neighbour_is_asked_about_the_revealed_card() {
         ])]
     );
 }
+
+/// The pending question's own update, for its plan.
+fn asked(game: &Game) -> super::super::questions::PreparedQuestion {
+    let seat = game.pending().unwrap().player.0;
+    update(game, seat, 2).question.unwrap()
+}
+
+#[test]
+fn scepter_asks_its_replay_beside_the_coins_and_one_answer_replays() {
+    let replays = |g: &Game| {
+        g.pending().is_some_and(|d| {
+            d.source == Some(Card::Scepter) && matches!(d.kind, DecisionKind::Choose { .. })
+        }) && story(&asked(g).wire) == symbol("QuestionIds", "SCEPTER_COMPLEX")
+    };
+    let game = find(Card::Scepter, replays);
+    let q = question(&game);
+    let QuestionKind::Complex(children) = &q.kind else {
+        panic!("Scepter asks replay or coins");
+    };
+    assert_eq!(story(&children[0]), symbol("QuestionIds", "SCEPTER_PLAY"));
+    assert_eq!(story(&children[1]), symbol("QuestionIds", "SCEPTER_MODE"));
+    let plan = asked(&game);
+    let replay = plan.answer(plan.wire.index, &[0, 0]).unwrap();
+    assert_eq!(replay.first, Response::option(Opt::Mode(1)));
+    assert_eq!(replay.then[0].purpose, Purpose::Play);
+    let played = game.turn().played.len();
+    let mut replayed = game.clone();
+    super::tests::apply(&mut replayed, &replay).unwrap();
+    assert!(replayed.turn().played.len() > played);
+    let coins = plan.answer(plan.wire.index, &[1, 0]).unwrap();
+    assert_eq!(coins.first, Response::option(Opt::Mode(0)));
+    assert!(coins.then.is_empty());
+}
+
+#[test]
+fn transport_exiles_the_pile_picked_with_its_choice() {
+    let game = find(Card::Transport, |g| {
+        g.pending().is_some_and(|d| {
+            d.source == Some(Card::Transport) && matches!(d.kind, DecisionKind::Choose { .. })
+        })
+    });
+    let q = question(&game);
+    let plan = asked(&game);
+    let me = game.pending().unwrap().player;
+    // The exile is the first branch, or the whole question beside "Don't exile".
+    let (values, exile) = match &q.kind {
+        QuestionKind::Complex(children) => (vec![0, 0], &children[0]),
+        _ => (vec![0], &q),
+    };
+    assert_eq!(story(exile), symbol("QuestionIds", "TRANSPORT_MAY_EXILE"));
+    let answer = plan.answer(plan.wire.index, &values).unwrap();
+    assert_eq!(answer.first, Response::option(Opt::Mode(0)));
+    let mut next = game.clone();
+    super::tests::apply(&mut next, &answer).unwrap();
+    let exiled = |g: &Game| {
+        g.view(me)
+            .player(me)
+            .mat(dominion_engine::Mat::Exile)
+            .map_or(0, <[_]>::len)
+    };
+    assert_eq!(exiled(&next), exiled(&game) + 1);
+}

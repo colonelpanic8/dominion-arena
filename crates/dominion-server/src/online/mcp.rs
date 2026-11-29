@@ -17,6 +17,7 @@ pub struct Session {
     managed: Option<(super::Hosted, u64)>,
     presentation: Arc<Mutex<play::Presentation>>,
     clock_cues: bool,
+    note_cues: bool,
 }
 
 const MANAGED: &str = "Manage this connection through the Arena official-game controls";
@@ -27,6 +28,7 @@ impl Session {
             client,
             managed: None,
             clock_cues: false,
+            note_cues: false,
             presentation: Arc::new(Mutex::new(play::Presentation::default())),
         }
     }
@@ -57,6 +59,7 @@ impl Session {
             seat: self,
             shown: &self.presentation,
             clock_cues: self.clock_cues,
+            note_cues: self.note_cues,
         }
     }
 }
@@ -262,6 +265,7 @@ impl ServerHandler for Session {
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         let session = Self {
             clock_cues: play::show_clock_cues(&context.meta),
+            note_cues: play::show_note_cues(&context.meta),
             ..self.clone()
         };
         Self::tool_router()

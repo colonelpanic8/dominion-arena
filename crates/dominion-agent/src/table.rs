@@ -655,6 +655,7 @@ impl Table {
                                 card: name(id)?,
                                 stays: view.stays_in_play(id),
                                 holds: view.holds(id),
+                                replaced_by: view.replaced_by(id).map(|c| c.name().to_string()),
                             })
                         })
                         .collect(),

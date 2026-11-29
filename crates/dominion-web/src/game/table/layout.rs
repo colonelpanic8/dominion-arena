@@ -79,6 +79,9 @@ pub struct Shape {
     /// An opponent's turn with "move kingdom and play area" on, and nothing for you to
     /// decide: the kingdom drops and their play row goes above it.
     pub lowered: bool,
+    /// Someone watching, no seat's: dominion.games' spectator layout, the first
+    /// player's hand at the bottom and the active opponent's face up at the top.
+    pub spectator: bool,
 }
 
 /// A row of cards: where each card's left edge is, its size and its top.
@@ -133,6 +136,8 @@ pub struct Geometry {
     pub opp_hand_right: f64,
     pub opp_hand_y: f64,
     pub opp_hand_h: f64,
+    /// [`Shape::spectator`]: the active opponent's area is drawn the right way up.
+    pub spectator: bool,
     /// The right-hand column: its tabs, and the pane of the one picked.
     pub side: Rect,
 }
@@ -186,16 +191,18 @@ impl Geometry {
         self.play_y + (i % 3) as f64 * 4.0 * self.vh
     }
 
-    /// The active opponent's hand: backs overlapping, centred.
-    pub fn opp_hand_row(&self, n: usize) -> Row {
+    /// The active opponent's hand, centred: overlapping, or 2vh apart when watched with
+    /// no backs among them.
+    pub fn opp_hand_row(&self, n: usize, backs: bool) -> Row {
         let w = self.opp_hand_h / FULL;
+        let gap = if self.spectator && !backs { 2.0 } else { -8.0 };
         Row {
             xs: spread(
                 n,
                 w,
                 self.opp_hand_x,
                 self.opp_hand_right,
-                -8.0 * self.vh,
+                gap * self.vh,
                 true,
             ),
             w,
@@ -495,21 +502,32 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
 
     let r = (LEFT_COLUMN * vw).min(2.0 * bw);
     let right = (100.0 - RIGHT_COLUMN) * vw;
-    let top = match (shape.lowered, opps > 0) {
-        (true, _) => 38.0 * vh,
-        (false, true) => 10.0 * vh,
-        (false, false) => 3.5 * vh,
+    let spec = shape.spectator;
+    let top = match (shape.lowered, opps > 0, spec) {
+        (_, false, _) => 3.5,
+        (true, true, true) => 46.0,
+        (true, true, false) => 38.0,
+        (false, true, true) => 22.0,
+        (false, true, false) => 10.0,
     };
     // Lowered, it ends above the status bar (dominion.games lets the two overlap).
-    let height = if shape.lowered { 27.0 } else { 35.0 };
-    let kingdom_box = Rect::new(r, top, right - r, height * vh);
+    let height = match (shape.lowered && opps > 0, spec) {
+        (true, _) => 65.0 - top,
+        (false, true) => 30.0,
+        (false, false) => 35.0,
+    };
+    let kingdom_box = Rect::new(r, top * vh, right - r, height * vh);
     let (kingdom, landscapes, non_supply) = kingdom_layout(shape, kingdom_box);
 
-    let play_y = if shape.lowered {
-        10.0 * vh
-    } else {
-        kingdom_box.bottom()
+    let play_y = match (shape.lowered, spec) {
+        (true, true) => 22.0 * vh,
+        (true, false) => 10.0 * vh,
+        (false, true) => 53.0 * vh,
+        (false, false) => kingdom_box.bottom(),
     };
+    let hand_h = if spec { 20.0 } else { 24.5 } * vh;
+    // Watched, the active opponent's piles and hand lie face up below the top edge.
+    let opp_y = if spec { 4.0 } else { -10.0 } * vh;
     let your_card_h = 18.0 * vh;
     let your_card_w = your_card_h / FULL;
     let opp_card_h = 17.0 * vh;
@@ -526,7 +544,7 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         play_x: 16.0 * vw,
         play_right: 76.0 * vw,
         play_y,
-        play_h: 19.0 * vh,
+        play_h: if spec { 17.0 } else { 19.0 } * vh,
         status: Rect::new(15.0 * vw, 66.0 * vh, 56.0 * vw, 8.0 * vh),
         buttons_cx: 43.0 * vw,
         buttons_bottom: 65.0 * vh,
@@ -536,20 +554,21 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         side_top: 40.0 * vh,
         hand_x: 16.0 * vw,
         hand_right: 76.0 * vw,
-        hand_y: 74.5 * vh,
-        hand_h: 24.5 * vh,
+        hand_y: 99.0 * vh - hand_h,
+        hand_h,
         your_bar: Rect::new(0.0, 79.5 * vh, 12.5 * vw, 6.0 * vh),
         your_discard: Rect::new(0.5 * vw, 86.0 * vh, your_card_w, your_card_h),
         your_deck: Rect::new(1.0 * vw + your_card_w, 86.0 * vh, your_card_w, your_card_h),
         opponent_bars: (0..opps)
             .map(|i| Rect::new(0.0, 4.0 * vh + i as f64 * bar_h, 12.5 * vw, bar_h))
             .collect(),
-        opp_discard: Rect::new(16.0 * vw, -10.0 * vh, opp_card_w, opp_card_h),
-        opp_deck: Rect::new(16.5 * vw + opp_card_w, -10.0 * vh, opp_card_w, opp_card_h),
+        opp_discard: Rect::new(16.0 * vw, opp_y, opp_card_w, opp_card_h),
+        opp_deck: Rect::new(16.5 * vw + opp_card_w, opp_y, opp_card_w, opp_card_h),
         opp_hand_x: 17.0 * vw + 36.0 * vh / FULL,
         opp_hand_right: 76.0 * vw,
-        opp_hand_y: -12.0 * vh,
-        opp_hand_h: 20.0 * vh,
+        opp_hand_y: if spec { 3.5 } else { -12.0 } * vh,
+        opp_hand_h: if spec { 18.0 } else { 20.0 } * vh,
+        spectator: spec,
         side: Rect::new(right, 0.0, RIGHT_COLUMN * vw, 100.0 * vh),
     }
 }
@@ -593,6 +612,7 @@ mod tests {
             landscapes,
             non_supply,
             lowered: false,
+            spectator: false,
         }
     }
 
@@ -707,9 +727,13 @@ mod tests {
 
     #[test]
     fn a_lowered_kingdom_ends_above_the_status_bar() {
-        for (w, h) in [(2000.0, 772.0), (1920.0, 1080.0), (1280.0, 720.0)] {
+        for ((w, h), spectator) in [(2000.0, 772.0), (1920.0, 1080.0), (1280.0, 720.0)]
+            .into_iter()
+            .flat_map(|size| [(size, false), (size, true)])
+        {
             let mut s = shape(10, 2, 4);
             s.lowered = true;
+            s.spectator = spectator;
             let g = geometry(w, h, &s);
             assert!(g.play_y < g.kingdom_box.y);
             for r in g.kingdom.iter().chain(&g.landscapes).chain(&g.non_supply) {

@@ -12,6 +12,7 @@
 //   "act"         play Actions, then Treasures, and stop before buying
 //   "villages"    from now on, turns play the Actions giving the most +Actions first
 //   "nights"      from now on, turns play Night cards in the Night phase
+//   "debts"       from now on, turns pay off what Debt they can before buying
 //   "prefer X, Y" from now on, answer other questions with the options naming X or Y
 //                 where there are any ("prefer" alone: the least again)
 //   "until P X+Y & Q Z: A, B"  turns of "turn A, B" until P (Alice or Bob) starts a
@@ -30,7 +31,14 @@ export class Driver {
   async init() {
     const { json } = await this.arena.api('GET', '/cards');
     this.types = new Map(json.map((c) => [c.name, c.types]));
+    this.piles = new Map(json.filter((c) => c.pile).map((c) => [c.name, c.pile]));
     this.actions = new Map(json.map((c) => [c.name, Number(/\+(\d+) Actions?/.exec(c.text)?.[1] ?? 0)]));
+  }
+
+  /// `card` is `name`, or with `byPile` a card of the split or mixed pile named `name`
+  /// (Augurs, Castles).
+  isOf(card, name) {
+    return card === name || (this.byPile && this.piles.get(card) === name);
   }
 
   is(card, type) {
@@ -127,6 +135,9 @@ export class Driver {
       case 'nights':
         this.nights = true;
         return;
+      case 'debts':
+        this.debts = true;
+        return;
       case 'prefer':
         this.prefer = list;
         return;
@@ -213,12 +224,17 @@ export class Driver {
         await this.answer(d, [treasure.index]);
         continue;
       }
+      const debt = this.debts && d.decision.phase === 'buy' && opts.find((o) => o.action === 'pay-debt');
+      if (debt) {
+        await this.answer(d, [debt.index]);
+        continue;
+      }
       const night = this.nights && opts.find((o) => o.action === 'play' && this.is(o.card, 'Night'));
       if (d.decision.phase === 'night' && night) {
         await this.answer(d, [night.index]);
         continue;
       }
-      const buy = d.decision.phase === 'buy' && buys.map((b) => opts.find((o) => buying(o) && o.card === b)).find(Boolean);
+      const buy = d.decision.phase === 'buy' && buys.map((b) => opts.find((o) => buying(o) && this.isOf(o.card, b))).find(Boolean);
       if (buy) {
         await this.answer(d, [buy.index]);
         if (!spree) buys = [];

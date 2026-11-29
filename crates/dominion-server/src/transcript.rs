@@ -168,6 +168,22 @@ fn call_text(name: &str, args: &Value) -> String {
 }
 
 /// The text of tool-result content: a string, or MCP / Anthropic content blocks.
+/// The most words of a note that are kept: the notes are asked to be 40 at most.
+const NOTE_WORDS: usize = 80;
+
+/// What a model wrote in one of a move's note arguments, cut to `NOTE_WORDS`.
+fn note(arg: &Value) -> Option<String> {
+    let words: Vec<&str> = arg.as_str()?.split_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+    let mut text = words[..words.len().min(NOTE_WORDS)].join(" ");
+    if words.len() > NOTE_WORDS {
+        text.push('…');
+    }
+    Some(text)
+}
+
 fn content_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
@@ -623,6 +639,23 @@ impl Normalizer {
                     }
                     _ => None,
                 };
+                if matches!(data["tool"].as_str(), Some("answer" | "step")) {
+                    let standing = args["standing"]
+                        .as_str()
+                        .and_then(crate::mcp::play::standing)
+                        .map(String::from);
+                    for (kind, name, said) in [
+                        (Kind::Plan, "plan", note(&args["plan"])),
+                        (Kind::Standing, "standing", standing),
+                        (Kind::Read, "read", note(&args["read"])),
+                        (Kind::Why, "why", note(&args["why"])),
+                    ] {
+                        if let Some(said) = said {
+                            let block = format!("{name}-{}", self.offset + 1);
+                            self.emit(&mut out, time, kind, block, false, &said);
+                        }
+                    }
+                }
                 if let Some(text) = text {
                     let block = format!("action-{}", self.offset + 1);
                     self.emit(&mut out, time, Kind::Action, block, false, &text);
@@ -729,6 +762,39 @@ mod tests {
         );
         assert_eq!(action[0].text, "Buy Silver ($3)");
         assert!(action[0].offset > full[1].offset);
+    }
+
+    #[test]
+    fn a_moves_notes_come_before_its_action_and_only_known_standings_are_kept() {
+        let mut n = Normalizer::new("attempt".into());
+        let long = vec!["word"; NOTE_WORDS + 5].join(" ");
+        let said = n.record(
+            "request",
+            &json!({"tool":"step","arguments":{"decision":"d1","indices":[],
+                "why":"  short of draw:\nSmithy  ","plan":long,"standing":"Far_Behind","read":"no village yet"}}),
+            1,
+        );
+        assert_eq!(
+            said.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [
+                Kind::Plan,
+                Kind::Standing,
+                Kind::Read,
+                Kind::Why,
+                Kind::Action
+            ]
+        );
+        assert!(said[0].text.ends_with("word…"));
+        assert_eq!(said[0].text.split_whitespace().count(), NOTE_WORDS);
+        assert_eq!(said[1].text, "far behind");
+        assert_eq!(said[3].text, "short of draw: Smithy");
+        let none = n.record(
+            "request",
+            &json!({"tool":"step","arguments":{"decision":"d2","indices":[],"standing":"winning","why":" "}}),
+            2,
+        );
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].kind, Kind::Action);
     }
 
     #[test]
