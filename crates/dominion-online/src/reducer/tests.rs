@@ -533,6 +533,44 @@ fn shared_boon_and_hex_pile_status_does_not_move_a_card_twice() {
 }
 
 #[test]
+fn a_pile_named_for_no_card_is_face_down_until_a_card_of_it_is_shown() {
+    let mut catalog = (*catalog()).clone();
+    let mut loot = catalog.cards[0].clone();
+    (loot.key, loot.name) = ("LOOT_PILE".into(), "Loot".into());
+    catalog.cards.push(loot);
+    let mut snap = snapshot();
+    snap.state.cards.push(model::Card {
+        id: 8,
+        card_name: 3,
+        pile_name: 4,
+    });
+    snap.state.zones.push(model::Zone {
+        index: 40,
+        kind: 32,
+        owner: -1,
+        pile_name: 4,
+        cards: vec![-1, -1],
+        created_by: -1,
+        attached_trait: 0,
+        is_visible: true,
+    });
+    let mut r = Reducer::new(Arc::new(catalog), 42);
+    r.replace(snap.clone()).unwrap();
+    let pile = r.view().unwrap().non_supply.remove(0);
+    assert!(pile.hidden);
+    assert_eq!((pile.top, pile.cost), (None, None));
+    // dominion.games' server names the next Loot.
+    snap.state.zones.last_mut().unwrap().cards = vec![-1, 8];
+    r.replace(snap).unwrap();
+    let pile = r.view().unwrap().non_supply.remove(0);
+    assert!(!pile.hidden && pile.cost.is_some());
+    assert_eq!(
+        (pile.card.as_str(), pile.top.as_deref()),
+        ("Loot", Some("Gold"))
+    );
+}
+
+#[test]
 fn absent_pile_top_sentinels_are_not_card_identities() {
     let mut reducer = Reducer::new(catalog(), 42);
     reducer.replace(snapshot()).unwrap();
