@@ -19,6 +19,28 @@ pub enum TranscriptKind {
     /// What a tool call returned to the model.
     Result,
     Status,
+    /// Why the model made the move that follows, as it said with the move.
+    Why,
+    /// The model's plan for the game, as it stood when the move that follows was made.
+    Plan,
+    /// How the model judged its game to stand: `ahead`, `even`, `behind` or `unclear`.
+    Standing,
+    /// What the model said holds its deck back and what it would do about it.
+    Read,
+}
+
+impl TranscriptKind {
+    /// What a game's notes are worked out from: what a model said of its moves, and
+    /// the moves and log lines that place it in the game.
+    pub const FOR_NOTES: [TranscriptKind; 7] = [
+        TranscriptKind::Why,
+        TranscriptKind::Plan,
+        TranscriptKind::Standing,
+        TranscriptKind::Read,
+        TranscriptKind::Message,
+        TranscriptKind::Action,
+        TranscriptKind::Game,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

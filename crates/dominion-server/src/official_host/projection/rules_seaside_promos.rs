@@ -72,14 +72,14 @@ fn seaside_to_promos_admits_what_it_binds() {
         Card::Prince,
         Card::Sauna,
         Card::Summon,
+        Card::Watchtower,
     ] {
         assert!(admitted.contains(&card), "{card:?} not admitted");
     }
-    // No story for what the engine asks (Watchtower's trash-or-topdeck, Stash's place in
-    // the deck), an ordering their client can't show (from the hand or play), an ability
-    // with no name (Embassy's on-gain) or an empty pile to pick (Embargo).
+    // No story for what the engine asks (Stash's place in the deck), an ordering their
+    // client can't show (from the hand or play), an ability with no name (Embassy's
+    // on-gain) or an empty pile to pick (Embargo).
     for card in [
-        Card::Watchtower,
         Card::Stash,
         Card::GhostShip,
         Card::Mandarin,

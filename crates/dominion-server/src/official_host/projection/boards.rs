@@ -172,10 +172,6 @@ const KNOWN: &[Known] = &[
         is: |_, part, engine, _| part == "badges" && engine.contains("Family of Inventors"),
     },
     Known {
-        why: "Plan's token is a `trash` token, drawn as none the table knows",
-        is: |_, part, engine, _| part == "badges" && engine.contains("trashing token"),
-    },
-    Known {
         why: "Ferryman's pile counts one Ferryman on it",
         is: |_, part, engine, _| part == "badges" && engine.contains("Ferryman (0)"),
     },

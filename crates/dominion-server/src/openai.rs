@@ -25,7 +25,7 @@ const PRUNE_BATCH: usize = 20;
 /// Times the model may stop calling tools while the game still runs.
 pub(crate) const MAX_NUDGES: u32 = 3;
 
-pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never resign or ask a person for help.";
+pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never resign or ask a person for help.";
 pub(crate) const CLOCKED_BRIEF_NOTE: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears.";
 pub(crate) const PLAYBOOK: &str = "The Dominion playbook is open to you, read-only: its AGENTS.md follows. read_file reads its other files and card_ratings is its `python3 data/card-ratings.py` lookup. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan.";
 
@@ -413,7 +413,7 @@ fn description(tool: &str) -> &'static str {
     match tool {
         "state" => "The whole game as your seat sees it, and your decision.",
         "step" => {
-            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 600). Returns what changed and the next decision."
+            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 600). Returns what changed and the next decision. why, plan, standing and read are optional notes for whoever follows your game: why with an answer that changes your deck, the others when a NOTES line asks."
         }
         "wait" => {
             "Wait without answering until your next decision, an undo request (answer_undo) or the game's end. WAITING means call it again."

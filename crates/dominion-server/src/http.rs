@@ -1110,6 +1110,9 @@ async fn cancel_undo(
 struct TranscriptQuery {
     #[serde(default)]
     after: u64,
+    /// Only the entries the game's notes are worked out from.
+    #[serde(default)]
+    notes: bool,
 }
 
 fn transcript_access(api: &Api, id: &str, headers: &HeaderMap, q: &SeatQuery) -> Result<()> {
@@ -1133,9 +1136,9 @@ async fn transcript(
     seat: Queried<SeatQuery>,
 ) -> Json<dominion_protocol::transcript::TranscriptPage> {
     transcript_access(&api, &id, &headers, &query(seat)?)?;
-    let after = query(cursor)?.after;
+    let TranscriptQuery { after, notes } = query(cursor)?;
     let arena = api.arena.clone();
-    let page = blocking(move || arena.transcript(&id, after)).await?;
+    let page = blocking(move || arena.transcript(&id, after, notes)).await?;
     Ok(axum::Json(page))
 }
 

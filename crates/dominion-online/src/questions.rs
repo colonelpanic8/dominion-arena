@@ -715,6 +715,10 @@ pub trait QuestionContext {
     fn catalog_name(&self, ordinal: i32) -> Option<String>;
     fn catalog_ordinal(&self, name: &str) -> Option<i32>;
     fn zone_name(&self, zone: i32) -> Option<String>;
+    /// The card a Supply pile or landscape zone is named after.
+    fn zone_card(&self, _zone: i32) -> Option<String> {
+        None
+    }
     fn enum_label(&self, _catalog: &str, _ordinal: i32) -> Option<String> {
         None
     }
@@ -888,6 +892,9 @@ fn element_options(
         QuestionElements::Zones(v) => v
             .iter()
             .map(|&id| {
+                if let Some(card) = c.zone_card(id) {
+                    return Ok(option("pile", card.clone(), Some(card), None));
+                }
                 let name = required(c.zone_name(id), format!("unknown question zone {id}"))?;
                 let mut o = option("pile", name.clone(), None, None);
                 o.zone = Some(name);

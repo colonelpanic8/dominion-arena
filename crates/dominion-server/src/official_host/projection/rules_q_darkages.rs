@@ -864,3 +864,49 @@ fn overpay_reserve_calls_and_boons_by_name() {
         Ok(Response::option(options[1]))
     );
 }
+
+#[test]
+fn watchtower_offers_an_ability_per_outcome_and_one_answer_takes_it() {
+    use Card::*;
+    let fresh = || {
+        let mut g = table(
+            &[Workshop, Watchtower],
+            &[Workshop, Watchtower, Copper, Copper, Estate],
+            [&[], &[]],
+        );
+        super::tests::play(&mut g, Workshop);
+        pick(&mut g, Silver);
+        g
+    };
+    let g = fresh();
+    let q = asked(&g);
+    let QuestionKind::Choice {
+        elements: QuestionElements::Abilities(abilities),
+        decline,
+        ..
+    } = &q.wire.kind
+    else {
+        panic!("Watchtower's reaction: {:?}", q.wire);
+    };
+    let names: Vec<i32> = abilities.iter().map(|a| a.name).collect();
+    assert_eq!(
+        names,
+        ["WATCHTOWER_TRASH_REACTION", "WATCHTOWER_TOPDECK_REACTION"]
+            .map(|a| sym("AbilityNames", a))
+    );
+    assert_eq!(*decline, sym("DeclineButtonIds", "DONE_REACTING"));
+    let silver_on_deck = |g: &Game| {
+        let deck = g.view(PlayerId(0)).player(PlayerId(0)).deck_size();
+        (deck, g.trash().iter().any(|&id| g.card(id) == Silver))
+    };
+    let (deck, _) = silver_on_deck(&g);
+    let mut topdecked = fresh();
+    answer(&mut topdecked, &[1]);
+    assert_eq!(silver_on_deck(&topdecked), (deck + 1, false));
+    let mut trashed = fresh();
+    answer(&mut trashed, &[0]);
+    assert_eq!(silver_on_deck(&trashed), (deck, true));
+    let mut kept = fresh();
+    answer(&mut kept, &[]);
+    assert_eq!(silver_on_deck(&kept), (deck, false));
+}

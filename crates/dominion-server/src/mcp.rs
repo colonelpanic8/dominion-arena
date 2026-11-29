@@ -235,6 +235,7 @@ pub struct Session {
     max_wait: Duration,
     presentation: Arc<Mutex<play::Presentation>>,
     clock_cues: bool,
+    note_cues: bool,
 }
 
 const NO_GAME: &str = "call new_game (Arena has token seats, no automatic bots)";
@@ -316,6 +317,7 @@ impl Session {
             peer: Arc::new(Mutex::new(None)),
             max_wait: max_wait.min(MAX_WAIT),
             clock_cues: false,
+            note_cues: false,
             presentation: Arc::new(Mutex::new(play::Presentation::default())),
         }
     }
@@ -472,6 +474,7 @@ impl Session {
             seat,
             shown: &self.presentation,
             clock_cues: self.clock_cues,
+            note_cues: self.note_cues,
         }
     }
 
@@ -546,7 +549,7 @@ impl Session {
     }
 
     #[tool(
-        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. Ordered indices are top first; [] chooses nothing. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision."
+        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. Ordered indices are top first; [] chooses nothing. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision. why, plan, standing and read are optional notes for whoever follows your game, never needed for an answer to be taken: why with an answer that changes your deck, the others when a NOTES line asks."
     )]
     async fn step(
         &self,
@@ -1333,6 +1336,7 @@ impl ServerHandler for Session {
         }
         let session = Self {
             clock_cues: play::show_clock_cues(&context.meta),
+            note_cues: play::show_note_cues(&context.meta),
             ..self.clone()
         };
         let router = Self::tool_router();
@@ -1484,6 +1488,10 @@ mod tests {
             name: None,
             expect: None,
             timeout_s: Some(0),
+            why: None,
+            plan: None,
+            standing: None,
+            read: None,
         };
         let refused = session.step(Parameters(step)).await.unwrap();
         assert_eq!(refused.is_error, Some(true));
