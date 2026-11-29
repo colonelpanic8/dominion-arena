@@ -974,6 +974,21 @@ impl Runtime {
         }
         self.answer_forced().await
     }
+    /// Records `input`, which the reducer took with `taken`: refused, it is kept as
+    /// rejected and the error returned.
+    fn take<T>(&mut self, taken: dominion_online::Result<T>, input: Input) -> Result<(), String> {
+        match taken {
+            Ok(_) => {
+                self.recorder.input(input);
+                Ok(())
+            }
+            Err(e) => {
+                let e = e.to_string();
+                self.recorder.rejected(input, &e);
+                Err(e)
+            }
+        }
+    }
     fn process(&mut self, message: Message) -> Result<bool, String> {
         if self.authentication.is_some() {
             match &message {
@@ -1166,7 +1181,14 @@ impl Runtime {
                 self.update.timers.clear();
                 self.update.timer_settings = Some(snapshot.table_options.timer_settings.clone());
                 let recorded = snapshot.clone();
-                reducer.replace(snapshot).map_err(|e| e.to_string())?;
+                if let Err(e) = reducer.replace(snapshot) {
+                    let e = e.to_string();
+                    let input = Input::Snapshot {
+                        snapshot: Box::new(recorded),
+                    };
+                    self.recorder.rejected(input, &e);
+                    return Err(e);
+                }
                 self.recorder.snapshot(reducer, recorded);
                 self.needs_snapshot = false;
                 self.request_game = false;
@@ -1175,8 +1197,8 @@ impl Runtime {
                 self.pairing = None;
             }
             Message::Event(event) => {
-                reducer.apply(event.clone()).map_err(|e| e.to_string())?;
-                self.recorder.input(Input::Event { event });
+                let taken = reducer.apply(event.clone());
+                self.take(taken, Input::Event { event })?;
             }
             Message::Timers(timers) => {
                 let received_ms = crate::hub::now_ms();
@@ -1196,14 +1218,24 @@ impl Runtime {
                 if self.needs_snapshot {
                     return Err("question arrived before reconnect snapshot".into());
                 }
-                reducer.ask(question.clone()).map_err(|e| e.to_string())?;
-                self.recorder.input(Input::Question {
-                    question: Box::new(question),
-                });
+                let taken = reducer.ask(question.clone());
+                let question = Box::new(question);
+                self.take(taken, Input::Question { question })?;
             }
             Message::Log(change) => {
-                reducer.log(&change).map_err(|e| e.to_string())?;
-                self.recorder.input(Input::Log { change });
+                let taken = reducer.log(&change);
+                if let Ok(unread) = &taken {
+                    for seq in unread {
+                        let entry = &change.entries[seq - change.start_index as usize];
+                        eprintln!(
+                            "dominion: warning: dominion.games game {}: left out log entry \
+                             {seq}, which this client can't read: {}",
+                            reducer.game_id.unwrap_or(-1),
+                            serde_json::to_string(entry).unwrap_or_else(|e| e.to_string())
+                        );
+                    }
+                }
+                self.take(taken, Input::Log { change })?;
             }
             // Details of a table other than ours are not ours: the official client ignores them too.
             Message::TableDetails(table)
@@ -1220,10 +1252,11 @@ impl Runtime {
                 for player in table.players.iter().chain(&table.bots) {
                     reducer.names.insert(player.id, player.name.clone());
                 }
+                let running = reducer.running || self.needs_snapshot;
                 if let Some(human) = &self.human
-                    && (reducer.running || self.needs_snapshot || self.update.searching)
+                    && (running || self.update.searching)
                 {
-                    human.validate(&table, reducer.player_id)?;
+                    human.validate(&table, reducer.player_id, running)?;
                 }
                 self.bots = table.bots.iter().map(|p| p.id).collect();
                 self.table = Some(table);
@@ -1462,7 +1495,7 @@ impl Runtime {
                 if table.players.len() != usize::from(options.players) {
                     return Err("REFUSED: matched player count differs".into());
                 }
-                human.validate(&table, reducer.player_id)?;
+                human.validate(&table, reducer.player_id, false)?;
                 for p in &table.players {
                     reducer.names.insert(p.id, p.name.clone());
                 }
@@ -1635,7 +1668,8 @@ impl Runtime {
             .ok_or("official server has not returned a table")?;
         let id = self.update.reducer.player_id;
         if let Some(human) = &self.human {
-            human.validate(table, id)?;
+            let running = self.update.reducer.running || self.needs_snapshot;
+            human.validate(table, id, running)?;
             return Ok(table);
         }
         if table.host_id != id

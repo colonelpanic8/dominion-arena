@@ -198,7 +198,10 @@ same account. The state-directory lock prevents two processes sharing it.
 
 Human matches require an explicit search from this process. The adapter verifies
 `AutomatchFound`, the returned rating rule and the exact player roster, then
-checks snapshots and later table membership against that roster. Table and player
+checks snapshots and later table membership against that roster. While the game runs,
+the table may list only some of the roster: dominion.games leaves the opponent out of
+the table an account comes back to, and the game's snapshot is still held to the whole
+roster. Table and player
 notifications may precede match confirmation; gameplay received in that interval
 is buffered with a fixed limit and cannot authorize agent actions. It is applied
 only after confirmation, including the snapshot roster check. A completed result
@@ -326,7 +329,9 @@ candidate groups spanning zones, so later reveals can determine previously unkno
 cards in the hand or deck. Hidden allocation identities are never observations;
 shuffles revoke copy associations. Partially unidentified groups remain conservative.
 A group with cards never seen says how many of its cards are unknown. Before the first
-turn, the log's "starts with" entries name each player's cards. A replacement snapshot
+turn, the log's "starts with" entries name each player's cards. The log only shows the
+game: an entry the client can't read is left out of it with a warning that gives the
+entry, and the game goes on. A replacement snapshot
 of the position the reducer was at, every zone holding the cards it was known to hold,
 keeps what was known of the players' cards; any other snapshot resets knowledge, since
 cards that left and joined a hidden zone while unseen leave its count the same. A count correction changes only the corrected

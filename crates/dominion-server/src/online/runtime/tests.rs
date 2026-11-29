@@ -578,6 +578,50 @@ fn decision_log_replacement_does_not_erase_the_next_question() {
     assert_eq!(runtime.update.reducer.logs.len(), 1);
 }
 
+#[test]
+fn an_unreadable_log_entry_keeps_the_game_and_a_refused_input_is_recorded() {
+    let (directory, mut runtime) = active_runtime();
+    let id = decision_id(&runtime);
+    // This client's catalog names no log entries: it can read none of them.
+    let change = model::LogChange {
+        start_index: 0,
+        entries: vec![model::LogEntry::Named {
+            name: 0,
+            depth: 0,
+            arguments: vec![dominion_online::questions::LogArgument::Player(1)],
+        }],
+    };
+    runtime.process(Message::Log(change.clone())).unwrap();
+    runtime.published();
+    assert_eq!(decision_id(&runtime), id);
+    assert!(runtime.update.reducer.logs.is_empty());
+    let unknown_zone = model::Event::PileUpdate(model::PileUpdate {
+        index: 999,
+        top_card_id: 0,
+    });
+    assert!(
+        runtime
+            .process(Message::Event(unknown_zone.clone()))
+            .is_err()
+    );
+    let path = recordings::dir(directory.path()).join("123.partial.jsonl");
+    let recorded: Vec<Input> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(recorded.contains(&Input::Log { change }));
+    let Some(Input::Rejected { input, .. }) = recorded.last() else {
+        panic!("the refused event is recorded last: {recorded:?}");
+    };
+    assert_eq!(
+        **input,
+        Input::Event {
+            event: unknown_zone
+        }
+    );
+}
+
 #[tokio::test]
 async fn resign_consumes_the_open_decision_even_if_transmission_fails() {
     let (_directory, mut runtime) = active_runtime();
@@ -2346,6 +2390,37 @@ fn another_tables_details_are_not_checked_against_the_match_being_resumed() {
     let mut changed = human_table(true);
     changed.players[1].id = 101;
     assert!(runtime.process(Message::TableDetails(changed)).is_err());
+}
+
+#[test]
+fn coming_back_to_a_running_game_the_table_may_leave_out_the_opponent() {
+    let (_directory, mut runtime) = resuming_human_match();
+    let mut reconnect = login(false);
+    reconnect.previous_reconnects = 1;
+    runtime.process(Message::Login(reconnect)).unwrap();
+    assert!(runtime.needs_snapshot);
+    let mut alone = human_table(true);
+    alone.players.retain(|p| p.id == 42);
+    alone.ready.truncate(1);
+    let human = runtime.human.clone().unwrap();
+    assert!(human.validate(&alone, 42, false).is_err());
+    runtime
+        .process(Message::TableDetails(alone.clone()))
+        .unwrap();
+    assert!(runtime.safe_table().is_ok());
+    let mut stranger = alone;
+    stranger.players.push(named(101));
+    assert!(runtime.process(Message::TableDetails(stranger)).is_err());
+    let mut snapshot = snapshot();
+    snapshot.state.players[1].player_id = 101;
+    assert!(
+        runtime
+            .process(Message::Snapshot(snapshot.clone()))
+            .is_err()
+    );
+    snapshot.state.players[1].player_id = 99;
+    runtime.process(Message::Snapshot(snapshot)).unwrap();
+    assert!(!runtime.needs_snapshot);
 }
 
 #[test]

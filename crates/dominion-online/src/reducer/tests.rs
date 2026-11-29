@@ -794,6 +794,62 @@ fn log_entries_carry_turns_players_and_entry_names() {
 }
 
 #[test]
+fn an_unreadable_log_entry_is_left_out_and_the_game_goes_on() {
+    let mut r = reducer();
+    let catalog = Arc::make_mut(&mut r.catalog);
+    catalog
+        .enums
+        .insert("LogEntryNames".into(), vec!["DRAW".into()]);
+    catalog.labels.insert(
+        "LogEntryNames".into(),
+        vec![Some("Argument0 draws Argument1.".into())],
+    );
+    r.ask(question()).unwrap();
+    let id = decision_id(&r);
+    let draw = model::LogEntry::Named {
+        name: 0,
+        depth: 0,
+        arguments: vec![
+            LogArgument::Player(1),
+            LogArgument::CardNames(vec![crate::questions::CardFrequency {
+                name: 0,
+                frequency: 1,
+            }]),
+        ],
+    };
+    let unknown = model::LogEntry::Named {
+        name: 1,
+        depth: 0,
+        arguments: vec![LogArgument::Zone(77)],
+    };
+    let unread = r
+        .log(&model::LogChange {
+            start_index: 3,
+            entries: vec![draw.clone(), unknown, draw],
+        })
+        .unwrap();
+    assert_eq!(unread, vec![4]);
+    assert_eq!(r.logs.iter().map(|l| l.seq).collect::<Vec<_>>(), [3, 5]);
+    assert_eq!(decision_id(&r), id);
+    r.apply(movement(10, 13, vec![-1], vec![4])).unwrap();
+    assert_eq!(r.view().unwrap().opponents[0].hand.count, 0);
+}
+
+#[test]
+fn log_entries_name_unseen_cards_by_their_back_and_leave_out_missing_arguments() {
+    let r = reducer();
+    // Card 0 is in our hand, card 1 in our deck.
+    assert_eq!(
+        r.render_template(
+            "Argument0 and Argument1; Argument2.".into(),
+            &[LogArgument::Card(0), LogArgument::Card(1)]
+        )
+        .unwrap(),
+        "Copper and Back; ."
+    );
+}
+
+#[test]
 fn adventures_tokens_and_piles_go_by_their_names() {
     let mut r = reducer();
     let token = |kind, owner| model::Token {

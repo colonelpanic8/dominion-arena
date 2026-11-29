@@ -64,7 +64,8 @@ agent's transcript, rated or not; each finished game is recorded in Arena's
 history for the agent that played it (else the owner), without changing anyone's
 rating or tallies here. Each account also records its games as it was told them: every
 message its client took, in `<account state>/games/<game>.partial.jsonl` while it is
-played and `<game>.jsonl` once it has finished. The history's Replay button plays a
+played and `<game>.jsonl` once it has finished; a message the client refused is kept
+there as `rejected`, with why. The history's Replay button plays a
 finished one back step by step as that account saw it
 (`GET /api/online/replays/{history id}?step=K[&logFrom=N]`, a watcher's `SeatView` with
 `replay.seat` set: no other seat's view can be asked for). A game recorded under an older
