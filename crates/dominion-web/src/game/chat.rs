@@ -138,6 +138,22 @@ pub fn Chat() -> Element {
     }
 }
 
+/// How many things were said in the game's chat since the viewer last had it in view
+/// (`looking`).
+pub fn use_unread(looking: bool) -> usize {
+    let ctx = use_game();
+    let mut seen = use_signal(|| 0_u64);
+    let st = ctx.state.read();
+    let last = st.chat_from();
+    let said = |m: &&ChatMessage| m.seq > seen() && m.kind != ChatKind::System;
+    let unread = st.chat.iter().filter(said).count();
+    drop(st);
+    if looking && seen() != last {
+        seen.set(last);
+    }
+    if looking { 0 } else { unread }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

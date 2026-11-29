@@ -80,7 +80,7 @@ pub fn ReplayPage(id: String) -> Element {
         notes: Some(game()),
         ..Default::default()
     });
-    super::use_watched_game(game, state, offers);
+    super::use_watched_game(game, state, offers, super::use_no_powers());
 
     // Fetches the view whenever the step or seat wanted differs from the one shown.
     use_effect(move || {
@@ -177,14 +177,16 @@ pub fn ReplayPage(id: String) -> Element {
         },
         None => format!("Replay of game {game}"),
     };
-    let controls = rsx! {
-        div { class: "seat-bar replay-bar", "data-replay-step": "{now}",
-            span { class: "game-title", "{title}" }
-            if !official {
-                Link { class: "replay-open", to: Route::Game { id: id.clone() }, "open game" }
+    let about = rsx! {
+        p { class: "game-name", "{title}" }
+        if !official {
+            div { class: "game-who",
+                Link { class: "replay-open", to: Route::Game { id: id.clone() }, "Open the game" }
             }
         }
-        div { class: "seat-bar replay-bar",
+    };
+    let tools = rsx! {
+        div { class: "seat-bar replay-bar dt-controls", "data-replay-step": "{now}",
             button { class: "toggle", title: "First decision", "data-replay": "start", disabled: now == 0, onclick: move |_| go(Go::Start), "⏮" }
             button { class: "toggle", title: "Previous turn", "data-replay": "prev-turn", disabled: now == 0, onclick: move |_| go(Go::PrevTurn), "«" }
             button { class: "toggle", title: "Previous step", "data-replay": "prev", disabled: now == 0, onclick: move |_| go(Go::Prev), "‹" }
@@ -201,7 +203,7 @@ pub fn ReplayPage(id: String) -> Element {
             button { class: "toggle", title: "The end", "data-replay": "end", disabled: now >= steps, onclick: move |_| go(Go::End), "⏭" }
         }
         if r.is_some() {
-            div { class: "seat-bar replay-bar",
+            div { class: "seat-bar replay-bar dt-controls",
                 input {
                     class: "replay-slider",
                     r#type: "range",
@@ -222,7 +224,7 @@ pub fn ReplayPage(id: String) -> Element {
             }
         }
         if recorded_as.is_none() {
-        div { class: "seat-bar replay-bar watch-as", "data-watch-as": "{watch_as().map(i32::from).unwrap_or(-1)}",
+        div { class: "seat-bar replay-bar watch-as dt-controls", "data-watch-as": "{watch_as().map(i32::from).unwrap_or(-1)}",
             span { class: "muted", "as:" }
             button {
                 class: if watch_as().is_none() { "toggle on" } else { "toggle" },
@@ -251,7 +253,7 @@ pub fn ReplayPage(id: String) -> Element {
         }
     };
     rsx! {
-        table::TableGame { controls }
+        table::TableGame { about, tools }
     }
 }
 

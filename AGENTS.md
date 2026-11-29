@@ -202,9 +202,10 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   assets/cards.css        card styles (cqw units; images through --dc-* variables)
   src/gallery.rs          /gallery: every card through the renderer, with filters
   src/online.rs           an official account's game watched at /online/<id>: a source
-                          of `GameCtx` for the same `GameShell`; its owner's panel (the
-                          Automatch tab's dominion.games box, under the log) and rating
-                          (Account tab)
+                          of `GameCtx` for the same `GameShell`, giving its owner the
+                          game's connection (`RunningRows`, in the Game tab), resigning
+                          and stopping its agent (`Powers`); its owner's panel on the
+                          Automatch tab (the dominion.games box) and rating (Account tab)
   src/rating.rs           ratings drawn in full (assets/rating.css): Glicko-2 and dominion.games
                           levels as their numbers, a bell curve of the uncertainty, history,
                           win chances; a player's page, the Account tab and the table's
@@ -215,10 +216,12 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           for an official account's
   src/game/mod.rs         `GameCtx`: a game as every source provides it (state, answer,
                           resign, say, and `Offers`: the chat and transcript it has), and
-                          `GameShell`, the one page all of them are shown through (`GameBar`,
-                          then the table or the plain page). A source adds only what it
-                          alone has; a page feature goes in the shell, read from `GameCtx`,
-                          never in one source's page. GamePage, this server's games: the
+                          `GameShell`, the one page all of them are shown through (the
+                          table, with what the game is in its column's Game tab, or
+                          `GameBar` over the plain page). A source adds only what it
+                          alone has (`Powers`: resigning a game shown without a seat,
+                          `Standby`); a page feature goes in the shell, read from
+                          `GameCtx`, never in one source's page. GamePage, this server's games: the
                           seat shown (one held here, else the account's from
                           `/api/me/games`, a model's the account holds, else none:
                           watching), keeping state current (the
@@ -226,22 +229,25 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           the game waits on a seat nobody has joined
   src/game/meta.rs        what `SeatView.meta` makes the page say: the account on a bar,
                           the deciding seat's time, how the game ended (pure)
-  src/game/chat.rs        the game's chat (`game-<id>`): under the log, and on the plain page
+  src/game/chat.rs        the game's chat (`game-<id>`): the column's Chat tab, and on the
+                          plain page; what was said since it was last in view
   src/game/model.rs       a seat shared with a model (README "Sharing a seat with a model"):
                           `Models` (in `GameCtx`) keeps the game's such seats and tells the
-                          state who answers the seat shown (`state::Hold`); `Aside` puts
-                          `ModelPane` (notes, asking, handing over, attaching one) in a
-                          tab beside the chat, and the agents' transcript in another
-                          (`transcript::AgentsPane`, full screen in a dialog);
-                          `HeldNotice`; `ModelControls`, the window for the models' seats
-                          the page doesn't show (prompts, taking one over). Whoever holds
-                          a seat plays it on the table from that seat's view, the
+                          state who answers the seat shown (`state::Hold`); `SeatPane`
+                          is everything done with one, for every such seat the viewer
+                          may see: its switch (`switch`, pure: its model, the viewer,
+                          and nobody where the source can stop its agent, `Standby`),
+                          the notes for whoever holds it or what its model was told,
+                          the line to it, attaching one. It is the column's Seat tab
+                          and a tab of the plain page's `Aside`; `HeldNotice`. Whoever
+                          holds a seat plays it on the table from that seat's view, the
                           decision coming with its `ModelSeat` (`Models::answer`)
-  src/game/menu.rs        the game menu (Resign, Lobby) and the question before resigning
+  src/game/menu.rs        leaving a game (`Leave`: Resign, Lobby) and the question before
+                          resigning
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
-                          beside the chat, the dialog over the game, `/game/<id>/agents`;
-                          `AgentNotes`, the agents' standings charted and each one's
-                          plan and read, over the pane
+                          of the column's Agents tab, the dialog over the game,
+                          `/game/<id>/agents`; `AgentNotes`, the agents' standings
+                          charted and each one's plan and read, over the pane
   src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,
                           `standing`, `read`), placed at the log line each move made
                           (`Notes`, pure, folded from the transcript's notes page; what a
@@ -279,7 +285,13 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           badges, `CardName`, the study view
     supply.rs players.rs prompt.rs side.rs   Supply and tabs; player bars, peeking opponent
                           piles, play row, your hand and piles; status bar, buttons, decision
-                          window; log, "more" panel, game end and score screen. Someone
+                          window; the right-hand column (`side::Column`: a strip of tabs
+                          and the one picked at the column's whole height: the log with
+                          the "more" panel, Undo and Decks under it, the chat, the
+                          shared seats, the agents' transcript, the Game tab with what
+                          the game is, the view, the sound and the ways out; a tab does
+                          one thing, and a new control goes in the tab whose thing it
+                          is), game end and score screen. Someone
                           watching sees the first player's area with hands face up; deck
                           clicks show composition by zone, using the viewer's knowledge,
                           and the zones it can't see into as one (`PlayerEntry::rest`)
@@ -368,7 +380,12 @@ tools/parity/             `just parity`: our table scored against dominion.games
   a stand-in for a missing picture or a material's shading stays where it is used.
 - Buttons: gold (`lb-button lb-gold`) for a panel's one main action, copper for a row's
   or a secondary action, stone for picking among equal choices. A toggle or filter is an
-  `Oval`; a small inline action (Copy, More games) may use its class too.
+  `Oval`; a small inline action (Copy, More games) may use its class too. On the game
+  page a `toggle` is the oval, and a few choices that exclude each other are joined in
+  a `seg` (the view, who is at a seat; a list of names that may wrap stays apart); upkeep
+  beside the status it
+  concerns is a `button.link`, and a status starts with a `dot`. Nothing opens only to
+  show one more control: no menu or disclosure for fewer than a screenful.
 - Shared pieces, before writing a new one: `Fieldset` for a tab's panels (a title, or tabs
   as `after_title`; the Tables list alone keeps dominion.games' open layout), `Face` for a
   player in a row of players, `SeatIcon` inline with a name, `OptionRow` and `Switch` for

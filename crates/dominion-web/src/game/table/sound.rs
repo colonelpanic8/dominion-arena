@@ -119,26 +119,36 @@ pub fn session_muted() -> bool {
     platform::session_get(MUTE_KEY).as_deref() == Some("1")
 }
 
-/// The page's mute toggle, a session-only override of `web_sounds`.
+/// The Game tab's sound row, a session-only override of `web_sounds`.
 #[component]
-pub fn MuteToggle(muted: Signal<bool>) -> Element {
+pub fn MuteRow(muted: Signal<bool>) -> Element {
     let settings = use_context::<Settings>().0;
     let assets = use_assets();
     if !available(&assets, &settings.read()) {
         return rsx! {};
     }
-    let on = !muted();
+    let mut set = move |m: bool| {
+        platform::session_set(MUTE_KEY, if m { "1" } else { "0" });
+        muted.set(m);
+    };
     rsx! {
-        button {
-            class: if on { "toggle on" } else { "toggle" },
-            "data-action": "mute",
-            title: if on { "Mute for this session" } else { "Unmute" },
-            onclick: move |_| {
-                let m = !muted();
-                platform::session_set(MUTE_KEY, if m { "1" } else { "0" });
-                muted.set(m);
-            },
-            if on { "Sound on" } else { "Muted" }
+        div { class: "game-opt", "data-muted": "{muted()}",
+            span { class: "game-opt-name", "Sound" }
+            span { class: "seg",
+                button {
+                    class: if muted() { "toggle" } else { "toggle on" },
+                    "data-sound": "on",
+                    onclick: move |_| set(false),
+                    "On"
+                }
+                button {
+                    class: if muted() { "toggle on" } else { "toggle" },
+                    "data-sound": "off",
+                    title: "Mute for this session",
+                    onclick: move |_| set(true),
+                    "Off"
+                }
+            }
         }
     }
 }

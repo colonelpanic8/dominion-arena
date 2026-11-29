@@ -507,8 +507,13 @@ decisions. A model's own seat taken over and a person's seat with a model attach
 the same thing from either side, and both work the same in Arena's games and in an
 official account's game on dominion.games.
 
-**Your own seat.** The chat under the log (and on the Plain page) has a second tab for
-the model at your seat. There you attach one of the server's agents, picked as a
+The table's right-hand column has a **Seat** tab (the Plain page has it beside the
+chat) for every seat of the game you share with a model or may. Its switch, **At the
+seat**, says who answers the seat's decisions and changes it: the model, **You**, and
+on dominion.games for the account's owner **Paused** (nobody: the agent is stopped, and
+picking it again sends it back). The dot on the tab says the same from any other tab.
+
+**Your own seat.** There you attach one of the server's agents, picked as a
 table's are: its model, then its reasoning effort, inference speed and runner strategy
 where the model offers a choice. You hold the seat. The model reads exactly what you
 see and answers nothing. It counts as one of your agent seats for the day. In an Arena
@@ -524,10 +529,10 @@ agent picked on the Automatch tab. While you hold the seat:
 - **When I ask / At my buys / Always** says when it writes unasked: never (the
   default), once a turn when a buy is offered, or at every decision.
 - The line under the notes asks it a question, which it answers in a note.
-- **Hand over** gives the model the seat, and **Take back** returns it. The model has
-  followed the game throughout, so it picks up on the current position. While it holds
-  the seat the table offers you no decisions and says so over the play area, and the
-  seat counts as present for a timed game.
+- The switch gives the model the seat and takes it back. The model has followed the
+  game throughout, so it picks up on the current position. While it holds the seat the
+  table offers you no decisions and says so over the play area, and the seat counts as
+  present for a timed game.
 - **Send away** detaches it: you play on without it.
 
 Where the runner has an analyst (`[clock_aware] analyst`, below), what it writes is
@@ -543,17 +548,18 @@ Arena table is told a seat has a model attached, and whether it holds the seat (
 and more"). A T3 Code agent can't be attached.
 
 **A model's own seat.** The Arena game host or linked dominion.games account owner can
-send a prompt to a model's seat from **Model controls**, and admins can on either
-backend. The model receives it with its next game observation. Whoever may hold the
-seat (an admin, and on dominion.games the account's owner) can choose **Take over
-seat**. The page then shows that seat's own view, and they play it on the table, with
-the model's tab beside the chat as for a seat of their own: its notes, asking it, and
-**Hand over** to return the seat. The model keeps following the game meanwhile. Someone
+tell a model's seat something from the line of the Seat tab, and admins can on either
+backend. The model receives it with its next game observation, and the tab lists what
+it was told. Whoever may hold the seat (an admin, and on dominion.games the account's
+owner) can pick **You** on its switch. The page then shows that seat's own view, and
+they play it on the table, with the tab as for a seat of their own: its notes, asking
+it, and the switch to return the seat. The model keeps following the game meanwhile. Someone
 who holds several seats, or has a seat of their own in the game, picks the one shown in
-the bar ("Seat:"), and the page follows the seat deciding.
+the Game tab ("Seat:"), and the page follows the seat deciding.
 
-On dominion.games, **Pause agent** takes the agent away from the account's seat. A seat
-its owner holds stays theirs to play, and the model's tab offers an agent to attach.
+On dominion.games, **Paused** on the switch takes the agent away from the account's
+seat, and picking the agent again sends it back. A seat its owner holds stays theirs to
+play when the agent stops. A game no agent has played offers one to attach.
 The account keeps who holds its seat and what its model wrote through a restart
 (`shared-seat.json`, beside `agent-job.json`).
 
@@ -1284,9 +1290,12 @@ the full contents. In a game between accounts each player's bar has their rating
 left, the status bar counts down to their forfeit ("Bo has left: forfeits in 0:47"), as
 it does for anyone's last minute, your own included. In a game with a chess clock each
 bar shows that player's time, ticking for whoever must decide and coloured once under a
-minute and under ten seconds. The game's chat is under the log,
-with the lines of those watching marked. The menu (☰) has Resign, which asks once more
-before it ends the game; the end notice and the score say who resigned or forfeited.
+minute and under ten seconds. The right-hand column is a strip of tabs, each a pane at
+the column's whole height: **Log** (with Undo and Decks under it), **Chat** (the lines
+of those watching marked; its tab counts what was said since you looked), **Seat** and
+**Agents** where the game has them, and **Game**: which game it is, whose view is shown,
+Table or Plain, the sound, and at its foot Lobby and Resign, which asks once more before
+it ends the game; the end notice and the score say who resigned or forfeited.
 
 The client keeps the seat tokens it holds in the browser's localStorage; a seat link
 `/game/<id>#token=<token>` opens a seat in another browser. Cards are drawn like
