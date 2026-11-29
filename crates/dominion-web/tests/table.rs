@@ -1061,6 +1061,47 @@ fn way_buttons_answer_the_way_question_in_advance() {
     assert!(used > 10, "used {used}");
 }
 
+/// A dominion.games game marks its split and mixed piles with notes, the view having no
+/// structure for them: the pile's mini card prints the marker, as the engine's does.
+#[test]
+fn a_noted_split_pile_prints_its_marker() {
+    let cards = card_db();
+    let table = Table::new("g", config(&["Gladiator", "Knights"], 2, 7), vec![]).unwrap();
+    let engine = board(&table.view(PlayerId(0)), None, &Default::default(), &cards);
+    let mut view = table.view(PlayerId(0));
+    for p in view.supply.iter_mut() {
+        p.structure = None;
+    }
+    for (source, pile) in [("Split pile", "Gladiator"), ("Mixed pile", "Knights")] {
+        view.notes.push(dominion_protocol::NoteView {
+            setup: None,
+            source: source.into(),
+            player: None,
+            pile: Some(pile.into()),
+            card: None,
+            count: 1,
+        });
+    }
+    let noted = board(&view, None, &Default::default(), &cards);
+    for (name, marker) in [
+        ("Gladiator", PileMarker::Split),
+        ("Knights", PileMarker::Mixed),
+    ] {
+        for b in [&engine, &noted] {
+            let pile = b
+                .supply
+                .kingdom
+                .iter()
+                .flatten()
+                .find(|p| p.name == name)
+                .unwrap();
+            assert_eq!(pile.markers, [marker], "{pile:?}");
+            assert!(pile.badges.is_empty(), "{pile:?}");
+        }
+    }
+    assert!(noted.notes.is_empty(), "{:?}", noted.notes);
+}
+
 #[test]
 fn every_setup_set_aside_is_shown_to_seats_and_spectators() {
     let cards = card_db();

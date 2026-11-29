@@ -970,7 +970,7 @@ fn note_badge(
         let marker = match (n.setup, n.source.as_str()) {
             (Some(SetupRole::Bane), _) => Some(PileMarker::Bane),
             (_, "Obelisk") if n.pile.is_some() => Some(PileMarker::Obelisk),
-            _ => None,
+            _ => structure_marker(n),
         };
         match marker {
             // The marker says it, and Obelisk's card shows the pile.
@@ -989,6 +989,16 @@ fn note_badge(
         }
     } else if let Some(l) = landscapes.iter_mut().find(|l| l.card == on) {
         l.badges.push(b);
+    }
+}
+
+/// The marker a dominion.games game's note puts on a pile whose structure the view
+/// doesn't give (its server marks split and mixed piles instead).
+fn structure_marker(n: &dominion_protocol::NoteView) -> Option<PileMarker> {
+    match (n.source.as_str(), &n.pile) {
+        ("Split pile", Some(_)) => Some(PileMarker::Split),
+        ("Mixed pile", Some(_)) => Some(PileMarker::Mixed),
+        _ => None,
     }
 }
 
@@ -1243,6 +1253,7 @@ pub fn board(
         notes: view
             .notes
             .iter()
+            .filter(|n| structure_marker(n).is_none())
             .map(|n| {
                 let mut text = format!("{}: {}", n.source, n.count);
                 for (what, v) in [

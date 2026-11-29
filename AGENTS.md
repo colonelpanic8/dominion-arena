@@ -173,6 +173,13 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           them. A check, result or error of state / step / wait / cards /
                           log / turns / play_treasures goes here, never in a backend
     conformance.rs        both backends' seats held to the same contract
+  src/official_host/      this server as a dominion.games server, for its client and ours
+    projection/boards.rs  one game drawn from both producers' views: the engine's, and the
+                          reducer's of the game as this transport projects it. Random games'
+                          piles and landscapes must come out alike on the table's board,
+                          but for its `KNOWN` list (each to fix, and taken off once fixed);
+                          `BOARD_SEEDS` plays more. A view the table reads one way for one
+                          producer only shows up here
   src/online/             dominion.games played through `dominion-online`: `runtime.rs`
                           keeps an account's connection, `hosted.rs` serves it from
                           `dominion serve` (watching as a `SeatView`, management),

@@ -107,6 +107,10 @@ Village)"). When their client looks wrong, fix the projection, not our client.
   deck, so our deck composition window has nothing to be compared with.
 - A score page (after the end notice's Ok, `{ button: 'Ok' }`) is compared without its
   chat: their side bar's chat and Copy Chat have no counterpart in ours.
+- Our table is drawn here only from Arena's own views. A game watched on dominion.games
+  reaches it through the reducer (`dominion-online`), whose views are held to the engine's
+  without a browser: `cargo test -p dominion-server --lib official_host::projection::boards`
+  draws random games' piles and landscapes from both and lists where they differ.
 - A scenario with `watch` has both clients watch the game as an account with no seat
   (Wendy): theirs from its Tables tab's Spectate, ours at `/game/<id>`
   (`spectator-midgame`).

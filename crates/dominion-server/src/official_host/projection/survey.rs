@@ -33,7 +33,12 @@ impl Rng {
     }
 }
 
-fn project_seat(game: &Game, seat: u8, index: i32) -> Result<ProjectedUpdate, String> {
+pub(super) fn project_seat(
+    game: &Game,
+    known: &KnownCards,
+    seat: u8,
+    index: i32,
+) -> Result<ProjectedUpdate, String> {
     let n = game.num_players();
     let names: Vec<_> = (0..n).map(|i| format!("Seat{}", i + 1)).collect();
     let context = HostGameContext {
@@ -73,7 +78,7 @@ fn project_seat(game: &Game, seat: u8, index: i32) -> Result<ProjectedUpdate, St
             hub::SeatObservation {
                 clock: None,
                 view: game.view(PlayerId(seat)),
-                known: &KnownCards::default(),
+                known,
                 names: &names,
                 decision_id: game.pending().map(|_| "survey"),
                 deciding: game.pending().map(|d| d.player),
@@ -288,7 +293,7 @@ pub(super) fn survey_card(card: Card, seeds: u64) -> (u32, Vec<String>) {
                 if std::env::var("SURVEY_TRACE").is_ok() {
                     eprintln!("  project seat {seat}");
                 }
-                match project_seat(&game, seat, step + 1) {
+                match project_seat(&game, &KnownCards::default(), seat, step + 1) {
                     Ok(u) if seat == decider => answer = u.question,
                     Ok(_) => {}
                     Err(e) => {

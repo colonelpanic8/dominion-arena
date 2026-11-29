@@ -800,7 +800,7 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-fn card_info(card: Card, online: &crate::online::OnlineCards) -> CardInfo {
+pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> CardInfo {
     let d = card.def();
     CardInfo {
         name: d.name.into(),

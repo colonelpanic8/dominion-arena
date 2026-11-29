@@ -37,6 +37,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 workspace = true
 
 [dev-dependencies]
+dominion-web = { path = "../dominion-web" }
 tokio = { version = "1.54.1", features = ["test-util"] }
 socket2 = "0.6"
 tokio-tungstenite = "0.28"
