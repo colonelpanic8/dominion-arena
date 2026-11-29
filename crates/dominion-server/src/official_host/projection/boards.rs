@@ -168,14 +168,6 @@ const KNOWN: &[Known] = &[
         is: |name, _, _, _| name.ends_with(" Drawpile") || name.starts_with("Black Market "),
     },
     Known {
-        why: "Family of Inventors' Favor tokens are on no pile",
-        is: |_, part, engine, _| part == "badges" && engine.contains("Family of Inventors"),
-    },
-    Known {
-        why: "Ferryman's pile counts one Ferryman on it",
-        is: |_, part, engine, _| part == "badges" && engine.contains("Ferryman (0)"),
-    },
-    Known {
         why: "a pile out of the Supply is called a Kingdom pile where its card is one \
               (Ferryman's pile, the Ruins)",
         is: |_, part, engine, reducer| part == "kingdom" && engine == "false" && reducer == "true",

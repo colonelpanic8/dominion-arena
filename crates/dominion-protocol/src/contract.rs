@@ -1,11 +1,12 @@
 //! What every producer of a view holds to beyond its JSON Schema: the names zones and
-//! landscape kinds go by, counts that add up (a zone's `order` too), decisions whose groups can be told
-//! apart, and table extras that say no more than the view. The table and the agents read a view by these, whoever made it: the
-//! engine's projection and the dominion.games reducer both test theirs against
+//! landscape kinds go by, counts that add up (a zone's `order` too), decisions whose
+//! groups can be told apart, notes that count only tokens, and table extras that say no
+//! more than the view. The table and the agents read a view by these, whoever made it:
+//! the engine's projection and the dominion.games reducer both test theirs against
 //! [`violations`].
 
 use crate::api::TableExtras;
-use crate::{AgentDecision, AgentView, CardCount, PlayerView};
+use crate::{AgentDecision, AgentView, CardCount, PlayerView, SetupRole};
 use std::collections::BTreeSet;
 
 /// The zones a player's `otherZones` holds: set-aside cards, cards taken off a deck
@@ -158,6 +159,19 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
         }
         if l.cost.is_some() && !matches!(l.kind.as_str(), "event" | "project" | "other") {
             out.push(format!("{} is a {} with a cost", l.card, l.kind));
+        }
+    }
+    // A note's count is tokens or VP, which the table draws: a pile's role has none.
+    for n in &view.notes {
+        let marks = matches!(
+            n.setup,
+            Some(SetupRole::Bane | SetupRole::ExtraPile | SetupRole::ChosenPile)
+        );
+        if marks && n.count != 0 {
+            out.push(format!(
+                "{}'s note of a pile's role counts {}",
+                n.source, n.count
+            ));
         }
     }
     for e in &view.since_last_decision {

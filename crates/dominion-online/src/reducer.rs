@@ -23,6 +23,8 @@ const DRUID_BOONS: i32 = 20;
 const MOUSE_CARD: i32 = 22;
 const THE_BOX: i32 = 30;
 const SINISTER_PLOT: i32 = 13;
+/// The official client's `CounterNames.FAVORS`.
+const FAVORS: i32 = 15;
 /// The pile marker of a split pile.
 const SPLIT_PILE: i32 = 2;
 
@@ -1219,6 +1221,18 @@ impl Reducer {
                 });
             }
         }
+        for c in &state.counters {
+            if let Some((source, pile)) = self.inventors_favors(c) {
+                notes.push(view::NoteView {
+                    setup: None,
+                    source,
+                    player: None,
+                    pile: Some(pile),
+                    card: None,
+                    count: c.value,
+                });
+            }
+        }
         for marker in &state.pile_markers {
             let zone = self.zone(marker.zone_index)?;
             let (source, setup) = match marker.kind {
@@ -1235,7 +1249,7 @@ impl Reducer {
                 player: None,
                 pile: Some(self.catalog.card(zone.pile_name)?.name.clone()),
                 card: None,
-                count: 1,
+                count: 0,
             });
         }
         for zone in state.zones.iter().filter(|z| z.owner < 0) {
@@ -1323,6 +1337,23 @@ impl Reducer {
         }
         Ok(notes)
     }
+    /// Nobody's Favor tokens on a Supply pile, in a game with Family of Inventors, which
+    /// puts them there: the Ally's name and the pile's.
+    fn inventors_favors(&self, c: &model::Counter) -> Option<(String, String)> {
+        if c.kind != FAVORS || c.owner >= 0 || !c.is_visible || c.value == 0 {
+            return None;
+        }
+        let pile = self.zone(c.zone).ok()?;
+        if !matches!(pile.kind, 4..=6) || pile.pile_name <= 0 {
+            return None;
+        }
+        let ally = (self.state().ok()?.zones.iter())
+            .filter(|z| matches!(z.kind, 7 | 34))
+            .filter_map(|z| self.catalog.card(self.pile_name(z)).ok())
+            .find(|card| card.key == "FAMILY_OF_INVENTORS")?;
+        let pile = self.catalog.card(pile.pile_name).ok()?;
+        Some((ally.name.clone(), pile.name.clone()))
+    }
     /// `owner`'s counters (nobody's: -1) that no other part of the view shows, by name.
     /// Left out are the turn's Actions, Buys and money, a player's points and tokens,
     /// and the tokens on piles and landscapes.
@@ -1338,6 +1369,7 @@ impl Reducer {
                 (false, true) => matches!(c.kind, 6 | 7 | 9 | 10 | 18),
                 (false, false) => false,
             };
+            let shown = shown || self.inventors_favors(c).is_some();
             if c.owner != owner || !c.is_visible || shown || c.value == 0 {
                 continue;
             }
