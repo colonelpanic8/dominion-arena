@@ -159,6 +159,10 @@ export const CARDS = [
     },
     steps: [],
   },
+  // The same cards played: only the question a scenario stops at must be one the
+  // transport maps, and these stop at Alice's Buy phase.
+  batch('unplayed-play', "cards whose questions the transport doesn't map, played in the steps: Watchtower, Farmhands, Scepter, Rice Broker, Tea House, Ghost Ship, Embassy, Haunted Woods, Sleigh, Stash", ['Watchtower', 'Farmhands', 'Scepter', 'Rice Broker', 'Tea House', 'Ghost Ship', 'Embassy', 'Haunted Woods', 'Sleigh', 'Stash'], ['Road Network', 'Quest', 'Transport', 'Scrounge', 'Asceticism', 'Approaching Army', 'Family of Inventors'], { focus: true }),
+  batch('unplayed-play-2', "more of them: Mandarin, Kitsune, Riverboat, Mountain Shrine, Importer, Sycophant, Bauble, Odysseys, Wizards, Black Market; Tax, Panic", ['Mandarin', 'Kitsune', 'Riverboat', 'Mountain Shrine', 'Importer', 'Sycophant', 'Bauble', 'Odysseys', 'Wizards', 'Black Market'], ['Tax', 'Panic'], { focus: true }),
   {
     name: 'mountebank-curse',
     about: "a question about a card from hand for another player's Attack: Mountebank's Curse to discard",
