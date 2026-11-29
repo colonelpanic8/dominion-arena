@@ -25,7 +25,7 @@ impl NoteKind {
         match self {
             NoteKind::Why => "Why",
             NoteKind::Plan => "Plan",
-            NoteKind::Read => "Read",
+            NoteKind::Read => "Assessment",
         }
     }
 }
@@ -90,6 +90,8 @@ pub struct Note {
     pub text: String,
     /// A read's judgement of the game.
     pub standing: Option<Standing>,
+    /// The move it came with, as the agent's harness named it: "Buy Smithy ($4)".
+    pub action: String,
     /// The first log entry the move it came with made.
     pub seq: usize,
     /// It is what the model wrote before the move, not a note given with it.
@@ -107,11 +109,40 @@ struct Said {
     read: Option<String>,
     standing: Option<Standing>,
     prose: Option<String>,
+    action: String,
 }
 
 impl Said {
     fn is_empty(&self) -> bool {
         *self == Said::default()
+    }
+
+    /// Its notes, the move's first log entry being `seq`.
+    fn notes(self, seat: u8, agent: &str, seq: usize) -> Vec<Note> {
+        let note = |kind, text, standing, prose| Note {
+            seat,
+            agent: agent.to_string(),
+            kind,
+            text,
+            standing,
+            action: self.action.clone(),
+            seq,
+            prose,
+        };
+        let mut notes = vec![];
+        if let Some(plan) = self.plan {
+            notes.push(note(NoteKind::Plan, plan, None, false));
+        }
+        if self.read.is_some() || self.standing.is_some() {
+            let text = self.read.unwrap_or_default();
+            notes.push(note(NoteKind::Read, text, self.standing, false));
+        }
+        match (self.why, self.prose) {
+            (Some(why), _) => notes.push(note(NoteKind::Why, why, None, false)),
+            (None, Some(prose)) => notes.push(note(NoteKind::Why, prose, None, true)),
+            (None, None) => {}
+        }
+        notes
     }
 }
 
@@ -124,6 +155,12 @@ struct Seat {
     saying: Said,
     /// The last move's, waiting for a log line.
     moved: Option<Said>,
+    /// The last log entry its transcript has.
+    seen: Option<usize>,
+    /// The last move's notes until that log line comes, where it will be: the entry
+    /// after the last the seat was shown. A seat hears of its turn's last move only
+    /// once it is asked again, a turn of every other player's later.
+    waiting: Vec<Note>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -181,8 +218,9 @@ impl Notes {
             Kind::Action => {
                 // Looking a card up is no move, and what was written before the
                 // Treasures were played is about the buy after them.
-                let passing = a.text.starts_with("Look up ")
-                    || (a.text == "Play Treasures" && seat.saying.is_empty());
+                let treasures = matches!(a.text.as_str(), "Play Treasures" | "Autoplay Treasures");
+                let passing =
+                    a.text.starts_with("Look up ") || (treasures && seat.saying.is_empty());
                 if passing {
                     return;
                 }
@@ -202,35 +240,19 @@ impl Notes {
                     said.read = said.read.or(refused.read);
                     said.standing = said.standing.or(refused.standing);
                 }
+                said.action = a.text;
+                let next = seat.seen.map_or(0, |seen| seen + 1);
+                seat.waiting = said.clone().notes(at, &agent, next);
                 seat.moved = Some(said);
             }
             Kind::Game => {
-                let seq = a.block.strip_prefix("game/").and_then(|s| s.parse().ok());
-                let (Some(seq), Some(said)) = (seq, seat.moved.take()) else {
+                let Some(seq) = a.block.strip_prefix("game/").and_then(|s| s.parse().ok()) else {
                     return;
                 };
-                let mut note = |kind, text: String, standing, prose| {
-                    self.notes.push(Note {
-                        seat: at,
-                        agent: agent.clone(),
-                        kind,
-                        text,
-                        standing,
-                        seq,
-                        prose,
-                    });
-                };
-                if let Some(plan) = said.plan {
-                    note(NoteKind::Plan, plan, None, false);
-                }
-                if said.read.is_some() || said.standing.is_some() {
-                    let text = said.read.unwrap_or_default();
-                    note(NoteKind::Read, text, said.standing, false);
-                }
-                match (said.why, said.prose) {
-                    (Some(why), _) => note(NoteKind::Why, why, None, false),
-                    (None, Some(prose)) => note(NoteKind::Why, prose, None, true),
-                    (None, None) => {}
+                seat.seen = seat.seen.max(Some(seq));
+                if let Some(said) = seat.moved.take() {
+                    seat.waiting.clear();
+                    self.notes.extend(said.notes(at, &agent, seq));
                 }
             }
             _ => {}
@@ -239,61 +261,117 @@ impl Notes {
 
     /// The seats with notes, each with its agent's name.
     pub fn agents(&self) -> BTreeMap<u8, String> {
-        (self.notes.iter())
-            .map(|n| (n.seat, n.agent.clone()))
-            .collect()
+        self.all().map(|n| (n.seat, n.agent.clone())).collect()
+    }
+
+    /// Every note: those placed, then each seat's still waiting for its log line.
+    fn all(&self) -> impl DoubleEndedIterator<Item = &Note> {
+        (self.notes.iter()).chain(self.seats.values().flat_map(|seat| &seat.waiting))
     }
 
     /// A seat's notes of one kind, oldest first.
     pub fn of(&self, seat: u8, kind: NoteKind) -> impl DoubleEndedIterator<Item = &Note> {
-        (self.notes.iter()).filter(move |n| n.seat == seat && n.kind == kind)
+        self.all().filter(move |n| n.seat == seat && n.kind == kind)
     }
 
-    /// Each seat's judgements of its game as a line: where its reads fall across the
-    /// game (0 at the first read anyone gave, 1 at the last) and how far ahead it
-    /// judged itself (`Standing::level`). Unclear reads are no point of it.
-    pub fn standings(&self) -> Vec<(u8, Vec<(f64, i8)>)> {
-        let points = |seat| {
-            (self.of(seat, NoteKind::Read))
-                .filter_map(|n| Some((n.seq, n.standing?.level()?)))
-                .collect::<Vec<_>>()
+    /// Each seat's judgements of its game as a line: its assessments that place it
+    /// (`Standing::level`: an unclear one is no point), each with where it falls across
+    /// the game's turns (`Turns::across`). Of two made in one turn the later is.
+    pub fn standings(&self, turns: &Turns) -> Vec<(u8, Vec<(f64, &Note)>)> {
+        let line = |seat| {
+            let mut points: Vec<(f64, &Note)> = vec![];
+            let placed = |n: &&Note| n.standing.and_then(Standing::level).is_some();
+            for note in self.of(seat, NoteKind::Read).filter(placed) {
+                let across = turns.across(note.seq);
+                if points.last().is_some_and(|last| last.0 == across) {
+                    points.pop();
+                }
+                points.push((across, note));
+            }
+            points
         };
-        let lines: Vec<(u8, Vec<(usize, i8)>)> = (self.agents().into_keys())
-            .map(|seat| (seat, points(seat)))
+        (self.agents().into_keys())
+            .map(|seat| (seat, line(seat)))
             .filter(|(_, points)| !points.is_empty())
-            .collect();
-        let seqs = || lines.iter().flat_map(|(_, points)| points).map(|p| p.0);
-        let (first, last) = (seqs().min().unwrap_or(0), seqs().max().unwrap_or(0));
-        let across = |seq: usize| match last - first {
-            0 => 0.5,
-            span => (seq - first) as f64 / span as f64,
-        };
-        (lines.iter())
-            .map(|(seat, points)| {
-                let points = points.iter().map(|&(seq, level)| (across(seq), level));
-                (*seat, points.collect())
-            })
             .collect()
     }
 
     /// The notes placed at log entries `from..until`.
     pub fn within(&self, from: usize, until: usize) -> Vec<Note> {
-        (self.notes.iter())
-            .filter(|n| (from..until).contains(&n.seq))
+        (self.all().filter(|n| (from..until).contains(&n.seq)))
             .cloned()
             .collect()
     }
 }
 
-/// The turn a log entry was made in, as "turn 5" or, in another player's, "P2's turn 5".
-pub fn turn_of(log: &[LogEntry], seq: usize, seat: u8) -> Option<String> {
-    let start = (log.iter().rev()).find(|e| e.seq <= seq && e.kind == "turn-start")?;
-    let number = (start.text.rsplit(' ').next())
-        .and_then(|n| n.trim_end_matches('.').parse::<u32>().ok())?;
-    Some(match start.player {
-        Some(p) if p != seat => format!("P{}'s turn {number}", p + 1),
-        _ => format!("turn {number}"),
-    })
+/// A turn as the log starts it: its first entry, whose it is and that player's count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Turn {
+    seq: usize,
+    player: Option<u8>,
+    number: u32,
+}
+
+/// A game's turns so far, read from its log.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Turns(Vec<Turn>);
+
+impl Turns {
+    pub fn of(log: &[LogEntry]) -> Turns {
+        let turn = |e: &LogEntry| {
+            let number = e.text.rsplit(' ').next()?.trim_end_matches('.');
+            Some(Turn {
+                seq: e.seq,
+                player: e.player,
+                number: number.parse().ok()?,
+            })
+        };
+        Turns(
+            (log.iter().filter(|e| e.kind == "turn-start"))
+                .filter_map(turn)
+                .collect(),
+        )
+    }
+
+    fn index(&self, seq: usize) -> Option<usize> {
+        self.0.iter().rposition(|t| t.seq <= seq)
+    }
+
+    /// The turn a log entry was made in, as "turn 5" or, in another player's, "P2's turn 5".
+    pub fn name(&self, seq: usize, seat: u8) -> Option<String> {
+        let turn = self.0[self.index(seq)?];
+        Some(match turn.player {
+            Some(p) if p != seat => format!("P{}'s turn {}", p + 1, turn.number),
+            _ => format!("turn {}", turn.number),
+        })
+    }
+
+    /// How many turns `seat` has started since log entry `seq`.
+    pub fn since(&self, seq: usize, seat: u8) -> usize {
+        (self.0.iter())
+            .filter(|t| t.seq > seq && t.player == Some(seat))
+            .count()
+    }
+
+    /// Where a log entry falls across the game so far, from 0 to 1: the middle of its
+    /// turn, every turn as wide as the others.
+    pub fn across(&self, seq: usize) -> f64 {
+        match self.index(seq) {
+            Some(i) => (i as f64 + 0.5) / self.0.len() as f64,
+            None => 0.0,
+        }
+    }
+
+    /// Each turn number with where its first turn starts, as `across` measures.
+    pub fn rounds(&self) -> Vec<(f64, u32)> {
+        let mut rounds: Vec<(f64, u32)> = vec![];
+        for (i, turn) in self.0.iter().enumerate() {
+            if rounds.last().is_none_or(|last| turn.number > last.1) {
+                rounds.push((i as f64 / self.0.len() as f64, turn.number));
+            }
+        }
+        rounds
+    }
 }
 
 /// A game's notes, read and then followed while `game` names its transcript. A game
@@ -422,7 +500,45 @@ mod tests {
     }
 
     #[test]
-    fn standings_are_lines_across_the_game_without_the_unclear_reads() {
+    fn a_moves_notes_show_before_its_log_line_comes() {
+        let all = page(&[
+            (0, Kind::Game, "game/7", "Ada starts turn 3", false),
+            (0, Kind::Standing, "s", "ahead", false),
+            (0, Kind::Why, "w", "nothing better at $2", false),
+            (0, Kind::Action, "a", "End Buys", false),
+            (0, Kind::Game, "game/8", "Ada draws 5 cards", false),
+        ]);
+        let mut moved = all.clone();
+        moved.entries.truncate(4);
+        moved.next = 4;
+        let mut notes = Notes::default();
+        notes.merge(moved);
+        let said = |notes: &Notes| -> Vec<(NoteKind, usize)> {
+            let kinds = [NoteKind::Read, NoteKind::Why];
+            (kinds.into_iter())
+                .flat_map(|kind| notes.of(0, kind).map(move |n| (kind, n.seq)))
+                .collect()
+        };
+        assert_eq!(said(&notes), [(NoteKind::Read, 8), (NoteKind::Why, 8)]);
+        assert_eq!(notes.within(8, 9).len(), 2);
+        assert!(notes.notes.is_empty());
+        notes.merge(all);
+        assert_eq!(said(&notes), [(NoteKind::Read, 8), (NoteKind::Why, 8)]);
+        assert_eq!(notes.notes.len(), 2);
+    }
+
+    fn entry(seq: usize, kind: &str, player: u8, text: &str) -> LogEntry {
+        LogEntry {
+            seq,
+            kind: kind.into(),
+            player: Some(player),
+            card: None,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn standings_are_lines_across_the_turns_without_the_unclear_ones() {
         let mut notes = Notes::default();
         notes.merge(page(&[
             (0, Kind::Standing, "s1", "behind", false),
@@ -431,18 +547,39 @@ mod tests {
             (1, Kind::Standing, "s2", "unclear", false),
             (1, Kind::Action, "a2", "Buy Silver ($3)", false),
             (1, Kind::Game, "game/20", "Bo buys a Silver", false),
-            (0, Kind::Standing, "s3", "far ahead", false),
+            (0, Kind::Standing, "s3", "ahead", false),
             (0, Kind::Action, "a3", "Buy Gold ($6)", false),
             (0, Kind::Game, "game/30", "Ada buys a Gold", false),
-            (1, Kind::Standing, "s4", "even", false),
-            (1, Kind::Action, "a4", "Buy Gold ($6)", false),
+            (0, Kind::Standing, "s4", "far ahead", false),
+            (0, Kind::Action, "a4", "Buy Gold ($6)", false),
+            (0, Kind::Game, "game/31", "Ada buys a Gold", false),
+            (1, Kind::Standing, "s5", "even", false),
+            (1, Kind::Action, "a5", "Buy Gold ($6)", false),
             (1, Kind::Game, "game/50", "Bo buys a Gold", false),
         ]));
+        let turns = Turns::of(&[
+            entry(9, "turn-start", 0, "Ada starts turn 1"),
+            entry(19, "turn-start", 1, "Bo starts turn 1"),
+            entry(29, "turn-start", 0, "Ada starts turn 2"),
+            entry(49, "turn-start", 1, "Bo starts turn 2"),
+        ]);
+        let lines = notes.standings(&turns);
+        let line = |i: usize| -> Vec<(f64, Option<Standing>, &str)> {
+            let points = lines[i].1.iter();
+            points
+                .map(|(x, n)| (*x, n.standing, n.action.as_str()))
+                .collect()
+        };
+        assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(
-            notes.standings(),
-            [(0, vec![(0.0, -1), (0.5, 2)]), (1, vec![(1.0, 0)])]
+            line(0),
+            [
+                (0.125, Some(Standing::Behind), "Buy Silver ($3)"),
+                (0.625, Some(Standing::FarAhead), "Buy Gold ($6)"),
+            ]
         );
-        assert!(Notes::default().standings().is_empty());
+        assert_eq!(line(1), [(0.875, Some(Standing::Even), "Buy Gold ($6)")]);
+        assert!(Notes::default().standings(&turns).is_empty());
     }
 
     #[test]
@@ -487,22 +624,19 @@ mod tests {
     }
 
     #[test]
-    fn a_note_says_the_turn_it_was_written_in() {
-        let entry = |seq, kind: &str, player, text: &str| LogEntry {
-            seq,
-            kind: kind.into(),
-            player: Some(player),
-            card: None,
-            text: text.into(),
-        };
-        let log = [
+    fn a_note_says_the_turn_it_was_written_in_and_how_long_ago_that_is() {
+        let turns = Turns::of(&[
             entry(1, "turn-start", 0, "Ada starts turn 4"),
             entry(2, "bought", 0, "Ada buys a Smithy"),
             entry(3, "turn-start", 1, "Bo starts turn 4"),
             entry(4, "discarded", 0, "Ada discards a Copper"),
-        ];
-        assert_eq!(turn_of(&log, 2, 0).as_deref(), Some("turn 4"));
-        assert_eq!(turn_of(&log, 4, 0).as_deref(), Some("P2's turn 4"));
-        assert_eq!(turn_of(&log, 0, 0), None);
+            entry(5, "turn-start", 0, "Ada starts turn 5"),
+        ]);
+        assert_eq!(turns.name(2, 0).as_deref(), Some("turn 4"));
+        assert_eq!(turns.name(4, 0).as_deref(), Some("P2's turn 4"));
+        assert_eq!(turns.name(0, 0), None);
+        assert_eq!((turns.since(2, 0), turns.since(2, 1)), (1, 1));
+        assert_eq!((turns.since(5, 0), turns.since(4, 1)), (0, 0));
+        assert_eq!(turns.rounds(), [(0.0, 4), (2.0 / 3.0, 5)]);
     }
 }
