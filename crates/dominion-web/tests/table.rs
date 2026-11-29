@@ -861,7 +861,11 @@ fn log_lines_follow_a_real_game() {
     assert_eq!(
         trashed as usize,
         log.iter()
-            .filter(|e| e.kind == "trashed" && !e.text.ends_with(" from the Supply"))
+            .filter(|e| {
+                e.kind == "trashed"
+                    && !e.text.ends_with(" from the Supply")
+                    && !e.text.ends_with(" from its pile")
+            })
             .count()
     );
     assert!(
@@ -958,6 +962,12 @@ fn a_card_trashed_from_the_supply_is_no_ones_loss() {
             Some("Nobles"),
             "Ann trashes Nobles from the Supply",
         ),
+        entry(
+            3,
+            "trashed",
+            Some("Gladiator"),
+            "Ann trashes Gladiator from its pile",
+        ),
     ];
     let turns = log_turns(&log, &names, &cards);
     assert_eq!(turns[0].trashes, [(0, vec![("Estate".to_string(), 1)])]);
@@ -966,6 +976,10 @@ fn a_card_trashed_from_the_supply_is_no_ones_loss() {
     assert_eq!(
         turns[0].lines[1].text(&short),
         "A trashes a Nobles from the Supply."
+    );
+    assert_eq!(
+        turns[0].lines[2].text(&short),
+        "A trashes a Gladiator from its pile."
     );
 }
 

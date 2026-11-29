@@ -12,6 +12,36 @@ pub enum Dest {
     SetAside,
 }
 
+/// Where a trashed card was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrashedFrom {
+    /// A player's cards.
+    Player,
+    /// A Supply pile (Lurker, Salt the Earth).
+    Supply,
+    /// A pile outside the Supply (Gladiator's, set aside for Ferryman).
+    Pile,
+}
+
+/// Whether `replayed` is the log `saved` was, where `saved` may come from a build that
+/// kept less: a trash's source is compared only where it was saved.
+pub fn logs_agree(saved: &[Event], replayed: &[Event]) -> bool {
+    saved.len() == replayed.len()
+        && saved.iter().zip(replayed).all(|(s, r)| match (s, r) {
+            (
+                Event::Trashed {
+                    player,
+                    card,
+                    from: None,
+                },
+                Event::Trashed {
+                    player: p, card: c, ..
+                },
+            ) => player == p && card == c,
+            _ => s == r,
+        })
+}
+
 /// Something that happened, in order. The log holds only public information; e.g.
 /// [`Event::Drew`] records a count, not which cards.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,13 +108,13 @@ pub enum Event {
         card: Card,
         to: Dest,
     },
-    /// `player` trashed `card`: one of a Supply pile's if `from_supply` (Lurker), which
-    /// leaves no one's deck.
+    /// `player` trashed `card`, which was `from` a player's cards or a pile's (Lurker).
     Trashed {
         player: PlayerId,
         card: Card,
-        #[serde(default)]
-        from_supply: bool,
+        /// None in a log saved before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<TrashedFrom>,
     },
     Discarded {
         player: PlayerId,

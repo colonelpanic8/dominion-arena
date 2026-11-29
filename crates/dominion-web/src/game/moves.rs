@@ -195,7 +195,7 @@ enum Step {
     Call(u8, String),
     Gain(u8, String, Loc),
     Trash(u8, String),
-    TrashFromSupply(String),
+    TrashFromPile(String),
     Discard(u8, String),
     /// A card back to its pile, and another from its pile to the discard pile.
     Exchange(u8, String, String),
@@ -231,7 +231,7 @@ fn step(e: &LogEntry, names: &[String]) -> Option<Step> {
             Step::Gain(p, c, to)
         }
         Entry::Trashed(c) => Step::Trash(p, c),
-        Entry::TrashedFromSupply(c) => Step::TrashFromSupply(c),
+        Entry::TrashedFromSupply(c) | Entry::TrashedFromPile(c) => Step::TrashFromPile(c),
         Entry::Discarded(c) => Step::Discard(p, c),
         Entry::Exchanged { card, into } => Step::Exchange(p, card, into),
         Entry::TopDecked(c) => Step::TopDeck(p, c),
@@ -700,7 +700,7 @@ impl Sim<'_> {
                     self.apply(Some(c), &f, &Loc::Trash);
                 }
             }
-            Step::TrashFromSupply(c) => {
+            Step::TrashFromPile(c) => {
                 if let Some(f) = self.source(Some(c), &self.piles_of(c)) {
                     self.apply(Some(c), &f, &Loc::Trash);
                 }
@@ -999,7 +999,7 @@ pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
             Step::Play(..)
                 | Step::Gain(..)
                 | Step::Trash(..)
-                | Step::TrashFromSupply(..)
+                | Step::TrashFromPile(..)
                 | Step::Discard(..)
                 | Step::SetAside(..)
                 | Step::Call(..)

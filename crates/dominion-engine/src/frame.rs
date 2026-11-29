@@ -8,7 +8,7 @@
 
 use crate::cards::{self, CardFrame, Hook};
 use crate::decision::{Decision, DecisionKind, Move, Opt, Purpose, Response};
-use crate::event::{Dest, Event};
+use crate::event::{Dest, Event, TrashedFrom};
 use crate::game::{
     EndReason, ExtraLimit, ExtraTurn, GainState, Mark, Phase, PlayState, Pos, TrashState, Turn,
     Until, Zone,
@@ -608,12 +608,15 @@ impl Frame {
                     if *player == g.turn.player {
                         g.turn.trashed.push(card);
                     }
-                    let from_supply =
-                        matches!(from, Zone::Pile(pile) if g.piles[pile.index()].in_supply);
+                    let source = match from {
+                        Zone::Pile(pile) if g.piles[pile.index()].in_supply => TrashedFrom::Supply,
+                        Zone::Pile(_) => TrashedFrom::Pile,
+                        _ => TrashedFrom::Player,
+                    };
                     g.emit(Event::Trashed {
                         player: *player,
                         card,
-                        from_supply,
+                        from: Some(source),
                     });
                 }
                 *at = g.now();
