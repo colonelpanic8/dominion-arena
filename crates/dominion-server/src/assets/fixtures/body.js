@@ -45,7 +45,7 @@ BAD_OMENS:new CardName("Bad Omens",Expansions.NOCTURNE,new Cost(0),[Types.HEX],!
 DELUDED:new CardName("Deluded",Expansions.NOCTURNE,new Cost(0),[Types.STATE],!1,9),
 FLAG:new CardName("Flag",Expansions.RENAISSANCE,new Cost(0),[Types.ARTIFACT],!1,9),
 SETTLERS:new CardName("Settlers",Expansions.EMPIRES,new Cost(2),[Types.ACTION],!0,3),
-BUSTLING_VILLAGE:new CardName("Bustling Village",Expansions.EMPIRES,new Cost(5),[Types.ACTION],!1,1),
+BUSTLING_VILLAGE:new CardName("Bustling Village",Expansions.EMPIRES,new Cost(5),[Types.ACTION],!1,1),ENCHANTRESS:new CardName("Enchantress",Expansions.EMPIRES,new Cost(3),[Types.ACTION,Types.DURATION,Types.ATTACK],!0,4),
 AUGUR_PILE:new CardName("Augur Pile",Expansions.ALLIES,new Cost(3),[Types.ACTION,Types.AUGUR,Types.RANDOMIZER],!0,9),
 HERB_GATHERER:new CardName("Herb Gatherer",Expansions.ALLIES,new Cost(3),[Types.ACTION,Types.AUGUR],!1,4),
 LOOT_PILE:new CardName("Loot Pile",Expansions.PLUNDER,new Cost(0),[],!1,9,!0),

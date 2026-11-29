@@ -398,11 +398,18 @@ mod tests {
             m.files
                 .contains(&"images/cards/templates/action.webp".to_string())
         );
-        // A card's art is the card's; only a Way's button picture is a file of its own.
+        // A card's art is the card's; only a Way's button picture and Enchantress's Pig
+        // are files of their own.
         let art: Vec<_> = (m.files.iter())
             .filter(|f| f.starts_with("images/cards/art/"))
             .collect();
-        assert_eq!(art, ["images/cards/art/menagerie/card-of-the-mouse.webp"]);
+        assert_eq!(
+            art,
+            [
+                "images/cards/art/empires/pig.webp",
+                "images/cards/art/menagerie/card-of-the-mouse.webp"
+            ]
+        );
         assert!(m.files.is_sorted());
     }
 

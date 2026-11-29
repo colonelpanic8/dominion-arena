@@ -105,6 +105,10 @@ pub fn CardView(
     /// cost and words upright and the text left off.
     #[props(default)]
     inverted: bool,
+    /// Art to draw instead of the card's own, as a path in the asset cache (the Pig on a
+    /// card Enchantress replaced the instructions of).
+    #[props(default)]
+    art: Option<String>,
     #[props(default = VNode::empty())] children: Element,
 ) -> Element {
     let cards = use_cards();
@@ -124,6 +128,7 @@ pub fn CardView(
                 inset,
                 title: title.as_deref(),
                 inverted: inverted && size == CardSize::Full,
+                art: art.as_deref(),
             },
             &assets,
             m.as_ref(),
@@ -287,6 +292,7 @@ struct Placing<'a> {
     inset: bool,
     title: Option<&'a str>,
     inverted: bool,
+    art: Option<&'a str>,
 }
 
 fn draw(
@@ -304,6 +310,7 @@ fn draw(
         inset,
         title,
         inverted,
+        art: art_instead,
     } = placing;
     let shape = Shape::of(info);
     let inverted = inverted && !shape.landscape;
@@ -320,6 +327,7 @@ fn draw(
         ),
         CardSize::Micro => (None, files.and_then(|f| f.micro_template.as_deref())),
     };
+    let art = art_instead.filter(|_| size != CardSize::Micro).or(art);
     // A pile with a Trait has its frame with room for it, where the cache has one.
     let trait_template = attached
         .and(template)
