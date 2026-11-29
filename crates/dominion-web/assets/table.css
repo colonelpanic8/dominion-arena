@@ -553,19 +553,41 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   border: 2px solid #fff;
 }
 
-/* The log and what our client keeps under it. */
-.dt-log-wrap {
+/* The right-hand column: its tabs across the top and, under them, the pane of the one
+   picked at the column's whole height. */
+.dt-side {
   position: absolute;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: rgba(0, 0, 0, 0.8);
   backdrop-filter: blur(3px);
   border-left: calc(0.2 * var(--vh)) solid #aaa;
   z-index: 6000;
+  font-size: calc(1.6 * var(--vh));
 }
+.dt-side-loading { right: 0; top: 0; width: 23vw; height: 100vh; }
+.dt-side-tabs { flex: none; display: flex; font-size: calc(1.7 * var(--vh)); border-bottom: calc(0.2 * var(--vh)) solid #aaa; background: rgba(255, 255, 255, 0.05); }
+.dt-side-tabs button { flex: 1 1 0; min-width: 0; height: 2.7em; padding: 0 0.2em; display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; border: 0; border-left: 1px solid rgba(255, 255, 255, 0.1); border-radius: 0; background: none; color: #cfc8b3; font: 700 1em/1 var(--ui); cursor: pointer; }
+.dt-side-tabs button:first-child { border-left: 0; }
+.dt-side-tabs button:hover { color: #fff; }
+.dt-side-tabs button.on { color: #fff; background: linear-gradient(rgba(236, 137, 41, 0.34), rgba(236, 137, 41, 0.08)); box-shadow: inset 0 calc(0.35 * var(--vh)) 0 #ec8929; }
+.dt-unread { padding: 0.1em 0.45em; border-radius: 1em; color: #000; background: #f5bc34; font-size: 0.78em; }
+.dt-side-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: calc(0.8 * var(--vh)); padding: calc(1 * var(--vh)); }
+.dt-side-pane[hidden] { display: none; }
+.dt-side-fill { flex: 1; }
+/* Our buttons, at the height of an oval. */
+.dt-side .dt-controls :where(button, .button) { padding: 0.44em 0.8em; font-size: 0.95em; }
+.dt-side .dt-controls button.toggle { padding: 0.32em 0.85em; }
+.dt-side select { font: inherit; padding: calc(0.3 * var(--vh)) calc(0.5 * var(--vh)); background: rgba(0, 0, 0, 0.6); color: #fff; border: calc(0.15 * var(--vh)) solid #888; border-radius: calc(0.4 * var(--vh)); }
+
+/* The log, to the column's edges, over what the Log tab keeps under it. */
+.dt-log-wrap { flex: 1; min-height: 0; margin: calc(-1 * var(--vh)) calc(-1 * var(--vh)) 0; border-bottom: calc(0.2 * var(--vh)) solid #555; }
 .dt-log {
   list-style: none;
   margin: 0;
-  padding: calc(0.5 * var(--vh)) 0 calc(5 * var(--vh));
+  padding: calc(0.5 * var(--vh)) 0 calc(1.5 * var(--vh));
   height: 100%;
   box-sizing: border-box;
   overflow-y: auto;
@@ -584,49 +606,33 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-log-plus > span:not(.dt-name) { color: #8fc98f; }
 .dt-log-minus > span:not(.dt-name) { color: #e08a8a; }
 .dt-log-gain + .dt-log-gain::before { content: " · "; color: #777; }
-.dt-below-log {
-  position: absolute;
-  box-sizing: border-box;
-  padding: calc(1 * var(--vh));
-  background: rgba(0, 0, 0, 0.8);
-  border-left: calc(0.2 * var(--vh)) solid #aaa;
-  border-top: calc(0.2 * var(--vh)) solid #aaa;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  z-index: 6000;
-  font-size: calc(1.6 * var(--vh));
-}
-.dt-below-log-loading { right: 0; top: 0; width: 23vw; height: 100vh; }
-.dt-controls { display: flex; flex-wrap: wrap; gap: 0.4em; align-items: center; justify-content: flex-end; margin-bottom: 0.5em; flex: none; }
-.dt-controls .seat-bar { margin-bottom: 0; }
-.dt-controls .replay-bar { flex-wrap: nowrap; gap: 0.3em; }
-.dt-controls .replay-bar button.toggle { padding-left: 0.6em; padding-right: 0.6em; }
-.dt-controls .replay-bar.watch-as { flex-wrap: wrap; }
+.dt-side-tools { flex: none; display: flex; flex-wrap: wrap; gap: 0.45em; align-items: center; }
+.dt-side .replay-bar { flex: none; flex-wrap: nowrap; gap: 0.3em; margin-bottom: 0; }
+.dt-side .replay-bar button.toggle { padding-left: 0.6em; padding-right: 0.6em; }
+.dt-side .replay-bar.watch-as { flex-wrap: wrap; }
 .replay-slider { flex: 1; min-width: 0; }
-.dt-more { flex: 0 1 auto; max-height: 40%; overflow-y: auto; margin-bottom: 0.5em; }
+.dt-more { flex: 0 1 auto; max-height: 40%; overflow-y: auto; }
 .dt-more-head { background: none; border: 0; color: #ddd; cursor: pointer; font: inherit; padding: 0; }
 .dt-more-list { margin: 0.3em 0 0; padding-left: 1.2em; color: #ccc; }
 .dt-more-list li { margin: 0.2em 0; }
 
-/* The chat under the log, its input on the window's bottom edge. */
-.dt-root .game-chat { flex: 1; min-height: 0; border-top: calc(0.2 * var(--vh)) solid #555; padding-top: calc(0.5 * var(--vh)); }
+/* The chat, its input on the window's bottom edge. */
+.dt-root .game-chat { flex: 1; min-height: 0; }
 .dt-root .game-chat-lines { max-height: none; min-height: 0; font-size: calc(1.8 * var(--vh)); line-height: 1.2; color: #e8e8e8; }
 .dt-root .chat-watcher, .dt-root .chat-system { color: #aaa; }
 .dt-root .game-chat-error { color: #ff7f7f; }
 .dt-root .game-chat-input { flex: none; box-sizing: border-box; font: inherit; font-size: calc(1.8 * var(--vh)); padding: calc(0.4 * var(--vh)) calc(0.6 * var(--vh)); background: rgba(0, 0, 0, 0.6); color: #fff; border: calc(0.15 * var(--vh)) solid #888; border-radius: calc(0.4 * var(--vh)); user-select: text; }
-/* The model at your seat, in the chat's place: its tabs on the rule over both. */
-.dt-root .aside-tabs { flex: none; margin: 0 0 calc(0.6 * var(--vh)); border-top: calc(0.2 * var(--vh)) solid #555; padding-top: calc(0.7 * var(--vh)); font-size: calc(1.5 * var(--vh)); }
-.dt-root .aside-tabs + .game-chat { border-top: 0; padding-top: 0; }
-.dt-root .model-pane { flex: 1; gap: calc(0.6 * var(--vh)); font-size: calc(1.8 * var(--vh)); line-height: 1.2; color: #e8e8e8; }
-.dt-root .model-notes { max-height: none; min-height: 0; }
+/* A seat shared with a model: what was written, at the chat's size. */
+.dt-root .seat-pane { gap: calc(0.8 * var(--vh)); }
+.dt-root .model-notes { max-height: none; min-height: 0; font-size: calc(1.8 * var(--vh)); line-height: 1.2; color: #e8e8e8; }
 .dt-root .model-note[data-fresh="old"], .dt-root .model-note-none, .dt-root .model-about, .dt-root .model-note-when { color: #aaa; }
-.dt-root .model-pane button { font-size: calc(1.7 * var(--vh)); }
-.dt-root .model-pane select { font: inherit; font-size: calc(1.6 * var(--vh)); padding: calc(0.3 * var(--vh)) calc(0.5 * var(--vh)); background: rgba(0, 0, 0, 0.6); color: #fff; border: calc(0.15 * var(--vh)) solid #888; border-radius: calc(0.4 * var(--vh)); }
 .dt-root .transcript-pane { flex: 1; font-size: calc(1.6 * var(--vh)); line-height: 1.3; color: #e8e8e8; }
 .dt-root .transcript-pane-scroll { flex: 1; min-height: 0; max-height: none; }
 .dt-root .transcript-pane-bar button { font-size: calc(1.5 * var(--vh)); }
-.dt-root .transcript-pane-bar select { font: inherit; padding: calc(0.3 * var(--vh)) calc(0.5 * var(--vh)); background: rgba(0, 0, 0, 0.6); color: #fff; border: calc(0.15 * var(--vh)) solid #888; border-radius: calc(0.4 * var(--vh)); }
+/* The Game tab: which game, how it is seen, its connection, and at its foot the ways out. */
+.dt-side-game { gap: 0; }
+.dt-side-game .game-who { margin: calc(0.4 * var(--vh)) 0 calc(1 * var(--vh)); color: #ccc; }
+.dt-side-game .game-leave { justify-content: space-between; padding-top: calc(1 * var(--vh)); border-top: calc(0.2 * var(--vh)) solid #555; }
 .dt-root .resign-ask { font-family: var(--ui); border-width: calc(0.2 * var(--vh)); border-radius: calc(1 * var(--vh)); padding: calc(2 * var(--vh)) calc(3 * var(--vh)); }
 .dt-root .resign-ask p { font-size: calc(3.2 * var(--vh)); margin: 0 0 calc(1.5 * var(--vh)); }
 .dt-root .resign-buttons button { background: #000; color: #fff; border: calc(0.25 * var(--vh)) solid #fff; border-radius: 0; font-family: var(--ui); font-weight: 700; font-size: calc(2.6 * var(--vh)); padding: 0 0.5em; cursor: pointer; }

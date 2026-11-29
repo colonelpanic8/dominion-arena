@@ -133,9 +133,8 @@ pub struct Geometry {
     pub opp_hand_right: f64,
     pub opp_hand_y: f64,
     pub opp_hand_h: f64,
-    /// The log, and what our client keeps under it.
-    pub log: Rect,
-    pub below_log: Rect,
+    /// The right-hand column: its tabs, and the pane of the one picked.
+    pub side: Rect,
 }
 
 /// The left edges of `n` cards of width `w` between `x0` and `x1`, at most `max_gap`
@@ -515,7 +514,6 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
     let your_card_w = your_card_h / FULL;
     let opp_card_h = 17.0 * vh;
     let opp_card_w = opp_card_h / FULL;
-    let log_h = 95.5 * vh * 0.6;
     Geometry {
         vw,
         vh,
@@ -552,8 +550,7 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         opp_hand_right: 76.0 * vw,
         opp_hand_y: -12.0 * vh,
         opp_hand_h: 20.0 * vh,
-        log: Rect::new(right, 0.0, RIGHT_COLUMN * vw, log_h),
-        below_log: Rect::new(right, log_h, RIGHT_COLUMN * vw, 100.0 * vh - log_h),
+        side: Rect::new(right, 0.0, RIGHT_COLUMN * vw, 100.0 * vh),
     }
 }
 

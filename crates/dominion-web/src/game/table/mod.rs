@@ -527,7 +527,7 @@ window.__dtViewport();
 const KEYS_JS: &str = r#"
 if (window.__dtKeys) document.removeEventListener('keydown', window.__dtKeys);
 window.__dtKeys = (e) => {
-  if (document.querySelector("dialog.model-controls[open], dialog.transcript-full[open]")) return;
+  if (document.querySelector("dialog.transcript-full[open]")) return;
   const t = e.target;
   const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
@@ -639,9 +639,10 @@ fn shape(
     }
 }
 
-/// The game page's table. `controls` go under the log.
+/// The game page's table. `about` (which game it is, whose view, what its source adds)
+/// goes in the column's Game tab, `tools` under its log.
 #[component]
-pub fn TableGame(controls: Element) -> Element {
+pub fn TableGame(about: Element, tools: Element) -> Element {
     let game = use_game();
     let cards = use_context::<Cards>().0;
     let settings = use_context::<Settings>().0;
@@ -743,6 +744,7 @@ pub fn TableGame(controls: Element) -> Element {
 
     let flight = motion::use_motion(board_memo, game);
     let muted = use_signal(sound::session_muted);
+    let side_tab = use_signal(side::Tab::default);
     let mut started = use_signal(|| false);
     sound::use_sound(board_memo, game, muted);
     let mut viewport = use_signal(platform::viewport);
@@ -787,8 +789,6 @@ pub fn TableGame(controls: Element) -> Element {
     let st = game.state.read();
     let error = st.error.clone();
     let answering = st.answering || run.read().is_some();
-    let can_undo = st.can_undo;
-    let undo_title = super::undo_title(st.undo.rule);
     let log = st.log.clone();
     let names = st
         .view
@@ -806,7 +806,13 @@ pub fn TableGame(controls: Element) -> Element {
                 p { class: "dt-loading-text",
                     if let Some(e) = error { "{e}" } else { "Loading the game…" }
                 }
-                div { class: "dt-below-log dt-below-log-loading", {controls} }
+                div { class: "dt-side dt-side-loading",
+                    div { class: "dt-side-pane dt-side-game dt-controls",
+                        {about}
+                        span { class: "dt-side-fill" }
+                        div { class: "game-leave", super::menu::Leave {} }
+                    }
+                }
             }
         };
     };
@@ -917,28 +923,17 @@ pub fn TableGame(controls: Element) -> Element {
             if let Some((p, _)) = ctx.popup.read().clone() {
                 PopupView { popup: p, g: g.clone(), board: b.clone() }
             }
-            side::Log { entries: log, names, g: g.clone(), game_id, board: b.clone() }
-            div { class: "dt-below-log", style: "{g.below_log.style()}",
-                div { class: "dt-controls", {controls}
-                    if can_undo {
-                        button {
-                            "data-action": "undo",
-                            title: undo_title,
-                            disabled: answering,
-                            onclick: move |_| ctx.undo(),
-                            "Undo"
-                        }
-                    }
-                    button {
-                        "data-action": "all-decks",
-                        title: "Every player's deck composition",
-                        onclick: move |e| { e.stop_propagation(); ctx.open(players::all_decks_popup()); },
-                        "Decks"
-                    }
-                    sound::MuteToggle { muted }
-                }
-                side::More { board: b.clone() }
-                super::model::Aside { heading: false }
+            side::Column {
+                g: g.clone(),
+                tab: side_tab,
+                entries: log,
+                names,
+                game_id,
+                board: b.clone(),
+                busy: answering,
+                muted,
+                about,
+                tools,
             }
             if b.result.is_some() {
                 side::GameOver { board: b.clone() }
