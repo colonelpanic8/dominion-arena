@@ -434,7 +434,7 @@ pub fn ArenaRating(rating: RatingInfo, line: Vec<f64>, stats: Option<Stats>) -> 
             low: None,
         })
         .collect();
-    let losses = r.games.saturating_sub(r.wins);
+    let losses = r.games.saturating_sub(r.wins + r.ties);
     rsx! {
         div { class: "rt rt-card",
             div { class: "rt-head",
@@ -469,9 +469,9 @@ pub fn ArenaRating(rating: RatingInfo, line: Vec<f64>, stats: Option<Stats>) -> 
                 }
                 div { class: "rt-box",
                     div { class: "rt-box-title", "Rated record"
-                        span { "{r.wins} – {losses} · {percent(r.wins, r.games)}" }
+                        span { "{r.wins} – {losses} – {r.ties} · {percent(r.wins, r.games)}" }
                     }
-                    Record { wins: r.wins, losses, ties: 0 }
+                    Record { wins: r.wins, losses, ties: r.ties }
                     if let Some(s) = &stats {
                         div { class: "rt-caption", "All Arena games: {s.wins} won of {s.games}" }
                     }

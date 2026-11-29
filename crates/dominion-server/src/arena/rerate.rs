@@ -37,6 +37,7 @@ struct Standing {
     rating: Rating,
     games: u32,
     wins: u32,
+    ties: u32,
 }
 
 /// How far a rating kept may be from the one worked out again: the records keep them
@@ -107,6 +108,7 @@ impl Arena {
                     rating: a.rating,
                     games: a.games,
                     wins: a.wins,
+                    ties: a.ties,
                 };
                 let expected = kept.get(&a.id).copied().unwrap_or_default();
                 if !same(stored, expected) {
@@ -134,7 +136,7 @@ impl Arena {
                     .ratings
                     .push((a.name.clone(), old.rating.rating, new.rating.rating));
                 if !dry_run {
-                    db::set_rating(tx, &a.id, new.rating, new.games, new.wins)?;
+                    db::set_rating(tx, &a.id, new.rating, new.games, new.wins, new.ties)?;
                 }
             }
             if !dry_run {
@@ -195,7 +197,7 @@ fn same(a: Standing, b: Standing) -> bool {
         && close(a.rating.deviation, b.rating.deviation)
         && close(a.rating.volatility, b.rating.volatility)
         && a.rating.at == b.rating.at
-        && (a.games, a.wins) == (b.games, b.wins)
+        && (a.games, a.wins, a.ties) == (b.games, b.wins, b.ties)
 }
 
 /// Whose rating each seat of `record` moves: the account of `users` (those that played
@@ -301,6 +303,7 @@ fn replay(
             s.rating = after[i];
             s.games += 1;
             s.wins += u32::from(p.rank == 1 && won);
+            s.ties += u32::from(!won);
         }
     }
     Ok(standings)
@@ -375,6 +378,7 @@ mod tests {
                             &db::Tally {
                                 user: users[i],
                                 win: i == 0,
+                                tie: false,
                                 rating: Some(after[i]),
                             },
                         )?;
@@ -533,6 +537,7 @@ mod tests {
                     let t = db::Tally {
                         user,
                         win,
+                        tie: false,
                         rating: None,
                     };
                     db::tally(tx, &t)?;
@@ -589,7 +594,14 @@ mod tests {
         arena
             .db
             .transaction(|tx| {
-                db::set_rating(tx, &bo.id, Rating::default(), bo.rated_games, bo.rated_wins)
+                db::set_rating(
+                    tx,
+                    &bo.id,
+                    Rating::default(),
+                    bo.rated_games,
+                    bo.rated_wins,
+                    bo.rated_ties,
+                )
             })
             .unwrap();
         assert!(matches!(

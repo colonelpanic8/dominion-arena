@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS users (
     games INTEGER NOT NULL DEFAULT 0,
     wins INTEGER NOT NULL DEFAULT 0,
     rated_wins INTEGER NOT NULL DEFAULT 0,
+    -- Rated games everyone tied for first in.
+    rated_ties INTEGER NOT NULL DEFAULT 0,
     -- Their own Banned cards list as a JSON array, once they have set one.
     banned_cards TEXT
 );
@@ -183,6 +185,42 @@ fn add_rated_wins(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Gives a database from before `users.rated_ties` the column, counted from the records
+/// of its rated games.
+fn add_rated_ties(conn: &Connection) -> rusqlite::Result<()> {
+    let has = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'rated_ties'")?
+        .exists([])?;
+    if has {
+        return Ok(());
+    }
+    conn.execute_batch("ALTER TABLE users ADD COLUMN rated_ties INTEGER NOT NULL DEFAULT 0")?;
+    let mut ties: HashMap<i64, u32> = HashMap::new();
+    {
+        let mut query = conn.prepare(
+            "SELECT p.user, g.record FROM game_players p JOIN games g ON g.id = p.game \
+             WHERE g.venue = 'arena'",
+        )?;
+        let rows = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (user, record) = row?;
+            let Ok(record) = serde_json::from_str::<GameRecord>(&record) else {
+                continue;
+            };
+            if record.rated && record.players.iter().all(|p| p.rank == 1) {
+                *ties.entry(user).or_default() += 1;
+            }
+        }
+    }
+    for (user, n) in ties {
+        conn.execute(
+            "UPDATE users SET rated_ties = ?2 WHERE id = ?1",
+            params![user, n],
+        )?;
+    }
+    Ok(())
+}
+
 /// Whether the account called `name` (lowercased) won `record`: placed first, with
 /// someone placed lower.
 fn rated_win(record: &GameRecord, name: &str) -> bool {
@@ -193,10 +231,10 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 7;
+const SCHEMA_VERSION: i32 = 8;
 
 const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
-                    rated_at, rated_games, games, wins, banned_cards, rated_wins";
+                    rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties";
 
 /// When account `id`'s picture was set, if it has one.
 fn avatar_set(conn: &Connection, id: &str) -> rusqlite::Result<Option<u64>> {
@@ -253,6 +291,7 @@ fn read_user(row: &Row<'_>) -> rusqlite::Result<User> {
         games: row.get(11)?,
         wins: row.get(12)?,
         rated_wins: row.get(14)?,
+        rated_ties: row.get(15)?,
         banned_cards: banned.and_then(|b| serde_json::from_str(&b).ok()),
     })
 }
@@ -276,6 +315,8 @@ fn taken(e: rusqlite::Error, name: &str) -> Error {
 pub(super) struct Tally<'a> {
     pub user: &'a str,
     pub win: bool,
+    /// Everyone tied for first.
+    pub tie: bool,
     /// Their rating after a rated game.
     pub rating: Option<Rating>,
 }
@@ -367,6 +408,7 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         add_venues(&conn)?;
         add_rated_wins(&conn)?;
+        add_rated_ties(&conn)?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS games_venue ON games (venue, ended DESC)")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Db {
@@ -886,14 +928,16 @@ pub(super) fn tally(tx: &Transaction<'_>, t: &Tally<'_>) -> Result<()> {
     if let Some(r) = t.rating {
         tx.execute(
             "UPDATE users SET rating = ?2, deviation = ?3, volatility = ?4, rated_at = ?5, \
-             rated_games = rated_games + 1, rated_wins = rated_wins + ?6 WHERE id = ?1",
+             rated_games = rated_games + 1, rated_wins = rated_wins + ?6, \
+             rated_ties = rated_ties + ?7 WHERE id = ?1",
             params![
                 row_of(t.user),
                 r.rating,
                 r.deviation,
                 r.volatility,
                 r.at as i64,
-                t.win as i64
+                t.win as i64,
+                t.tie as i64
             ],
         )?;
     }
@@ -930,20 +974,21 @@ pub(super) fn arena_records(tx: &Transaction<'_>) -> Result<Vec<(GameRecord, Vec
     Ok(out)
 }
 
-/// An account's rating, rated games and rated wins.
+/// An account's rating, rated games, rated wins and rated ties.
 pub(super) struct Rated {
     pub id: String,
     pub name: String,
     pub rating: Rating,
     pub games: u32,
     pub wins: u32,
+    pub ties: u32,
 }
 
 /// Every account's rating.
 pub(super) fn ratings(tx: &Transaction<'_>) -> Result<Vec<Rated>> {
     let mut query = tx.prepare(
-        "SELECT id, name, rating, deviation, volatility, rated_at, rated_games, rated_wins \
-         FROM users",
+        "SELECT id, name, rating, deviation, volatility, rated_at, rated_games, rated_wins, \
+         rated_ties FROM users",
     )?;
     let rows = query.query_map([], |r| {
         Ok(Rated {
@@ -957,6 +1002,7 @@ pub(super) fn ratings(tx: &Transaction<'_>) -> Result<Vec<Rated>> {
             },
             games: r.get(6)?,
             wins: r.get(7)?,
+            ties: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -972,17 +1018,18 @@ pub(super) fn set_record(tx: &Transaction<'_>, record: &GameRecord) -> Result<()
     Ok(())
 }
 
-/// Sets account `user`'s rating, rated games and rated wins.
+/// Sets account `user`'s rating, rated games, rated wins and rated ties.
 pub(super) fn set_rating(
     tx: &Transaction<'_>,
     user: &str,
     r: Rating,
     games: u32,
     wins: u32,
+    ties: u32,
 ) -> Result<()> {
     tx.execute(
         "UPDATE users SET rating = ?2, deviation = ?3, volatility = ?4, rated_at = ?5, \
-         rated_games = ?6, rated_wins = ?7 WHERE id = ?1",
+         rated_games = ?6, rated_wins = ?7, rated_ties = ?8 WHERE id = ?1",
         params![
             row_of(user),
             r.rating,
@@ -990,7 +1037,8 @@ pub(super) fn set_rating(
             r.volatility,
             r.at as i64,
             games,
-            wins
+            wins,
+            ties
         ],
     )?;
     Ok(())
@@ -1125,12 +1173,14 @@ mod venue_tests {
     }
 
     #[test]
-    fn rated_wins_are_counted_from_the_records_of_a_database_kept_without_them() {
+    fn rated_wins_and_ties_are_counted_from_the_records_of_a_database_kept_without_them() {
         let dir = tempfile::tempdir().unwrap();
         {
             let conn = Connection::open(dir.path().join(FILE)).unwrap();
-            conn.execute_batch(&SCHEMA.replace("    rated_wins INTEGER NOT NULL DEFAULT 0,\n", ""))
-                .unwrap();
+            let schema = SCHEMA
+                .replace("    rated_wins INTEGER NOT NULL DEFAULT 0,\n", "")
+                .replace("    rated_ties INTEGER NOT NULL DEFAULT 0,\n", "");
+            conn.execute_batch(&schema).unwrap();
             for (row, name) in [(1, "Ada"), (2, "Bo")] {
                 conn.execute(
                     "INSERT INTO users (id, name, name_key, kind, created, rating, deviation, \
@@ -1182,8 +1232,11 @@ mod venue_tests {
             }
         }
         let db = Db::open(Some(dir.path())).unwrap();
-        let wins = |name| db.user_by_name(name).unwrap().unwrap().rated_wins;
-        assert_eq!((wins("Ada"), wins("Bo")), (1, 1));
+        let rated = |name| {
+            let u = db.user_by_name(name).unwrap().unwrap();
+            (u.rated_wins, u.rated_ties)
+        };
+        assert_eq!((rated("Ada"), rated("Bo")), ((1, 1), (1, 1)));
     }
 
     #[test]

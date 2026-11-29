@@ -52,6 +52,9 @@ pub struct RatingInfo {
     /// Rated games won: placed first, with someone placed lower.
     #[serde(default)]
     pub wins: u32,
+    /// Rated games everyone tied for first in. The rest were lost.
+    #[serde(default)]
+    pub ties: u32,
     /// Glicko-2 volatility: how erratic the player's results have been (0.06 to start).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volatility: Option<f64>,
