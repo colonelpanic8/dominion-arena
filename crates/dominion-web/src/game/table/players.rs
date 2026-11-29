@@ -25,6 +25,7 @@ fn zone_popup(title: String, z: &Zone, note: Option<String>) -> Popup {
         note,
         composition: None,
         played: false,
+        heading: None,
     }
 }
 
@@ -168,6 +169,7 @@ pub fn ratings_popup() -> Popup {
         note: None,
         composition: Some(Composition::Ratings),
         played: false,
+        heading: None,
     }
 }
 
@@ -230,6 +232,21 @@ fn tabs(p: &PlayerEntry, show_in_play: bool) -> Vec<(String, String, Zone, Optio
     out
 }
 
+/// The title dominion.games' window of a player's zone shows, its zone's name, and for
+/// cards set aside whose they are under it.
+fn zone_heading(key: &str, owner: &str) -> Option<(String, Option<String>)> {
+    let title = match key {
+        "inPlay" => "Play Area",
+        "tavern" => "Tavern mat",
+        "nativeVillage" => "Native Village Mat",
+        "island" => "Island mat",
+        "exile" => "Exile",
+        "setAside" => return Some(("Set Aside".into(), Some(format!("({owner})")))),
+        _ => return None,
+    };
+    Some((title.into(), None))
+}
+
 #[component]
 fn PlayerTabs(player: PlayerEntry, g: Rc<Geometry>, you: bool, show_in_play: bool) -> Element {
     let p = &player;
@@ -247,6 +264,7 @@ fn PlayerTabs(player: PlayerEntry, g: Rc<Geometry>, you: bool, show_in_play: boo
                 at: Rect::new(i as f64 * w * 0.95, y, w, 4.0 * g.vh),
                 popup: Popup {
                     played: key == "inPlay",
+                    heading: zone_heading(&key, &p.name),
                     ..zone_popup(format!("{}: {label}", p.name), &z, None)
                 },
                 art,
@@ -459,6 +477,7 @@ fn deck_popup(p: &PlayerEntry) -> Popup {
         note: None,
         composition: Some(Composition::Seat(p.seat)),
         played: false,
+        heading: None,
     }
 }
 
@@ -657,6 +676,7 @@ pub fn all_decks_popup() -> Popup {
         note: None,
         composition: Some(Composition::All),
         played: false,
+        heading: None,
     }
 }
 

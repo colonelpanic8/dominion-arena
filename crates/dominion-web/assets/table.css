@@ -468,9 +468,11 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-btn-line { line-height: 1.05; }
 .dt-btn-img { position: relative; flex: none; height: 80%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; }
 .dt-btn-img img { max-height: 100%; max-width: 100%; }
-.dt-btn:disabled .dt-btn-img img { opacity: 0.4; }
+.dt-btn:disabled .dt-btn-img img { filter: brightness(50%); }
 .dt-btn-count { position: absolute; right: 0; bottom: 0; font-family: var(--num); font-size: calc(2.6 * var(--vh)); color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 .dt-btn > .dt-btn-count { position: static; }
+/* Over the icon: dominion.games' count, large, white stroked black, a little low. */
+.dt-btn-img > .dt-btn-count { inset: 0; top: 8%; display: flex; align-items: center; justify-content: center; font-size: calc(3.9 * var(--vh)); text-shadow: none; -webkit-text-stroke: calc(0.35 * var(--vh)) #000; paint-order: stroke fill; }
 .dt-undo { font-size: calc(2.2 * var(--vh)); }
 .dt-ability { padding: 0; overflow: hidden; border-radius: 0; }
 .dt-ability-art { position: absolute; inset: 0; background-size: 100% auto; background-position: center 15%; pointer-events: none; }
@@ -492,6 +494,8 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   z-index: 13100;
 }
 .dt-window-title { position: absolute; left: 0; right: 0; top: calc(0.6 * var(--vh)); font-family: var(--title); font-size: calc(3.6 * var(--vh)); text-align: center; text-shadow: 2px 2px 0 #000; pointer-events: none; }
+.dt-window-title-sub { top: calc(1 * var(--vh)); font-size: calc(2.5 * var(--vh)); }
+.dt-window-subtitle { position: absolute; left: 0; right: 0; top: calc(4.3 * var(--vh)); font-family: var(--title); font-size: calc(1.5 * var(--vh)); text-align: center; text-shadow: 1px 1px 0 #000; pointer-events: none; }
 .dt-window-end { position: absolute; bottom: calc(1.1 * var(--vh)); font-family: var(--title); font-size: calc(2.2 * var(--vh)); color: #fff; }
 .dt-window-bottom { left: calc(1.4 * var(--vh)); }
 .dt-window-top { right: calc(3 * var(--vh)); }
