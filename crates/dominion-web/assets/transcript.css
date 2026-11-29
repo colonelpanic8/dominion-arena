@@ -108,6 +108,9 @@ dialog.transcript-full .transcript-heading > button { padding: .5em 1.6em; font-
 
 .agent-notes { display: flex; flex-direction: column; gap: .6em; flex: none; margin-bottom: .6em; user-select: text; }
 .agent-notes > * { flex: none; }
+.agent-notes-none { margin-top: 0; color: var(--text-muted); }
+.transcript-pane-bar a { font-size: .9em; color: var(--text-muted); text-decoration: underline dotted; }
+.transcript-pane-bar a:hover { color: var(--text); }
 .agent-note-seat { padding: .5em .7em; border-left: 3px solid var(--level, var(--gold-deep)); background: rgba(255, 255, 255, .05); }
 .agent-note-kind { margin-top: .5em; }
 .agent-note-entry { margin: 0 -.35em; padding: .1em .35em; border-radius: .3em; }

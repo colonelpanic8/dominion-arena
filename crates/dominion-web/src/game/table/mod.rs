@@ -657,7 +657,7 @@ fn shape(
 }
 
 /// The game page's table. `about` (which game it is, whose view, what its source adds)
-/// goes in the column's Game tab, `tools` under its log.
+/// goes in the column's Game tab, `tools` under the column's tabs.
 #[component]
 pub fn TableGame(about: Element, tools: Element) -> Element {
     let game = use_game();

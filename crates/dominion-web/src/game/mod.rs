@@ -80,13 +80,20 @@ pub struct Offers {
     pub say: Option<Say>,
     /// The id its agents' transcript is kept under.
     pub transcript: Option<String>,
-    /// The id its agents' notes are read under, where the transcript isn't shown too.
+    /// The id its agents' notes are read under, where the transcript isn't shown too:
+    /// a game looked back at.
     pub notes: Option<String>,
 }
 
 impl Offers {
     fn notes(&self) -> Option<String> {
         self.transcript.clone().or_else(|| self.notes.clone())
+    }
+
+    /// The game is shown at a point of its past, and its agents' notes as far as its
+    /// log goes there.
+    pub fn looking_back(&self) -> bool {
+        self.transcript.is_none() && self.notes.is_some()
     }
 }
 

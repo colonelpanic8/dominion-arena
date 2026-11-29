@@ -625,6 +625,30 @@ pub fn use_agents(looking: bool) -> (crate::transcript::Feed, crate::transcript:
     )
 }
 
+/// The game has something for an Agents tab: its agents' transcript, or what they said
+/// in a game looked back at.
+pub fn has_agents(ctx: &super::GameCtx) -> bool {
+    ctx.offers.read().transcript.is_some() || !ctx.notes.read().agents().is_empty()
+}
+
+/// The Agents tab: what the agents said, over their transcript where the game shows it
+/// and a link to it where it doesn't.
+#[component]
+pub fn Agents(feed: crate::transcript::Feed, show: crate::transcript::Show) -> Element {
+    let offers = use_game().offers.read().clone();
+    rsx! {
+        crate::transcript::AgentNotes {}
+        if let Some(game) = offers.transcript {
+            crate::transcript::AgentsPane { feed, show, game }
+        } else if let Some(id) = offers.notes {
+            div { class: "transcript-pane-bar",
+                Link { "data-action": "transcript-page", new_tab: true,
+                    to: crate::app::Route::Transcript { id }, "Whole transcript" }
+            }
+        }
+    }
+}
+
 /// The plain page's side panel: the chat, and under further tabs the seats shared with
 /// models (`SeatPane`) and the agents' transcript (`AgentsPane`). The chat alone is
 /// headed, as a panel of that page is.
@@ -633,14 +657,13 @@ pub fn Aside() -> Element {
     let ctx = use_game();
     let offers = ctx.offers;
     let chat = offers.read().chat;
-    let transcript = offers.read().transcript.clone();
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
     let has_seat = !ctx.models.listed(shown).is_empty();
     let mut tab = use_signal(|| "chat");
     let tabs: Vec<&str> = [
         chat.then_some("chat"),
         has_seat.then_some("seat"),
-        transcript.is_some().then_some("agents"),
+        has_agents(&ctx).then_some("agents"),
     ]
     .into_iter()
     .flatten()
@@ -683,9 +706,8 @@ pub fn Aside() -> Element {
         }
         if on_seat {
             SeatPane {}
-        } else if let (true, Some(game)) = (on_agents, transcript) {
-            crate::transcript::AgentNotes {}
-            crate::transcript::AgentsPane { feed, show, game }
+        } else if on_agents {
+            Agents { feed, show }
         } else {
             super::chat::Chat {}
         }
