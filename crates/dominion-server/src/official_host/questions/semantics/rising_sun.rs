@@ -348,6 +348,11 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("AbilityNames", "BIDING_TIME_SET_ASIDE_HAND"),
         ],
         Enlightenment => &[("AbilityNames", "ENLIGHTENMENT_REPLACE_ABILITY")],
+        Growth => &[("QuestionIds", "GROWTH"), ("QuestionTypes", "GAIN")],
+        Panic => &[
+            ("AbilityNames", "PANIC_BUYS"),
+            ("AbilityNames", "PANIC_RETURN"),
+        ],
         GoodHarvest => &[("AbilityNames", "GOOD_HARVEST")],
         HarshWinter => &[("AbilityNames", "HARSH_WINTER")],
         Progress => &[("AbilityNames", "PROGRESS")],
@@ -359,8 +364,8 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// Cards the survey runs clean and `projection::late_sets` covers. Omens and Prophecies
-/// wait for the Prophecy in the state projection; Riverboat for its set-aside card.
+/// Cards the survey runs clean and `projection::late_sets` covers (every Prophecy also in
+/// effect). Riverboat waits for its set-aside card.
 const ADMITTED: &[(Card, &[&str])] = &[
     (Card::Alley, &["shadow", "card-selection"]),
     (Card::Fishmonger, &["shadow"]),
@@ -415,13 +420,21 @@ const ADMITTED: &[(Card, &[&str])] = &[
     (Card::Practice, &["event", "repeated-play", "optional-play"]),
     (Card::ReceiveTribute, &["event", "pile-selection"]),
     (Card::SeaTrade, &["event", "card-selection"]),
+    (Card::ApproachingArmy, &["prophecy"]),
     (Card::BidingTime, &["prophecy", "set-aside"]),
+    (Card::Bureaucracy, &["prophecy"]),
+    (Card::DivineWind, &["prophecy"]),
     (Card::Enlightenment, &["prophecy"]),
     (Card::FlourishingTrade, &["prophecy", "dynamic-cost"]),
     (Card::GoodHarvest, &["prophecy"]),
     (Card::GreatLeader, &["prophecy"]),
+    (
+        Card::Growth,
+        &["prophecy", "pile-selection", "explicit-cost-bound"],
+    ),
     (Card::HarshWinter, &["prophecy", "debt"]),
     (Card::KindEmperor, &["prophecy", "pile-selection"]),
+    (Card::Panic, &["prophecy"]),
     (Card::Progress, &["prophecy"]),
     (Card::RapidExpansion, &["prophecy", "set-aside"]),
     (

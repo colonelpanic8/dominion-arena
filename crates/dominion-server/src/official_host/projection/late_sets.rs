@@ -191,14 +191,19 @@ fn game_for(card: Card, seed: u64) -> Option<Game> {
         cfg.landscapes.push(card);
     }
     let game = Game::new(cfg).ok()?;
-    Some(if card.kind() == dominion_engine::Kind::Card {
-        deal(game, card)
-    } else {
-        game
+    Some(match card.kind() {
+        dominion_engine::Kind::Card => deal(game, card),
+        dominion_engine::Kind::Prophecy => deal(game, Card::TeaHouse),
+        _ => game,
     })
 }
 
 fn respond_for(game: &Game, card: Card, rng: &mut Rng) -> Option<Response> {
+    // A Prophecy comes into effect as its Omens are played.
+    let card = match card.kind() {
+        dominion_engine::Kind::Prophecy => Card::TeaHouse,
+        _ => card,
+    };
     let d = game.pending()?;
     let DecisionKind::Turn { moves, .. } = &d.kind else {
         return None;
@@ -226,61 +231,73 @@ fn respond_for(game: &Game, card: Card, rng: &mut Rng) -> Option<Response> {
 fn check(card: Card, seeds: u64) -> Vec<String> {
     let mut errors = std::collections::BTreeSet::new();
     for seed in 0..seeds {
-        let Some(mut game) = game_for(card, seed) else {
+        let Some(game) = game_for(card, seed) else {
             errors.insert("setup".into());
             continue;
         };
-        let mut rng = Rng(seed * 7919 + 101);
-        for step in 0..200 {
-            let Some(d) = game.pending() else { break };
-            let view = game.view(d.player);
-            // A table trashed down to nothing can play turns forever without a question.
-            if view
-                .players()
-                .any(|p| p.hand_size() + p.deck_size() + p.discard_size() + p.in_play().len() < 5)
-            {
-                break;
-            }
-            let decider = d.player.0;
-            let mut question = None;
-            for seat in 0..game.num_players() as u8 {
-                match catch_unwind(AssertUnwindSafe(|| update(&game, seat, step + 1))) {
-                    Ok(Ok(u)) if seat == decider => question = u.question,
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => {
-                        errors.insert(format!("{:?} {:?}: {e}", d.source, d.purpose));
-                    }
-                    Err(_) => {
-                        errors.insert("projection panicked".into());
-                    }
-                }
-            }
-            let mut responses = vec![];
-            if let Some(q) = &question {
-                for a in answers(&q.wire) {
-                    match q.resolve_at(19, q.wire.index, &a) {
-                        Ok(r) => match game.pending().unwrap().validate(&r) {
-                            Ok(()) => responses.push(r),
-                            Err(e) => {
-                                errors.insert(format!("{:?} {:?} {a:?}: {e}", d.source, d.purpose));
-                            }
-                        },
-                        Err(e) => {
-                            errors.insert(format!("{:?} {:?} {a:?}: {e:?}", d.source, d.purpose));
-                        }
-                    }
-                }
-            }
-            let response = respond_for(&game, card, &mut rng).or_else(|| {
-                (!responses.is_empty()).then(|| responses.swap_remove(rng.below(responses.len())))
-            });
-            let Some(response) = response else { break };
-            if game.respond(response).is_err() {
-                break;
-            }
-        }
+        play_on(game, card, &mut Rng(seed * 7919 + 101), 200, &mut errors);
     }
     errors.into_iter().collect()
+}
+
+/// Plays `steps` decisions of `game` on, projecting each for every seat and answering
+/// with a random wire answer, and keeps every refusal.
+fn play_on(
+    mut game: Game,
+    card: Card,
+    rng: &mut Rng,
+    steps: i32,
+    errors: &mut std::collections::BTreeSet<String>,
+) {
+    for step in 0..steps {
+        let Some(d) = game.pending() else { break };
+        let view = game.view(d.player);
+        // A table trashed down to nothing can play turns forever without a question.
+        if view
+            .players()
+            .any(|p| p.hand_size() + p.deck_size() + p.discard_size() + p.in_play().len() < 5)
+        {
+            break;
+        }
+        let decider = d.player.0;
+        let mut question = None;
+        for seat in 0..game.num_players() as u8 {
+            match catch_unwind(AssertUnwindSafe(|| update(&game, seat, step + 1))) {
+                Ok(Ok(u)) if seat == decider => question = u.question,
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    errors.insert(format!("{:?} {:?}: {e}", d.source, d.purpose));
+                }
+                Err(_) => {
+                    errors.insert("projection panicked".into());
+                }
+            }
+        }
+        let mut answers_offered = vec![];
+        if let Some(q) = &question {
+            for a in answers(&q.wire) {
+                match q.answer_at(19, q.wire.index, &a) {
+                    Ok(r) => match super::tests::apply(&mut game.clone(), &r) {
+                        Ok(()) => answers_offered.push(r),
+                        Err(e) => {
+                            errors.insert(format!("{:?} {:?} {a:?}: {e}", d.source, d.purpose));
+                        }
+                    },
+                    Err(e) => {
+                        errors.insert(format!("{:?} {:?} {a:?}: {e:?}", d.source, d.purpose));
+                    }
+                }
+            }
+        }
+        let answer = respond_for(&game, card, rng).map(Into::into).or_else(|| {
+            (!answers_offered.is_empty())
+                .then(|| answers_offered.swap_remove(rng.below(answers_offered.len())))
+        });
+        let Some(answer) = answer else { break };
+        if super::tests::apply(&mut game, &answer).is_err() {
+            break;
+        }
+    }
 }
 
 fn late_set(card: Card) -> bool {
@@ -320,6 +337,10 @@ fn allies_plunder_and_rising_sun_admitted_cards_project_and_resolve() {
 
 /// The first position in a random game with `card` dealt where `found` holds.
 fn first(card: Card, found: impl Fn(&Game) -> bool) -> Game {
+    try_first(card, found).unwrap_or_else(|| panic!("no position found for {}", card.name()))
+}
+
+fn try_first(card: Card, found: impl Fn(&Game) -> bool) -> Option<Game> {
     for seed in 0..40 {
         let Some(mut game) = game_for(card, seed) else {
             continue;
@@ -327,23 +348,25 @@ fn first(card: Card, found: impl Fn(&Game) -> bool) -> Game {
         let mut rng = Rng(seed * 104729 + 7);
         for step in 0..300 {
             if found(&game) {
-                return game;
+                return Some(game);
             }
             let Some(d) = game.pending() else { break };
-            let response = respond_for(&game, card, &mut rng).or_else(|| {
-                let q = update(&game, d.player.0, step + 1).ok()?.question?;
-                let mut options: Vec<_> = answers(&q.wire)
-                    .into_iter()
-                    .filter_map(|a| q.resolve_at(19, q.wire.index, &a).ok())
-                    .collect();
-                (!options.is_empty()).then(|| options.swap_remove(rng.below(options.len())))
-            });
-            if response.is_none_or(|r| game.respond(r).is_err()) {
+            let answer = respond_for(&game, card, &mut rng)
+                .map(Into::into)
+                .or_else(|| {
+                    let q = update(&game, d.player.0, step + 1).ok()?.question?;
+                    let mut options: Vec<_> = answers(&q.wire)
+                        .into_iter()
+                        .filter_map(|a| q.answer_at(19, q.wire.index, &a).ok())
+                        .collect();
+                    (!options.is_empty()).then(|| options.swap_remove(rng.below(options.len())))
+                });
+            if answer.is_none_or(|a| super::tests::apply(&mut game, &a).is_err()) {
                 break;
             }
         }
     }
-    panic!("no position found for {}", card.name());
+    None
 }
 
 fn question(game: &Game) -> (ProjectedUpdate, Question) {
@@ -570,4 +593,28 @@ fn scrounge_trashes_the_card_picked_with_its_choice() {
     };
     assert!(game.hand(me).contains(&trashed[0]));
     assert!(next.trash().contains(&trashed[0]));
+}
+
+/// Each Prophecy once its Suns are gone and it is in effect: every decision after that
+/// projects and resolves.
+#[test]
+fn every_prophecy_in_effect_projects_and_resolves() {
+    for &prophecy in Card::ALL {
+        if prophecy.kind() != dominion_engine::Kind::Prophecy || prophecy.def().unimplemented {
+            continue;
+        }
+        let active = |g: &Game| {
+            g.pending().is_some_and(|d| {
+                matches!(d.kind, DecisionKind::Turn { .. })
+                    && g.view(d.player)
+                        .prophecy()
+                        .is_some_and(|(_, suns)| suns == 0)
+            })
+        };
+        let game = try_first(prophecy, active)
+            .unwrap_or_else(|| panic!("{prophecy} never came into effect"));
+        let mut errors = std::collections::BTreeSet::new();
+        play_on(game, prophecy, &mut Rng(17), 150, &mut errors);
+        assert!(errors.is_empty(), "{prophecy}: {errors:?}");
+    }
 }
