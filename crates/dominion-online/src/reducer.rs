@@ -25,6 +25,20 @@ const THE_BOX: i32 = 30;
 const SINISTER_PLOT: i32 = 13;
 /// The pile marker of a split pile.
 const SPLIT_PILE: i32 = 2;
+/// The official client's stand-ins (`CardNames` keys) for piles named for no card.
+const NAMELESS_PILES: [&str; 5] = [
+    "PRIZE_PILE",
+    "RUIN_PILE",
+    "BLACK_MARKET_PILE",
+    "LOOT_PILE",
+    "REWARDS_PILE",
+];
+/// The Boons' and the Hexes' decks, each as its draw pile's and its discard pile's
+/// stand-in.
+const FATE_DECKS: [(&str, &str); 2] = [
+    ("BOON_DRAWPILE", "BOON_DISCARDPILE"),
+    ("HEX_DRAWPILE", "HEX_DISCARDPILE"),
+];
 
 /// A zone as a snapshot gives it: each card's identity and name where it shows them.
 struct Stock {
@@ -293,6 +307,8 @@ impl Reducer {
             }
             self.knowledge.create_zone(zone.index);
             let can_see = match zone.kind {
+                // Public by the rules, though the official client has no window for it.
+                14..=19 if self.fate_discard(zone) => true,
                 1 | 9 | 14..=19 | 30 | 33 => false,
                 0 | 11 | 24 | 26..=28 | 31 => {
                     seat == Some(zone.owner)
@@ -873,7 +889,7 @@ impl Reducer {
             if matches!(zone.kind, 4..=7 | 13 | 32 | 34) {
                 let name = self.pile_name(zone);
                 let info = self.catalog.card(name)?;
-                if name == 0 {
+                if name == 0 || FATE_DECKS.iter().any(|d| d.0 == info.key) {
                     continue;
                 }
                 if matches!(zone.kind, 7 | 34) {
@@ -937,17 +953,23 @@ impl Reducer {
                         .map(|(_, n)| self.catalog.card(n))
                         .transpose()?
                         .unwrap_or(info);
+                    let in_supply = matches!(zone.kind, 4..=6);
+                    let nameless = NAMELESS_PILES.contains(&info.key.as_str());
                     let pile = view::PileView {
-                        card: info.name.clone(),
+                        card: self.pile_title(zone)?.into(),
                         count: self.zones[&zone.index].count,
                         top: (top_info.name != info.name).then(|| top_info.name.clone()),
-                        cost: Some(self.cost(
-                            top.map(|(id, _)| id),
-                            top.map_or(zone.pile_name, |(_, n)| n),
-                        )?),
+                        cost: match top {
+                            None if nameless => None,
+                            _ => Some(self.cost(
+                                top.map(|(id, _)| id),
+                                top.map_or(zone.pile_name, |(_, n)| n),
+                            )?),
+                        },
                         types: top_info.types.clone(),
-                        kingdom: info.kingdom,
-                        hidden: false,
+                        kingdom: info.kingdom && zone.kind == 4,
+                        // Face down: a pile of no one card, none of whose cards is shown.
+                        hidden: !in_supply && nameless && self.zones[&zone.index].exact.is_empty(),
                         members: Vec::new(),
                         structure: self.split_recipe(zone.index),
                         tokens: view::PileTokens {
@@ -1102,7 +1124,7 @@ impl Reducer {
                                     pile: if zone.owner < 0
                                         && matches!(zone.kind, 4..=7 | 13 | 32 | 34)
                                     {
-                                        Some(self.catalog.card(self.pile_name(zone))?.name.clone())
+                                        Some(self.pile_title(zone)?.into())
                                     } else {
                                         None
                                     },
@@ -1117,8 +1139,8 @@ impl Reducer {
                     })
                 })
                 .collect::<Result<_>>()?,
-            boons: None,
-            hexes: None,
+            boons: self.fate_deck(FATE_DECKS[0])?,
+            hexes: self.fate_deck(FATE_DECKS[1])?,
             artifacts: (0..state.players.len())
                 .map(|i| {
                     self.reminder_cards(i as u8, "Artifact").map(|cards| {
@@ -1230,7 +1252,7 @@ impl Reducer {
                 setup,
                 source: source.into(),
                 player: None,
-                pile: Some(self.catalog.card(zone.pile_name)?.name.clone()),
+                pile: Some(self.pile_title(zone)?.into()),
                 card: None,
                 count: 1,
             });
@@ -1342,9 +1364,8 @@ impl Reducer {
                 .catalog
                 .label("CounterNames", c.kind)
                 .unwrap_or_else(|| "counter".into());
-            let pile = self.zone(c.zone).ok().map(|z| self.pile_name(z));
-            if let Some(card) = pile.and_then(|n| self.catalog.card(n).ok()) {
-                name = format!("{name} on {}", card.name);
+            if let Some(pile) = self.zone(c.zone).ok().and_then(|z| self.pile_title(z).ok()) {
+                name = format!("{name} on {pile}");
             }
             *out.entry(name).or_default() += i64::from(c.value);
         }
@@ -1360,6 +1381,47 @@ impl Reducer {
         lying
             .and_then(|known| known.keys().find(|n| **n != 0).copied())
             .unwrap_or(0)
+    }
+    /// The card a view names a pile by: the official client's, but the Black Market deck
+    /// goes by its Kingdom card, as the engine's view has it.
+    fn pile_title(&self, zone: &model::Zone) -> Result<&str> {
+        let info = self.catalog.card(self.pile_name(zone))?;
+        let card = match info.key.as_str() {
+            "BLACK_MARKET_PILE" => (self.catalog.cards.iter()).find(|c| c.key == "BLACK_MARKET"),
+            _ => None,
+        };
+        Ok(&card.unwrap_or(info).name)
+    }
+    fn fate_discard(&self, zone: &model::Zone) -> bool {
+        (self.catalog.card(zone.pile_name)).is_ok_and(|c| FATE_DECKS.iter().any(|d| d.1 == c.key))
+    }
+    /// The Boons or the Hexes, where the game has their zones: how many are left to
+    /// draw, and the discarded ones this seat knows, the last one on top.
+    fn fate_deck(&self, (draw, discard): (&str, &str)) -> Result<Option<view::CardDeckView>> {
+        let state = self.state()?;
+        let named = |key: &str| {
+            (state.zones.iter()).find(|z| {
+                z.pile_name != 0 && self.catalog.card(z.pile_name).is_ok_and(|c| c.key == key)
+            })
+        };
+        let Some(draw) = named(draw) else {
+            return Ok(None);
+        };
+        let mut discarded = vec![];
+        if let Some(zone) = named(discard)
+            && let Some(known) = self.zones.get(&zone.index).map(|k| &k.exact)
+        {
+            // In the order a snapshot gave, then whatever arrived since.
+            let listed = zone.cards.iter().filter(|id| known.contains_key(id));
+            let since = known.keys().filter(|id| !zone.cards.contains(id));
+            for id in listed.chain(since) {
+                discarded.push(self.catalog.card(known[id])?.name.clone());
+            }
+        }
+        Ok(Some(view::CardDeckView {
+            count: self.zones.get(&draw.index).map_or(0, |k| k.count),
+            discard: discarded,
+        }))
     }
     fn named_counts(&self, counts: &BTreeMap<i32, u32>) -> Result<view::CardCount> {
         let mut out = BTreeMap::new();
