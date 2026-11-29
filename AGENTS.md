@@ -159,7 +159,10 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           reconstructed one of a history the game no longer has)
   src/http.rs             the HTTP API (/api), asset cache (/assets) and web client routes
   src/mcp.rs              the MCP tools, one `Session` per MCP session
-  src/mcp/play.rs         dominion/play@1: arguments, the text a session is shown
+  src/mcp/play.rs         dominion/play@1: arguments, the text a session is shown; the
+                          `NOTES` line saying when a seat's why, plan or read is wanted
+                          (`NotesAsked`, a session's own). The server keeps none of the
+                          notes: the runner's transcript does (`transcript.rs`)
     seat.rs               `PlaySeat`: how a backend's seat is observed, answered and
                           waited for (Arena's hub: `ArenaSeat`; an official account:
                           `online::mcp::Session`), and `Play`, the tools over any of
@@ -225,7 +228,14 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           decision coming with its `ModelSeat` (`Models::answer`)
   src/game/menu.rs        the game menu (Resign, Lobby) and the question before resigning
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
-                          beside the chat, the dialog over the game, `/game/<id>/agents`
+                          beside the chat, the dialog over the game, `/game/<id>/agents`;
+                          `AgentNotes`, each agent's plan and reads over the pane
+  src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,
+                          `standing`, `read`), placed at the log line each move made
+                          (`Notes`, pure, folded from the transcript's notes page; what a
+                          model wrote before a move stands in for a missing `why`);
+                          `use_notes` keeps a game's in `GameCtx::notes`, which the log's
+                          marks and `AgentNotes` read
   src/game/undo.rs        the undo request waiting: withdraw yours, allow or refuse another's
   src/game/replay.rs      `/game/<id>/replay`: a finished game on the table at any answer, stepped
                           or played through, as everyone or one seat saw it

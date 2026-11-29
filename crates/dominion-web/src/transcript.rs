@@ -153,6 +153,10 @@ fn label(kind: Kind) -> &'static str {
         Kind::Game => "Game",
         Kind::Result => "Tool result",
         Kind::Status => "Status",
+        Kind::Why => "Why",
+        Kind::Plan => "Plan",
+        Kind::Standing => "Standing",
+        Kind::Read => "Read",
     }
 }
 
@@ -487,6 +491,82 @@ pub fn AgentsPane(feed: Feed, show: Show, game: String) -> Element {
                 Full { feed, show, game,
                     button { class: "copper", "data-action": "transcript-close", autofocus: true,
                         onclick: move |_| full.set(false), "Close" }
+                }
+            }
+        }
+    }
+}
+
+/// Each agent's plan and latest read of its game, with how it has judged its game to
+/// stand turn by turn: what it said with its moves. Nothing for a game whose agents
+/// said none of it.
+#[component]
+pub fn AgentNotes() -> Element {
+    use crate::notes::{NoteKind, turn_of};
+    let ctx = crate::game::use_game();
+    let notes = ctx.notes.read();
+    let state = ctx.state.read();
+    let when = |n: &crate::notes::Note| turn_of(&state.log, n.seq, n.seat).unwrap_or_default();
+    let seats: Vec<_> = (notes.agents().into_iter())
+        .filter(|(seat, _)| {
+            notes.of(*seat, NoteKind::Plan).next().is_some()
+                || notes.of(*seat, NoteKind::Read).next().is_some()
+        })
+        .collect();
+    if seats.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        style { {CSS} }
+        div { class: "agent-notes",
+            for (seat, agent) in seats {
+                {
+                    let plans: Vec<_> = notes.of(seat, NoteKind::Plan).collect();
+                    let reads: Vec<_> = notes.of(seat, NoteKind::Read).collect();
+                    let read = reads.iter().rev().find(|n| !n.text.is_empty()).copied();
+                    let standing = reads.iter().rev().find_map(|n| n.standing);
+                    rsx! {
+                        section { key: "{seat}", class: "agent-note-seat", "data-seat": "{seat}", style: "--seat: var(--seat-{seat % 6})",
+                            header {
+                                span { class: "trace-agent", span { class: "seat-dot" } "P{seat + 1} · {agent}" }
+                                if let Some(standing) = standing {
+                                    span { class: "standing standing-{standing.word()}", "{standing.word()}" }
+                                }
+                            }
+                            if reads.iter().filter(|n| n.standing.is_some()).count() > 1 {
+                                div { class: "standing-strip", "aria-label": "How it judged its game, read by read",
+                                    for (i, n) in reads.iter().enumerate() {
+                                        if let Some(standing) = n.standing {
+                                            span { key: "{i}", class: "standing-cell standing-{standing.word()}",
+                                                title: "{when(n)}: {standing.word()}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(plan) = plans.last() {
+                                p { class: "agent-note", "data-note": "Plan",
+                                    b { "Plan" } " {plan.text} "
+                                    span { class: "agent-note-when", "{when(plan)}" }
+                                }
+                            }
+                            if plans.len() > 1 {
+                                details { class: "agent-note-earlier",
+                                    summary { "Earlier plans ({plans.len() - 1})" }
+                                    for (i, plan) in plans.iter().rev().skip(1).enumerate() {
+                                        p { key: "{i}", class: "agent-note", "{plan.text} "
+                                            span { class: "agent-note-when", "{when(plan)}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(read) = read {
+                                p { class: "agent-note", "data-note": "Read",
+                                    b { "Read" } " {read.text} "
+                                    span { class: "agent-note-when", "{when(read)}" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

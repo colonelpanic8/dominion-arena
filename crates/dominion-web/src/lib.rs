@@ -10,6 +10,7 @@ pub mod cards;
 pub mod gallery;
 pub mod game;
 pub mod lobby;
+pub mod notes;
 pub mod online;
 pub mod platform;
 pub mod rating;

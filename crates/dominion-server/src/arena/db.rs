@@ -387,14 +387,29 @@ impl Db {
         Ok(())
     }
 
+    /// A page of `game`'s transcript after `after`; with `notes`, only the entries its
+    /// notes are worked out from (`TranscriptKind::FOR_NOTES`).
     pub fn transcript(
         &self,
         game: &str,
         after: u64,
+        notes: bool,
     ) -> Result<dominion_protocol::transcript::TranscriptPage> {
-        use dominion_protocol::transcript::{TranscriptEntry, TranscriptPage};
+        use dominion_protocol::transcript::{TranscriptEntry, TranscriptKind, TranscriptPage};
         let conn = lock(&self.conn);
-        let mut query = conn.prepare_cached("SELECT sequence,seat,agent,activity FROM agent_transcript WHERE game=?1 AND sequence>?2 ORDER BY sequence LIMIT 201")?;
+        let kinds = if notes {
+            let kinds: Vec<String> = (TranscriptKind::FOR_NOTES.iter())
+                .map(|k| serde_json::to_string(k).map(|k| k.replace('"', "'")))
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|e| Error::Storage(e.to_string()))?;
+            format!(
+                " AND json_extract(activity,'$.kind') IN ({})",
+                kinds.join(",")
+            )
+        } else {
+            String::new()
+        };
+        let mut query = conn.prepare_cached(&format!("SELECT sequence,seat,agent,activity FROM agent_transcript WHERE game=?1 AND sequence>?2{kinds} ORDER BY sequence LIMIT 201"))?;
         let rows = query.query_map(params![game, after.min(i64::MAX as u64)], |r| {
             Ok((
                 r.get::<_, u64>(0)?,
@@ -1038,14 +1053,50 @@ mod transcript_tests {
         }
         drop(db);
         let db = Db::open(Some(dir.path())).unwrap();
-        let page = db.transcript("g1", 0).unwrap();
+        let page = db.transcript("g1", 0, false).unwrap();
         assert_eq!(page.entries.len(), 200);
         assert!(page.more);
-        let rest = db.transcript("g1", page.next).unwrap();
+        let rest = db.transcript("g1", page.next, false).unwrap();
         assert_eq!(rest.entries.len(), 20);
         assert!(!rest.more);
         assert_eq!(rest.entries[0].activity.offset, 201);
-        assert!(db.transcript("g2", 0).unwrap().entries.is_empty());
+        assert!(db.transcript("g2", 0, false).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn the_notes_page_keeps_only_what_notes_are_worked_out_from() {
+        let db = Db::open(None).unwrap();
+        let kinds = [
+            TranscriptKind::Observation,
+            TranscriptKind::Why,
+            TranscriptKind::Call,
+            TranscriptKind::Action,
+            TranscriptKind::Result,
+            TranscriptKind::Game,
+        ];
+        for (offset, kind) in (1..).zip(kinds) {
+            let entry = TranscriptInput {
+                attempt: "attempt".into(),
+                offset,
+                time: offset,
+                kind,
+                block: format!("b{offset}"),
+                append: false,
+                text: "x".into(),
+            };
+            db.append_transcript("g1", 0, "Agent", &entry).unwrap();
+        }
+        let page = db.transcript("g1", 0, true).unwrap();
+        let kept: Vec<_> = page.entries.iter().map(|e| e.activity.kind).collect();
+        assert_eq!(
+            kept,
+            [
+                TranscriptKind::Why,
+                TranscriptKind::Action,
+                TranscriptKind::Game
+            ]
+        );
+        assert_eq!(page.next, 6);
     }
 }
 
