@@ -1082,12 +1082,12 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-board { flex: 1 1 0; min-height: 0; }
 .lb-board-line {
   display: grid;
-  grid-template-columns: calc(6 * var(--lu)) minmax(0, 1fr) calc(22 * var(--lu)) calc(9 * var(--lu)) calc(9 * var(--lu)) calc(10 * var(--lu));
+  grid-template-columns: calc(6 * var(--lu)) minmax(0, 1fr) calc(22 * var(--lu)) calc(9 * var(--lu)) calc(13 * var(--lu)) calc(10 * var(--lu));
   align-items: center;
   column-gap: calc(1.6 * var(--lu));
   padding: 0 calc(1.4 * var(--lu));
 }
-.lb-board-line.lb-board-official { grid-template-columns: calc(6 * var(--lu)) minmax(0, 1fr) calc(22 * var(--lu)) calc(12 * var(--lu)) calc(9 * var(--lu)) calc(9 * var(--lu)) calc(10 * var(--lu)); }
+.lb-board-line.lb-board-official { grid-template-columns: calc(6 * var(--lu)) minmax(0, 1fr) calc(22 * var(--lu)) calc(12 * var(--lu)) calc(9 * var(--lu)) calc(13 * var(--lu)) calc(10 * var(--lu)); }
 .lb-board-head {
   margin: calc(1 * var(--lu)) calc(1 * var(--lu)) 0;
   padding-top: calc(.6 * var(--lu));

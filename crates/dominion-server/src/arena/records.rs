@@ -77,6 +77,7 @@ impl Arena {
                     let tally = Tally {
                         user: &user.id,
                         win: p.rank == 1 && won,
+                        tie: !won,
                         rating: rated.then_some(after[i]),
                     };
                     db::tally(tx, &tally)?;

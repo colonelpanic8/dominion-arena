@@ -51,7 +51,7 @@ fn Standings(players: Vec<Leader>) -> Element {
                 span { class: "lb-board-num", title: OFFICIAL_TITLE, "dominion.games" }
             }
             span { class: "lb-board-num", "Games" }
-            span { class: "lb-board-num", "Wins" }
+            span { class: "lb-board-num", title: "Wins – losses – ties", "Record" }
             span { class: "lb-board-num", "Win rate" }
         }
         div { class: "lb-list lb-board-list",
@@ -140,6 +140,7 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
     let provisional = d > crate::rating::PROVISIONAL;
     let win_rate =
         (rating.games > 0).then(|| (rating.wins as f64 / rating.games as f64 * 100.0).round());
+    let losses = rating.games.saturating_sub(rating.wins + rating.ties);
     let (lo, hi) = crate::rating::interval(r, d);
     let (r, d) = (r.round(), d.round());
     rsx! {
@@ -185,7 +186,10 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
                 }
             }
             span { class: "lb-board-num", "{rating.games}" }
-            span { class: "lb-board-num", "{rating.wins}" }
+            span { class: "lb-board-num",
+                title: "{rating.wins} won, {losses} lost, {rating.ties} tied",
+                "{rating.wins}–{losses}–{rating.ties}"
+            }
             span { class: "lb-board-num lb-board-rate",
                 if let Some(w) = win_rate { "{w}%" }
             }

@@ -171,6 +171,7 @@ struct User {
     games: u32,
     wins: u32,
     rated_wins: u32,
+    rated_ties: u32,
     /// Their own Banned cards list, once they have set one.
     banned_cards: Option<Vec<String>>,
 }
@@ -198,6 +199,7 @@ impl User {
             deviation,
             games: self.rated_games,
             wins: self.rated_wins,
+            ties: self.rated_ties,
             volatility: Some(self.rating.volatility),
             official: (scale.filter(|_| self.rated_games > 0))
                 .map(|s| s.place(self.rating.rating, deviation)),
