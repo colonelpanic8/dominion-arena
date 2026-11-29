@@ -122,6 +122,8 @@ pub enum Entry {
     },
     Gained(String, GainTo),
     Trashed(String),
+    /// A card of a Supply pile trashed (Lurker): no one's deck changes.
+    TrashedFromSupply(String),
     Discarded(String),
     /// A card returned to its pile for another, gained to the discard pile.
     Exchanged {
@@ -602,7 +604,10 @@ pub fn parse(e: &LogEntry, names: &[String]) -> Option<Entry> {
             };
             Entry::Gained(the_card(e, card)?, to)
         }
-        "trashed" => Entry::Trashed(card_after("trashes ")?),
+        "trashed" => match after("trashes ")?.strip_suffix(" from the Supply") {
+            Some(c) => Entry::TrashedFromSupply(the_card(e, c)?),
+            None => Entry::Trashed(card_after("trashes ")?),
+        },
         "discarded" => Entry::Discarded(card_after("discards ")?),
         "exchanged" => {
             let (card, into) = after("exchanges ")?.split_once(" for ")?;

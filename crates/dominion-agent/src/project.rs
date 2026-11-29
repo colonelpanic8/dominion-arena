@@ -1557,10 +1557,18 @@ pub(crate) fn log_entry(seq: usize, event: &Event, game: &Game, cx: &Context<'_>
                 format!("{} gains {card}{to}", name(*player)),
             )
         }
-        Event::Trashed { player, card } => (
+        Event::Trashed {
+            player,
+            card,
+            from_supply,
+        } => (
             Some(*player),
             Some(*card),
-            format!("{} trashes {card}", name(*player)),
+            format!(
+                "{} trashes {card}{}",
+                name(*player),
+                if *from_supply { " from the Supply" } else { "" }
+            ),
         ),
         Event::Discarded { player, card } => (
             Some(*player),

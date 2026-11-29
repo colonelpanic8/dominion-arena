@@ -78,9 +78,13 @@ pub enum Event {
         card: Card,
         to: Dest,
     },
+    /// `player` trashed `card`: one of a Supply pile's if `from_supply` (Lurker), which
+    /// leaves no one's deck.
     Trashed {
         player: PlayerId,
         card: Card,
+        #[serde(default)]
+        from_supply: bool,
     },
     Discarded {
         player: PlayerId,

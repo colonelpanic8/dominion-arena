@@ -608,9 +608,12 @@ impl Frame {
                     if *player == g.turn.player {
                         g.turn.trashed.push(card);
                     }
+                    let from_supply =
+                        matches!(from, Zone::Pile(pile) if g.piles[pile.index()].in_supply);
                     g.emit(Event::Trashed {
                         player: *player,
                         card,
+                        from_supply,
                     });
                 }
                 *at = g.now();

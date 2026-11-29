@@ -860,7 +860,9 @@ fn log_lines_follow_a_real_game() {
     assert!(trashed > 0);
     assert_eq!(
         trashed as usize,
-        log.iter().filter(|e| e.kind == "trashed").count()
+        log.iter()
+            .filter(|e| e.kind == "trashed" && !e.text.ends_with(" from the Supply"))
+            .count()
     );
     assert!(
         treasures > 0 && buys > 0 && under_smithy > 0 && cleanup > 0,
@@ -933,6 +935,37 @@ fn official_log_entries_group_by_turn_with_their_gains() {
     assert_eq!(
         turns[2].trashes,
         [(1, items(&[("Estate", 1), ("Copper", 2)]))]
+    );
+}
+
+#[test]
+fn a_card_trashed_from_the_supply_is_no_ones_loss() {
+    let cards = card_db();
+    let names: Vec<String> = ["Ann", "Bo"].map(String::from).to_vec();
+    let entry = |seq, kind: &str, card: Option<&str>, text: &str| dominion_protocol::LogEntry {
+        seq,
+        kind: kind.into(),
+        player: Some(0),
+        card: card.map(String::from),
+        text: text.into(),
+    };
+    let log = [
+        entry(0, "turn-start", None, "Ann starts turn 1"),
+        entry(1, "trashed", Some("Estate"), "Ann trashes Estate"),
+        entry(
+            2,
+            "trashed",
+            Some("Nobles"),
+            "Ann trashes Nobles from the Supply",
+        ),
+    ];
+    let turns = log_turns(&log, &names, &cards);
+    assert_eq!(turns[0].trashes, [(0, vec![("Estate".to_string(), 1)])]);
+    let short = ["A".into(), "B".into()];
+    assert_eq!(turns[0].lines[0].text(&short), "A trashes an Estate.");
+    assert_eq!(
+        turns[0].lines[1].text(&short),
+        "A trashes a Nobles from the Supply."
     );
 }
 

@@ -365,6 +365,11 @@ fn lurker_trashes_from_the_supply_or_gains_from_the_trash() {
     modes(&mut g, &[0]);
     choose_pile(&mut g, Card::Nobles);
     assert_eq!(kinds(&g, g.trash()).last(), Some(&Card::Nobles));
+    assert!(g.log().contains(&Event::Trashed {
+        player: P0,
+        card: Card::Nobles,
+        from_supply: true,
+    }));
     play(&mut g, Card::Lurker);
     modes(&mut g, &[1]);
     assert_eq!(discard_kinds(&g, P0), [Card::Nobles]);
