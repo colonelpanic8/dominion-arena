@@ -108,10 +108,10 @@ dialog.transcript-full .transcript-heading > button { padding: .5em 1.6em; font-
 
 .agent-notes { display: flex; flex-direction: column; gap: .6em; flex: none; margin-bottom: .6em; user-select: text; }
 .agent-notes > * { flex: none; }
-.agent-note-seat { padding: .5em .7em; border-left: 3px solid var(--seat, var(--gold-deep)); background: rgba(255, 255, 255, .05); }
+.agent-note-seat { padding: .5em .7em; border-left: 3px solid var(--level, var(--gold-deep)); background: rgba(255, 255, 255, .05); }
 .agent-note-kind { margin-top: .5em; }
 .agent-note-entry { margin: 0 -.35em; padding: .1em .35em; border-radius: .3em; }
-.agent-note-entry[data-picked] { background: rgba(255, 255, 255, .1); box-shadow: 0 0 0 1px var(--seat, var(--gold-deep)); }
+.agent-note-entry[data-picked] { background: rgba(255, 255, 255, .1); box-shadow: 0 0 0 1px var(--text-muted); }
 .agent-note-entry header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1em .55em; }
 .agent-note-entry header b { color: var(--gold-pale); }
 .agent-note-move { font-weight: 700; color: var(--text); }
@@ -121,23 +121,27 @@ dialog.transcript-full .transcript-heading > button { padding: .5em 1.6em; font-
 .agent-notes button.agent-note-more:hover { color: var(--text); }
 .agent-note-earlier { display: flex; flex-direction: column; gap: .4em; margin: .35em 0 0; padding: 0 0 0 .7em; border-left: 1px solid rgba(255, 255, 255, .18); list-style: none; }
 .agent-note-earlier .agent-note-entry { margin-right: 0; color: var(--text-soft); }
-.standing { padding: .05em .55em; border-radius: 1em; font-size: .9em; font-weight: 700; color: #000; background: var(--text-muted); white-space: nowrap; }
-.standing-far-ahead { background: var(--good); }
-.standing-ahead { background: color-mix(in srgb, var(--good) 55%, var(--text-muted)); }
-.standing-even { background: var(--gold-pale); }
-.standing-behind { background: color-mix(in srgb, var(--bad) 55%, var(--text-muted)); }
-.standing-far-behind { background: var(--bad); }
-.standing-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .6em; margin: 0; padding: .45em .8em .35em .7em; background: rgba(255, 255, 255, .05); font-size: .85em; line-height: 1; color: var(--text-muted); }
-.standing-chart figcaption { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: .3em 1em; margin-bottom: .5em; color: var(--text-soft); }
+/* How a game is judged, as a colour: brighter the further from even. */
+.standing-far-ahead { --level: var(--good); }
+.standing-ahead { --level: color-mix(in srgb, var(--good) 50%, color-mix(in srgb, var(--text-faint) 60%, #000)); }
+.standing-even { --level: var(--text-soft); }
+.standing-behind { --level: color-mix(in srgb, var(--bad) 50%, color-mix(in srgb, var(--text-faint) 60%, #000)); }
+.standing-far-behind { --level: var(--bad); }
+.standing { padding: .05em .55em; border-radius: 1em; font-size: .9em; font-weight: 700; color: #000; background: var(--level); white-space: nowrap; }
+.standing.standing-unclear { background: none; box-shadow: inset 0 0 0 1px var(--text-muted); color: var(--text-muted); }
+.agent-note-kind > .agent-note-entry .standing { font-size: 1em; }
+.standing-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .6em; margin: .55em 0 .1em; font-size: .85em; line-height: 1; color: var(--text-muted); }
 .standing-levels { display: grid; grid-template-rows: repeat(5, 1fr); align-items: center; text-align: right; white-space: nowrap; }
 .standing-plot { position: relative; height: 6.5em; }
 .standing-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .standing-plot line, .standing-plot polyline { vector-effect: non-scaling-stroke; }
+.standing-band { fill: var(--level); opacity: .13; }
+.standing-plot stop { stop-color: var(--level); }
 .standing-rule { stroke: rgba(255, 255, 255, .1); stroke-width: 1; }
 .standing-even-line { stroke: var(--text-faint); stroke-width: 1; stroke-dasharray: 3 3; }
-.standing-plot polyline { fill: none; stroke: var(--seat, var(--gold-deep)); stroke-width: 2; stroke-linejoin: round; }
-.agent-notes button.standing-point { position: absolute; width: .8em; height: .8em; min-width: 0; min-height: 0; margin: -.4em 0 0 -.4em; padding: 0; border: 0; border-radius: 50%; background: var(--seat, var(--gold-deep)); box-shadow: 0 0 0 2px rgba(0, 0, 0, .6); cursor: pointer; }
-.agent-notes button.standing-point.latest { box-shadow: 0 0 0 2px rgba(0, 0, 0, .6), 0 0 0 4px color-mix(in srgb, var(--seat, var(--gold-deep)) 45%, transparent); }
+.standing-plot polyline { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.agent-notes button.standing-point { position: absolute; width: .8em; height: .8em; min-width: 0; min-height: 0; margin: -.4em 0 0 -.4em; padding: 0; border: 0; border-radius: 50%; background: var(--level); box-shadow: 0 0 0 2px rgba(0, 0, 0, .6); cursor: pointer; }
+.agent-notes button.standing-point.latest { box-shadow: 0 0 0 2px rgba(0, 0, 0, .6), 0 0 0 4px color-mix(in srgb, var(--level) 45%, transparent); }
 .agent-notes button.standing-point:hover, .agent-notes button.standing-point.on { box-shadow: 0 0 0 2px #fff; }
 .standing-axis { text-align: right; padding-top: .35em; }
 .standing-turns { position: relative; height: 1.35em; }

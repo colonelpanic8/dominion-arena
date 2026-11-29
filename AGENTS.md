@@ -247,9 +247,10 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           resigning
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
                           of the column's Agents tab, the dialog over the game,
-                          `/game/<id>/agents`; `AgentNotes`, over the pane: how each
-                          agent judged its own game charted across the turns, then each
-                          one's plan, assessment and last move's why, every one with its
+                          `/game/<id>/agents`; `AgentNotes`, over the pane: a card an
+                          agent, in the colour of how it now judges its game, with its
+                          assessment (and its assessments charted across the turns, each
+                          in its colour), plan and last move's why, every one with its
                           turn and the earlier ones folded under it
   src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,
                           `standing`, `read`), placed at the log line each move made,
