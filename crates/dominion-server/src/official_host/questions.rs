@@ -701,81 +701,178 @@ fn shaped(
                 },
             )
         }
-        semantics::ChoiceShape::Select {
-            select,
-            kind,
-            story,
-            purpose,
-            cards,
-            count,
-            others,
-        } => {
+        semantics::ChoiceShape::Select(selection, (no, button)) => {
+            let (question, then) = selected_question(c, d, &desc, selection, &id, &offered)?;
+            let question = with_decline(question, c.symbol("DeclineButtonIds", button)?);
+            (
+                question,
+                AnswerPlan::Decline {
+                    decline: Response::option(offered(&no)?),
+                    otherwise: Box::new(then),
+                },
+            )
+        }
+        semantics::ChoiceShape::Branches(branches) => {
+            let mut children = vec![];
+            let mut plans = vec![];
+            for branch in branches {
+                let story = |story| {
+                    described(
+                        c,
+                        "BUTTON",
+                        story,
+                        desc.association,
+                        desc.story.arguments.clone(),
+                    )
+                };
+                let (child, plan) = match branch {
+                    semantics::Branch::Select(selection) => {
+                        selected_question(c, d, &desc, selection, &id, &offered)?
+                    }
+                    semantics::Branch::Button(o, button, s) => (
+                        choice(
+                            story(s)?,
+                            QuestionElements::Cards(vec![]),
+                            0,
+                            0,
+                            c.symbol("DeclineButtonIds", button)?,
+                        )?,
+                        AnswerPlan::Constant(Response::option(offered(&o)?)),
+                    ),
+                    semantics::Branch::Mode(o, mode, s) => {
+                        let mut desc = story(s)?;
+                        desc.question_type = c.symbol("QuestionTypes", "CHOOSE_MODE")?;
+                        (
+                            choice(
+                                desc,
+                                QuestionElements::Modes(vec![c.symbol("CardModes", mode)?]),
+                                1,
+                                1,
+                                -1,
+                            )?,
+                            AnswerPlan::Options {
+                                targets: vec![offered(&o)?],
+                                min: 1,
+                                max: 1,
+                                decline: None,
+                            },
+                        )
+                    }
+                    semantics::Branch::Card(o, kind, s, card) => (
+                        choice(
+                            described(c, kind, s, desc.association, desc.story.arguments.clone())?,
+                            QuestionElements::Cards(vec![id(&card)?]),
+                            1,
+                            1,
+                            -1,
+                        )?,
+                        AnswerPlan::Options {
+                            targets: vec![offered(&o)?],
+                            min: 1,
+                            max: 1,
+                            decline: None,
+                        },
+                    ),
+                };
+                children.push(child);
+                plans.push(plan);
+            }
+            let mut desc = desc;
+            desc.question_type = c.symbol("QuestionTypes", "COMPLEX_OR")?;
+            (
+                Question {
+                    index: 0,
+                    description: desc,
+                    kind: QuestionKind::Complex(children),
+                },
+                AnswerPlan::Or(plans),
+            )
+        }
+    })
+}
+
+/// A [`semantics::Selection`]: its question, and the plan answering its option and then
+/// the question the engine asks next.
+fn selected_question(
+    c: &WireCatalog,
+    d: &Decision,
+    desc: &QuestionDescription,
+    selection: semantics::Selection,
+    id: &dyn Fn(&CardId) -> Result<i32, ProjectionError>,
+    offered: &dyn Fn(&Opt) -> Result<Opt, ProjectionError>,
+) -> Result<(Question, AnswerPlan), ProjectionError> {
+    let semantics::Selection {
+        select,
+        kind,
+        story,
+        purpose,
+        targets,
+        count,
+    } = selection;
+    let (elements, then) = match targets {
+        semantics::Targets::Cards(cards) => {
             let mut pairs = cards
                 .iter()
                 .map(|x| Ok((id(x)?, *x)))
                 .collect::<Result<Vec<_>, ProjectionError>>()?;
             pairs.sort_by_key(|x| x.0);
-            let selection = |button| {
-                choice(
-                    described(
-                        c,
-                        kind,
-                        story,
-                        desc.association,
-                        desc.story.arguments.clone(),
-                    )?,
-                    QuestionElements::Cards(pairs.iter().map(|x| x.0).collect()),
-                    count,
-                    count,
-                    button,
-                )
-            };
-            let then = AnswerPlan::Then {
-                first: Response::option(offered(&select)?),
-                purpose,
-                source: d.source,
-                then: Box::new(AnswerPlan::Cards {
+            (
+                pairs.iter().map(|x| x.0).collect(),
+                AnswerPlan::Cards {
                     targets: pairs.iter().map(|x| x.1).collect(),
                     min: count,
                     max: count,
                     reverse: false,
-                }),
-            };
-            match others {
-                semantics::Others::Decline(no, button) => (
-                    selection(c.symbol("DeclineButtonIds", button)?)?,
-                    AnswerPlan::Decline {
-                        decline: Response::option(offered(&no)?),
-                        otherwise: Box::new(then),
-                    },
-                ),
-                semantics::Others::Buttons(buttons) => {
-                    let mut children = vec![selection(-1)?];
-                    let mut plans = vec![then];
-                    for (o, button, story) in buttons {
-                        children.push(choice(
-                            description(c, "BUTTON", story, desc.association)?,
-                            QuestionElements::Cards(vec![]),
-                            0,
-                            0,
-                            c.symbol("DeclineButtonIds", button)?,
-                        )?);
-                        plans.push(AnswerPlan::Constant(Response::option(offered(&o)?)));
-                    }
-                    let mut desc = desc;
-                    desc.question_type = c.symbol("QuestionTypes", "COMPLEX_OR")?;
-                    (
-                        Question {
-                            index: 0,
-                            description: desc,
-                            kind: QuestionKind::Complex(children),
-                        },
-                        AnswerPlan::Or(plans),
-                    )
-                }
-            }
+                },
+            )
         }
-    })
+        semantics::Targets::Piles(piles) => {
+            if count != 1 {
+                return Err(semantics::gap(d, "selection of more than one pile"));
+            }
+            let mut pairs = piles
+                .iter()
+                .map(|(pile, top)| Ok((id(top)?, *pile)))
+                .collect::<Result<Vec<_>, ProjectionError>>()?;
+            pairs.sort_by_key(|x| x.0);
+            (
+                pairs.iter().map(|x| x.0).collect(),
+                AnswerPlan::Piles {
+                    targets: pairs.iter().map(|x| x.1).collect(),
+                    optional: false,
+                },
+            )
+        }
+    };
+    let question = choice(
+        described(
+            c,
+            kind,
+            story,
+            desc.association,
+            desc.story.arguments.clone(),
+        )?,
+        QuestionElements::Cards(elements),
+        count,
+        count,
+        -1,
+    )?;
+    Ok((
+        question,
+        AnswerPlan::Then {
+            first: Response::option(offered(&select)?),
+            purpose,
+            source: d.source,
+            then: Box::new(then),
+        },
+    ))
+}
+
+fn with_decline(mut question: Question, button: i32) -> Question {
+    if let QuestionKind::Choice { decline, .. } = &mut question.kind {
+        *decline = button;
+    }
+    question
 }
 
 pub(super) fn prepare(

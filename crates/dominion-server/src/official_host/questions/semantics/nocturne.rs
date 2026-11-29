@@ -116,17 +116,19 @@ pub(super) fn choice_shape(
         Card::Pixie if yes_no => modes("PIXIE_TRASH", "PIXIE_KEEP"),
         Card::SacredGrove if yes_no => modes("SACRED_GROVE_RECEIVE", "SACRED_GROVE_NO"),
         Card::ZombieSpy if yes_no => modes("ZOMBIE_SPY_DISCARD", "ZOMBIE_SPY_TOPDECK"),
-        card @ (Card::SecretCave | Card::TheSkysGift) if yes_no => super::select_from_hand(
-            view,
-            Opt::Yes,
-            match card {
-                Card::SecretCave => ("DISCARD", "SECRET_CAVE"),
-                _ => ("DISCARD", "THE_SKYS_GIFT"),
-            },
-            Purpose::Discard,
-            3,
-            None,
-            super::Others::Decline(Opt::No, "DONT_DISCARD"),
+        card @ (Card::SecretCave | Card::TheSkysGift) if yes_no => super::ChoiceShape::Select(
+            super::select_from_hand(
+                view,
+                Opt::Yes,
+                match card {
+                    Card::SecretCave => ("DISCARD", "SECRET_CAVE"),
+                    _ => ("DISCARD", "THE_SKYS_GIFT"),
+                },
+                Purpose::Discard,
+                3,
+                None,
+            ),
+            (Opt::No, "DONT_DISCARD"),
         ),
         _ => return None,
     }))

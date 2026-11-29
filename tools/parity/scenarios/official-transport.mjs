@@ -1,5 +1,6 @@
 // What the dominion.games transport carries beyond a seat's table: the score page after
-// the game, a game watched, the cards their client lacks.
+// the game, a game watched, the cards their client lacks, and the questions it asks as one
+// that the engine asks as two.
 export const OFFICIAL_TRANSPORT = [
   {
     name: 'game-end-score',
@@ -30,5 +31,20 @@ export const OFFICIAL_TRANSPORT = [
     spec: { kingdom: ['Village', 'Smithy', 'Market', 'Moat', 'Militia', 'Cellar', 'Festival', 'Laboratory', 'Workshop', 'Remodel'] },
     steps: ['turns 6 Gold, Laboratory, Silver'],
     watch: true,
+  },
+  {
+    name: 'scepter-replay',
+    about: "Scepter's replay of a card in play beside its +$2, asked as one question",
+    spec: { kingdom: ['Scepter', 'Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Festival', 'Workshop'] },
+    steps: ['until Alice Scepter+Village: Scepter, Village, Silver', 'play Village', 'play Scepter'],
+  },
+  {
+    name: 'transport-exile',
+    about: "Transport's exile of an Action pile, picked with its choice",
+    spec: {
+      kingdom: ['Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Festival', 'Workshop', 'Remodel'],
+      landscapes: ['Transport'],
+    },
+    steps: ['until Alice Copper+Copper+Copper: Silver', 'treasures', 'buy Transport'],
   },
 ];

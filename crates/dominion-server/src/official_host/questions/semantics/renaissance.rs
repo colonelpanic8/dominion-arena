@@ -48,6 +48,9 @@ pub(super) fn binding(
     let cards = matches!(d.kind, DecisionKind::Cards { .. });
     let ordered = matches!(d.kind, DecisionKind::Cards { ordered: true, .. });
     let (kind, story) = match (d.source?, d.purpose) {
+        (Scepter, P::Mode) if scepter_replays(view).is_empty() => ("CHOOSE_MODE", "SCEPTER_MODE"),
+        (Scepter, P::Mode) => ("COMPLEX_OR", "SCEPTER_COMPLEX"),
+        (Scepter, P::Play) if cards => ("PLAY", "SCEPTER_PLAY"),
         (Improve, P::Trash) if cards => ("TRASH", "IMPROVE_TRASH"),
         (Improve, P::Gain) if pile => ("GAIN", "IMPROVE_GAIN"),
         (Ducat, P::Trash) if cards => ("TRASH", "DUCAT"),
@@ -91,6 +94,68 @@ pub(super) fn binding(
         _ => vec![],
     };
     Some(Ok((kind, story, args)))
+}
+
+/// The Action cards Scepter may replay: played this turn by the deciding player and in
+/// play since, no Command.
+fn scepter_replays(view: &View<'_>) -> Vec<dominion_engine::CardId> {
+    use dominion_engine::Types;
+    let Some(me) = view.me() else {
+        return vec![];
+    };
+    let mut replays = vec![];
+    for id in view.stayed_in_play() {
+        let fits = view.zone(id) == Some(dominion_engine::Zone::InPlay(me))
+            && view
+                .types(id)
+                .is_some_and(|t| t.contains(Types::ACTION) && !t.contains(Types::COMMAND));
+        if fits && !replays.contains(&id) {
+            replays.push(id);
+        }
+    }
+    replays
+}
+
+pub(super) fn choice_shape(
+    view: &View<'_>,
+    d: &Decision,
+) -> Option<Result<super::ChoiceShape, ProjectionError>> {
+    use super::{Branch, ChoiceShape, Selection, Targets};
+    use dominion_engine::Opt;
+    let DecisionKind::Choose {
+        options,
+        min: 1,
+        max: 1,
+        ..
+    } = &d.kind
+    else {
+        return None;
+    };
+    if d.source? != Card::Scepter || options.as_slice() != [Opt::Mode(0), Opt::Mode(1)] {
+        return None;
+    }
+    let replays = scepter_replays(view);
+    Some(Ok(if replays.is_empty() {
+        ChoiceShape::Modes {
+            options: vec![
+                (Opt::Mode(0), "SCEPTER_ADD_COINS"),
+                (Opt::Mode(1), "SCEPTER_FAIL_ACTION"),
+            ],
+            decline: None,
+        }
+    } else {
+        ChoiceShape::Branches(vec![
+            Branch::Select(Selection {
+                select: Opt::Mode(1),
+                kind: "PLAY",
+                story: "SCEPTER_PLAY",
+                purpose: Purpose::Play,
+                targets: Targets::Cards(replays),
+                count: 1,
+            }),
+            Branch::Mode(Opt::Mode(0), "SCEPTER_ADD_COINS", "SCEPTER_MODE"),
+        ])
+    }))
 }
 
 pub(super) fn option_shape(
@@ -253,6 +318,16 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("QuestionIds", "RESEARCH_TRASH"),
             ("QuestionTypes", "TRASH"),
         ],
+        Scepter => &[
+            ("CardModes", "SCEPTER_ADD_COINS"),
+            ("CardModes", "SCEPTER_FAIL_ACTION"),
+            ("QuestionIds", "SCEPTER_COMPLEX"),
+            ("QuestionIds", "SCEPTER_MODE"),
+            ("QuestionIds", "SCEPTER_PLAY"),
+            ("QuestionTypes", "CHOOSE_MODE"),
+            ("QuestionTypes", "COMPLEX_OR"),
+            ("QuestionTypes", "PLAY"),
+        ],
         Sculptor => &[("QuestionIds", "SCULPTOR"), ("QuestionTypes", "GAIN")],
         Seer => &[("QuestionIds", "SEER"), ("QuestionTypes", "ORDER_CARDS")],
         Sewers => &[
@@ -327,6 +402,7 @@ pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
             "duration-ability",
         ],
         Scholar => &[],
+        Scepter => &["semantic-modes", "repeated-play", "card-selection"],
         Sculptor => &["pile-selection", "villagers"],
         Seer => &["looking", "ordered-cards"],
         SilkMerchant => &["coffers", "villagers", "duration-ability"],

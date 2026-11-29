@@ -129,17 +129,19 @@ pub(super) fn choice_shape(
         }
         Card::Ironmonger if yes_no => modes("IRONMONGER_DISCARD", "IRONMONGER_KEEP"),
         Card::Scavenger if yes_no => modes("SCAVENGER_DISCARD", "SCAVENGER_KEEP"),
-        Card::Mercenary if yes_no => super::select_from_hand(
-            view,
-            Opt::Yes,
-            match view.hand().len() {
-                1 => ("TRASH", "MERCENARY_ONE"),
-                _ => ("TRASH", "MERCENARY_MULTIPLE"),
-            },
-            Purpose::Trash,
-            2,
-            None,
-            super::Others::Decline(Opt::No, "DONT_TRASH"),
+        Card::Mercenary if yes_no => super::ChoiceShape::Select(
+            super::select_from_hand(
+                view,
+                Opt::Yes,
+                match view.hand().len() {
+                    1 => ("TRASH", "MERCENARY_ONE"),
+                    _ => ("TRASH", "MERCENARY_MULTIPLE"),
+                },
+                Purpose::Trash,
+                2,
+                None,
+            ),
+            (Opt::No, "DONT_TRASH"),
         ),
         Card::Survivors if options.as_slice() == [Opt::Mode(0), Opt::Mode(1)] => {
             ChoiceShape::Buttons(vec![

@@ -113,14 +113,16 @@ pub(super) fn choice_shape(
         return None;
     }
     Some(Ok(match d.source? {
-        Card::Vault => super::select_from_hand(
-            view,
-            Opt::Yes,
-            ("DISCARD", "VAULT_OTHER"),
-            Purpose::Discard,
-            2,
-            None,
-            super::Others::Decline(Opt::No, "VAULT_NO_DISCARD"),
+        Card::Vault => super::ChoiceShape::Select(
+            super::select_from_hand(
+                view,
+                Opt::Yes,
+                ("DISCARD", "VAULT_OTHER"),
+                Purpose::Discard,
+                2,
+                None,
+            ),
+            (Opt::No, "VAULT_NO_DISCARD"),
         ),
         Card::Mountebank => {
             let curse = view
