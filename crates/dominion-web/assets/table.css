@@ -230,9 +230,11 @@ body:has(.dt-root) .topbar { display: none; }
   -webkit-text-stroke: 0.04em #000;
   box-shadow: 0 0 3px #000;
 }
-.dt-tab-art { position: absolute; inset: 0; background-size: cover; background-position: center; filter: contrast(0.8) brightness(0.8); }
+/* The mat's picture as dominion.games paints it on the tab's canvas: dimmed and blurred. */
+.dt-tab-art { position: absolute; inset: 0; background-size: cover; background-position: center; filter: contrast(0.5) brightness(0.6) blur(1px); }
 .dt-tab-label, .dt-tab-n { position: relative; z-index: 1; }
-.dt-tab-label { flex: 1; min-width: 0; text-align: center; white-space: nowrap; }
+/* Bold, stroked a tenth of its size under the fill, as dominion.games draws it. */
+.dt-tab-label { flex: 1; min-width: 0; text-align: center; white-space: nowrap; font-weight: 700; -webkit-text-stroke: 0.1em #000; paint-order: stroke fill; }
 .dt-tab-n {
   min-width: calc(2.8 * var(--vh));
   height: calc(2.8 * var(--vh));
