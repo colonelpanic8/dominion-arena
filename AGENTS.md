@@ -247,12 +247,17 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           resigning
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
                           of the column's Agents tab, the dialog over the game,
-                          `/game/<id>/agents`; `AgentNotes`, the agents' standings
-                          charted and each one's plan and read, over the pane
+                          `/game/<id>/agents`; `AgentNotes`, over the pane: how each
+                          agent judged its own game charted across the turns, then each
+                          one's plan, assessment and last move's why, every one with its
+                          turn and the earlier ones folded under it
   src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,
-                          `standing`, `read`), placed at the log line each move made
-                          (`Notes`, pure, folded from the transcript's notes page; what a
-                          model wrote before a move stands in for a missing `why`);
+                          `standing`, `read`), placed at the log line each move made,
+                          from the move on and not only once that line reaches the
+                          transcript (`Notes`, pure, folded from the transcript's notes
+                          page; what a model wrote before a move stands in for a missing
+                          `why`); `Turns`, the game's turns read from its log, says which
+                          turn a note is from and how long ago that is;
                           `use_notes` keeps a game's in `GameCtx::notes`, which the log's
                           marks and `AgentNotes` read
   src/game/undo.rs        the undo request waiting: withdraw yours, allow or refuse another's

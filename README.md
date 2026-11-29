@@ -717,9 +717,12 @@ table shows them from there:
   that move. For a move with no `why`, what the model wrote just before it stands in,
   so games played before the notes existed show their explanations too. A replay shows
   the same marks.
-- The **Agents** tab beside the chat starts with how the agents have judged their
-  games to stand, read by read, as a line each on one chart (up for ahead), then each
-  agent's current plan and latest read, saying the turn they date from.
+- The **Agents** tab beside the chat starts with how each agent has judged its own
+  game, as a line each on one chart: the five steps from far behind to far ahead,
+  across the game's turns. Then each agent's plan, its assessment (the `standing` and
+  `read`) and why it made its last move, every one saying the turn it is from, with
+  the earlier ones folded under it. A point of the chart opens its assessment. A
+  move's notes show as soon as it is made.
 
 The notes follow the transcript's visibility. A seat no runner plays (a person's, a
 bot's through its API key, T3 Code's conversations) has its notes accepted and dropped.

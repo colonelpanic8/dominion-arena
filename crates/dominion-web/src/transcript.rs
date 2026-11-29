@@ -3,6 +3,7 @@
 
 use crate::api;
 use crate::app::Route;
+use crate::notes::{Note, NoteKind, Standing, Turns};
 use dioxus::prelude::*;
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
 use dominion_protocol::transcript::{
@@ -497,32 +498,182 @@ pub fn AgentsPane(feed: Feed, show: Show, game: String) -> Element {
     }
 }
 
-/// How the agents have judged their games, read by read, on one chart: a line a seat,
-/// in its colour, up for ahead and down for behind. Nothing until some agent has
-/// judged its game twice.
+/// An assessment on the chart: where it falls across the game, what it judged and what
+/// its point says when pointed at.
+#[derive(Clone, PartialEq)]
+struct Judged {
+    across: f64,
+    standing: Standing,
+    seq: usize,
+    title: String,
+}
+
+/// An assessment picked on the chart: its seat and its log entry.
+type Picked = Signal<Option<(u8, usize)>>;
+
+const LEVELS: [Standing; 5] = [
+    Standing::FarAhead,
+    Standing::Ahead,
+    Standing::Even,
+    Standing::Behind,
+    Standing::FarBehind,
+];
+
+/// The most turn numbers written under the chart.
+const TURN_LABELS: usize = 10;
+
+/// How far across the chart "now" is written: no turn number from there on.
+const NOW_FROM: f64 = 0.86;
+
+/// Brings the picked assessment into sight once it is drawn.
+fn show_picked() {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    document::eval(
+        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('.agent-notes [data-picked]')?.scrollIntoView({block: 'nearest'})))",
+    );
+}
+
+/// How the agents have judged their own games, assessment by assessment, on one chart:
+/// a line a seat, in its colour, on the five steps from far behind to far ahead, across
+/// the game's turns with now at its right edge. A point picks its assessment below.
 #[component]
-fn StandingChart(lines: Vec<(u8, Vec<(f64, i8)>)>) -> Element {
-    if lines.iter().all(|(_, points)| points.len() < 2) {
+fn StandingChart(
+    lines: Vec<(u8, String, Vec<Judged>)>,
+    rounds: Vec<(f64, u32)>,
+    picked: Picked,
+) -> Element {
+    let mut picked = picked;
+    if lines.is_empty() {
         return rsx! {};
     }
-    let at = |&(across, level): &(f64, i8)| (8.0 + across * 184.0, 18.0 - f64::from(level) * 7.0);
+    let height = |standing: Standing| 50 - 20 * i32::from(standing.level().unwrap_or(0));
+    let step = rounds.len().div_ceil(TURN_LABELS).max(1);
+    let rounds: Vec<(f64, u32)> = rounds.into_iter().step_by(step).collect();
+    let whose = match lines.as_slice() {
+        [(_, agent, _)] => agent.clone(),
+        _ => "each agent".into(),
+    };
     rsx! {
-        svg { class: "standing-chart", "viewBox": "0 0 200 36", role: "img",
-            "aria-label": "How each agent judged its game to stand, read by read",
-            line { class: "standing-even-line", x1: "8", y1: "18", x2: "192", y2: "18" }
-            text { x: "2", y: "6", "ahead" }
-            text { x: "2", y: "35", "behind" }
-            for (seat, points) in lines {
-                {
-                    let path: Vec<String> = (points.iter().map(at))
-                        .map(|(x, y)| format!("{x:.1},{y:.1}"))
-                        .collect();
-                    rsx! {
-                        g { key: "{seat}", "data-seat": "{seat}", style: "--seat: var(--seat-{seat % 6})",
-                            polyline { points: "{path.join(\" \")}" }
-                            for (i, (x, y)) in points.iter().map(at).enumerate() {
-                                circle { key: "{i}", cx: "{x:.1}", cy: "{y:.1}", r: "1.6" }
-                            }
+        figure { class: "standing-chart",
+            figcaption {
+                "How {whose} judges its own game"
+                if lines.len() > 1 {
+                    for (seat, agent, _) in lines.iter() {
+                        span { key: "{seat}", class: "trace-agent", style: "--seat: var(--seat-{seat % 6})",
+                            span { class: "seat-dot" } "P{seat + 1} · {agent}"
+                        }
+                    }
+                }
+            }
+            div { class: "standing-levels", "aria-hidden": "true",
+                for level in LEVELS {
+                    span { key: "{level.word()}", "{level.word()}" }
+                }
+            }
+            div { class: "standing-plot",
+                svg { "viewBox": "0 0 100 100", "preserveAspectRatio": "none", "aria-hidden": "true",
+                    for level in LEVELS {
+                        line { key: "{level.word()}",
+                            class: if level == Standing::Even { "standing-even-line" } else { "standing-rule" },
+                            x1: "0", y1: "{height(level)}", x2: "100", y2: "{height(level)}" }
+                    }
+                    for (across, number) in rounds.iter() {
+                        line { key: "{number}", class: "standing-rule",
+                            x1: "{across * 100.0:.2}", y1: "0", x2: "{across * 100.0:.2}", y2: "100" }
+                    }
+                    for (seat, _, points) in lines.iter() {
+                        polyline { key: "{seat}", style: "--seat: var(--seat-{seat % 6})",
+                            points: (points.iter())
+                                .map(|p| format!("{:.2},{}", p.across * 100.0, height(p.standing)))
+                                .collect::<Vec<_>>()
+                                .join(" ") }
+                    }
+                }
+                for (seat, _, points) in lines.iter().cloned() {
+                    for (i, p) in points.iter().cloned().enumerate() {
+                        button { key: "{seat}-{p.seq}",
+                            class: "standing-point",
+                            class: if i + 1 == points.len() { "latest" },
+                            class: if picked() == Some((seat, p.seq)) { "on" },
+                            "data-seat": "{seat}",
+                            style: "--seat: var(--seat-{seat % 6}); left: {p.across * 100.0:.2}%; top: {height(p.standing)}%",
+                            title: "{p.title}",
+                            "aria-label": "{p.title}",
+                            "aria-pressed": "{picked() == Some((seat, p.seq))}",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                let pick = Some((seat, p.seq));
+                                picked.set(if picked() == pick { None } else { pick });
+                                show_picked();
+                            },
+                        }
+                    }
+                }
+            }
+            span { class: "standing-axis", "aria-hidden": "true", "turn" }
+            div { class: "standing-turns", "aria-hidden": "true",
+                for (across, number) in rounds.iter().filter(|(across, _)| *across < NOW_FROM) {
+                    span { key: "{number}", style: "left: {across * 100.0:.2}%", "{number}" }
+                }
+                span { class: "standing-now", "now" }
+            }
+        }
+    }
+}
+
+/// One thing an agent said, as its seat's notes list it.
+#[derive(Clone, PartialEq)]
+struct Entry {
+    seq: usize,
+    when: String,
+    /// The move it explains.
+    action: Option<String>,
+    standing: Option<Standing>,
+    text: String,
+}
+
+/// One kind of a seat's notes, `entries` newest first: the latest in full, the earlier
+/// ones folded under it. An earlier one picked on the chart unfolds them.
+#[component]
+fn Said(kind: NoteKind, seat: u8, entries: Vec<Entry>, picked: Picked) -> Element {
+    let mut picked = picked;
+    let mut unfolded = use_signal(|| false);
+    let Some((latest, earlier)) = entries.split_first() else {
+        return rsx! {};
+    };
+    let is_picked = |e: &Entry| kind == NoteKind::Read && picked() == Some((seat, e.seq));
+    let open = unfolded() || earlier.iter().any(is_picked);
+    let line = |e: &Entry| {
+        rsx! {
+            if let Some(action) = &e.action { span { class: "agent-note-move", "{action}" } }
+            if let Some(standing) = e.standing {
+                span { class: "standing {standing.class()}", "{standing.word()}" }
+            }
+            span { class: "agent-note-when", "{e.when}" }
+        }
+    };
+    rsx! {
+        section { class: "agent-note-kind", "data-note": "{kind.label()}",
+            div { class: "agent-note-entry", "data-picked": is_picked(latest).then_some(""),
+                header { b { "{kind.label()}" } {line(latest)} }
+                if !latest.text.is_empty() { p { class: "agent-note", "{latest.text}" } }
+            }
+            if !earlier.is_empty() {
+                button { class: "agent-note-more", "aria-expanded": "{open}",
+                    onclick: move |e| {
+                        e.stop_propagation();
+                        if open && kind == NoteKind::Read { picked.set(None); }
+                        unfolded.set(!open);
+                    },
+                    if open { "Hide earlier" } else { "{earlier.len()} earlier" }
+                }
+            }
+            if open {
+                ol { class: "agent-note-earlier",
+                    for e in earlier {
+                        li { key: "{e.seq}", class: "agent-note-entry", "data-picked": is_picked(e).then_some(""),
+                            header { {line(e)} }
+                            if !e.text.is_empty() { p { class: "agent-note", "{e.text}" } }
                         }
                     }
                 }
@@ -531,66 +682,76 @@ fn StandingChart(lines: Vec<(u8, Vec<(f64, i8)>)>) -> Element {
     }
 }
 
-/// Each agent's plan and latest read of its game, under how they have judged their
-/// games to stand: what they said with their moves. Nothing for a game whose agents
-/// said none of it.
+/// What the agents said with their moves, over their transcript: how each has judged
+/// its game on one chart, then for each its plan, its assessment of the game and why
+/// it made its last move, every one with the turn it is from and the earlier ones under
+/// it. Nothing for a game whose agents said none of it.
 #[component]
 pub fn AgentNotes() -> Element {
-    use crate::notes::{NoteKind, turn_of};
     let ctx = crate::game::use_game();
+    let picked: Picked = use_signal(|| None);
     let notes = ctx.notes.read();
-    let state = ctx.state.read();
-    let when = |n: &crate::notes::Note| turn_of(&state.log, n.seq, n.seat).unwrap_or_default();
-    let seats: Vec<_> = (notes.agents().into_iter())
-        .filter(|(seat, _)| {
-            notes.of(*seat, NoteKind::Plan).next().is_some()
-                || notes.of(*seat, NoteKind::Read).next().is_some()
-        })
-        .collect();
+    let turns = Turns::of(&ctx.state.read().log);
+    let seats = notes.agents();
     if seats.is_empty() {
         return rsx! {};
     }
+    let when = |n: &Note| turns.name(n.seq, n.seat).unwrap_or_default();
+    let ago = |n: &Note| match turns.since(n.seq, n.seat) {
+        0 => String::new(),
+        1 => " · 1 turn ago".into(),
+        turns => format!(" · {turns} turns ago"),
+    };
+    let entries = |seat: u8, kind: NoteKind| -> Vec<Entry> {
+        let entry = |(i, n): (usize, &Note)| Entry {
+            seq: n.seq,
+            when: match (kind, i) {
+                (NoteKind::Plan, 0) => format!("since {}", when(n)),
+                (NoteKind::Read, 0) => format!("as of {}{}", when(n), ago(n)),
+                _ => when(n),
+            },
+            action: (kind == NoteKind::Why).then(|| n.action.clone()),
+            standing: n.standing,
+            text: n.text.clone(),
+        };
+        notes.of(seat, kind).rev().enumerate().map(entry).collect()
+    };
+    let lines: Vec<(u8, String, Vec<Judged>)> = (notes.standings(&turns).into_iter())
+        .map(|(seat, points)| {
+            let agent = seats.get(&seat).cloned().unwrap_or_default();
+            let judged = |(across, n): (f64, &Note)| {
+                let standing = n.standing?;
+                let said = if n.text.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{}", n.text)
+                };
+                let title = format!(
+                    "P{} · {agent}, {}: {}{said}",
+                    seat + 1,
+                    when(n),
+                    standing.word()
+                );
+                Some(Judged {
+                    across,
+                    standing,
+                    seq: n.seq,
+                    title,
+                })
+            };
+            let points = points.into_iter().filter_map(judged).collect();
+            (seat, agent.clone(), points)
+        })
+        .collect();
     rsx! {
         style { {CSS} }
         div { class: "agent-notes",
-            StandingChart { lines: notes.standings() }
-            for (seat, agent) in seats {
-                {
-                    let plans: Vec<_> = notes.of(seat, NoteKind::Plan).collect();
-                    let reads: Vec<_> = notes.of(seat, NoteKind::Read).collect();
-                    let read = reads.iter().rev().find(|n| !n.text.is_empty()).copied();
-                    let standing = reads.iter().rev().find_map(|n| n.standing);
-                    rsx! {
-                        section { key: "{seat}", class: "agent-note-seat", "data-seat": "{seat}", style: "--seat: var(--seat-{seat % 6})",
-                            header {
-                                span { class: "trace-agent", span { class: "seat-dot" } "P{seat + 1} · {agent}" }
-                                if let Some(standing) = standing {
-                                    span { class: "standing {standing.class()}", "{standing.word()}" }
-                                }
-                            }
-                            if let Some(plan) = plans.last() {
-                                p { class: "agent-note", "data-note": "Plan",
-                                    b { "Plan" } " {plan.text} "
-                                    span { class: "agent-note-when", "{when(plan)}" }
-                                }
-                            }
-                            if plans.len() > 1 {
-                                details { class: "agent-note-earlier",
-                                    summary { "Earlier plans ({plans.len() - 1})" }
-                                    for (i, plan) in plans.iter().rev().skip(1).enumerate() {
-                                        p { key: "{i}", class: "agent-note", "{plan.text} "
-                                            span { class: "agent-note-when", "{when(plan)}" }
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(read) = read {
-                                p { class: "agent-note", "data-note": "Read",
-                                    b { "Read" } " {read.text} "
-                                    span { class: "agent-note-when", "{when(read)}" }
-                                }
-                            }
-                        }
+            StandingChart { lines, rounds: turns.rounds(), picked }
+            for (seat, agent) in seats.iter().map(|(seat, agent)| (*seat, agent.clone())) {
+                section { key: "{seat}", class: "agent-note-seat", "data-seat": "{seat}", style: "--seat: var(--seat-{seat % 6})",
+                    span { class: "trace-agent", span { class: "seat-dot" } "P{seat + 1} · {agent}" }
+                    for kind in [NoteKind::Plan, NoteKind::Read, NoteKind::Why] {
+                        Said { key: "{kind.label()}", kind, seat, entries: entries(seat, kind), picked }
                     }
                 }
             }
