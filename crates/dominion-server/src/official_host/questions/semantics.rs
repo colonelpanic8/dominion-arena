@@ -506,6 +506,18 @@ pub(super) fn mode(card: Card, mode: u8) -> Option<&'static str> {
     choices.get(usize::from(mode)).copied()
 }
 
+/// A number their client asks as the selection it pays for: the engine asks how many,
+/// then which (`purpose`'s choice of that many of these cards).
+pub(super) fn counted_selection(
+    view: &View<'_>,
+    d: &Decision,
+) -> Option<(Purpose, Vec<dominion_engine::CardId>)> {
+    match (d.source?, d.purpose) {
+        (Card::Asceticism, Purpose::Trash) => Some((Purpose::Trash, view.hand().to_vec())),
+        _ => None,
+    }
+}
+
 /// An ability their client offers as one per outcome, where the engine asks which once
 /// it is used: each outcome's AbilityNames symbol and the option answering the engine's
 /// question (`purpose`'s, from the card).

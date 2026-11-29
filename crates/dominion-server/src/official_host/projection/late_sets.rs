@@ -618,3 +618,34 @@ fn every_prophecy_in_effect_projects_and_resolves() {
         assert!(errors.is_empty(), "{prophecy}: {errors:?}");
     }
 }
+
+#[test]
+fn asceticism_asks_the_cards_it_pays_for() {
+    let game = first(Card::Asceticism, |g| {
+        g.pending().is_some_and(|d| {
+            d.source == Some(Card::Asceticism) && matches!(d.kind, DecisionKind::Number { .. })
+        })
+    });
+    let (u, q) = question(&game);
+    let symbol = |t, s| catalog().symbol(t, s).unwrap();
+    assert_eq!(
+        q.description.story.question_id,
+        symbol("QuestionIds", "ASCETICISM")
+    );
+    assert_eq!(
+        q.description.question_type,
+        symbol("QuestionTypes", "TRASH")
+    );
+    let QuestionKind::Choice { min: 0, max, .. } = q.kind else {
+        panic!("{q:?}");
+    };
+    let plan = u.question.as_ref().unwrap();
+    let none = plan.answer_at(19, plan.wire.index, &[]).unwrap();
+    assert_eq!(none.first, Response::Number(0));
+    let values: Vec<i32> = (0..max).collect();
+    let all = plan.answer_at(19, plan.wire.index, &values).unwrap();
+    assert_eq!(all.first, Response::Number(max));
+    let mut next = game.clone();
+    super::tests::apply(&mut next, &all).unwrap();
+    assert_eq!(next.trash().len(), game.trash().len() + max as usize);
+}

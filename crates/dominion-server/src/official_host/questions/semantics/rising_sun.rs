@@ -32,6 +32,7 @@ pub(super) fn binding(
         (Practice, P::Play) => ("PLAY", "PRACTICE"),
         (ReceiveTribute, P::Gain) => ("GAIN", receive_tribute_story(view, d)),
         (SeaTrade, P::Trash) => ("TRASH", "SEA_TRADE"),
+        (Asceticism, P::Trash) => ("TRASH", "ASCETICISM"),
         (Kitsune, P::Mode) => ("CHOOSE_MODE", "KITSUNE"),
         (MountainShrine, P::Trash) => ("TRASH", "MOUNTAIN_SHRINE"),
         (RiverShrine, P::Trash) => ("TRASH", "RIVER_SHRINE_TRASH"),
@@ -92,6 +93,14 @@ fn arguments(
                 .ok_or_else(|| gap(d, "Gather without piles"))?;
             vec![amount(view.cost(view.pile(*pile).card()))]
         }
+        // How many it may trash: what the $ paid allows, then what was paid.
+        "ASCETICISM" => match d.kind {
+            DecisionKind::Number { max, .. } => vec![LogArgument::Number(max)],
+            DecisionKind::Cards { max, .. } => vec![LogArgument::Number(
+                i32::try_from(max).map_err(|_| ProjectionError::Size("Asceticism count"))?,
+            )],
+            _ => return Err(gap(d, "Asceticism shape")),
+        },
         "SEA_TRADE" => match d.kind {
             DecisionKind::Cards { max, .. } => vec![LogArgument::Number(
                 i32::try_from(max).map_err(|_| ProjectionError::Size("Sea Trade count"))?,
@@ -337,6 +346,11 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("CardModes", "SICKNESS_DISCARD"),
             ("AbilityNames", "SICKNESS"),
         ],
+        Asceticism => &[
+            ("DeclineButtonIds", "DONT_TRASH"),
+            ("QuestionIds", "ASCETICISM"),
+            ("QuestionTypes", "TRASH"),
+        ],
         KindEmperor => &[
             ("QuestionIds", "KIND_EMPEROR"),
             ("QuestionTypes", "GAIN"),
@@ -404,6 +418,7 @@ const ADMITTED: &[(Card, &[&str])] = &[
     (Card::Daimyo, &["repeated-play", "duration-ability"]),
     (Card::Rice, &[]),
     (Card::Amass, &["event", "pile-selection"]),
+    (Card::Asceticism, &["event", "card-selection"]),
     (Card::Continue, &["event", "pile-selection"]),
     (Card::Credit, &["event", "debt", "pile-selection"]),
     (Card::Foresight, &["event", "set-aside"]),

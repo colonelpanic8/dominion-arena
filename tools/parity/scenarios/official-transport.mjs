@@ -53,4 +53,13 @@ export const OFFICIAL_TRANSPORT = [
     spec: { kingdom: ['Watchtower', 'Workshop', 'Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Festival'] },
     steps: ['until Alice Workshop+Watchtower: Workshop, Watchtower, Silver', 'play Workshop', 'pick Silver'],
   },
+  {
+    name: 'asceticism-trash',
+    about: "Asceticism's $ paid asked as the cards it trashes",
+    spec: {
+      kingdom: ['Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Festival', 'Workshop', 'Remodel'],
+      landscapes: ['Asceticism'],
+    },
+    steps: ['until Alice Silver+Silver+Estate: Silver', 'treasures', 'buy Asceticism'],
+  },
 ];

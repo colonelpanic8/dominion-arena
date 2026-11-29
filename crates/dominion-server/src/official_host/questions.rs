@@ -119,6 +119,13 @@ enum AnswerPlan {
         decline: Response,
         otherwise: Box<AnswerPlan>,
     },
+    /// How many values answers the open decision, and the values the question the engine
+    /// asks next (`purpose`'s, from `source`) if it asks one: a selection paid for.
+    Counted {
+        purpose: Purpose,
+        source: Option<Card>,
+        then: Box<AnswerPlan>,
+    },
     /// `first` answers the open decision, and the values answer the question the engine
     /// asks next (`purpose`'s, from `source`): one of their questions covering two of ours.
     Then {
@@ -138,6 +145,23 @@ impl AnswerPlan {
             }
             Self::Decline { decline, .. } if values.is_empty() => decline.clone(),
             Self::Decline { otherwise, .. } => return otherwise.resolve(values),
+            Self::Counted {
+                purpose,
+                source,
+                then,
+            } => {
+                let count = i32::try_from(values.len()).map_err(|_| M("selection too large"))?;
+                let next = then.resolve(values)?;
+                let follow = FollowUp {
+                    purpose: *purpose,
+                    source: *source,
+                    response: next.first,
+                };
+                return Ok(Answer {
+                    first: Response::Number(count),
+                    then: std::iter::once(follow).chain(next.then).collect(),
+                });
+            }
             Self::Then {
                 first,
                 purpose,
@@ -1282,6 +1306,38 @@ pub(super) fn prepare(
                             kind: QuestionKind::Name,
                         },
                         AnswerPlan::Names(names),
+                    )
+                }
+                DecisionKind::Number { min: 0, max }
+                    if let Some((purpose, cards)) = semantics::counted_selection(view, d) =>
+                {
+                    let mut pairs = cards.iter().map(|x| Ok((id(x)?, *x))).collect::<Result<
+                        Vec<_>,
+                        ProjectionError,
+                    >>(
+                    )?;
+                    pairs.sort_by_key(|x| x.0);
+                    let max = usize::try_from(*max)
+                        .map_err(|_| ProjectionError::Inconsistent("negative count"))?
+                        .min(pairs.len());
+                    (
+                        choice(
+                            desc,
+                            QuestionElements::Cards(pairs.iter().map(|x| x.0).collect()),
+                            0,
+                            max,
+                            decline(c, purpose, 0)?,
+                        )?,
+                        AnswerPlan::Counted {
+                            purpose,
+                            source: d.source,
+                            then: Box::new(AnswerPlan::Cards {
+                                targets: pairs.iter().map(|x| x.1).collect(),
+                                min: 0,
+                                max,
+                                reverse: false,
+                            }),
+                        },
                     )
                 }
                 DecisionKind::Number { min, max } => {
