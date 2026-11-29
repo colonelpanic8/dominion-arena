@@ -986,10 +986,7 @@ impl Reducer {
                                 .filter(|t| t.zone == zone.index && t.kind <= 5 && t.owner >= 0)
                                 .map(|t| view::PlayerToken {
                                     player: t.owner as u8,
-                                    token: self
-                                        .catalog
-                                        .label("TokenNames", t.kind)
-                                        .unwrap_or_else(|| format!("token {}", t.kind)),
+                                    token: adventure_token(t.kind),
                                 })
                                 .collect(),
                         },
@@ -1523,9 +1520,7 @@ impl Reducer {
                 .filter(|t| t.owner == owner && t.kind <= 5)
                 .map(|t| {
                     Ok((
-                        self.catalog
-                            .label("TokenNames", t.kind)
-                            .unwrap_or_else(|| format!("token {}", t.kind)),
+                        adventure_token(t.kind),
                         self.zone(t.zone)
                             .ok()
                             .filter(|z| z.pile_name > 0)
@@ -1621,7 +1616,10 @@ impl Reducer {
                 debt,
             } => format!("${coins}, {potions} Potions, {debt} Debt"),
             LogArgument::Counter(n) => self.catalog.label("CounterNames", *n)?,
-            LogArgument::Token(n) => self.catalog.label("TokenNames", *n)?,
+            LogArgument::Token(n) => {
+                let token = self.state.as_ref()?.tokens.get(usize::try_from(*n).ok()?)?;
+                token_text(token.kind)?.into()
+            }
             LogArgument::Turn { owner, number, .. } => {
                 format!("{} turn {number}", self.player_name(*owner))
             }
@@ -1840,9 +1838,27 @@ impl QuestionContext for Reducer {
             .then_some(ordinal)
     }
     fn zone_name(&self, index: i32) -> Option<String> {
-        self.zone(index)
-            .ok()
-            .map(|z| format!("{} {}", self.player_name(z.owner), zone_label(z.kind)))
+        if let Some(card) = self.zone_card(index) {
+            return Some(card);
+        }
+        let z = self.zone(index).ok()?;
+        Some(if z.owner < 0 {
+            zone_label(z.kind).into()
+        } else {
+            format!("{}'s {}", self.player_name(z.owner), zone_label(z.kind))
+        })
+    }
+    fn zone_card(&self, index: i32) -> Option<String> {
+        let z = self.zone(index).ok()?;
+        if !matches!(z.kind, 4..=7 | 34) {
+            return None;
+        }
+        let name = if z.pile_name > 0 {
+            z.pile_name
+        } else {
+            self.disclosed(*z.cards.last()?).ok()??
+        };
+        Some(self.catalog.card(name).ok()?.name.clone())
     }
     fn enum_label(&self, catalog: &str, ordinal: i32) -> Option<String> {
         self.catalog.label(catalog, ordinal)
@@ -1953,6 +1969,36 @@ fn zone_key(kind: i32) -> &'static str {
         9 | 14..=19 | THE_BOX | 33 => "setAside",
         _ => zone_label(kind),
     }
+}
+
+/// An Adventures token's agent-view name, by its `TokenNames` ordinal.
+fn adventure_token(kind: i32) -> String {
+    match kind {
+        0 => "+action",
+        1 => "+buy",
+        2 => "+coin",
+        3 => "+card",
+        4 => "-cost",
+        5 => "trashing",
+        _ => return format!("token {kind}"),
+    }
+    .into()
+}
+
+/// A token as the official client's log names it (`EnglishTokenNames`).
+fn token_text(kind: i32) -> Option<&'static str> {
+    Some(match kind {
+        0 => "+Action token",
+        1 => "+Buy token",
+        2 => "+Coin token",
+        3 => "+Card token",
+        4 => "-Cost token",
+        5 => "Trashing token",
+        6 => "Journey token",
+        7 => "-Card token",
+        8 => "-Coin token",
+        _ => return None,
+    })
 }
 
 fn zone_label(kind: i32) -> &'static str {
