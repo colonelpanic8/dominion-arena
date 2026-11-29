@@ -362,6 +362,11 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-status-held { display: inline-flex; align-items: center; gap: calc(0.45 * var(--vh)); min-width: 0; overflow: hidden; }
 /* dominion.games' status bar reminders: 3vh square, the number 95% of that. */
 .dt-status-held .dt-reminder { width: calc(3 * var(--vh)); height: calc(3 * var(--vh)); font-size: calc(2.85 * var(--vh)); }
+/* A reminder without dominion.games' icon: the card's art, or its name with no cache. */
+.dt-reminder.dt-reminder-art { background-size: cover; border-radius: calc(0.4 * var(--vh)); box-shadow: 0 0 0 max(1px, calc(0.1 * var(--vh))) #000; }
+.dt-reminder.dt-reminder-named { width: auto; padding: 0 0.3em; font-family: var(--title); font-size: calc(1.4 * var(--vh)); -webkit-text-stroke: 0; }
+/* A hovered reminder's card shows over the rest of the table. */
+.dt-bar:has(.dc-hover-card), .dt-status:has(.dc-hover-card) { z-index: 7000; }
 .dt-status-held .dt-badge { height: calc(3.3 * var(--vh)); }
 .dt-status-held .dt-badge-n { font-size: calc(1.9 * var(--vh)); }
 .dt-status-held .dt-bar-held { font-size: calc(2 * var(--vh)); }
