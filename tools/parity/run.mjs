@@ -65,7 +65,7 @@ const WATCHER = 'Wendy';
 // mats and the trash are painted on a canvas, so ours are left to the pixels too.
 const IGNORE = {
   theirs: { ignore: ['.game-tabs', '.chat-container', 'metagame-buttons', '.end-turn-button'], pixelsOnly: [] },
-  ours: { ignore: ['.dt-log-wrap', '.dt-below-log'], pixelsOnly: ['.dt-end', '.dt-btn', '.dt-tab'] },
+  ours: { ignore: ['.dt-side'], pixelsOnly: ['.dt-end', '.dt-btn', '.dt-tab'] },
 };
 
 async function capture(page, dir, side, viewport) {

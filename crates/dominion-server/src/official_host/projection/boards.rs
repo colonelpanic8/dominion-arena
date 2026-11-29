@@ -52,7 +52,8 @@ fn reduced(table: &Table, seat: u8, index: i32) -> Result<AgentView, String> {
     receiver.reducer.view().map_err(|e| e.to_string())
 }
 
-/// What the table draws of each pile and landscape, a named part at a time.
+/// What the table draws of each pile, landscape and deck of Boons or Hexes, a named part
+/// at a time.
 fn drawn(b: &Board, cards: &CardDb) -> BTreeMap<(String, &'static str), String> {
     // Each producer spells a card its own way ("Sack Of Loot"); the table looks both up.
     let named = |name: &str| cards.get(name).map_or(name, |c| &c.name).to_string();
@@ -98,6 +99,12 @@ fn drawn(b: &Board, cards: &CardDb) -> BTreeMap<(String, &'static str), String> 
         part("markers", format!("{markers:?}"));
         part("trait", format!("{attached:?}"));
         part("shadow", format!("{shadowed}"));
+    }
+    for (name, deck) in [("Boons", &b.boons), ("Hexes", &b.hexes)] {
+        if let Some(d) = deck {
+            let discard: Vec<_> = d.discard.iter().map(|c| named(c)).collect();
+            out.insert((name.into(), "deck"), format!("{} {discard:?}", d.count));
+        }
     }
     for l in &b.landscapes {
         let mut part = |what, said: String| out.insert((named(&l.card), what), said);
@@ -156,31 +163,11 @@ const UNMARKED: [&str; 7] = [
     "Wizards",
 ];
 
-const KNOWN: &[Known] = &[
-    Known {
-        why: "no card back under Castles or an Allies pile: the reducer gives a recipe \
+const KNOWN: &[Known] = &[Known {
+    why: "no card back under Castles or an Allies pile: the reducer gives a recipe \
               only for a pile the server marks split",
-        is: |name, part, _, _| part == "shadow" && UNMARKED.contains(&name),
-    },
-    Known {
-        why: "the Boons, the Hexes and the Black Market deck come as piles named for no \
-              card, where the engine's view has `boons`, `hexes` and a face-down pile",
-        is: |name, _, _, _| name.ends_with(" Drawpile") || name.starts_with("Black Market "),
-    },
-    Known {
-        why: "a pile out of the Supply is called a Kingdom pile where its card is one \
-              (Ferryman's pile, the Ruins)",
-        is: |_, part, engine, reducer| part == "kingdom" && engine == "false" && reducer == "true",
-    },
-    Known {
-        why: "a pile named for no card (the Ruins, the Loot) is given a cost",
-        is: |_, part, engine, _| part == "cost" && engine.starts_with("None"),
-    },
-    Known {
-        why: "the Loot pile is not said to be face down",
-        is: |name, _, _, _| name == "Loot" || name == "Loot (face down)",
-    },
-];
+    is: |name, part, _, _| part == "shadow" && UNMARKED.contains(&name),
+}];
 
 /// A difference: the pile or landscape, the part, what each view draws.
 type Difference = (String, &'static str, String, String);
@@ -197,6 +184,9 @@ fn differences(
     let Ok(reduced) = reduced(table, seat, index) else {
         return;
     };
+    for wrong in dominion_protocol::contract::violations(&reduced, None) {
+        out.insert(("the view".into(), "contract", String::new(), wrong));
+    }
     let ours = board(
         &table.view(PlayerId(seat)),
         None,

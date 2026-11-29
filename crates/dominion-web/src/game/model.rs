@@ -1,10 +1,11 @@
 //! A seat a person and a model share (README "Sharing a seat with a model"). `Models`
 //! keeps the game's such seats as the viewer may see them and tells the page's state who
-//! answers the seat shown. The seat the viewer shares where it is shown gets `ModelPane`,
-//! beside the chat: who holds it, what its model wrote, asking it, handing the seat
-//! over, attaching a model to it. The models' other seats keep `ModelControls`: live
-//! instructions, and taking one over. Every source's server says what the viewer may do
-//! with a seat (`ModelSeat`), so nothing here asks which source it is.
+//! answers the seat shown. `SeatPane` is everything the viewer does with one: its switch
+//! (who answers its decisions: its model, the viewer, and where the game's source can
+//! stop its agent, `Standby`, nobody), what its model wrote for whoever holds it or what
+//! it was told, a line to ask or tell it, attaching a model to a seat with none. Every
+//! source's server says what the viewer may do with a seat (`ModelSeat`), so nothing
+//! here asks which source it is.
 use super::state::Hold;
 use super::{GameState, Offers, use_game};
 use crate::account::use_account;
@@ -38,6 +39,14 @@ impl Models {
         let seats = self.seats.read();
         let found = (seats.iter()).find(|s| Some(s.seat) == shown && (s.own || s.holding));
         found.cloned()
+    }
+
+    /// The seats the viewer may see into: every one with a model at it, and the seat
+    /// shown where a model may be attached to it.
+    pub fn listed(&self, shown: Option<u8>) -> Vec<ModelSeat> {
+        let seats = self.seats.read();
+        let listed = seats.iter().filter(|s| !s.attach || Some(s.seat) == shown);
+        listed.cloned().collect()
     }
 
     /// The models' own seats the viewer holds: each is played where its view is shown.
@@ -244,35 +253,284 @@ const MODES: [(AdviseMode, &str, &str); 3] = [
     ),
 ];
 
-/// The viewer's side of a seat they share with a model: what it wrote, a note asked
-/// for, a question; or the agents to attach one of.
+/// Who answers a seat's decisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    Model,
+    /// No model is at it and no person holds it.
+    Nobody,
+    /// Someone other than the viewer.
+    Person,
+    You,
+}
+
+impl At {
+    pub fn key(self) -> &'static str {
+        match self {
+            At::Model => "model",
+            At::Nobody => "nobody",
+            At::Person => "person",
+            At::You => "you",
+        }
+    }
+}
+
+pub fn at(s: &ModelSeat) -> At {
+    if s.holding {
+        At::You
+    } else if s.controlled {
+        At::Person
+    } else if s.attach {
+        At::Nobody
+    } else {
+        At::Model
+    }
+}
+
+/// What a game's source lets the viewer do with the agent at the seat shown besides
+/// sharing the seat with it: stop it, and send the one stopped back.
+#[derive(Clone, PartialEq)]
+pub struct Standby {
+    /// An agent is at the seat and may be stopped.
+    pub running: bool,
+    /// The agent stopped, which alone may play the game on.
+    pub stopped: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub stop: Callback<()>,
+    pub start: Callback<()>,
+}
+
+/// What picking a choice of a seat's switch does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Take,
+    Release,
+    Stop,
+    Start,
+}
+
+/// One choice of a seat's switch: who would answer its decisions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub at: At,
+    pub label: String,
+    pub on: bool,
+    /// None: it can't be picked now.
+    pub pick: Option<Pick>,
+}
+
+/// A seat's switch: who answers its decisions now, among those who could. `standby` is
+/// the source's agent for this seat where it offers one: whether it runs, and the one
+/// stopped.
+pub fn switch(s: &ModelSeat, standby: Option<(bool, Option<&str>)>) -> Vec<Segment> {
+    let now = at(s);
+    let stopped = standby.and_then(|(_, stopped)| stopped);
+    let mut out = Vec::new();
+    let model = match s.attach {
+        false => Some(s.agent.clone().unwrap_or_else(|| s.name.clone())),
+        true => stopped.map(str::to_string),
+    };
+    if let Some(label) = model {
+        let pick = match now {
+            At::You if !s.attach => Some(Pick::Release),
+            At::You | At::Nobody => stopped.map(|_| Pick::Start),
+            At::Model | At::Person => None,
+        };
+        out.push(Segment {
+            at: At::Model,
+            label,
+            on: now == At::Model,
+            pick,
+        });
+    }
+    // Whoever holds a seat keeps it when its agent stops: only a seat left to its model
+    // can be left to nobody.
+    if let Some((running, _)) = standby
+        && matches!(now, At::Model | At::Nobody)
+    {
+        out.push(Segment {
+            at: At::Nobody,
+            label: "Paused".into(),
+            on: now == At::Nobody,
+            pick: (now == At::Model && running).then_some(Pick::Stop),
+        });
+    }
+    if now == At::Person {
+        out.push(Segment {
+            at: At::Person,
+            label: "A person".into(),
+            on: true,
+            pick: None,
+        });
+    }
+    if s.holding || s.can_hold {
+        out.push(Segment {
+            at: At::You,
+            label: "You".into(),
+            on: now == At::You,
+            pick: (s.can_hold && matches!(now, At::Model | At::Nobody)).then_some(Pick::Take),
+        });
+    }
+    out
+}
+
+/// What was sent to a seat's model, the last line last and in view.
 #[component]
-fn ModelPane() -> Element {
+fn Sent(prompts: Vec<String>, empty: String) -> Element {
+    let count = prompts.len();
+    use_effect(use_reactive!(|count| {
+        let _ = count;
+        document::eval(
+            "requestAnimationFrame(() => { const e = document.getElementById('seat-sent'); if (e) e.scrollTop = e.scrollHeight; });",
+        );
+    }));
+    rsx! {
+        ol { id: "seat-sent", class: "model-notes", "data-sent": "{count}",
+            if prompts.is_empty() {
+                li { class: "model-note-none", "{empty}" }
+            }
+            for (i, text) in prompts.iter().enumerate() {
+                li { key: "{i}", class: "model-note", "{text}" }
+            }
+        }
+    }
+}
+
+/// A seat shared with a model, or that may be: who answers its decisions (the switch),
+/// what its model wrote for whoever holds it or what it was told, a line to ask or tell
+/// it, and attaching one to a seat with none. Every such seat of the game the viewer
+/// may see is here, one at a time.
+#[component]
+pub fn SeatPane() -> Element {
     let ctx = use_game();
     let models = ctx.models;
     let lobby = use_lobby();
+    let mut selected = use_signal(|| None::<u8>);
     let mut draft = use_signal(String::new);
     let mut picked = use_signal(|| None::<AgentSelection>);
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let busy = (models.busy)();
-    let act = models.act;
-    let error = (models.error)();
-    let Some(current) = models.shared(shown) else {
+    let listed = models.listed(shown);
+    let chosen = listed.iter().find(|s| Some(s.seat) == selected());
+    let default = listed.iter().find(|s| Some(s.seat) == shown);
+    let Some(current) = chosen.or(default).or(listed.first()).cloned() else {
         return rsx! {};
     };
     let seat = current.seat;
-    if current.attach {
-        let offered = lobby.lobby.read().as_ref().map(|l| l.house.models.clone());
-        let offered = offered.unwrap_or_default();
-        return rsx! {
-            div { class: "model-pane", "data-model": "none",
+    let standby = (ctx.standby.read().clone()).filter(|_| Some(seat) == shown);
+    let busy = (models.busy)() || standby.as_ref().is_some_and(|s| s.busy);
+    let act = models.act;
+    let error = (models.error)().or_else(|| standby.as_ref().and_then(|s| s.error.clone()));
+    let stopped = standby.as_ref().and_then(|s| s.stopped.clone());
+    let segments = switch(
+        &current,
+        standby.as_ref().map(|s| (s.running, s.stopped.as_deref())),
+    );
+    let now = at(&current);
+    let model = (segments.iter().find(|g| g.at == At::Model))
+        .map_or_else(|| "the model".to_string(), |g| g.label.clone());
+    let whose = if current.own { "your" } else { "this" };
+    let say = match (now, current.attach, &stopped) {
+        (At::Model, ..) => Some(format!(
+            "{model} is playing {whose} seat. What you write reaches it with its next decision."
+        )),
+        (At::Person, ..) => Some(format!(
+            "A person is playing this seat. {model} answers what you write in a note for them."
+        )),
+        (At::Nobody, _, Some(name)) => Some(format!(
+            "{name} is paused. Nobody is playing this seat, and its clock runs."
+        )),
+        (At::Nobody, ..) => Some("Nobody is playing this seat.".to_string()),
+        (At::You, true, Some(name)) => Some(format!("You are playing this seat without {name}.")),
+        (At::You, ..) => None,
+    };
+    let pick = move |pick: Pick| match (pick, standby.as_ref()) {
+        (Pick::Take, _) => act.call((seat, ModelAction::Take)),
+        (Pick::Release, _) => act.call((seat, ModelAction::Release)),
+        (Pick::Stop, Some(s)) => s.stop.call(()),
+        (Pick::Start, Some(s)) => s.start.call(()),
+        _ => {}
+    };
+    let title = |g: &Segment| match g.pick {
+        Some(Pick::Release) => format!("Let {model} play the seat until you take it back"),
+        Some(Pick::Start) => format!("Send {model} back to the seat"),
+        Some(Pick::Stop) => format!("Stop {model}: nobody plays the seat, and its clock runs"),
+        Some(Pick::Take) => "Play the seat yourself on the table".to_string(),
+        None => String::new(),
+    };
+    let mut ask = move || {
+        let text = draft.peek().trim().to_string();
+        if !text.is_empty() && !*models.busy.peek() {
+            act.call((seat, ModelAction::Prompt { text }));
+            draft.set(String::new());
+        }
+    };
+    // A model can be attached where none is and none stopped waits to play on.
+    let offered = (current.attach && stopped.is_none()).then(|| {
+        let models = lobby.lobby.read().as_ref().map(|l| l.house.models.clone());
+        models.unwrap_or_default()
+    });
+    rsx! {
+        style { {CSS} }
+        div { class: "seat-pane dt-controls", "data-seat": "{seat}", "data-at": now.key(),
+            if listed.len() > 1 {
+                div { class: "seat-row",
+                    span { class: "seg", role: "tablist", "aria-label": "Seats",
+                        for s in listed.iter() {
+                            button { key: "{s.seat}", role: "tab",
+                                class: if s.seat == seat { "toggle on" } else { "toggle" },
+                                "aria-selected": "{s.seat == seat}", "data-seat-tab": "{s.seat}",
+                                onclick: {
+                                    let to = s.seat;
+                                    move |_| {
+                                        if to != seat { draft.set(String::new()); }
+                                        selected.set(Some(to));
+                                    }
+                                },
+                                "{s.name}"
+                            }
+                        }
+                    }
+                }
+            }
+            if segments.len() > 1 || current.own && !current.attach {
+                div { class: "seat-row",
+                    if segments.len() > 1 {
+                        span { class: "seat-label", "At the seat" }
+                        span { class: "seg", role: "radiogroup", "aria-label": "Who plays the seat",
+                            for g in segments.iter() {
+                                button { key: "{g.at.key()}", role: "radio",
+                                    class: if g.on { "toggle on" } else { "toggle" },
+                                    "aria-checked": "{g.on}", "data-at": g.at.key(),
+                                    disabled: !g.on && (busy || g.pick.is_none()),
+                                    title: title(g),
+                                    onclick: {
+                                        let (to, pick) = (g.pick.filter(|_| !g.on), pick.clone());
+                                        move |_| if let Some(to) = to { pick(to) }
+                                    },
+                                    "{g.label}"
+                                }
+                            }
+                        }
+                    }
+                    if current.own && !current.attach {
+                        button { class: "link seat-away", "data-action": "detach-model", disabled: busy,
+                            title: "Send {model} away: your seat is yours alone again",
+                            onclick: move |_| act.call((seat, ModelAction::Detach)), "Send away" }
+                    }
+                }
+            }
+            if let Some(say) = say {
+                p { class: "model-about", "{say}" }
+            }
+            if let Some(offered) = offered {
                 p { class: "model-about",
                     "Attach one of the server's agents to your seat. You play it; the agent sees what you see and writes you a note when you ask. You can hand it the seat and take it back."
                 }
                 if offered.is_empty() {
                     p { class: "model-about", "The server's agents aren't available now." }
                 } else {
-                    div { class: "model-row model-pick",
+                    div { class: "seat-row model-pick",
                         AgentPicker {
                             models: offered,
                             value: picked(),
@@ -294,26 +552,9 @@ fn ModelPane() -> Element {
                         }
                     }
                 }
-                if let Some(message) = error { p { class: "game-chat-error", role: "alert", "{message}" } }
-            }
-        };
-    }
-    let model = current
-        .agent
-        .clone()
-        .unwrap_or_else(|| current.name.clone());
-    let mut ask = move || {
-        let text = draft.peek().trim().to_string();
-        if !text.is_empty() && !*models.busy.peek() {
-            act.call((seat, ModelAction::Prompt { text }));
-            draft.set(String::new());
-        }
-    };
-    rsx! {
-        div { class: "model-pane", "data-model": if current.holding { "advising" } else { "playing" },
-            if current.holding {
+            } else if !current.attach && current.holding {
                 Notes { notes: current.notes.clone(), empty: "Nothing written yet. Ask for a note on your next decision, or ask a question." }
-                div { class: "model-row",
+                div { class: "seat-row",
                     button { class: "primary", "data-action": "request-advice", disabled: busy || current.requested,
                         title: "One note, on the decision you are at or reach next",
                         onclick: move |_| act.call((seat, ModelAction::Request)),
@@ -331,55 +572,74 @@ fn ModelPane() -> Element {
                         }
                     }
                 }
+            } else if !current.attach {
+                Sent { prompts: current.prompts.clone(), empty: "Nothing sent yet." }
             } else {
-                p { class: "model-about", "{model} is playing your seat until you take it back. What you tell it reaches it with its next decision." }
+                span { class: "seat-fill" }
             }
             if let Some(message) = error { p { class: "game-chat-error", role: "alert", "{message}" } }
-            input {
-                class: "game-chat-input",
-                placeholder: if current.holding { format!("Ask {model}…") } else { format!("Tell {model} what to consider…") },
-                maxlength: "2000",
-                value: "{draft}",
-                oninput: move |e| draft.set(e.value()),
-                onkeydown: move |e| {
-                    if e.key() == Key::Enter {
-                        ask();
-                    }
-                },
+            if !current.attach {
+                input {
+                    class: "game-chat-input",
+                    "data-action": "prompt-model",
+                    placeholder: if current.holding { format!("Ask {model}…") } else { format!("Tell {model} what to consider…") },
+                    maxlength: "2000",
+                    value: "{draft}",
+                    oninput: move |e| draft.set(e.value()),
+                    onkeydown: move |e| {
+                        if e.key() == Key::Enter {
+                            ask();
+                        }
+                    },
+                }
             }
         }
     }
 }
 
-/// The chat, and under further tabs the viewer's side of a seat they share with a model
-/// (`ModelPane`), with who holds that seat changed from the tabs' row, and the agents'
-/// transcript (`AgentsPane`). `heading`: the chat alone is headed, as a panel of the plain
-/// page is.
-#[component]
-pub fn Aside(heading: bool) -> Element {
+/// How many notes the model at the seat shown has written since the viewer last had
+/// them in view (`looking`). Those written before the page had the seat are no news.
+pub fn use_unread_notes(looking: bool) -> usize {
     let ctx = use_game();
-    let models = ctx.models;
+    let mut seen = use_signal(|| None::<usize>);
+    let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
+    let notes = ctx.models.shared(shown).map(|s| s.notes.len());
+    if notes.is_some() && (looking || seen().is_none()) && seen() != notes {
+        seen.set(notes);
+    }
+    notes.unwrap_or(0).saturating_sub(seen().unwrap_or(0))
+}
+
+/// The agents' transcript for the pane that shows it: loaded once it is first in view
+/// (`looking`), and followed from then on.
+pub fn use_agents(looking: bool) -> (crate::transcript::Feed, crate::transcript::Show) {
+    let offers = use_game().offers;
+    let mut opened = use_signal(|| false);
+    let game = use_memo(move || opened().then(|| offers.read().transcript.clone()).flatten());
+    if looking && !opened() {
+        opened.set(true);
+    }
+    (
+        crate::transcript::use_feed(game),
+        crate::transcript::use_show(),
+    )
+}
+
+/// The plain page's side panel: the chat, and under further tabs the seats shared with
+/// models (`SeatPane`) and the agents' transcript (`AgentsPane`). The chat alone is
+/// headed, as a panel of that page is.
+#[component]
+pub fn Aside() -> Element {
+    let ctx = use_game();
     let offers = ctx.offers;
     let chat = offers.read().chat;
     let transcript = offers.read().transcript.clone();
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let shared = models.shared(shown);
-    let has_model = shared.is_some();
+    let has_seat = !ctx.models.listed(shown).is_empty();
     let mut tab = use_signal(|| "chat");
-    // The transcript is loaded once its tab is first opened, and followed from then on.
-    let mut agents_opened = use_signal(|| false);
-    let feed_game = use_memo(move || {
-        agents_opened()
-            .then(|| offers.read().transcript.clone())
-            .flatten()
-    });
-    let feed = crate::transcript::use_feed(feed_game);
-    let show = crate::transcript::use_show();
-    // Notes written before the page had the seat are no news.
-    let mut seen = use_signal(|| None::<usize>);
     let tabs: Vec<&str> = [
         chat.then_some("chat"),
-        has_model.then_some("model"),
+        has_seat.then_some("seat"),
         transcript.is_some().then_some("agents"),
     ]
     .into_iter()
@@ -390,82 +650,39 @@ pub fn Aside(heading: bool) -> Element {
         .copied()
         .find(|&t| t == tab())
         .or(tabs.first().copied());
-    let on_model = current == Some("model");
+    let on_seat = current == Some("seat");
     let on_agents = current == Some("agents");
-    if on_agents && !agents_opened() {
-        agents_opened.set(true);
-    }
-    let notes = shared.as_ref().map(|s| s.notes.len());
-    if notes.is_some() && (on_model || seen().is_none()) && seen() != notes {
-        seen.set(notes);
-    }
-    let unread = notes.unwrap_or(0).saturating_sub(seen().unwrap_or(0));
-    if tabs.len() <= 1 && !on_model && !on_agents {
+    let (feed, show) = use_agents(on_agents);
+    let unread = use_unread_notes(on_seat);
+    if tabs.len() <= 1 && !on_seat && !on_agents {
         return rsx! {
             if chat {
-                if heading { h3 { "Chat" } }
+                h3 { "Chat" }
                 super::chat::Chat {}
             }
         };
     }
-    // A seat with no model at it has only one to attach.
-    let name = (shared.as_ref().filter(|s| !s.attach))
-        .map(|s| s.agent.clone().unwrap_or_else(|| s.name.clone()));
-    let (busy, act) = ((models.busy)(), models.act);
-    let tab_title = match &name {
-        Some(name) => format!("{name}, the model at your seat"),
-        None => "Attach a model to your seat".to_string(),
-    };
     rsx! {
         style { {CSS} }
         div { class: "aside-tabs",
-            span { class: "aside-tablist", role: "tablist",
-                if chat {
-                    button { class: if current == Some("chat") { "toggle on" } else { "toggle" }, role: "tab", "data-tab": "chat",
-                        "aria-selected": "{current == Some(\"chat\")}",
-                        onclick: move |e| { e.stop_propagation(); tab.set("chat"); },
-                        "Chat"
-                    }
-                }
-                if has_model {
-                    button { class: if on_model { "toggle on" } else { "toggle" }, role: "tab", "data-tab": "model",
-                        "aria-selected": "{on_model}",
-                        title: tab_title,
-                        onclick: move |e| { e.stop_propagation(); tab.set("model"); },
-                        "Model"
-                        if unread > 0 { span { class: "model-unread", "data-unread": "{unread}", "{unread}" } }
-                    }
-                }
-                if transcript.is_some() {
-                    button { class: if on_agents { "toggle on" } else { "toggle" }, role: "tab", "data-tab": "agents",
-                        "aria-selected": "{on_agents}",
-                        title: "What the agents at this game were given and returned",
-                        onclick: move |e| { e.stop_propagation(); tab.set("agents"); },
-                        "Agents"
-                    }
-                }
-            }
-            if let (Some(s), Some(name), true) = (shared, name, on_model) {
-                span { class: "aside-seat",
-                    if s.holding {
-                        button { class: "toggle", "data-action": "hand-over", disabled: busy,
-                            title: "Let {name} play your seat until you take it back",
-                            onclick: move |_| act.call((s.seat, ModelAction::Release)), "Hand over" }
-                    } else if !s.controlled && s.can_hold {
-                        button { class: "toggle", "data-action": "take-seat", disabled: busy,
-                            title: "Play your seat yourself again",
-                            onclick: move |_| act.call((s.seat, ModelAction::Take)), "Take back" }
-                    }
-                    if s.own {
-                        button { class: "toggle", "data-action": "detach-model", disabled: busy,
-                            title: "Send {name} away: your seat is yours alone again",
-                            onclick: move |_| act.call((s.seat, ModelAction::Detach)), "Send away" }
+            span { class: "seg", role: "tablist",
+                for (key, name) in [("chat", "Chat"), ("seat", "Seat"), ("agents", "Agents")] {
+                    if tabs.contains(&key) {
+                        button { key: "{key}", role: "tab", "data-tab": key,
+                            class: if current == Some(key) { "toggle on" } else { "toggle" },
+                            "aria-selected": "{current == Some(key)}",
+                            onclick: move |e| { e.stop_propagation(); tab.set(key); },
+                            "{name}"
+                            if key == "seat" && unread > 0 {
+                                span { class: "model-unread", "data-unread": "{unread}", "{unread}" }
+                            }
+                        }
                     }
                 }
             }
         }
-        if on_model {
-            ModelPane {}
+        if on_seat {
+            SeatPane {}
         } else if let (true, Some(game)) = (on_agents, transcript) {
             crate::transcript::AgentNotes {}
             crate::transcript::AgentsPane { feed, show, game }
@@ -492,128 +709,6 @@ pub fn HeldNotice(#[props(default)] style: String) -> Element {
             p { class: "waiting-title", "{model} is playing your seat." }
             button { "data-action": "take-seat", disabled: (models.busy)(),
                 onclick: move |_| act.call((number, ModelAction::Take)), "Take back" }
-        }
-    }
-}
-
-/// Who plays a model's own seat, said shortly for the seat's tab and at length for its
-/// status line.
-fn seat_status(s: &ModelSeat) -> (&'static str, &'static str) {
-    if s.holding {
-        ("You", "You are playing it on the table")
-    } else if s.controlled {
-        ("A person", "A person is playing")
-    } else {
-        ("Model", "Model is playing")
-    }
-}
-
-/// Live instructions for the models' seats the page doesn't show as the viewer's, and
-/// taking one over, for whoever may hold it. One seat is open at a time.
-#[component]
-pub fn ModelControls() -> Element {
-    let ctx = use_game();
-    let models = ctx.models;
-    let mut open = use_signal(|| false);
-    let mut selected = use_signal(|| None::<u8>);
-    let mut draft = use_signal(String::new);
-    let mut notice = use_signal(|| None::<String>);
-    let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let busy = models.busy;
-    let act = models.act;
-    // The seat the viewer shares on the page itself has its pane beside the chat.
-    let pane = models.shared(shown).map(|s| s.seat);
-    let available: Vec<ModelSeat> = (models.seats.read().iter())
-        .filter(|s| Some(s.seat) != pane && !s.attach)
-        .cloned()
-        .collect();
-    let picked = available.iter().find(|s| Some(s.seat) == selected());
-    let Some(current) = picked.or(available.first()).cloned() else {
-        return rsx! {};
-    };
-    let seat = current.seat;
-    let controlled = current.controlled;
-    let status = seat_status(&current).1;
-    let tabs = (available.len() > 1).then(|| available.clone());
-    let error = (models.error)();
-    rsx! {
-        style { {CSS} }
-        button { class: "toggle", "aria-haspopup": "dialog",
-            onclick: move |_| open.set(true),
-            "Model controls"
-        }
-        if open() {
-            dialog {
-                class: "model-controls", "aria-labelledby": "model-controls-title",
-                onmounted: move |_| { document::eval("document.querySelector('dialog.model-controls')?.showModal()"); },
-                onkeydown: move |e| { if e.key() == Key::Escape { e.prevent_default(); open.set(false); } },
-                header {
-                    div {
-                        h2 { id: "model-controls-title", "Model controls" }
-                        p { class: "model-seat-name", "{current.name}" }
-                    }
-                    button { class: "model-close", "aria-label": "Close model controls",
-                        onclick: move |_| open.set(false), "×" }
-                }
-                if let Some(tabs) = tabs {
-                    div { class: "model-seats", role: "tablist", "aria-label": "Model seats",
-                        for s in tabs {
-                            button { key: "{s.seat}", role: "tab",
-                                class: if s.seat == seat { "toggle on" } else { "toggle" },
-                                "aria-selected": "{s.seat == seat}", "data-seat": "{s.seat}",
-                                disabled: busy(),
-                                onclick: {
-                                    let pick = s.seat;
-                                    move |_| {
-                                        if pick != seat { draft.set(String::new()); notice.set(None); }
-                                        selected.set(Some(pick));
-                                    }
-                                },
-                                span { "{s.name}" }
-                                small { "{seat_status(&s).0}" }
-                            }
-                        }
-                    }
-                }
-                div { class: "model-status", span { class: "model-dot", "aria-hidden":"true" } "{status}" }
-                label { r#for: "model-prompt", if current.holding { "Ask the model" } else { "Prompt the model" } }
-                textarea { id: "model-prompt", rows: 3, maxlength: 2000, value: "{draft}",
-                    placeholder: "What should {current.name} consider?",
-                    disabled: busy(),
-                    oninput: move |e| { selected.set(Some(seat)); draft.set(e.value()); notice.set(None); },
-                }
-                div { class: "model-send",
-                    small { if controlled { "It answers in a note for whoever plays the seat." } else { "Included in its next game observation." } }
-                    button { class: "primary", disabled: busy() || draft.read().trim().is_empty(),
-                        onclick: move |_| {
-                            act.call((seat, ModelAction::Prompt { text: draft.peek().trim().into() }));
-                            draft.set(String::new());
-                            notice.set(Some("Prompt saved for the model’s next observation.".into()));
-                        },
-                        "Send prompt" }
-                }
-                if let Some(message) = notice().filter(|_| error.is_none()) { p { class:"model-notice", role:"status", "{message}" } }
-                if !current.prompts.is_empty() {
-                    details { class: "model-history",
-                        summary { "Sent prompts ({current.prompts.len()})" }
-                        ol { for text in current.prompts.iter().rev() { li { "{text}" } } }
-                    }
-                }
-                if current.can_hold {
-                    footer {
-                        if current.holding {
-                            span { "Resume automatic play." }
-                            button { class: "copper", "data-action": "return-seat", disabled: busy(),
-                                onclick: move |_| act.call((seat, ModelAction::Release)), "Return to model" }
-                        } else if !controlled {
-                            span { "Play this seat yourself on the table; its model reads along." }
-                            button { class: "copper", "data-action": "take-seat", disabled: busy(),
-                                onclick: move |_| act.call((seat, ModelAction::Take)), "Take over seat" }
-                        }
-                    }
-                }
-                if let Some(message) = error { p { class:"error", role:"alert", "{message}" } }
-            }
         }
     }
 }
@@ -674,5 +769,92 @@ mod tests {
         };
         assert_eq!(hold(held.clone()), taken);
         assert_eq!(hold_of(&[held], Some(0), None), Hold::Served);
+    }
+
+    /// A switch as its segments' places, with the one lit starred and what each picks.
+    fn switched(s: &ModelSeat, standby: Option<(bool, Option<&str>)>) -> Vec<String> {
+        let shown = |g: &Segment| {
+            let lit = if g.on { "*" } else { "" };
+            match g.pick {
+                Some(pick) => format!("{}{lit} {pick:?}", g.label),
+                None => format!("{}{lit}", g.label),
+            }
+        };
+        switch(s, standby).iter().map(shown).collect()
+    }
+
+    #[test]
+    fn a_seat_is_switched_between_its_model_and_whoever_may_hold_it() {
+        // A model's own seat, for someone who may hold it, and for someone who may not.
+        assert_eq!(switched(&seat(), None), ["Ann*", "You Take"]);
+        let watched = ModelSeat {
+            can_hold: false,
+            ..seat()
+        };
+        assert_eq!(switched(&watched, None), ["Ann*"]);
+        let held = ModelSeat {
+            controlled: true,
+            holding: true,
+            ..seat()
+        };
+        assert_eq!(switched(&held, None), ["Ann Release", "You*"]);
+        // Someone else holds it: nothing to pick.
+        let another = ModelSeat {
+            controlled: true,
+            ..seat()
+        };
+        assert_eq!(switched(&another, None), ["Ann", "A person*", "You"]);
+        // The viewer's own seat, its model named by the agent attached.
+        let advised = ModelSeat {
+            own: true,
+            agent: Some("Neon".into()),
+            ..held.clone()
+        };
+        assert_eq!(switched(&advised, None), ["Neon Release", "You*"]);
+        // With none to attach yet there is nobody to switch to.
+        let alone = ModelSeat {
+            own: true,
+            attach: true,
+            ..held
+        };
+        assert_eq!(switched(&alone, None), ["You*"]);
+    }
+
+    #[test]
+    fn a_source_that_stops_its_agent_adds_nobody_to_the_switch() {
+        let running = Some((true, None));
+        assert_eq!(
+            switched(&seat(), running),
+            ["Ann*", "Paused Stop", "You Take"]
+        );
+        // Stopped, the seat has no model: the one stopped is who may come back.
+        let stopped = ModelSeat {
+            own: true,
+            attach: true,
+            ..seat()
+        };
+        let paused = Some((false, Some("Neon")));
+        assert_eq!(at(&stopped), At::Nobody);
+        assert_eq!(
+            switched(&stopped, paused),
+            ["Neon Start", "Paused*", "You Take"]
+        );
+        // Whoever holds the seat keeps it when the agent stops.
+        let held = ModelSeat {
+            controlled: true,
+            holding: true,
+            ..seat()
+        };
+        assert_eq!(switched(&held, running), ["Ann Release", "You*"]);
+        let alone = ModelSeat {
+            attach: true,
+            ..held
+        };
+        assert_eq!(switched(&alone, paused), ["Neon Start", "You*"]);
+        // No agent has played the game: there is none to send back.
+        assert_eq!(
+            switched(&stopped, Some((false, None))),
+            ["Paused*", "You Take"]
+        );
     }
 }

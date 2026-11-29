@@ -1,46 +1,28 @@
-//! The game menu (Resign, back to the lobby) and the question asked before resigning.
+//! Leaving a game (resigning it, going back to the lobby) and the question asked before
+//! resigning.
 
 use super::use_game;
 use crate::app::Route;
 use dioxus::prelude::*;
 
-/// The menu button and, once pressed, its entries beside it.
+/// Resign, for whoever may, and the way back to the lobby.
 #[component]
-pub fn GameMenu() -> Element {
+pub fn Leave() -> Element {
     let ctx = use_game();
-    let mut open = use_signal(|| false);
     let mut resigning = ctx.resigning;
-    let running = (ctx.state.read().view.as_ref()).is_some_and(|v| v.game.running);
-    let can_resign = running && ctx.seat.read().is_some();
     rsx! {
-        span { class: "game-menu right",
-            if open() {
-                if can_resign {
-                    button {
-                        class: "copper",
-                        "data-action": "resign",
-                        onclick: move |e| {
-                            e.stop_propagation();
-                            open.set(false);
-                            resigning.set(true);
-                        },
-                        "Resign"
-                    }
-                }
-                Link { class: "button", to: Route::Lobby {}, "data-action": "lobby", "Lobby" }
-            }
+        if (ctx.may_resign)() {
             button {
-                class: if open() { "toggle on" } else { "toggle" },
-                title: "Game menu",
-                "data-action": "menu",
-                "aria-expanded": "{open()}",
+                class: "copper",
+                "data-action": "resign",
                 onclick: move |e| {
                     e.stop_propagation();
-                    open.toggle();
+                    resigning.set(true);
                 },
-                "☰"
+                "Resign"
             }
         }
+        Link { class: "button copper", to: Route::Lobby {}, "data-action": "lobby", "Lobby" }
     }
 }
 

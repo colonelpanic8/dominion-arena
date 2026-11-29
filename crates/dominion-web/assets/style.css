@@ -127,6 +127,20 @@ button.toggle.on:not(:is(.dt-root, .lb-page) *), .dt-controls button.toggle.on, 
   border-color: var(--copper);
   box-shadow: 0 0 0 2px #241a19, 0 0 1em var(--ember) inset;
 }
+/* Ovals joined: choices that exclude each other, read as one control. */
+.seg { display: inline-flex; flex: none; padding: 2px; border: 2px solid #453f34; border-radius: 2em; background: #2a2622; box-shadow: 0 0 0 2px #1a1715; }
+.seg > button.toggle, .seg > button.toggle:not(:disabled):hover { display: inline-flex; align-items: center; gap: .4em; border: 0; border-radius: 2em; background: none; box-shadow: none; white-space: nowrap; }
+.seg > button.toggle.on, .seg > button.toggle.on:not(:disabled):hover { background: #564f48; box-shadow: 0 0 0 2px var(--copper), 0 0 .9em var(--ember) inset; }
+
+/* Upkeep beside the status it concerns: a link, never a slab. */
+button.link, button.link:not(:disabled):hover { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; text-shadow: none; color: var(--gold); font-weight: 600; font-size: 1em; text-decoration: underline; text-underline-offset: .18em; }
+button.link:not(:disabled):hover { color: #ffd77a; }
+
+/* Who is at a seat, how a connection stands: a dot before the words. */
+.dot { display: inline-block; flex: none; width: .55em; height: .55em; border-radius: 50%; background: var(--text-faint); }
+.dot-model { background: var(--gold); box-shadow: 0 0 .5em var(--gold); }
+.dot-you, .dot-ok { background: var(--good); }
+.dot-down { background: var(--bad); }
 
 input, select, textarea {
   background: rgba(0, 0, 0, .45);
@@ -214,7 +228,14 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
 /* Game page */
 .seat-bar { display: flex; gap: .6em; align-items: center; flex-wrap: wrap; margin-bottom: 1.6em; }
 .game-page .seat-bar .game-title { font: 700 1.55em var(--title); letter-spacing: .03em; color: #fff; margin-right: .3em; }
-.view-toggle { display: inline-flex; gap: .3em; }
+/* What a game is and how it is seen: the Game tab's rows, and the same rows under the
+   plain page's bar. */
+.game-name { margin: 0; font: 700 1.4em/1.2 var(--ui); color: #fff; overflow-wrap: anywhere; }
+.game-who { display: flex; flex-wrap: wrap; gap: .4em .6em; align-items: center; }
+.game-opt { display: flex; align-items: center; gap: .6em; min-height: 2.9em; padding: .35em 0; border-top: 1px solid var(--line-soft); }
+.game-opt-name { flex: none; width: 6.2em; color: var(--text-muted); font-weight: 600; }
+.game-page > .game-opt { max-width: 30em; }
+.game-leave { display: flex; gap: .5em; align-items: center; }
 .watch-as { display: inline-flex; gap: .3em; align-items: center; flex-wrap: wrap; }
 .plain-game { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); gap: 1.4em; align-items: start; }
 @media (max-width: 1000px) { .plain-game { grid-template-columns: 1fr; } }
@@ -294,7 +315,6 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
    by table.css) on the table. */
 .watching-mark { color: var(--accent); font-weight: 600; }
 .player .who { font-size: .9em; font-weight: 400; }
-.game-menu { display: inline-flex; gap: .4em; align-items: center; }
 .game-chat { display: flex; flex-direction: column; gap: .4em; min-height: 0; }
 .game-chat-lines { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 3em; max-height: 14em; user-select: text; }
 .chat-line { padding: .08em 0; overflow-wrap: anywhere; }
