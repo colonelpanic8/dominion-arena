@@ -31,7 +31,7 @@ const ICONS: [(&str, &str); 6] = [
 
 /// The lobby's pictures and materials, through `--dc-lb-<name>`; without them it is
 /// drawn in plain colours.
-const LOBBY_IMAGES: [(&str, &str); 30] = [
+const LOBBY_IMAGES: [(&str, &str); 32] = [
     ("painting", "images/large/adventures.webp"),
     ("score-lose", "images/large/survivors.webp"),
     ("score-win", "images/large/triumphal-arch.webp"),
@@ -56,6 +56,8 @@ const LOBBY_IMAGES: [(&str, &str); 30] = [
     ("exit", "images/elements/exit.png"),
     ("minus", "images/elements/minus.png"),
     ("add", "images/elements/add.png"),
+    ("chevron-up", "images/elements/white-chevron-up.png"),
+    ("chevron-down", "images/elements/white-chevron-down.png"),
     ("dice", "images/elements/dice.png"),
     ("on", "images/elements/indicator-on.png"),
     ("off", "images/elements/indicator-off.png"),
