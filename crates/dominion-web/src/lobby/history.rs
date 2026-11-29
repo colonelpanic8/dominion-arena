@@ -24,6 +24,19 @@ use dominion_protocol::lobby::{
 /// Games asked for at a time.
 const PAGE: usize = 30;
 
+const VENUES: [(Option<Venue>, &str); 3] = [
+    (None, "All"),
+    (Some(Venue::Arena), "Arena"),
+    (Some(Venue::Official), "dominion.games"),
+];
+
+fn sheet(shown: Option<PastGame>, side: Option<String>) -> Element {
+    match shown {
+        Some(g) => rsx! { Sheet { key: "{g.id}", game: g, side } },
+        None => rsx! { div { class: "lb-sheet" } },
+    }
+}
+
 #[component]
 pub fn HistoryTab() -> Element {
     let account = use_account();
@@ -52,9 +65,10 @@ pub fn GameBrowser(
     let mut picked = use_signal(|| None::<String>);
     let mut more = use_signal(Vec::<PastGame>::new);
     let mut more_next = use_signal(|| None::<Option<u64>>);
-    // A player's page only: its Head to head tab, with a Rated switch and search of its
-    // own, and the opponent a pick there narrows the games to (key, name).
+    // A player's page only: Head to head in place of the sheet, with filters of its own,
+    // and the opponent a pick there narrows the games to (key, name).
     let mut rivals = use_signal(|| false);
+    let mut rivals_venue = use_signal(|| None::<Venue>);
     let mut rivals_rated = use_signal(|| true);
     let mut who = use_signal(String::new);
     let mut vs = use_signal(|| None::<(String, String)>);
@@ -116,30 +130,10 @@ pub fn GameBrowser(
         div { class: "lb-history",
             div { class: "lb-history-side",
                 {top}
-                Fieldset {
-                    class: "lb-history-games",
-                    title: if user.is_some() { String::new() } else { title.clone() },
-                    after_title: rsx! {
-                        if user.is_some() {
-                            span { class: "lb-pane-tabs", role: "tablist",
-                                span {
-                                    class: if rivals() { "lb-pane-tab" } else { "lb-pane-tab on" },
-                                    role: "tab",
-                                    onclick: move |_| rivals.set(false),
-                                    "{title}"
-                                }
-                                span {
-                                    class: if rivals() { "lb-pane-tab on" } else { "lb-pane-tab" },
-                                    role: "tab",
-                                    onclick: move |_| rivals.set(true),
-                                    "Head to head"
-                                }
-                            }
-                        }
-                    },
+                Fieldset { class: "lb-history-games", title: title.clone(),
                     div { class: "lb-history-filters",
                         div { class: "lb-multibutton",
-                            for (v, label) in [(None, "All"), (Some(Venue::Arena), "Arena"), (Some(Venue::Official), "dominion.games")] {
+                            for (v, label) in VENUES {
                                 Oval {
                                     key: "{label}",
                                     active: venue() == v,
@@ -163,39 +157,24 @@ pub fn GameBrowser(
                                 }
                             }
                         }
-                        if rivals() {
-                            label { class: "lb-history-rated",
-                                super::Switch { on: rivals_rated(), onclick: move |_| rivals_rated.toggle() }
-                                "Rated"
-                            }
-                            input {
-                                class: "lb-input lb-history-search",
-                                r#type: "search",
-                                placeholder: "Opponent",
-                                "aria-label": "Find an opponent",
-                                value: "{who}",
-                                oninput: move |e| who.set(e.value()),
-                            }
-                        } else {
-                            label { class: "lb-history-rated",
-                                super::Switch { on: rated(), onclick: move |_| rated.toggle() }
-                                "Rated"
-                            }
-                            label { class: "lb-history-rated", title: "Show voided games too",
-                                super::Switch { on: voided(), onclick: move |_| voided.toggle() }
-                                "Voided"
-                            }
-                            input {
-                                class: "lb-input lb-history-search",
-                                r#type: "search",
-                                placeholder: "Player, agent or card",
-                                "aria-label": "Find a player, agent or card",
-                                value: "{text}",
-                                oninput: move |e| text.set(e.value()),
-                            }
+                        label { class: "lb-history-rated",
+                            super::Switch { on: rated(), onclick: move |_| rated.toggle() }
+                            "Rated"
+                        }
+                        label { class: "lb-history-rated", title: "Show voided games too",
+                            super::Switch { on: voided(), onclick: move |_| voided.toggle() }
+                            "Voided"
+                        }
+                        input {
+                            class: "lb-input lb-history-search",
+                            r#type: "search",
+                            placeholder: "Player, agent or card",
+                            "aria-label": "Find a player, agent or card",
+                            value: "{text}",
+                            oninput: move |e| text.set(e.value()),
                         }
                     }
-                    if let (Some(name), false, Some((_, against))) = (&user, rivals(), vs()) {
+                    if let (Some(name), Some((_, against))) = (&user, vs()) {
                         div { class: "lb-h2h-chip", "data-vs": "{against}",
                             "{name} vs "
                             b { "{against}" }
@@ -211,22 +190,7 @@ pub fn GameBrowser(
                             }
                         }
                     }
-                    if let (Some(name), true) = (&user, rivals()) {
-                        Rivals {
-                            name: name.clone(),
-                            venue: venue(),
-                            rated: rivals_rated(),
-                            who: who(),
-                            onpick: move |m: Matchup| {
-                                vs.set(Some((m.key, m.seat.name)));
-                                rated.set(rivals_rated());
-                                text.set(String::new());
-                                picked.set(None);
-                                rivals.set(false);
-                            },
-                        }
-                    }
-                    div { class: "lb-list lb-history-list", display: if rivals() { "none" },
+                    div { class: "lb-list lb-history-list",
                         if let Some(e) = error {
                             p { class: "lb-error", "{e}" }
                         } else if games.is_empty() && first.read().is_some() {
@@ -242,7 +206,10 @@ pub fn GameBrowser(
                                     on,
                                     onpick: {
                                         let id = g.id.clone();
-                                        move |_| picked.set(Some(id.clone()))
+                                        move |_| {
+                                            picked.set(Some(id.clone()));
+                                            rivals.set(false);
+                                        }
                                     },
                                 }
                             }
@@ -253,16 +220,78 @@ pub fn GameBrowser(
                     }
                 }
             }
-            match shown {
-                Some(g) => rsx! { Sheet { key: "{g.id}", game: g, side: user.clone() } },
-                None => rsx! { div { class: "lb-sheet" } },
+            if let Some(name) = user.clone() {
+                Fieldset {
+                    class: "lb-history-main",
+                    after_title: rsx! {
+                        span { class: "lb-pane-tabs", role: "tablist",
+                            span {
+                                class: if rivals() { "lb-pane-tab" } else { "lb-pane-tab on" },
+                                role: "tab",
+                                onclick: move |_| rivals.set(false),
+                                "Game"
+                            }
+                            span {
+                                class: if rivals() { "lb-pane-tab on" } else { "lb-pane-tab" },
+                                role: "tab",
+                                onclick: move |_| rivals.set(true),
+                                "Head to head"
+                            }
+                        }
+                    },
+                    if rivals() {
+                        div { class: "lb-history-filters",
+                            div { class: "lb-multibutton",
+                                for (v, label) in VENUES {
+                                    Oval {
+                                        key: "{label}",
+                                        active: rivals_venue() == v,
+                                        "data-venue": "{label}",
+                                        onclick: move |_| rivals_venue.set(v),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                            label { class: "lb-history-rated",
+                                super::Switch { on: rivals_rated(), onclick: move |_| rivals_rated.toggle() }
+                                "Rated"
+                            }
+                            input {
+                                class: "lb-input lb-history-search",
+                                r#type: "search",
+                                placeholder: "Opponent",
+                                "aria-label": "Find an opponent",
+                                value: "{who}",
+                                oninput: move |e| who.set(e.value()),
+                            }
+                        }
+                        Rivals {
+                            name,
+                            venue: rivals_venue(),
+                            rated: rivals_rated(),
+                            who: who(),
+                            onpick: move |m: Matchup| {
+                                vs.set(Some((m.key, m.seat.name)));
+                                venue.set(rivals_venue());
+                                rated.set(rivals_rated());
+                                text.set(String::new());
+                                picked.set(None);
+                                rivals.set(false);
+                            },
+                        }
+                    } else {
+                        {sheet(shown, user.clone())}
+                    }
+                }
+            } else {
+                {sheet(shown, None)}
             }
         }
     }
 }
 
 /// Player `name`'s record against each opponent, most games together first; a pick
-/// narrows the Games tab to the games against them.
+/// narrows the games to those against them.
 #[component]
 fn Rivals(
     name: String,

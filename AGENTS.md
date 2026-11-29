@@ -354,9 +354,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           player's page, which lists its games the same way: players in
                           seat order, the first on the left, the winner crowned, each name with
                           an icon (a person, a bot, a token, an agent's maker's logo) and
-                          a caption of what played it (`PlayedBy`); on a player's page a
-                          Head to head tab beside it (`Rivals`), whose pick narrows the
-                          games to those against that opponent
+                          a caption of what played it (`PlayedBy`); on a player's page the
+                          sheet's pane has a Head to head tab (`Rivals`), whose pick
+                          narrows the games to those against that opponent
     cardlists.rs          Cardlists: the account's Banned list
     who.rs                who played a seat, the same wherever a player is shown: `Face`
                           (a picture, else what played it on a disc), `SeatIcon` (that
