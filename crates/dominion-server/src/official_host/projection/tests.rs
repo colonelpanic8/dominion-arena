@@ -1592,3 +1592,25 @@ fn the_face_down_loot_pile_shows_its_count_and_nothing_of_its_order() {
         );
     }
 }
+
+#[test]
+fn a_card_enchantress_replaced_reaches_the_client_drawn_as_the_pig() {
+    let catalog = catalog();
+    let mut game = action_game(&[Card::Smithy, Card::Copper]);
+    play(&mut game, Card::Smithy);
+    let mut state = serde_json::to_value(&game).unwrap();
+    state["turn"]["replaced"] = json!([[0, serde_json::to_value(Card::Enchantress).unwrap()]]);
+    let game: Game = serde_json::from_value(state).unwrap();
+    let update = update(&game, 0, &catalog, 1);
+    let pig = catalog.named("Pig").unwrap();
+    let changes = &update.snapshot.state.temporary_effects.image_changes;
+    assert_eq!(
+        changes.iter().map(|c| c.card_name).collect::<Vec<_>>(),
+        [pig]
+    );
+    let receiver = receive(&update, &catalog, 0);
+    let table = receiver.reducer.table().unwrap();
+    let in_play = &table.players[0].in_play;
+    assert_eq!(in_play.len(), 1);
+    assert_eq!(in_play[0].replaced_by.as_deref(), Some("Enchantress"));
+}

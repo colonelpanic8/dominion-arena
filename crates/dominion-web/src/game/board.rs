@@ -259,6 +259,9 @@ pub struct LandscapeEntry {
 pub struct Stack {
     pub card: String,
     pub count: u32,
+    /// Cards in play whose instructions Enchantress replaced, which dominion.games draws
+    /// with the Pig's art.
+    pub enchanted: bool,
 }
 
 /// A zone as far as the seat knows it: its size, the cards known in it, and how many
@@ -410,6 +413,7 @@ impl PlayerEntry {
                     .map(|(card, count)| Stack {
                         card: card.into(),
                         count,
+                        enchanted: false,
                     })
                     .collect(),
                 unknown: self.owned.unknown,
@@ -624,6 +628,7 @@ pub fn stacks(known: &CardCount, cards: &CardDb) -> Vec<Stack> {
         .map(|(c, &n)| Stack {
             card: c.clone(),
             count: n,
+            enchanted: false,
         })
         .collect();
     out.sort_by(|a, b| card_order(cards, &a.card, &b.card));
@@ -810,21 +815,26 @@ fn counters(c: &std::collections::BTreeMap<String, i64>) -> Vec<(String, i64)> {
 }
 
 /// Cards in play stacked as dominion.games stacks them: a card joins the stack before it
-/// when it has that card's name and, like it, stays in play or doesn't; one with cards
-/// set aside or tokens of its own is always drawn alone.
+/// when it has that card's name and, like it, stays in play or doesn't and was or wasn't
+/// enchanted; one with cards set aside or tokens of its own is always drawn alone.
 pub fn runs(cards: &[InPlay]) -> Vec<Stack> {
     let mut out: Vec<Stack> = vec![];
     let mut last: Option<&InPlay> = None;
     for c in cards {
         match (out.last_mut(), last) {
             (Some(s), Some(l))
-                if l.card == c.card && l.stays == c.stays && !l.holds && !c.holds =>
+                if l.card == c.card
+                    && l.stays == c.stays
+                    && l.replaced_by == c.replaced_by
+                    && !l.holds
+                    && !c.holds =>
             {
                 s.count += 1
             }
             _ => out.push(Stack {
                 card: c.card.clone(),
                 count: 1,
+                enchanted: c.replaced_by.as_deref() == Some("Enchantress"),
             }),
         }
         last = Some(c);
@@ -1314,6 +1324,7 @@ mod tests {
             card: card.into(),
             stays,
             holds,
+            replaced_by: None,
         }
     }
 
@@ -1389,5 +1400,19 @@ mod tests {
             stacked,
             expected.map(|(card, count)| (card.to_string(), count))
         );
+    }
+
+    #[test]
+    fn an_enchanted_card_stacks_alone() {
+        let enchanted = InPlay {
+            replaced_by: Some("Enchantress".into()),
+            ..in_play("Smithy", false, false)
+        };
+        let cards = [enchanted, in_play("Smithy", false, false)];
+        let stacked: Vec<_> = runs(&cards)
+            .into_iter()
+            .map(|s| (s.count, s.enchanted))
+            .collect();
+        assert_eq!(stacked, [(1, true), (1, false)]);
     }
 }

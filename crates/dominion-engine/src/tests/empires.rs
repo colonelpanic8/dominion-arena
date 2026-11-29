@@ -611,7 +611,16 @@ fn enchantress_turns_the_first_action_of_each_other_players_turn_into_a_cantrip(
     assert_eq!(g.turn().actions, 1);
     play(&mut g, Card::Smithy);
     assert_eq!(g.hand(P1).len(), 4);
+    let smithies = g.in_play(P1).to_vec();
+    let replaced = |g: &Game| {
+        smithies
+            .iter()
+            .map(|&id| g.view(P0).replaced_by(id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(replaced(&g), [Some(Card::Enchantress), None]);
     next_turn(&mut g);
+    assert_eq!(replaced(&g), [None, None]);
     assert_eq!(g.hand(P0).len(), 7);
     assert_eq!(in_play_kinds(&g, P0), [Card::Enchantress]);
     next_turn(&mut g);

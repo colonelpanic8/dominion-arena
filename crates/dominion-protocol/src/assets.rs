@@ -59,6 +59,13 @@ impl CardAssets {
         Some(format!("{dir}/card-of-the-{animal}"))
     }
 
+    /// The picture dominion.games draws, in place of its art, on a card whose instructions
+    /// Enchantress replaced (its "Pig"), beside Enchantress's own art.
+    pub fn pig_art(&self) -> Option<String> {
+        let (dir, file) = self.art.as_deref()?.rsplit_once('/')?;
+        (file == "enchantress.webp").then(|| format!("{dir}/pig.webp"))
+    }
+
     /// Keeps only the fields whose path `keep` accepts.
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         for field in [

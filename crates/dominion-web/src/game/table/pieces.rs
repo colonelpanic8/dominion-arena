@@ -356,6 +356,9 @@ pub fn TableCard(
     /// A name to print instead of the card's (`CardView::title`).
     #[props(default)]
     title: Option<String>,
+    /// Art to draw instead of the card's (`CardView::art`).
+    #[props(default)]
+    art: Option<String>,
 ) -> Element {
     let ctx = use_table();
     let assets = use_assets();
@@ -441,6 +444,7 @@ pub fn TableCard(
                     pile: pile.clone(),
                     attached: attached.clone(),
                     title: title.clone(),
+                    art: art.clone(),
                     if let Some((held, cost)) = holds.clone() {
                         div {
                             class: "dt-held-pile",

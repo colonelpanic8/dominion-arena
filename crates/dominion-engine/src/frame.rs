@@ -1726,6 +1726,7 @@ impl PlayFrame {
                     behavior,
                     way: None,
                     replaced: None,
+                    replaced_by: None,
                     blocked: false,
                     since,
                     gave_coins: false,
@@ -1832,6 +1833,9 @@ impl PlayFrame {
                 if let Some(plus) = st.replaced
                     && st.way.is_none()
                 {
+                    if let Some(by) = st.replaced_by {
+                        g.turn.replaced.push((st.index, by));
+                    }
                     if mine {
                         if !g.turn.ignore_plus_actions {
                             g.turn.actions += plus.actions as u32;

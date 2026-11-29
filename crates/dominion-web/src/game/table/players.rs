@@ -345,6 +345,11 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
         return rsx! {};
     };
     let cards = use_cards();
+    let assets = use_assets();
+    // dominion.games draws the card Enchantress replaced with its Pig.
+    let pig = (assets.card("Enchantress"))
+        .and_then(|f| f.pig_art())
+        .filter(|p| assets.has(p));
     let yours = board.you.as_ref().is_some_and(|y| y.seat == who.seat);
     let theirs = board.front().is_none_or(|f| f.seat != who.seat);
     let mut slots: Vec<Stack> = pa.order.clone();
@@ -353,6 +358,7 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
         slots.push(Stack {
             card: String::new(),
             count: pa.cards.count - shown,
+            enchanted: false,
         });
     }
     // Tokens on a lasting effect's card (Garrison's), one effect to each copy in play.
@@ -412,6 +418,7 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
                             count: (s.count > 1).then_some(s.count),
                             mark,
                             badges: slot_badges[i].clone(),
+                            art: pig.clone().filter(|_| s.enchanted),
                             at,
                             z: 100 + 6 * i as i32,
                             class: "dt-slot",
@@ -436,6 +443,7 @@ fn hand_slots(hand: &Zone, faces: bool) -> Vec<(Stack, bool)> {
             Stack {
                 card: String::new(),
                 count: if i == 0 { unknown } else { 1 },
+                enchanted: false,
             },
             true,
         ));
@@ -896,6 +904,7 @@ mod tests {
             known: vec![Stack {
                 card: "Copper".into(),
                 count: 3,
+                enchanted: false,
             }],
             unknown: 2,
         };
@@ -906,14 +915,16 @@ mod tests {
                 (
                     Stack {
                         card: "Copper".into(),
-                        count: 3
+                        count: 3,
+                        enchanted: false
                     },
                     false
                 ),
                 (
                     Stack {
                         card: String::new(),
-                        count: 2
+                        count: 2,
+                        enchanted: false
                     },
                     true
                 ),

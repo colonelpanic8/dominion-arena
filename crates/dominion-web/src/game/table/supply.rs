@@ -427,6 +427,7 @@ fn Deck(label: &'static str, deck: CardDeck, at: Rect) -> Element {
             None => stacks.push(crate::game::board::Stack {
                 card: c.clone(),
                 count: 1,
+                enchanted: false,
             }),
         }
     }

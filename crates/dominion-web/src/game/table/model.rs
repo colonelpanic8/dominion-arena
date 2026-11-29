@@ -104,12 +104,14 @@ pub fn split_play(cards: &Zone, log: &[LogEntry], player: u8) -> (Vec<Stack>, Ve
             now.push(Stack {
                 card: s.card.clone(),
                 count: fresh,
+                enchanted: s.enchanted,
             });
         }
         if s.count > fresh {
             earlier.push(Stack {
                 card: s.card.clone(),
                 count: s.count - fresh,
+                enchanted: s.enchanted,
             });
         }
     }
@@ -138,6 +140,7 @@ mod tests {
                 .map(|&(card, count)| Stack {
                     card: card.into(),
                     count,
+                    enchanted: false,
                 })
                 .collect(),
             unknown: 0,

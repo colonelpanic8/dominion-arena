@@ -840,10 +840,16 @@ impl Reducer {
                     .filter_map(|(id, name)| {
                         let card = self.catalog.card(name?).ok()?.name.clone();
                         let status = state.card_statuses.iter().find(|s| Some(s.card) == id);
+                        // Their server draws the card Enchantress replaced with the Pig.
+                        let pig = (state.temporary_effects.image_changes.iter())
+                            .find(|c| Some(c.id) == id)
+                            .and_then(|c| self.catalog.card(c.card_name).ok())
+                            .is_some_and(|c| c.key == "PIG");
                         Some(view::api::InPlay {
                             stays: status.is_some_and(|s| s.stays_out),
                             holds: card == "Garrison"
                                 || status.is_some_and(|s| !s.set_aside_card_lists.is_empty()),
+                            replaced_by: pig.then(|| "Enchantress".to_string()),
                             card,
                         })
                     })
