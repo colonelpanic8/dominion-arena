@@ -46,6 +46,8 @@ struct Playing {
     /// `None` for a spectator.
     seat: Option<Seat>,
     connected: Option<Connection>,
+    /// A spectator's watch, counted among the game's watchers.
+    _watching: Option<crate::hub::Watching>,
     feed: watch::Receiver<u64>,
     stamp: Option<(Option<String>, u64, bool)>,
     initialized: bool,
@@ -370,10 +372,20 @@ impl Session {
                     .map(|seat| self.arena.hub.connect(seat))
                     .transpose()
                     .map_err(|_| Failure(1008, "game unavailable"))?;
+                let watching = match seat {
+                    Some(_) => None,
+                    None => Some(
+                        self.arena
+                            .hub
+                            .watching(&game, Some(&ident.user))
+                            .map_err(|_| Failure(1008, "game unavailable"))?,
+                    ),
+                };
                 let playing = Playing {
                     game,
                     seat,
                     connected,
+                    _watching: watching,
                     feed,
                     stamp: None,
                     initialized: false,
@@ -959,15 +971,18 @@ impl Session {
             ClientCommand::AnswerQuestion {
                 question, values, ..
             } => {
-                let response = self
+                let answer = self
                     .active
                     .as_ref()
-                    .and_then(|p| p.resolve_at(self.epoch, question, &values).ok());
+                    .and_then(|p| p.answer_at(self.epoch, question, &values).ok());
                 let seat = self.playing.as_ref().and_then(|p| p.seat.as_ref());
-                let result = match (seat, &self.active, response) {
-                    (Some(seat), Some(plan), Some(response)) => {
-                        self.arena.hub.respond(seat, &plan.decision_id, response)
-                    }
+                let result = match (seat, &self.active, answer) {
+                    (Some(seat), Some(plan), Some(answer)) => self.arena.hub.respond_then(
+                        seat,
+                        &plan.decision_id,
+                        answer.first,
+                        &answer.then,
+                    ),
                     _ => return self.reject(socket, "ILLEGAL_ANSWER").await,
                 };
                 if result.is_err() {

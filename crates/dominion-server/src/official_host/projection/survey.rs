@@ -308,9 +308,9 @@ pub(super) fn survey_card(card: Card, seeds: u64) -> (u32, Vec<String>) {
             if let Some(q) = &answer
                 && let Some(values) = wire_answer(&q.wire, &mut rng)
             {
-                match catch_unwind(AssertUnwindSafe(|| q.resolve_at(19, q.wire.index, &values))) {
-                    Ok(Ok(r)) => match game.pending().unwrap().validate(&r) {
-                        Ok(()) => response = Some(r),
+                match catch_unwind(AssertUnwindSafe(|| q.answer_at(19, q.wire.index, &values))) {
+                    Ok(Ok(a)) => match super::tests::apply(&mut game.clone(), &a) {
+                        Ok(()) => response = Some(a),
                         Err(e) => errors.push(format!(
                             "answer: {:?} {:?} invalid: {e}",
                             d.source, d.purpose
@@ -323,7 +323,7 @@ pub(super) fn survey_card(card: Card, seeds: u64) -> (u32, Vec<String>) {
                     Err(_) => errors.push("answer: panic".into()),
                 }
             }
-            let response = response.unwrap_or_else(|| engine_answer(&game, card, &mut rng));
+            let response = response.unwrap_or_else(|| engine_answer(&game, card, &mut rng).into());
             if let Ok(dir) = std::env::var("SURVEY_TRACE") {
                 eprintln!("  respond {response:?}");
                 if !dir.is_empty() {
@@ -331,12 +331,12 @@ pub(super) fn survey_card(card: Card, seeds: u64) -> (u32, Vec<String>) {
                     std::fs::write(format!("{dir}/state.json"), state).unwrap();
                     std::fs::write(
                         format!("{dir}/response.json"),
-                        serde_json::to_vec(&response).unwrap(),
+                        serde_json::to_vec(&response.first).unwrap(),
                     )
                     .unwrap();
                 }
             }
-            if game.respond(response).is_err() {
+            if super::tests::apply(&mut game, &response).is_err() {
                 let fallback = engine_answer(&game, card, &mut rng);
                 if game.respond(fallback).is_err() {
                     break;

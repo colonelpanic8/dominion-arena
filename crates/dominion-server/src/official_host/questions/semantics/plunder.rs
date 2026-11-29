@@ -15,6 +15,9 @@ pub(super) fn binding(
     let ordered = matches!(d.kind, DecisionKind::Cards { ordered: true, .. });
     let (kind, story) = match (d.source?, d.purpose) {
         (Rope, P::Trash) => ("TRASH", "ROPE_TRASH"),
+        (Scrounge, P::Mode) if choosing => ("COMPLEX_OR", "SCROUNGE_COMPLEX"),
+        (Scrounge, P::Trash) => ("TRASH", "SCROUNGE_TRASH"),
+        (Scrounge, P::Gain) => ("GAIN", "SCROUNGE_GAIN"),
         (Patient, P::Play) => ("PLAY", "PATIENT_PLAY"),
         (Patient, P::SetAside) => ("SET_ASIDE", "PATIENT_SET_ASIDE"),
         (Prepare, P::Play) => ("PLAY", "PREPARE"),
@@ -190,6 +193,26 @@ pub(super) fn choice_shape(
             ],
             decline: None,
         })),
+        // Trashing a card, or gaining the Estate in the trash (when there is one).
+        (Card::Scrounge, Purpose::Mode) if options.as_slice() == [Opt::Mode(0), Opt::Mode(1)] => {
+            let trash = super::select_from_hand(
+                view,
+                Opt::Mode(0),
+                ("TRASH", "SCROUNGE_MAY_TRASH"),
+                Purpose::Trash,
+                1,
+                None,
+            );
+            let estate =
+                (view.trash().iter().copied()).find(|&c| view.card(c) == Some(Card::Estate));
+            Some(Ok(match estate {
+                Some(estate) => ChoiceShape::Branches(vec![
+                    super::Branch::Select(trash),
+                    super::Branch::Card(Opt::Mode(1), "GAIN", "SCROUNGE_MAY_GAIN_ESTATE", estate),
+                ]),
+                None => ChoiceShape::Select(trash, (Opt::Mode(1), "DONT_TRASH")),
+            }))
+        }
         _ => None,
     }
 }
@@ -340,6 +363,17 @@ pub(super) fn ability(card: Card, ability: u8) -> Option<&'static str> {
 pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
     use Card::*;
     match card {
+        Scrounge => &[
+            ("DeclineButtonIds", "DONT_TRASH"),
+            ("QuestionIds", "SCROUNGE_COMPLEX"),
+            ("QuestionIds", "SCROUNGE_GAIN"),
+            ("QuestionIds", "SCROUNGE_MAY_GAIN_ESTATE"),
+            ("QuestionIds", "SCROUNGE_MAY_TRASH"),
+            ("QuestionIds", "SCROUNGE_TRASH"),
+            ("QuestionTypes", "COMPLEX_OR"),
+            ("QuestionTypes", "GAIN"),
+            ("QuestionTypes", "TRASH"),
+        ],
         Rope => &[
             ("QuestionIds", "ROPE_TRASH"),
             ("QuestionTypes", "TRASH"),
@@ -547,6 +581,16 @@ const TRAIT: &[&str] = &["trait", "optional-ability"];
 
 /// Cards the survey runs clean and `projection::late_sets` covers.
 const ADMITTED: &[(Card, &[&str])] = &[
+    (
+        Card::Scrounge,
+        &[
+            "event",
+            "semantic-modes",
+            "card-selection",
+            "pile-selection",
+            "explicit-cost-bound",
+        ],
+    ),
     (
         Card::Cage,
         &["set-aside", "duration-ability", "duration-reminder"],

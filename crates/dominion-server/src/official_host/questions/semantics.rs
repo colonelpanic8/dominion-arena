@@ -153,23 +153,123 @@ pub(super) enum ChoiceShape {
     Cards(Vec<(dominion_engine::Opt, dominion_engine::CardId)>),
     /// A card name per option.
     Names(Vec<(dominion_engine::Opt, Card)>),
+    /// A selection answering both its option and the question the engine asks next,
+    /// with the decline button (DeclineButtonIds) answering the other option.
+    Select(Selection, (dominion_engine::Opt, &'static str)),
+    /// A COMPLEX_OR of one branch per option.
+    Branches(Vec<Branch>),
+}
+
+/// Option `select` leads straight to the engine's next question, `purpose`'s choice of
+/// `count` of `targets`: their client asks both at once, as this selection (`kind`,
+/// `story`), and its answer answers both.
+pub(super) struct Selection {
+    pub select: dominion_engine::Opt,
+    pub kind: &'static str,
+    pub story: &'static str,
+    pub purpose: Purpose,
+    pub targets: Targets,
+    pub count: usize,
+}
+
+pub(super) enum Targets {
+    Cards(Vec<dominion_engine::CardId>),
+    /// Each pile and the card on top that stands for it.
+    Piles(Vec<(dominion_engine::PileId, dominion_engine::CardId)>),
+}
+
+/// One option of a [`ChoiceShape::Branches`].
+pub(super) enum Branch {
+    Select(Selection),
+    /// A button (DeclineButtonIds), its story (QuestionIds).
+    Button(dominion_engine::Opt, &'static str, &'static str),
+    /// A CHOOSE_MODE of this one CardModes symbol, its story.
+    Mode(dominion_engine::Opt, &'static str, &'static str),
+    /// A selection of this one card (`kind`, `story`) that answers the option alone.
+    Card(
+        dominion_engine::Opt,
+        &'static str,
+        &'static str,
+        dominion_engine::CardId,
+    ),
+}
+
+/// A [`Selection`] of `count` cards from the deciding player's hand (those with any of
+/// `types`, if given), as the engine asks next: it asks for no more than there are.
+pub(super) fn select_from_hand(
+    view: &View<'_>,
+    select: dominion_engine::Opt,
+    (kind, story): (&'static str, &'static str),
+    purpose: Purpose,
+    count: usize,
+    types: Option<dominion_engine::Types>,
+) -> Selection {
+    let cards: Vec<_> = (view.hand().iter().copied())
+        .filter(|&id| types.is_none_or(|t| view.types(id).is_some_and(|x| x.intersects(t))))
+        .collect();
+    Selection {
+        select,
+        kind,
+        story,
+        purpose,
+        count: count.min(cards.len()),
+        targets: Targets::Cards(cards),
+    }
 }
 
 pub(super) fn choice_shape(
     view: &View<'_>,
     d: &Decision,
 ) -> Option<Result<ChoiceShape, ProjectionError>> {
-    allies::choice_shape(view, d)
+    base_choice_shape(view, d)
+        .or_else(|| allies::choice_shape(view, d))
         .or_else(|| plunder::choice_shape(view, d))
         .or_else(|| rising_sun::choice_shape(view, d))
         .or_else(|| dark_ages::choice_shape(view, d))
         .or_else(|| cornucopia_guilds::choice_shape(view, d))
         .or_else(|| adventures::choice_shape(view, d))
         .or_else(|| nocturne::choice_shape(view, d))
+        .or_else(|| menagerie::choice_shape(view, d))
+        .or_else(|| renaissance::choice_shape(view, d))
         .or_else(|| seaside::choice_shape(view, d))
         .or_else(|| alchemy::choice_shape(view, d))
         .or_else(|| prosperity::choice_shape(view, d))
         .or_else(|| hinterlands::choice_shape(view, d))
+}
+
+fn base_choice_shape(
+    view: &View<'_>,
+    d: &Decision,
+) -> Option<Result<ChoiceShape, ProjectionError>> {
+    use dominion_engine::Opt;
+    let DecisionKind::Choose { options, .. } = &d.kind else {
+        return None;
+    };
+    Some(Ok(match (d.source?, options.as_slice()) {
+        (Card::Torturer, [Opt::Mode(0), Opt::Mode(1)]) => ChoiceShape::Branches(vec![
+            Branch::Select(select_from_hand(
+                view,
+                Opt::Mode(0),
+                ("DISCARD", "TORTURER_MAY_DISCARD"),
+                Purpose::Discard,
+                2,
+                None,
+            )),
+            Branch::Button(Opt::Mode(1), "TORTURER_GAIN_CURSE", "TORTURER_MAY_CURSE"),
+        ]),
+        (Card::Mill, [Opt::Yes, Opt::No]) => ChoiceShape::Select(
+            select_from_hand(
+                view,
+                Opt::Yes,
+                ("DISCARD", "MILL"),
+                Purpose::Discard,
+                2,
+                None,
+            ),
+            (Opt::No, "DONT_DISCARD"),
+        ),
+        _ => return None,
+    }))
 }
 
 /// A card's requirements as a set's module declares them.
@@ -646,8 +746,10 @@ pub(crate) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         Card::Torturer => &[
             ("QuestionIds", "TORTURER_DISCARD_OR_CURSE"),
             ("QuestionIds", "TORTURER_MAY_DISCARD"),
+            ("QuestionIds", "TORTURER_MAY_CURSE"),
             ("QuestionTypes", "COMPLEX_OR"),
             ("QuestionTypes", "DISCARD"),
+            ("QuestionTypes", "BUTTON"),
         ],
         Card::TradingPost => &[("QuestionIds", "TRADING_POST"), ("QuestionTypes", "TRASH")],
         Card::Upgrade => &[

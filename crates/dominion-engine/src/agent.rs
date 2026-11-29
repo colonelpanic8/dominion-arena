@@ -412,6 +412,12 @@ impl<'a> View<'a> {
         crate::cards::lasting_tokens(l)
     }
 
+    /// The cards of this turn's plays that have stayed in play since they were played,
+    /// one per such play (what Scepter may replay).
+    pub fn stayed_in_play(&self) -> Vec<CardId> {
+        self.game.stayed_in_play().collect()
+    }
+
     /// Whether a lasting effect keeps card `id` in play past this turn's Clean-up.
     pub fn stays_in_play(&self, id: CardId) -> bool {
         self.game.lasting().iter().any(|l| l.keeps.contains(&id))

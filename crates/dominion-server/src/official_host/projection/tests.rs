@@ -200,6 +200,27 @@ fn action_game(hand: &[Card]) -> Game {
     }
     serde_json::from_value(state).unwrap()
 }
+/// Applies `answer` as the hub does ([`hub::Hub::respond_then`]): its response, then each
+/// follow-up the deciding seat is asked; nothing if any is refused.
+pub(super) fn apply(
+    game: &mut Game,
+    answer: &super::super::questions::Answer,
+) -> Result<(), String> {
+    let seat = game.pending().ok_or("nothing asked")?.player;
+    let mut next = game.clone();
+    next.respond(answer.first.clone())
+        .map_err(|e| e.to_string())?;
+    for f in &answer.then {
+        if !next.pending().is_some_and(|d| f.asks(d, seat)) {
+            break;
+        }
+        next.respond(f.response.clone())
+            .map_err(|e| format!("follow-up {f:?}: {e}"))?;
+    }
+    *game = next;
+    Ok(())
+}
+
 pub(super) fn play(game: &mut Game, card: Card) {
     let id = game
         .hand(PlayerId(0))
@@ -224,7 +245,7 @@ fn admission_checks_configuration_and_metadata_not_only_pending_question() {
     c.kingdom[0] = Card::Possession;
     cases.push(c);
     let mut c = cfg.clone();
-    c.landscapes.push(Card::Transport);
+    c.landscapes.push(Card::RoadNetwork);
     cases.push(c);
     let mut c = cfg.clone();
     c.shelters = Some(true);
@@ -241,7 +262,7 @@ fn admission_checks_configuration_and_metadata_not_only_pending_question() {
     for c in &cases {
         assert!(profile::check_supported(c, &meta, &catalog, false).is_err());
     }
-    // Admitting unreviewed cards admits Transport, never anything else refused.
+    // Admitting unreviewed cards admits Road Network, never anything else refused.
     for (i, c) in cases.iter().enumerate() {
         assert_eq!(
             profile::check_supported(c, &meta, &catalog, true).is_ok(),

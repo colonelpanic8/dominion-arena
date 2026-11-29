@@ -76,7 +76,7 @@ pub(crate) fn viewer_context(
                     .collect(),
                 ready: vec![false; player_ids.len()],
                 bots: vec![],
-                spectators: vec![],
+                spectators: super::rules::spectators(arena, Some(game))?,
                 reconnecting: vec![],
                 rules: vec![],
                 division: String::new(),
@@ -89,7 +89,9 @@ pub(crate) fn viewer_context(
     let viewer_role = match viewer {
         Viewer::Seat(seat) => ViewerRole::Player(usize::from(seat.seat.0)),
         Viewer::Spectator(_, me) => {
-            table_details.spectators.push(me);
+            if !table_details.spectators.iter().any(|s| s.id == me.id) {
+                table_details.spectators.push(me);
+            }
             ViewerRole::Spectator
         }
     };

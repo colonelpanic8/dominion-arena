@@ -193,7 +193,8 @@ impl Tables {
     }
 
     /// Variants of `card`'s files that aren't its own: the mini frame with a Trait on
-    /// its pile, and a State's or Artifact's reminder icon.
+    /// its pile, a State's or Artifact's reminder icon, and a Way's picture on the Way
+    /// button of the Action cards in hand (`CardAssets::way_button_art`).
     pub fn extra_files(&self, card: &UpCard, engine: Card) -> Vec<String> {
         let types = self.render_types(card, engine);
         let landscape = types.iter().any(|t| LANDSCAPE_TYPES.contains(&t.as_str()));
@@ -203,6 +204,9 @@ impl Tables {
         }
         if types.iter().any(|t| REMINDER_TYPES.contains(&t.as_str())) {
             out.push(format!("images/reminders/{}.png", dashed(&card.name)));
+        }
+        if types.iter().any(|t| t == "Way") {
+            out.extend(self.card_files(card, engine).way_button_art());
         }
         out
     }
@@ -467,6 +471,10 @@ mod tests {
             ["images/cards/templates/mini-action-trait.webp"]
         );
         assert_eq!(extra("Deluded"), ["images/reminders/deluded.png"]);
+        assert_eq!(
+            extra("Way of the Mouse"),
+            ["images/cards/art/menagerie/card-of-the-mouse.webp"]
+        );
         assert!(extra("Copper").is_empty());
         assert!(extra("Alms").is_empty());
     }

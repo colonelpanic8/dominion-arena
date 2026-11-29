@@ -90,6 +90,7 @@ const K = {
   menagerie2: ['Barge', 'Black Cat', 'Coven', 'Destrier', 'Falconer', 'Groom', 'Mastermind', 'Paddock', 'Sanctuary', 'Scrap'],
   plunder3: ['Abundance', 'Cutthroat', 'Enlarge', 'Mapmaker', 'Siren', 'Stowaway', 'Trickster', 'Gondola', 'Longship', 'Quartermaster'],
   leftovers: ['Carnival', 'Farming Village', 'Journeyman', 'Charlatan', 'Magnate', 'Vault', 'Grand Market', 'Charm', 'Groundskeeper', 'Skirmisher'],
+  leftovers3: ['Grand Market', 'Siren', 'Chapel', 'Laboratory', 'Market', 'Festival', 'Smithy', 'Village', 'Militia', 'Moat'],
   leftovers2: ['Catacombs', 'Hunting Grounds', 'Junk Dealer', 'Mystic', 'Rogue', 'Samurai', 'Marchland', 'Counterfeit', 'Fortress', 'Market Square'],
   prosperity: ['Anvil', 'Bank', 'Collection', 'Hoard', 'Mint', 'Counting House', 'Rabble', 'Mountebank', 'Goons', "Worker's Village"],
   prosperity2: ['Bishop', 'City', 'Expand', 'Forge', 'Grand Market', "King's Court", 'Peddler', 'Monument', 'Venture', 'Quarry'],
@@ -141,6 +142,14 @@ export const CARDS = [
   // Grand Market can't be bought with Copper in play, and every turn plays its Coppers.
   batch('leftovers-play', 'Carnival, Farming Village, Journeyman, Charlatan, Magnate, Vault, Grand Market, Charm, Groundskeeper, Skirmisher; Empires Events', K.leftovers, ['Advance', 'Banquet', 'Annex', 'Donate', 'Wedding', 'Triumph', 'Expedition'], { focus: K.leftovers.filter((c) => c !== 'Grand Market') }),
   batch('leftovers-play-2', 'Catacombs, Hunting Grounds, Junk Dealer, Mystic, Rogue, Samurai, Marchland; Adventures and Rising Sun Events', K.leftovers2, ['Ball', 'Borrow', 'Pilgrimage', 'Travelling Fair', 'Continue', 'Credit', 'Foresight'], { focus: true }),
+  // Chapel and Cathedral trash the Coppers, so Grand Market can be bought; Siren is kept
+  // by trashing a Moat or Village; Colonies' Platinums pay for the dear Events.
+  batch('leftovers-play-3', 'Grand Market and Siren played; Conquest, Dominate, Populate, Reap, Gather bought; Cathedral, Sewers, Star Chart', K.leftovers3, ['Conquest', 'Dominate', 'Populate', 'Reap', 'Gather', 'Cathedral', 'Sewers', 'Star Chart'], {
+    colonies: true,
+    prefer: ['Copper', 'Estate', 'Moat', 'Village'],
+    focus: ['Grand Market', 'Siren', 'Conquest', 'Dominate', 'Populate', 'Reap', 'Gather', 'Cathedral', 'Sewers', 'Star Chart'],
+    more: 40,
+  }),
   {
     name: 'unplayed-opening-2',
     about: "cards and landscapes whose questions the transport doesn't play yet, at the start",
@@ -150,6 +159,12 @@ export const CARDS = [
     },
     steps: [],
   },
+  batch('landscapes-play', 'Events and Traits no table had yet: Rush, Practice, Receive Tribute, Sea Trade, Peril bought; Inspiring, Nearby, Pious, Reckless, Shy', K.plunder2, ['Rush', 'Practice', 'Receive Tribute', 'Sea Trade', 'Peril', 'Inspiring', 'Nearby'], { focus: true }),
+  batch('landscapes-play-2', 'Traits no table had yet: Pious, Reckless, Shy', K.base, ['Pious', 'Reckless', 'Shy']),
+  // The same cards played: only the question a scenario stops at must be one the
+  // transport maps, and these stop at Alice's Buy phase.
+  batch('unplayed-play', "cards whose questions the transport doesn't map, played in the steps: Watchtower, Farmhands, Scepter, Rice Broker, Tea House, Ghost Ship, Embassy, Haunted Woods, Sleigh, Stash", ['Watchtower', 'Farmhands', 'Scepter', 'Rice Broker', 'Tea House', 'Ghost Ship', 'Embassy', 'Haunted Woods', 'Sleigh', 'Stash'], ['Road Network', 'Quest', 'Transport', 'Scrounge', 'Asceticism', 'Approaching Army', 'Family of Inventors'], { focus: true }),
+  batch('unplayed-play-2', "more of them: Mandarin, Kitsune, Riverboat, Mountain Shrine, Importer, Sycophant, Bauble, Odysseys, Wizards, Black Market; Tax, Panic", ['Mandarin', 'Kitsune', 'Riverboat', 'Mountain Shrine', 'Importer', 'Sycophant', 'Bauble', 'Odysseys', 'Wizards', 'Black Market'], ['Tax', 'Panic'], { focus: true }),
   {
     name: 'mountebank-curse',
     about: "a question about a card from hand for another player's Attack: Mountebank's Curse to discard",

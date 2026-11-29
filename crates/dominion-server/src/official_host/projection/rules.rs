@@ -323,12 +323,10 @@ fn assert_options(game: &Game, u: &ProjectedUpdate) -> Vec<(Vec<i32>, Response)>
     answers(&q.wire)
         .into_iter()
         .map(|a| {
-            let response = q.resolve_at(19, q.wire.index, &a).unwrap();
-            game.pending()
-                .unwrap()
-                .validate(&response)
-                .unwrap_or_else(|e| panic!("{:?} {a:?}: {response:?} {e}", game.pending()));
-            (a, response)
+            let answer = q.answer_at(19, q.wire.index, &a).unwrap();
+            super::tests::apply(&mut game.clone(), &answer)
+                .unwrap_or_else(|e| panic!("{:?} {a:?}: {answer:?} {e}", game.pending()));
+            (a, answer.first)
         })
         .collect()
 }

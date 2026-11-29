@@ -57,7 +57,6 @@ pub(super) fn binding(
         (Rabble, P::TopDeck) if ordered => ("ORDER_CARDS", "RABBLE"),
         (Tiara, P::Play) => ("PLAY", "TIARA_PLAY"),
         (TradeRoute, P::Trash) => ("TRASH", "TRADE_ROUTE"),
-        (Vault, P::Discard) if choosing => ("COMPLEX_OR", "VAULT_OTHER"),
         (Vault, P::Discard) if own_turn => ("DISCARD", "VAULT_SELF"),
         (Vault, P::Discard) => ("DISCARD", "VAULT_OTHER"),
         (WarChest, P::Name) => {
@@ -114,9 +113,17 @@ pub(super) fn choice_shape(
         return None;
     }
     Some(Ok(match d.source? {
-        Card::Vault => {
-            ChoiceShape::Buttons(vec![(Opt::Yes, "CONTINUE"), (Opt::No, "VAULT_NO_DISCARD")])
-        }
+        Card::Vault => super::ChoiceShape::Select(
+            super::select_from_hand(
+                view,
+                Opt::Yes,
+                ("DISCARD", "VAULT_OTHER"),
+                Purpose::Discard,
+                2,
+                None,
+            ),
+            (Opt::No, "VAULT_NO_DISCARD"),
+        ),
         Card::Mountebank => {
             let curse = view
                 .hand()
@@ -229,12 +236,9 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         ],
         TradeRoute => &[("QuestionIds", "TRADE_ROUTE"), ("QuestionTypes", "TRASH")],
         Vault => &[
-            ("DeclineButtonIds", "CONTINUE"),
             ("DeclineButtonIds", "VAULT_NO_DISCARD"),
             ("QuestionIds", "VAULT_OTHER"),
             ("QuestionIds", "VAULT_SELF"),
-            ("QuestionTypes", "BUTTON"),
-            ("QuestionTypes", "COMPLEX_OR"),
             ("QuestionTypes", "DISCARD"),
         ],
         WarChest => &[

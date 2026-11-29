@@ -301,7 +301,6 @@ fn card_coverage(card: Card, c: &WireCatalog) -> CardCoverage {
             Card::Torturer => [
                 ("QuestionIds", "TORTURER_MAY_CURSE"),
                 ("QuestionIds", "TORTURER_MAY_DISCARD"),
-                ("DeclineButtonIds", "CONTINUE"),
                 ("DeclineButtonIds", "TORTURER_GAIN_CURSE"),
             ]
             .as_slice(),

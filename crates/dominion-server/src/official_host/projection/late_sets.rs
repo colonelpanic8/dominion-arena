@@ -544,3 +544,30 @@ fn every_admitted_card_has_its_catalog_symbols() {
         .collect();
     assert!(gaps.is_empty(), "{gaps:#?}");
 }
+
+#[test]
+fn scrounge_trashes_the_card_picked_with_its_choice() {
+    let game = first(Card::Scrounge, |g| pending(g, Card::Scrounge));
+    let (u, q) = question(&game);
+    let symbol = |s| catalog().symbol("QuestionIds", s).unwrap();
+    let me = game.pending().unwrap().player;
+    // The trash is the first branch, or the whole question beside "Don't trash".
+    let (values, trash) = match &q.kind {
+        QuestionKind::Complex(children) => (vec![0, 0], &children[0]),
+        _ => (vec![0], &q),
+    };
+    assert_eq!(
+        trash.description.story.question_id,
+        symbol("SCROUNGE_MAY_TRASH")
+    );
+    let plan = u.question.as_ref().unwrap();
+    let answer = plan.answer_at(19, plan.wire.index, &values).unwrap();
+    assert_eq!(answer.first, Response::option(Opt::Mode(0)));
+    let mut next = game.clone();
+    super::tests::apply(&mut next, &answer).unwrap();
+    let Response::Cards(trashed) = &answer.then[0].response else {
+        panic!("the card picked");
+    };
+    assert!(game.hand(me).contains(&trashed[0]));
+    assert!(next.trash().contains(&trashed[0]));
+}

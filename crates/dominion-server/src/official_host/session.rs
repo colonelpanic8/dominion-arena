@@ -178,11 +178,15 @@ impl Session {
                     .active
                     .as_ref()
                     .ok_or(Failure(1008, "no active question"))?;
-                let response = active
-                    .resolve_at(self.index as u64, question, &values)
+                let answer = active
+                    .answer_at(self.index as u64, question, &values)
                     .map_err(|_| Failure(1008, "stale or invalid answer"))?;
-                self.hub
-                    .respond(&self.seat, &active.decision_id, response)?;
+                self.hub.respond_then(
+                    &self.seat,
+                    &active.decision_id,
+                    answer.first,
+                    &answer.then,
+                )?;
                 self.active = None;
                 self.update(socket, true).await?;
             }
