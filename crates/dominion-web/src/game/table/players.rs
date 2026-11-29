@@ -802,6 +802,11 @@ pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
     let cards = use_cards();
     let click_answers = ui.as_ref().is_some_and(|u| u.click_answers);
     let ctx = use_table();
+    // dominion.games puts the game's first Way on each Action card in your own hand.
+    let first_way = (!watching)
+        .then(|| board.landscapes.iter().find(|l| l.kind == "way"))
+        .flatten()
+        .map(|l| l.card.clone());
     rsx! {
         PlayerBar { player: you.clone(), at: g.your_bar, you: true, active: false, cubes: board.project_cubes(&you) }
         if you.discard.count > 0 {
@@ -852,6 +857,9 @@ pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
                         && !mark.tone.is_empty()
                         && (click_answers && mark.tone == "play" || !click_answers && s.count > 1 && mark.options > 1);
                     let ways = ui.as_ref().map(|u| u.ways_of(mark.target)).unwrap_or_default();
+                    let way_off = first_way
+                        .clone()
+                        .filter(|_| cards.get(&s.card).is_some_and(|c| c.types.iter().any(|t| t == "Action")));
                     let key = if *back { format!("back{}", i - faces) } else { format!("false{}", s.card) };
                     rsx! {
                         TableCard {
@@ -864,6 +872,7 @@ pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
                             mark,
                             all,
                             ways,
+                            way_off,
                             at: Rect::new(row.xs[i] - hand_box.x, 0.0, row.w, row.h),
                             z: 2000 + 2 * i as i32,
                             class: "dt-slot",

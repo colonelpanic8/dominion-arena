@@ -349,6 +349,10 @@ pub fn TableCard(
     /// a click on the rest of the card plays it as itself.
     #[props(default)]
     ways: Vec<String>,
+    /// The Way dominion.games' button shows greyed on an Action card in your hand when no
+    /// click plays it with one (the game's first Way); `ways` takes its place when any.
+    #[props(default)]
+    way_off: Option<String>,
     /// A name to print instead of the card's (`CardView::title`).
     #[props(default)]
     title: Option<String>,
@@ -383,16 +387,18 @@ pub fn TableCard(
     let counter_url = assets.file_url("images/elements/card-counter.png");
     let plus_url = assets.file_url("images/elements/plus-sign.png");
     let red_cross = assets.file_url("images/elements/red-cross.png");
-    let way_buttons: Vec<(String, Option<String>)> = ways
-        .iter()
-        .map(|w| {
-            let art = assets
-                .card(w)
-                .and_then(|f| f.art.as_deref())
-                .map(crate::assets::url);
-            (w.clone(), art)
-        })
-        .collect();
+    // Their button shows the Way's "Card of the ..." picture, else its own art.
+    let way_art = |w: &str| {
+        let files = assets.card(w)?;
+        (files.way_button_art())
+            .and_then(|p| assets.file_url(&p))
+            .or_else(|| files.art.as_deref().map(crate::assets::url))
+    };
+    let way_buttons: Vec<(String, Option<String>)> =
+        ways.iter().map(|w| (w.clone(), way_art(w))).collect();
+    let way_off = way_off
+        .filter(|_| way_buttons.is_empty() && size == CardSize::Full && !back)
+        .map(|w| way_art(&w));
     let (counters, badges): (Vec<Badge>, Vec<Badge>) = badges.into_iter().partition(|b| {
         counter_look(&b.kind).is_some() && (b.player.is_none() || b.kind == "sinister-plot")
     });
@@ -589,6 +595,14 @@ pub fn TableCard(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                if let Some(art) = way_off {
+                    div { class: "dt-ways",
+                        span {
+                            class: "dt-way dt-way-off",
+                            style: art.map(|a| format!("background-image:url(\"{a}\");")).unwrap_or_default(),
                         }
                     }
                 }
