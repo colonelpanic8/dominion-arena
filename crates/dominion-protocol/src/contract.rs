@@ -1,5 +1,6 @@
 //! What every producer of a view holds to beyond its JSON Schema: the names zones and
-//! landscape kinds go by, counts that add up (a zone's `order` too), decisions whose groups can be told
+//! landscape kinds go by, how piles out of the Supply and face-down ones are given,
+//! counts that add up (a zone's `order` too), decisions whose groups can be told
 //! apart, and table extras that say no more than the view. The table and the agents read a view by these, whoever made it: the
 //! engine's projection and the dominion.games reducer both test theirs against
 //! [`violations`].
@@ -150,6 +151,22 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
     for u in &view.uncertain {
         for z in u.zones.iter().filter(|z| !is_zone(&z.zone)) {
             out.push(format!("uncertain cards are in {:?}", z.zone));
+        }
+    }
+    // A Kingdom pile is in the Supply. A face-down pile shows no card and is named for
+    // its own (the Black Market deck: "Black Market"). The Boons' and the Hexes' decks are
+    // `boons` and `hexes`, never piles.
+    for p in &view.non_supply {
+        if p.kingdom {
+            out.push(format!("{} is a Kingdom pile out of the Supply", p.card));
+        }
+    }
+    for p in view.supply.iter().chain(&view.non_supply) {
+        if p.hidden && (p.top.is_some() || p.cost.is_some()) {
+            out.push(format!("{} is face down with a card to show", p.card));
+        }
+        if p.types.iter().any(|t| t == "Boon" || t == "Hex") {
+            out.push(format!("{} is a pile of Boons or Hexes", p.card));
         }
     }
     for l in &view.landscapes {
