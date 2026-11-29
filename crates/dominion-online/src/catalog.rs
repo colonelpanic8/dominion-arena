@@ -106,12 +106,14 @@ impl Catalog {
             })
             .collect::<Result<_>>()?;
         let mut cards = Vec::new();
+        let mut client_names = BTreeMap::new();
         for (key, value) in object(source, "CardNames")? {
             let values = args(value)?;
             if values.len() < 5 {
                 return Err(malformed("CardName fields"));
             }
             let mut name = string(values[0])?;
+            client_names.insert(key, name.clone());
             if let Some(english) = assignment(source, &format!("EnglishCardNames[CardNames.{key}]"))
                 && let Ok(parts) = args(english)
                 && let Some(first) = parts.first()
@@ -166,11 +168,12 @@ impl Catalog {
                 .iter()
                 .map(|key| {
                     let value = assignment(source, &format!("{english}[{en}.{key}]"))?;
-                    if value.starts_with('[') {
-                        list(value).ok()?.last().and_then(|v| string(v).ok())
+                    let value = if value.starts_with('[') {
+                        list(value).ok()?.last().copied()?
                     } else {
-                        string(value).ok()
-                    }
+                        value
+                    };
+                    evaluate(source, &client_names, value, 0)
                 })
                 .collect();
             labels.insert(en.into(), entries);
@@ -180,11 +183,11 @@ impl Catalog {
             enums["AbilityNames"]
                 .iter()
                 .map(|key| {
-                    assignment(
+                    let value = assignment(
                         source,
                         &format!("EnglishAbilityDescriptions[AbilityNames.{key}]"),
-                    )
-                    .and_then(|v| string(v).ok())
+                    )?;
+                    evaluate(source, &client_names, value, 0)
                 })
                 .collect(),
         );
@@ -268,6 +271,88 @@ fn assignment<'a>(source: &'a str, name: &str) -> Option<&'a str> {
         let end = boundary(rest, true).ok()?;
         Some(&rest[..end])
     })
+}
+
+/// The text a label's expression makes, for the forms the client writes its English
+/// labels in: string literals joined with `+`, another table's entry
+/// (`EnglishLogEntries[LogEntryNames.PLAY]`), a constructor's first argument (a
+/// `TranslatedCardName`'s `.singular`, a `CleanupButtonText`'s first text), and a card
+/// name marked up as the client marks it (`getColoredEnglishCardName(CardNames.X)`:
+/// `[X]`). `client_names` is each `CardNames` key's name as the client spells it.
+fn evaluate(
+    source: &str,
+    client_names: &BTreeMap<&str, String>,
+    expr: &str,
+    depth: u8,
+) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    let terms = terms(expr)?;
+    let mut out = String::new();
+    for term in terms {
+        out.push_str(&term_text(source, client_names, term, depth)?);
+    }
+    Some(out)
+}
+
+fn term_text(
+    source: &str,
+    client_names: &BTreeMap<&str, String>,
+    term: &str,
+    depth: u8,
+) -> Option<String> {
+    let term = term.trim();
+    if term.starts_with('"') {
+        return string(term).ok();
+    }
+    if let Some(base) = term.strip_suffix(".singular") {
+        return term_text(source, client_names, base, depth);
+    }
+    if term.starts_with("new ") {
+        let first = *args(term).ok()?.first()?;
+        return evaluate(source, client_names, first, depth + 1);
+    }
+    for (function, mark) in [
+        ("getColoredEnglishCardName", ""),
+        ("getColoredEnglishCardNamePlural", "^p"),
+        ("getColoredEnglishCardNameNoun", "^n"),
+    ] {
+        if let Some(key) = term
+            .strip_prefix(function)
+            .and_then(|r| r.strip_prefix("(CardNames."))
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            return Some(format!("[{mark}{}]", client_names.get(key)?));
+        }
+    }
+    let (table, index) = term.strip_suffix(']')?.split_once('[')?;
+    let (enumeration, key) = index.split_once('.')?;
+    let valid =
+        |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !(valid(table) && valid(enumeration) && valid(key)) {
+        return None;
+    }
+    let value = assignment(source, term)?;
+    let value = if value.starts_with('[') {
+        list(value).ok()?.last().copied()?
+    } else {
+        value
+    };
+    evaluate(source, client_names, value, depth + 1)
+}
+
+/// `expr` split at its top-level `+`s.
+fn terms(mut expr: &str) -> Option<Vec<&str>> {
+    let mut out = vec![];
+    loop {
+        let at = scan(expr, |b| b == b'+').ok()?;
+        out.push(&expr[..at]);
+        if at == expr.len() {
+            return Some(out);
+        }
+        expr = &expr[at + 1..];
+    }
 }
 
 /// Every `EnglishCardTexts[CardNames.KEY]="..."` in one pass; the first of a key counts.
@@ -377,6 +462,11 @@ fn split(mut source: &str) -> Result<Vec<&str>> {
 }
 
 fn boundary(source: &str, semicolon: bool) -> Result<usize> {
+    scan(source, |b| b == b',' || (semicolon && b == b';'))
+}
+
+/// Where the first byte `stop` accepts lies outside any literal or brackets, else the end.
+fn scan(source: &str, stop: impl Fn(u8) -> bool) -> Result<usize> {
     let mut depth = 0usize;
     let mut quote = None;
     let mut escape = false;
@@ -399,8 +489,7 @@ fn boundary(source: &str, semicolon: bool) -> Result<usize> {
                     .checked_sub(1)
                     .ok_or_else(|| malformed("unbalanced literal"))?
             }
-            b',' if depth == 0 => return Ok(i),
-            b';' if depth == 0 && semicolon => return Ok(i),
+            b if depth == 0 && stop(b) => return Ok(i),
             _ => {}
         }
     }
@@ -453,6 +542,31 @@ mod tests {
         assert_eq!(texts["VILLAGE"], "|+1 Card|//a, \"b\"");
     }
     #[test]
+    fn labels_built_from_other_labels_are_evaluated() {
+        let source = r#"EnglishLogEntries[LogEntryNames.PLAY]="Argument0 plays Argument1.",EnglishLogEntries[LogEntryNames.PLAY_WITH]=EnglishLogEntries[LogEntryNames.PLAY]+" (Argument2)",EnglishCardNames[CardNames.HAVEN]=new TranslatedCardName("Haven","Havens","a Haven");"#;
+        let names = BTreeMap::from([("PILLAGE", "Pillage".to_string())]);
+        let eval = |expr| evaluate(source, &names, expr, 0);
+        assert_eq!(
+            eval("EnglishLogEntries[LogEntryNames.PLAY_WITH]").as_deref(),
+            Some("Argument0 plays Argument1. (Argument2)")
+        );
+        assert_eq!(
+            eval("EnglishCardNames[CardNames.HAVEN].singular").as_deref(),
+            Some("Haven")
+        );
+        assert_eq!(
+            eval(r#"getColoredEnglishCardName(CardNames.PILLAGE)+" wasn't trashed, a+b.""#)
+                .as_deref(),
+            Some("[Pillage] wasn't trashed, a+b.")
+        );
+        assert_eq!(
+            eval(r#"new CleanupButtonText("Topdeck","Discard")"#).as_deref(),
+            Some("Topdeck")
+        );
+        assert_eq!(eval("EnglishLogEntries[LogEntryNames.MISSING]"), None);
+        assert_eq!(eval("someFunction(1)"), None);
+    }
+    #[test]
     #[ignore = "requires downloaded public pinned bundle; no network in tests"]
     fn extracts_verified_bundle() {
         let path = std::env::var("DOMINION_ONLINE_TEST_BUNDLE").expect("test bundle path");
@@ -491,6 +605,18 @@ mod tests {
         assert_eq!(
             catalog.label("DeclineButtonIds", 0).as_deref(),
             Some("End Actions")
+        );
+        let log = |key: &str| {
+            let i = catalog.enums["LogEntryNames"].iter().position(|k| k == key);
+            catalog.label("LogEntryNames", i.unwrap() as i32)
+        };
+        assert_eq!(
+            log("PLAY_WITH").as_deref(),
+            Some("Argument0 plays Argument1. (Argument2)")
+        );
+        assert_eq!(
+            log("PLAY_TREASURES_FOR").as_deref(),
+            Some("Argument0 plays Argument1. (+$Argument2)")
         );
         assert_eq!(catalog.texts.len(), 871);
         assert_eq!(catalog.productions.len(), 74);
