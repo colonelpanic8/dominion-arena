@@ -156,16 +156,7 @@ struct Known {
     is: fn(&str, &str, &str, &str) -> bool,
 }
 
-const KNOWN: &[Known] = &[
-    Known {
-        why: "Family of Inventors' Favor tokens are on no pile",
-        is: |_, part, engine, _| part == "badges" && engine.contains("Family of Inventors"),
-    },
-    Known {
-        why: "Ferryman's pile counts one Ferryman on it",
-        is: |_, part, engine, _| part == "badges" && engine.contains("Ferryman (0)"),
-    },
-];
+const KNOWN: &[Known] = &[];
 
 /// A difference: the pile or landscape, the part, what each view draws.
 type Difference = (String, &'static str, String, String);

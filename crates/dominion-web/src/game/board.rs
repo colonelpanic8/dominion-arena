@@ -1083,6 +1083,7 @@ fn note_card_badge(n: &dominion_protocol::NoteView) -> Option<(&str, Badge)> {
     let b = Badge {
         kind: kind.into(),
         text: match &n.pile {
+            Some(_) if n.count == 0 => n.source.clone(),
             Some(_) => format!("{} ({})", n.source, n.count),
             None => format!("{}: {card}", n.source),
         },

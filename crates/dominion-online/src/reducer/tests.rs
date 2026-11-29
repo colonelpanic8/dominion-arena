@@ -1346,6 +1346,58 @@ fn sinister_plot_projects_only_visible_counters_for_its_owners() {
 }
 
 #[test]
+fn favors_on_a_pile_are_family_of_inventors_tokens_in_a_game_with_it() {
+    let mut catalog = (*catalog()).clone();
+    let ally = catalog.cards.len() as i32;
+    catalog.cards.push(CardInfo {
+        key: "FAMILY_OF_INVENTORS".into(),
+        name: "Family of Inventors".into(),
+        cost: view::Cost::default(),
+        types: vec!["Ally".into()],
+        kingdom: false,
+    });
+    let mut snap = snapshot();
+    snap.state.counters.push(model::Counter {
+        index: 0,
+        kind: FAVORS,
+        owner: -1,
+        value: 2,
+        zone: 20,
+        card: -1,
+        is_visible: true,
+    });
+    let mut r = Reducer::new(Arc::new(catalog), 42);
+    r.replace(snap.clone()).unwrap();
+    let view = r.view().unwrap();
+    assert!(view.notes.is_empty());
+    assert_eq!(view.counters.values().collect::<Vec<_>>(), [&2]);
+
+    snap.state.cards.push(model::Card {
+        id: 8,
+        card_name: ally,
+        pile_name: ally,
+    });
+    snap.state.zones.push(model::Zone {
+        index: 40,
+        kind: 7,
+        pile_name: 0,
+        owner: -1,
+        cards: vec![8],
+        created_by: -1,
+        attached_trait: 0,
+        is_visible: true,
+    });
+    r.replace(snap).unwrap();
+    let view = r.view().unwrap();
+    let notes: Vec<_> = (view.notes.iter())
+        .map(|n| (n.source.as_str(), n.pile.as_deref(), n.count))
+        .collect();
+    assert_eq!(notes, [("Family of Inventors", Some("Village"), 2)]);
+    assert!(view.counters.is_empty());
+    sound(&r);
+}
+
+#[test]
 fn recorded_inputs_fold_to_the_views_they_were_recorded_at() {
     use crate::record::Input;
     let mut live = Reducer::new(catalog(), 42);
