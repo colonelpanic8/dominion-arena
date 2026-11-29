@@ -264,7 +264,10 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/game/board.rs       a view arranged for drawing: piles, players, stacks, status.
                           `you` is the seat's own player and nobody for someone watching:
                           draw `front()` (then the first player) and `others()`;
-                          `with_meta` adds the accounts and how the game ended
+                          `with_meta` adds the accounts and how the game ended. The back
+                          under a pile of different cards is the table extras' `shadowed`,
+                          which each producer says from the cards it knows in the pile
+                          now, never read from the pile's recipe
   src/game/sort_groups.tsv  dominion.games' hand-sorting group of each card it has (client
                           2.3.7), which `board::sort_group` reads; a card it lacks is judged
                           from its text

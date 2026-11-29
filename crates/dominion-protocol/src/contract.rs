@@ -6,7 +6,7 @@
 //! [`violations`].
 
 use crate::api::TableExtras;
-use crate::{AgentDecision, AgentView, CardCount, PlayerView};
+use crate::{AgentDecision, AgentView, CardCount, PileKind, PlayerView};
 use std::collections::BTreeSet;
 
 /// The zones a player's `otherZones` holds: set-aside cards, cards taken off a deck
@@ -213,6 +213,21 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
         }
         if t.discard_top.is_some() && p.discard.count == 0 {
             out.push(format!("{}'s empty discard pile has a top card", p.name));
+        }
+    }
+    for name in &table.shadowed {
+        let Some(p) = view.supply.iter().find(|p| &p.card == name) else {
+            out.push(format!(
+                "the table extras shadow {name}, which is no Supply pile"
+            ));
+            continue;
+        };
+        let alike = (p.structure.as_ref())
+            .is_some_and(|s| s.kind == PileKind::Shuffled || s.cards.len() < 2);
+        if p.hidden || p.count < 2 || alike {
+            out.push(format!(
+                "the table extras shadow {name}, whose cards the view can't know to differ"
+            ));
         }
     }
     out

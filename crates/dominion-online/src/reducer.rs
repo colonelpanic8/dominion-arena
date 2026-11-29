@@ -25,6 +25,8 @@ const THE_BOX: i32 = 30;
 const SINISTER_PLOT: i32 = 13;
 /// The pile marker of a split pile.
 const SPLIT_PILE: i32 = 2;
+/// The pile marker of a shuffled pile.
+const MIXED_PILE: i32 = 3;
 /// The official client's stand-ins (`CardNames` keys) for piles named for no card.
 const NAMELESS_PILES: [&str; 5] = [
     "PRIZE_PILE",
@@ -845,7 +847,8 @@ impl Reducer {
         Ok((index, values))
     }
     /// What a graphical table draws beside the view: each player's cards in play in the
-    /// order they came into play, as the official client lays them out.
+    /// order they came into play, as the official client lays them out, and the piles it
+    /// shadows.
     pub fn table(&self) -> Result<view::api::TableExtras> {
         let state = self.state()?;
         let players = (0..state.players.len() as i32)
@@ -879,7 +882,32 @@ impl Reducer {
                 }
             })
             .collect();
-        Ok(view::api::TableExtras { players })
+        Ok(view::api::TableExtras {
+            players,
+            shadowed: self.shadowed()?,
+        })
+    }
+    /// The Supply piles the official client draws a card back under: those whose cards
+    /// it knows have more than one name, unless the server marks the pile mixed.
+    fn shadowed(&self) -> Result<Vec<String>> {
+        let state = self.state()?;
+        let mut out = vec![];
+        let piles = (state.zones.iter()).filter(|z| matches!(z.kind, 4..=6) && z.pile_name != 0);
+        for zone in piles {
+            let marked = |m: &model::PileMarker| m.zone_index == zone.index && m.kind == MIXED_PILE;
+            let (Some(cards), Some(known)) = (
+                self.pile_cards.get(&zone.index),
+                self.zones.get(&zone.index),
+            ) else {
+                continue;
+            };
+            let mut names = cards.iter().filter_map(|id| known.exact.get(id));
+            let first = names.next();
+            if names.any(|n| Some(n) != first) && !state.pile_markers.iter().any(marked) {
+                out.push(self.catalog.card(zone.pile_name)?.name.clone());
+            }
+        }
+        Ok(out)
     }
     pub fn view(&self) -> Result<view::AgentView> {
         let state = self.state()?;
