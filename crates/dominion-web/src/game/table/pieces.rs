@@ -5,7 +5,7 @@ use super::layout::Rect;
 use super::{Mark, Popup, use_table};
 use crate::app::use_cards;
 use crate::assets::use_assets;
-use crate::card::{CardBack, CardSize, CardView};
+use crate::card::{CardBack, CardHover, CardSize, CardView};
 use crate::cards::CardDb;
 use crate::game::board::Badge;
 use crate::platform;
@@ -237,34 +237,51 @@ pub fn reminder_icon(name: &str) -> (String, Option<u8>) {
 }
 
 /// A reminder beside a player's name (a lasting effect, kept Boon, State or Artifact):
-/// its icon and how many there are, from 2. dominion.games has few of these icons and
-/// asks for one anyway, drawing only the number where it has none. Clicking studies the
-/// card.
+/// dominion.games' icon for it, else the card's art, and how many there are, from 2; its
+/// name where the cache has neither. Hovering shows the card; clicking studies it.
 #[component]
 pub fn Reminder(name: String, count: u32) -> Element {
+    let assets = use_assets();
+    let ctx = use_table();
     let (path, n) = reminder_icon(&name);
     let n = (count > 1).then_some(count).or(n.map(u32::from));
-    let src = crate::assets::url(&path);
-    let ctx = use_table();
+    let icon = assets.file_url(&path);
+    let art = assets
+        .card(&name)
+        .and_then(|a| a.art.as_deref())
+        .map(crate::assets::url);
+    let style = icon
+        .as_ref()
+        .or(art.as_ref())
+        .map(|src| format!("background-image:url('{src}');"));
+    let look = match (&icon, &art) {
+        (Some(_), _) => "",
+        (None, Some(_)) => "dt-reminder-art",
+        (None, None) => "dt-reminder-named",
+    };
+    let named = style.is_none();
     let n1 = name.clone();
     let n2 = name.clone();
-    let style = format!("background-image:url('{src}');");
     rsx! {
-        span {
-            class: "dt-reminder",
-            title: "{name}",
-            "data-reminder": "{name}",
-            style,
-            onclick: move |e| {
-                e.stop_propagation();
-                ctx.study(&n1);
-            },
-            oncontextmenu: move |e| {
-                e.prevent_default();
-                e.stop_propagation();
-                ctx.study(&n2);
-            },
-            if let Some(n) = n { "{n}" }
+        CardHover { name: name.clone(),
+            span {
+                class: "dt-reminder {look}",
+                "data-reminder": "{name}",
+                style,
+                onclick: move |e| {
+                    e.stop_propagation();
+                    ctx.study(&n1);
+                },
+                oncontextmenu: move |e| {
+                    e.prevent_default();
+                    e.stop_propagation();
+                    ctx.study(&n2);
+                },
+                if named { "{name}" }
+                if let Some(n) = n {
+                    if named { " ×{n}" } else { "{n}" }
+                }
+            }
         }
     }
 }
