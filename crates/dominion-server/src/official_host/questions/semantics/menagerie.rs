@@ -58,7 +58,7 @@ pub(super) fn binding(
         (WayOfTheButterfly, P::Gain) if pile => ("GAIN", "BUTTERFLY_GAIN"),
         (Wayfarer, P::Gain) if choose => ("CHOOSE_MODE", "WAYFARER"),
         (Kiln, P::Gain) if choose => ("RESOLVE_ABILITY", "GAME_MAY_REACT_WITH"),
-        (AnimalFair, P::Trash) if choose => ("COMPLEX_OR", "ANIMAL_FAIR_MAY_TRASH"),
+        (AnimalFair, P::Trash) if choose => ("TRASH", "ANIMAL_FAIR_MAY_TRASH"),
         (AnimalFair, P::Trash) if cards => ("TRASH", "ANIMAL_FAIR_TRASH"),
         (Mastermind, P::Play) if cards => ("PLAY", "MASTERMIND"),
         (BountyHunter, P::Exile) if cards => ("EXILE", "BOUNTY_HUNTER"),
@@ -114,6 +114,31 @@ pub(super) fn binding(
     Some(Ok((kind, story, args)))
 }
 
+pub(super) fn choice_shape(
+    view: &View<'_>,
+    d: &Decision,
+) -> Option<Result<super::ChoiceShape, ProjectionError>> {
+    use dominion_engine::Opt;
+    let DecisionKind::Choose { options, .. } = &d.kind else {
+        return None;
+    };
+    match (d.source?, d.purpose, options.as_slice()) {
+        // Trashing an Action instead of paying for Animal Fair.
+        (Card::AnimalFair, Purpose::Trash, [Opt::Yes, Opt::No]) => {
+            Some(Ok(super::select_from_hand(
+                view,
+                Opt::Yes,
+                ("TRASH", "ANIMAL_FAIR_MAY_TRASH"),
+                Purpose::Trash,
+                1,
+                Some(dominion_engine::Types::ACTION),
+                super::Others::Decline(Opt::No, "DONT_TRASH"),
+            )))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn option_shape(
     view: &View<'_>,
     d: &Decision,
@@ -129,7 +154,6 @@ pub(super) fn option_shape(
         (HuntingLodge, Purpose::Discard) => {
             OptionShape::Button("DISCARD_ALL", "HUNTING_LODGE_KEEP")
         }
-        (AnimalFair, Purpose::Trash) => OptionShape::Button("CONTINUE", "DONT_TRASH"),
         (Kiln, Purpose::Gain) => match view.pending_source() {
             Some(card) => match view.card(card).map(|k| names(c, k)) {
                 Some(Ok(arg)) => OptionShape::Ability("KILN", card, vec![arg]),
@@ -239,10 +263,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         AnimalFair => &[
             ("QuestionIds", "ANIMAL_FAIR_MAY_TRASH"),
             ("QuestionIds", "ANIMAL_FAIR_TRASH"),
-            ("QuestionTypes", "COMPLEX_OR"),
-            ("QuestionTypes", "BUTTON"),
             ("QuestionTypes", "TRASH"),
-            ("DeclineButtonIds", "CONTINUE"),
             ("DeclineButtonIds", "DONT_TRASH"),
         ],
         Barge => &[

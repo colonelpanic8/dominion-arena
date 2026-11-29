@@ -11,8 +11,6 @@ pub(super) fn binding(
     use Card::*;
     use Purpose as P;
     let ordered = matches!(d.kind, DecisionKind::Cards { ordered: true, .. });
-    let yes_no = matches!(&d.kind, DecisionKind::Choose { options, .. }
-        if options.as_slice() == [Opt::Yes, Opt::No]);
     let (kind, story) = match (d.source?, d.purpose) {
         (Bat, P::Trash) => ("TRASH", "BAT"),
         (BlessedVillage, P::Either) => ("CHOOSE_MODE", "BLESSED_VILLAGE_MODE"),
@@ -38,7 +36,6 @@ pub(super) fn binding(
         (Pooka, P::Trash) => ("TRASH", "POOKA"),
         (Raider, P::Discard) => ("DISCARD", "RAIDER"),
         (SacredGrove, P::Other) => ("CHOOSE_MODE", "SACRED_GROVE_MODE"),
-        (SecretCave, P::Discard) if yes_no => ("COMPLEX_OR", "SECRET_CAVE"),
         (SecretCave, P::Discard) => ("DISCARD", "SECRET_CAVE"),
         (Shepherd, P::Discard) => ("DISCARD", "SHEPHERD"),
         (TragicHero, P::Gain) => ("GAIN", "TRAGIC_HERO"),
@@ -52,7 +49,6 @@ pub(super) fn binding(
         (TheEarthsGift, P::Gain) => ("GAIN", "THE_EARTHS_GIFT_GAIN"),
         (TheFlamesGift, P::Trash) => ("TRASH", "THE_FLAMES_GIFT"),
         (TheMoonsGift, P::TopDeck) => ("TOPDECK", "THE_MOONS_GIFT"),
-        (TheSkysGift, P::Discard) if yes_no => ("COMPLEX_OR", "THE_SKYS_GIFT"),
         (TheSkysGift, P::Discard) => ("DISCARD", "THE_SKYS_GIFT"),
         (TheSunsGift, P::Discard) => ("DISCARD", "THE_SUNS_GIFT_DISCARD"),
         (TheSunsGift, P::TopDeck) if ordered => ("ORDER_CARDS", "THE_SUNS_GIFT_TOPDECK"),
@@ -96,7 +92,7 @@ fn arguments(
 }
 
 pub(super) fn choice_shape(
-    _view: &View<'_>,
+    view: &View<'_>,
     d: &Decision,
 ) -> Option<Result<ChoiceShape, ProjectionError>> {
     let DecisionKind::Choose { options, .. } = &d.kind else {
@@ -120,9 +116,18 @@ pub(super) fn choice_shape(
         Card::Pixie if yes_no => modes("PIXIE_TRASH", "PIXIE_KEEP"),
         Card::SacredGrove if yes_no => modes("SACRED_GROVE_RECEIVE", "SACRED_GROVE_NO"),
         Card::ZombieSpy if yes_no => modes("ZOMBIE_SPY_DISCARD", "ZOMBIE_SPY_TOPDECK"),
-        Card::SecretCave | Card::TheSkysGift if yes_no => {
-            ChoiceShape::Buttons(vec![(Opt::Yes, "CONTINUE"), (Opt::No, "DONT_DISCARD")])
-        }
+        card @ (Card::SecretCave | Card::TheSkysGift) if yes_no => super::select_from_hand(
+            view,
+            Opt::Yes,
+            match card {
+                Card::SecretCave => ("DISCARD", "SECRET_CAVE"),
+                _ => ("DISCARD", "THE_SKYS_GIFT"),
+            },
+            Purpose::Discard,
+            3,
+            None,
+            super::Others::Decline(Opt::No, "DONT_DISCARD"),
+        ),
         _ => return None,
     }))
 }
@@ -330,10 +335,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         ],
         SecretCave => symbols![
             QuestionIds.SECRET_CAVE,
-            QuestionTypes.COMPLEX_OR,
-            QuestionTypes.BUTTON,
             QuestionTypes.DISCARD,
-            DeclineButtonIds.CONTINUE,
             DeclineButtonIds.DONT_DISCARD,
             AbilityNames.SECRET_CAVE,
         ],
@@ -361,10 +363,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         TheRiversGift => symbols![AbilityNames.DRAW_INSTRUCTIONS],
         TheSkysGift => symbols![
             QuestionIds.THE_SKYS_GIFT,
-            QuestionTypes.COMPLEX_OR,
-            QuestionTypes.BUTTON,
             QuestionTypes.DISCARD,
-            DeclineButtonIds.CONTINUE,
             DeclineButtonIds.DONT_DISCARD,
         ],
         TheSunsGift => symbols![

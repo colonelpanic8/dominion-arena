@@ -830,6 +830,22 @@ impl Drop for Connection {
     }
 }
 
+/// An answer to the question a seat is asked right after another answer
+/// ([`Hub::respond_then`]): taken only if that question is `purpose`'s, from `source`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FollowUp {
+    pub purpose: dominion_engine::Purpose,
+    pub source: Option<dominion_engine::Card>,
+    pub response: dominion_engine::Response,
+}
+
+impl FollowUp {
+    /// Whether `d`, the question asked next, is the one this answers for `seat`.
+    pub(crate) fn asks(&self, d: &dominion_engine::Decision, seat: PlayerId) -> bool {
+        d.player == seat && d.purpose == self.purpose && d.source == self.source
+    }
+}
+
 /// Counts someone watching a game, until dropped.
 pub struct Watching(Arc<Hosted>);
 
@@ -2558,14 +2574,36 @@ impl Hub {
         self.mutate(seat, |next| next.answer_with(seat.seat, answer, way))
     }
 
+    #[cfg(test)]
     pub(crate) fn respond(
         &self,
         seat: &Seat,
         decision: &str,
         response: dominion_engine::Response,
     ) -> Result<(), HubError> {
+        self.respond_then(seat, decision, response, &[])
+    }
+
+    /// [`Hub::respond`], then each of `then` in turn to the question `seat` is asked next,
+    /// as one change: all are taken or none. A follow-up whose question isn't asked (one
+    /// the engine answered itself, as it had one answer) ends the chain.
+    pub(crate) fn respond_then(
+        &self,
+        seat: &Seat,
+        decision: &str,
+        response: dominion_engine::Response,
+        then: &[FollowUp],
+    ) -> Result<(), HubError> {
         self.mutate(seat, |next| {
-            next.respond(seat.seat, decision, response.clone())
+            next.respond(seat.seat, decision, response.clone())?;
+            for f in then {
+                let asked = next.game().pending().is_some_and(|d| f.asks(d, seat.seat));
+                let Some(id) = next.decision_id().filter(|_| asked) else {
+                    break;
+                };
+                next.respond(seat.seat, &id, f.response.clone())?;
+            }
+            Ok(())
         })
     }
 
@@ -3401,6 +3439,74 @@ mod shared_response_tests {
                 .is_err()
         );
         assert_eq!(fs::read(&saved_path).unwrap(), committed);
+    }
+
+    #[test]
+    fn follow_ups_are_taken_with_their_answer_or_not_at_all() {
+        use dominion_engine::{DecisionKind, Purpose};
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(dir.path(), Duration::from_secs(3600)).unwrap();
+        let game = hub
+            .create(&NewGame {
+                players: 2,
+                kingdom: vec!["Village".into()],
+                seed: Some(1),
+                ..NewGame::default()
+            })
+            .unwrap();
+        let first = hub.find(&game.seats[0].token).unwrap();
+        let pending = |seat: &Seat| {
+            hub.project_seat(seat, |o| o.view.pending().cloned())
+                .unwrap()
+        };
+        let d = pending(&first).unwrap();
+        assert_eq!(d.player, first.seat);
+        let DecisionKind::Turn { moves, .. } = &d.kind else {
+            panic!("a turn first");
+        };
+        let play = *moves
+            .iter()
+            .find(|m| matches!(m, Move::Play(_)))
+            .expect("a Treasure to play");
+        let id = hub.project_seat(&first, |o| o.decision_id.unwrap().to_string());
+        let id = id.unwrap();
+        let turn = |response| FollowUp {
+            purpose: Purpose::Turn,
+            source: None,
+            response,
+        };
+        let saved = dir.path().join(format!("{}.json", game.game_id));
+        let before = (fs::read(&saved).unwrap(), pending(&first));
+
+        // A follow-up refused refuses its answer too.
+        let refused = turn(Response::Cards(vec![]));
+        assert!(
+            hub.respond_then(&first, &id, Response::Move(play), &[refused])
+                .is_err()
+        );
+        assert_eq!((fs::read(&saved).unwrap(), pending(&first)), before);
+
+        // One for a question not asked ends the chain; the answer stands.
+        let other = FollowUp {
+            purpose: Purpose::Discard,
+            ..turn(Response::Cards(vec![]))
+        };
+        let end = turn(Response::Move(Move::EndPhase));
+        hub.respond_then(&first, &id, Response::Move(play), &[other, end.clone()])
+            .unwrap();
+        let after = pending(&first).unwrap();
+        assert_eq!(after.player, first.seat, "the Buy phase goes on");
+
+        // Both taken: the play, then ending the Buy phase.
+        let id = hub.project_seat(&first, |o| o.decision_id.unwrap().to_string());
+        let DecisionKind::Turn { moves, .. } = &after.kind else {
+            panic!("still a turn");
+        };
+        let play = *moves.iter().find(|m| matches!(m, Move::Play(_))).unwrap();
+        hub.respond_then(&first, &id.unwrap(), Response::Move(play), &[end])
+            .unwrap();
+        let deciding = hub.project_seat(&first, |o| o.deciding).unwrap();
+        assert_ne!(deciding, Some(first.seat));
     }
 
     #[test]

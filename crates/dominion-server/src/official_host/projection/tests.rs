@@ -200,6 +200,27 @@ fn action_game(hand: &[Card]) -> Game {
     }
     serde_json::from_value(state).unwrap()
 }
+/// Applies `answer` as the hub does ([`hub::Hub::respond_then`]): its response, then each
+/// follow-up the deciding seat is asked; nothing if any is refused.
+pub(super) fn apply(
+    game: &mut Game,
+    answer: &super::super::questions::Answer,
+) -> Result<(), String> {
+    let seat = game.pending().ok_or("nothing asked")?.player;
+    let mut next = game.clone();
+    next.respond(answer.first.clone())
+        .map_err(|e| e.to_string())?;
+    for f in &answer.then {
+        if !next.pending().is_some_and(|d| f.asks(d, seat)) {
+            break;
+        }
+        next.respond(f.response.clone())
+            .map_err(|e| format!("follow-up {f:?}: {e}"))?;
+    }
+    *game = next;
+    Ok(())
+}
+
 pub(super) fn play(game: &mut Game, card: Card) {
     let id = game
         .hand(PlayerId(0))

@@ -153,23 +153,105 @@ pub(super) enum ChoiceShape {
     Cards(Vec<(dominion_engine::Opt, dominion_engine::CardId)>),
     /// A card name per option.
     Names(Vec<(dominion_engine::Opt, Card)>),
+    /// Option `select` leads straight to the engine's next question, `purpose`'s choice
+    /// of `count` of `cards`: their client asks both at once, as that selection (`kind`,
+    /// `story`), and its answer answers both.
+    Select {
+        select: dominion_engine::Opt,
+        kind: &'static str,
+        story: &'static str,
+        purpose: Purpose,
+        cards: Vec<dominion_engine::CardId>,
+        count: usize,
+        others: Others,
+    },
+}
+
+/// The options beside a [`ChoiceShape::Select`].
+pub(super) enum Others {
+    /// The one other option, the selection's decline button.
+    Decline(dominion_engine::Opt, &'static str),
+    /// Each a button (DeclineButtonIds, its story's QuestionIds) beside the selection.
+    Buttons(Vec<(dominion_engine::Opt, &'static str, &'static str)>),
+}
+
+/// [`ChoiceShape::Select`] of `count` cards from the deciding player's hand (those with
+/// any of `types`, if given), as the engine asks next: it asks for no more than there are.
+pub(super) fn select_from_hand(
+    view: &View<'_>,
+    select: dominion_engine::Opt,
+    (kind, story): (&'static str, &'static str),
+    purpose: Purpose,
+    count: usize,
+    types: Option<dominion_engine::Types>,
+    others: Others,
+) -> ChoiceShape {
+    let cards: Vec<_> = (view.hand().iter().copied())
+        .filter(|&id| types.is_none_or(|t| view.types(id).is_some_and(|x| x.intersects(t))))
+        .collect();
+    ChoiceShape::Select {
+        select,
+        kind,
+        story,
+        purpose,
+        count: count.min(cards.len()),
+        cards,
+        others,
+    }
 }
 
 pub(super) fn choice_shape(
     view: &View<'_>,
     d: &Decision,
 ) -> Option<Result<ChoiceShape, ProjectionError>> {
-    allies::choice_shape(view, d)
+    base_choice_shape(view, d)
+        .or_else(|| allies::choice_shape(view, d))
         .or_else(|| plunder::choice_shape(view, d))
         .or_else(|| rising_sun::choice_shape(view, d))
         .or_else(|| dark_ages::choice_shape(view, d))
         .or_else(|| cornucopia_guilds::choice_shape(view, d))
         .or_else(|| adventures::choice_shape(view, d))
         .or_else(|| nocturne::choice_shape(view, d))
+        .or_else(|| menagerie::choice_shape(view, d))
         .or_else(|| seaside::choice_shape(view, d))
         .or_else(|| alchemy::choice_shape(view, d))
         .or_else(|| prosperity::choice_shape(view, d))
         .or_else(|| hinterlands::choice_shape(view, d))
+}
+
+fn base_choice_shape(
+    view: &View<'_>,
+    d: &Decision,
+) -> Option<Result<ChoiceShape, ProjectionError>> {
+    use dominion_engine::Opt;
+    let DecisionKind::Choose { options, .. } = &d.kind else {
+        return None;
+    };
+    Some(Ok(match (d.source?, options.as_slice()) {
+        (Card::Torturer, [Opt::Mode(0), Opt::Mode(1)]) => select_from_hand(
+            view,
+            Opt::Mode(0),
+            ("DISCARD", "TORTURER_MAY_DISCARD"),
+            Purpose::Discard,
+            2,
+            None,
+            Others::Buttons(vec![(
+                Opt::Mode(1),
+                "TORTURER_GAIN_CURSE",
+                "TORTURER_MAY_CURSE",
+            )]),
+        ),
+        (Card::Mill, [Opt::Yes, Opt::No]) => select_from_hand(
+            view,
+            Opt::Yes,
+            ("DISCARD", "MILL"),
+            Purpose::Discard,
+            2,
+            None,
+            Others::Decline(Opt::No, "DONT_DISCARD"),
+        ),
+        _ => return None,
+    }))
 }
 
 /// A card's requirements as a set's module declares them.
@@ -646,8 +728,10 @@ pub(crate) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         Card::Torturer => &[
             ("QuestionIds", "TORTURER_DISCARD_OR_CURSE"),
             ("QuestionIds", "TORTURER_MAY_DISCARD"),
+            ("QuestionIds", "TORTURER_MAY_CURSE"),
             ("QuestionTypes", "COMPLEX_OR"),
             ("QuestionTypes", "DISCARD"),
+            ("QuestionTypes", "BUTTON"),
         ],
         Card::TradingPost => &[("QuestionIds", "TRADING_POST"), ("QuestionTypes", "TRASH")],
         Card::Upgrade => &[

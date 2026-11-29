@@ -1,4 +1,5 @@
 use super::{catalog::WireCatalog, projection::ProjectionError};
+use crate::hub::FollowUp;
 use dominion_engine::{
     Card, CardId, Decision, DecisionKind, Move, Opt, Phase, Purpose, Response, View,
 };
@@ -21,27 +22,63 @@ pub(crate) struct PreparedQuestion {
     pub epoch: u64,
     plan: AnswerPlan,
 }
+
+/// What one of their answers says to the engine: a response to the open decision, then
+/// the follow-ups it also answers ([`crate::hub::Hub::respond_then`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub first: Response,
+    pub then: Vec<FollowUp>,
+}
+impl From<Response> for Answer {
+    fn from(first: Response) -> Self {
+        Self {
+            first,
+            then: vec![],
+        }
+    }
+}
+
 impl PreparedQuestion {
+    pub(crate) fn answer_at(
+        &self,
+        epoch: u64,
+        question_index: i32,
+        values: &[i32],
+    ) -> Result<Answer, AnswerRejection> {
+        if epoch != self.epoch {
+            return Err(AnswerRejection::StaleQuestion);
+        }
+        self.answer(question_index, values)
+    }
+    pub(crate) fn answer(
+        &self,
+        question_index: i32,
+        values: &[i32],
+    ) -> Result<Answer, AnswerRejection> {
+        if question_index != self.wire.index {
+            return Err(AnswerRejection::StaleQuestion);
+        }
+        self.plan.resolve(values)
+    }
+    /// The response to the open decision alone, without any follow-ups.
+    #[cfg(test)]
     pub(crate) fn resolve_at(
         &self,
         epoch: u64,
         question_index: i32,
         values: &[i32],
     ) -> Result<Response, AnswerRejection> {
-        if epoch != self.epoch {
-            return Err(AnswerRejection::StaleQuestion);
-        }
-        self.resolve(question_index, values)
+        self.answer_at(epoch, question_index, values)
+            .map(|a| a.first)
     }
+    #[cfg(test)]
     pub(crate) fn resolve(
         &self,
         question_index: i32,
         values: &[i32],
     ) -> Result<Response, AnswerRejection> {
-        if question_index != self.wire.index {
-            return Err(AnswerRejection::StaleQuestion);
-        }
-        self.plan.resolve(values)
+        self.answer(question_index, values).map(|a| a.first)
     }
 }
 
@@ -77,14 +114,46 @@ enum AnswerPlan {
     /// A COMPLEX_AND of the card being played and the Way to play it with, each part
     /// prefixed by how many values it has: no Way plays the card as itself.
     Way(Vec<Opt>),
+    /// No values answer `decline`; any others are `otherwise`'s.
+    Decline {
+        decline: Response,
+        otherwise: Box<AnswerPlan>,
+    },
+    /// `first` answers the open decision, and the values answer the question the engine
+    /// asks next (`purpose`'s, from `source`): one of their questions covering two of ours.
+    Then {
+        first: Response,
+        purpose: Purpose,
+        source: Option<Card>,
+        then: Box<AnswerPlan>,
+    },
 }
 impl AnswerPlan {
-    fn resolve(&self, values: &[i32]) -> Result<Response, AnswerRejection> {
+    fn resolve(&self, values: &[i32]) -> Result<Answer, AnswerRejection> {
         use AnswerRejection::Malformed as M;
-        Ok(match self {
+        let response = match self {
             Self::Or(children) => {
                 let (branch, rest) = values.split_first().ok_or(M("missing OR branch"))?;
                 return position(children, *branch)?.resolve(rest);
+            }
+            Self::Decline { decline, .. } if values.is_empty() => decline.clone(),
+            Self::Decline { otherwise, .. } => return otherwise.resolve(values),
+            Self::Then {
+                first,
+                purpose,
+                source,
+                then,
+            } => {
+                let next = then.resolve(values)?;
+                let follow = FollowUp {
+                    purpose: *purpose,
+                    source: *source,
+                    response: next.first,
+                };
+                return Ok(Answer {
+                    first: first.clone(),
+                    then: std::iter::once(follow).chain(next.then).collect(),
+                });
             }
             Self::Moves { targets, decline } => {
                 if values.is_empty() && *decline {
@@ -161,7 +230,8 @@ impl AnswerPlan {
                 }
                 response.clone()
             }
-        })
+        };
+        Ok(response.into())
     }
 }
 fn selected<T: Copy>(
@@ -631,6 +701,80 @@ fn shaped(
                 },
             )
         }
+        semantics::ChoiceShape::Select {
+            select,
+            kind,
+            story,
+            purpose,
+            cards,
+            count,
+            others,
+        } => {
+            let mut pairs = cards
+                .iter()
+                .map(|x| Ok((id(x)?, *x)))
+                .collect::<Result<Vec<_>, ProjectionError>>()?;
+            pairs.sort_by_key(|x| x.0);
+            let selection = |button| {
+                choice(
+                    described(
+                        c,
+                        kind,
+                        story,
+                        desc.association,
+                        desc.story.arguments.clone(),
+                    )?,
+                    QuestionElements::Cards(pairs.iter().map(|x| x.0).collect()),
+                    count,
+                    count,
+                    button,
+                )
+            };
+            let then = AnswerPlan::Then {
+                first: Response::option(offered(&select)?),
+                purpose,
+                source: d.source,
+                then: Box::new(AnswerPlan::Cards {
+                    targets: pairs.iter().map(|x| x.1).collect(),
+                    min: count,
+                    max: count,
+                    reverse: false,
+                }),
+            };
+            match others {
+                semantics::Others::Decline(no, button) => (
+                    selection(c.symbol("DeclineButtonIds", button)?)?,
+                    AnswerPlan::Decline {
+                        decline: Response::option(offered(&no)?),
+                        otherwise: Box::new(then),
+                    },
+                ),
+                semantics::Others::Buttons(buttons) => {
+                    let mut children = vec![selection(-1)?];
+                    let mut plans = vec![then];
+                    for (o, button, story) in buttons {
+                        children.push(choice(
+                            description(c, "BUTTON", story, desc.association)?,
+                            QuestionElements::Cards(vec![]),
+                            0,
+                            0,
+                            c.symbol("DeclineButtonIds", button)?,
+                        )?);
+                        plans.push(AnswerPlan::Constant(Response::option(offered(&o)?)));
+                    }
+                    let mut desc = desc;
+                    desc.question_type = c.symbol("QuestionTypes", "COMPLEX_OR")?;
+                    (
+                        Question {
+                            index: 0,
+                            description: desc,
+                            kind: QuestionKind::Complex(children),
+                        },
+                        AnswerPlan::Or(plans),
+                    )
+                }
+            }
+        }
     })
 }
 
@@ -1008,9 +1152,7 @@ pub(super) fn prepare(
                 } => {
                     if let Some(shape) = semantics::choice_shape(view, d).transpose()? {
                         shaped(c, d, desc, shape, &id)?
-                    } else if options.iter().all(|o| matches!(o, Opt::Mode(_)))
-                        && d.source != Some(Card::Torturer)
-                    {
+                    } else if options.iter().all(|o| matches!(o, Opt::Mode(_))) {
                         let source = d
                             .source
                             .ok_or_else(|| semantics::gap(d, "mode without source"))?;
@@ -1085,40 +1227,6 @@ pub(super) fn prepare(
                                 max: 1,
                                 decline: Some(Opt::No),
                             },
-                        )
-                    } else if matches!(d.source, Some(Card::Torturer | Card::Mill)) {
-                        let mut children = vec![];
-                        let mut plans = vec![];
-                        for &o in options {
-                            let (story, button) = match (d.source, o) {
-                                (Some(Card::Torturer), Opt::Mode(0)) => {
-                                    ("TORTURER_MAY_DISCARD", "CONTINUE")
-                                }
-                                (Some(Card::Torturer), Opt::Mode(1)) => {
-                                    ("TORTURER_MAY_CURSE", "TORTURER_GAIN_CURSE")
-                                }
-                                (Some(Card::Mill), Opt::Yes) => ("MILL", "CONTINUE"),
-                                (Some(Card::Mill), Opt::No) => ("MILL", "DONT_DISCARD"),
-                                _ => return Err(semantics::gap(d, "alternative binding")),
-                            };
-                            children.push(choice(
-                                description(c, "BUTTON", story, association)?,
-                                QuestionElements::Cards(vec![]),
-                                0,
-                                0,
-                                c.symbol("DeclineButtonIds", button)?,
-                            )?);
-                            plans.push(AnswerPlan::Constant(Response::option(o)));
-                        }
-                        let mut desc = desc;
-                        desc.question_type = c.symbol("QuestionTypes", "COMPLEX_OR")?;
-                        (
-                            Question {
-                                index: 0,
-                                description: desc,
-                                kind: QuestionKind::Complex(children),
-                            },
-                            AnswerPlan::Or(plans),
                         )
                     } else if let Some(shape) = semantics::option_shape(view, d, c) {
                         option_question(d, desc, options, *min, *max, shape?, &id, c)?
