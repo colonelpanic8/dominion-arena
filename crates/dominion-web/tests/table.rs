@@ -1102,6 +1102,22 @@ fn a_noted_split_pile_prints_its_marker() {
     assert!(noted.notes.is_empty(), "{:?}", noted.notes);
 }
 
+/// A back shows under each pile whose cards differ and can be looked through.
+#[test]
+fn piles_of_different_cards_are_shadowed() {
+    let cards = card_db();
+    let kingdom = ["Castles", "Augurs", "Gladiator", "Knights", "Village"];
+    let table = Table::new("g", config(&kingdom, 2, 7), vec![]).unwrap();
+    let seat = PlayerId(0);
+    let b = board(&table.view(seat), None, &table.extras(seat), &cards);
+    let shadowed: BTreeSet<_> = (b.supply.basic.iter())
+        .chain(b.supply.kingdom.iter().flatten())
+        .filter(|p| p.shadowed)
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(shadowed, BTreeSet::from(["Augurs", "Castles", "Gladiator"]));
+}
+
 #[test]
 fn every_setup_set_aside_is_shown_to_seats_and_spectators() {
     let cards = card_db();

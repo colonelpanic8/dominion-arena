@@ -10,6 +10,7 @@ use dominion_online::{
     server::{AttachedReceiver, ServerEncoder},
     transport::{Decoder, Message},
 };
+use dominion_protocol::api::TableExtras;
 use dominion_protocol::{AgentView, Answer};
 use dominion_web::cards::CardDb;
 use dominion_web::game::board::{Board, PileEntry, board};
@@ -30,8 +31,9 @@ fn card_db() -> CardDb {
     )
 }
 
-/// `seat`'s view of `table`'s game as the reducer makes it from this server's transport.
-fn reduced(table: &Table, seat: u8, index: i32) -> Result<AgentView, String> {
+/// `seat`'s view of `table`'s game, and the table extras beside it, as the reducer makes
+/// them from this server's transport.
+fn reduced(table: &Table, seat: u8, index: i32) -> Result<(AgentView, TableExtras), String> {
     let known = table.knowledge().known(table.game(), PlayerId(seat));
     let update = project_seat(table.game(), &known, seat, index)?;
     let mut messages = vec![
@@ -49,7 +51,9 @@ fn reduced(table: &Table, seat: u8, index: i32) -> Result<AgentView, String> {
     receiver
         .apply_batch(Decoder::new().decode(&bytes).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    receiver.reducer.view().map_err(|e| e.to_string())
+    let reducer = &receiver.reducer;
+    let view = reducer.view().map_err(|e| e.to_string())?;
+    Ok((view, reducer.table().map_err(|e| e.to_string())?))
 }
 
 /// What the table draws of each pile and landscape, a named part at a time.
@@ -145,23 +149,7 @@ struct Known {
     is: fn(&str, &str, &str, &str) -> bool,
 }
 
-/// Piles of different cards the server marks neither split nor mixed.
-const UNMARKED: [&str; 7] = [
-    "Castles",
-    "Augurs",
-    "Clashes",
-    "Forts",
-    "Odysseys",
-    "Townsfolk",
-    "Wizards",
-];
-
 const KNOWN: &[Known] = &[
-    Known {
-        why: "no card back under Castles or an Allies pile: the reducer gives a recipe \
-              only for a pile the server marks split",
-        is: |name, part, _, _| part == "shadow" && UNMARKED.contains(&name),
-    },
     Known {
         why: "the Boons, the Hexes and the Black Market deck come as piles named for no \
               card, where the engine's view has `boons`, `hexes` and a face-down pile",
@@ -206,16 +194,12 @@ fn differences(
     out: &mut BTreeSet<Difference>,
 ) {
     // A game the transport doesn't carry has no second view: the survey counts those.
-    let Ok(reduced) = reduced(table, seat, index) else {
+    let Ok((reduced, extras)) = reduced(table, seat, index) else {
         return;
     };
-    let ours = board(
-        &table.view(PlayerId(seat)),
-        None,
-        &Default::default(),
-        cards,
-    );
-    let theirs = board(&reduced, None, &Default::default(), cards);
+    let seat = PlayerId(seat);
+    let ours = board(&table.view(seat), None, &table.extras(seat), cards);
+    let theirs = board(&reduced, None, &extras, cards);
     let (a, b) = (drawn(&ours, cards), drawn(&theirs, cards));
     let keys: BTreeSet<_> = a.keys().chain(b.keys()).collect();
     for key in keys {

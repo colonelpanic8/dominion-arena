@@ -707,7 +707,13 @@ impl Names<'_> {
     }
 }
 
-fn pile_entry(at: PileAt, p: &PileView, names: &Names<'_>, cards: &CardDb) -> PileEntry {
+fn pile_entry(
+    at: PileAt,
+    p: &PileView,
+    shadowed: bool,
+    names: &Names<'_>,
+    cards: &CardDb,
+) -> PileEntry {
     let t = &p.tokens;
     let mut badges = vec![];
     if t.embargo > 0 {
@@ -768,7 +774,7 @@ fn pile_entry(at: PileAt, p: &PileView, names: &Names<'_>, cards: &CardDb) -> Pi
             .into_iter()
             .collect(),
         attached: p.traits.first().cloned(),
-        shadowed: p.structure.as_ref().is_some_and(|s| s.shadowed(p.count)),
+        shadowed,
     }
 }
 
@@ -1126,7 +1132,8 @@ pub fn board(
     let mut others = vec![];
     let mut kingdom = vec![];
     for (i, p) in view.supply.iter().enumerate() {
-        let e = pile_entry(PileAt::Supply(i), p, &names, cards);
+        let shadowed = extras.shadowed.contains(&p.card);
+        let e = pile_entry(PileAt::Supply(i), p, shadowed, &names, cards);
         if p.kingdom {
             kingdom.push(e);
         } else if BASIC_ORDER.contains(&p.card.as_str()) {
@@ -1192,7 +1199,7 @@ pub fn board(
         .non_supply
         .iter()
         .enumerate()
-        .map(|(i, p)| pile_entry(PileAt::NonSupply(i), p, &names, cards))
+        .map(|(i, p)| pile_entry(PileAt::NonSupply(i), p, false, &names, cards))
         .collect();
     let mut landscapes: Vec<LandscapeEntry> = landscapes;
     for p in basic.iter().chain(&kingdom).chain(&non_supply) {

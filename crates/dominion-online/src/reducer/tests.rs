@@ -1383,6 +1383,7 @@ fn a_mixed_piles_top_is_the_card_on_top_or_nothing() {
             pile_name: 2,
         });
     }
+    snap.state.zones.retain(|z| z.index != 20);
     snap.state.zones.push(model::Zone {
         index: 21,
         kind: 4,
@@ -1397,13 +1398,7 @@ fn a_mixed_piles_top_is_the_card_on_top_or_nothing() {
     r.replace(snap).unwrap();
     let top = |r: &Reducer| {
         let v = r.view().unwrap();
-        // Zone 21 is the second Village pile, after zone 20.
-        let p = v
-            .supply
-            .iter()
-            .filter(|p| p.card == "Village")
-            .nth(1)
-            .unwrap();
+        let p = v.supply.iter().find(|p| p.card == "Village").unwrap();
         (p.count, p.top.clone(), p.types.clone())
     };
     // The top is the Village itself: nothing to add, and not the Gold at the bottom.
@@ -1422,4 +1417,29 @@ fn a_mixed_piles_top_is_the_card_on_top_or_nothing() {
     .unwrap();
     assert_eq!(top(&r).1, Some("Gold".into()));
     sound(&r);
+}
+
+#[test]
+fn a_supply_pile_known_to_hold_two_names_is_shadowed_unless_marked_mixed() {
+    let mut snap = snapshot();
+    for zone in &mut snap.state.zones {
+        match zone.index {
+            2 => zone.cards.clear(),
+            20 => zone.cards = vec![3, 7],
+            _ => {}
+        }
+    }
+    let mut r = Reducer::new(catalog(), 42);
+    r.replace(snap.clone()).unwrap();
+    assert_eq!(r.table().unwrap().shadowed, ["Village"]);
+    sound(&r);
+    r.apply(movement(20, 2, vec![3], vec![3])).unwrap();
+    assert!(r.table().unwrap().shadowed.is_empty());
+
+    snap.state.pile_markers.push(model::PileMarker {
+        kind: MIXED_PILE,
+        zone_index: 20,
+    });
+    r.replace(snap).unwrap();
+    assert!(r.table().unwrap().shadowed.is_empty());
 }
