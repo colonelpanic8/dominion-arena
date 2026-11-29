@@ -33,6 +33,7 @@ pub struct CatalogSpec {
     pub instructions: Option<String>,
     pub response_seconds: Option<u32>,
     pub api_key_env: Option<String>,
+    pub context_tokens: Option<u64>,
     pub context_results: Option<usize>,
 }
 
@@ -115,9 +116,14 @@ impl CatalogSpec {
             }
         }
         if self.program != Program::OpenAi
-            && (self.api_key_env.is_some() || self.context_results.is_some())
+            && (self.api_key_env.is_some()
+                || self.context_results.is_some()
+                || self.context_tokens.is_some())
         {
-            return Err("api_key_env and context_results require program = \"openai\"".into());
+            return Err(
+                "api_key_env, context_results and context_tokens require program = \"openai\""
+                    .into(),
+            );
         }
         if self.program != Program::Antigravity && self.conversations_dir.is_some() {
             return Err("conversations_dir requires program = \"antigravity\"".into());
@@ -189,6 +195,7 @@ impl CatalogSpec {
             provider_instance: None,
             options: BTreeMap::new(),
             api_key_env: self.api_key_env.clone(),
+            context_tokens: self.context_tokens,
             context_results: self.context_results,
         }
     }
@@ -569,6 +576,7 @@ mod tests {
             instructions: None,
             response_seconds: None,
             api_key_env: None,
+            context_tokens: None,
             context_results: None,
         }
     }
