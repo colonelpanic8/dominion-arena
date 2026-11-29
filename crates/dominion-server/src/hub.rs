@@ -407,6 +407,8 @@ struct Hosted {
     /// Per seat: calls waiting on the game for it (event streams, `wait_for_decision`).
     streams: Vec<AtomicU32>,
     watchers: AtomicU32,
+    /// The accounts among them, an entry per watch (so one watching twice is in twice).
+    watching: Mutex<Vec<String>>,
     /// Who was connected and how many watched when its followers were last told.
     told: Mutex<(Vec<bool>, u32)>,
     /// When the open decision opened.
@@ -564,6 +566,7 @@ impl Hosted {
             seen: (0..seats).map(|_| AtomicU64::new(now)).collect(),
             streams: (0..seats).map(|_| AtomicU32::new(0)).collect(),
             watchers: AtomicU32::new(0),
+            watching: Mutex::default(),
             told: Mutex::new((vec![true; seats], 0)),
             since: AtomicU64::new(now),
             changed: AtomicU64::new(changed),
@@ -846,11 +849,17 @@ impl FollowUp {
     }
 }
 
-/// Counts someone watching a game, until dropped.
-pub struct Watching(Arc<Hosted>);
+/// Counts someone watching a game (the account, if signed in), until dropped.
+pub struct Watching(Arc<Hosted>, Option<String>);
 
 impl Drop for Watching {
     fn drop(&mut self) {
+        if let Some(user) = &self.1 {
+            let mut watching = lock(&self.0.watching);
+            if let Some(i) = watching.iter().position(|u| u == user) {
+                watching.swap_remove(i);
+            }
+        }
         self.0.watchers.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -2480,11 +2489,24 @@ impl Hub {
         game.seen[seat.seat.index()].store(0, Ordering::Relaxed);
     }
 
-    /// Counts someone watching game `id` until the result is dropped.
-    pub fn watching(&self, id: &str) -> Result<Watching, HubError> {
+    /// Counts someone watching game `id`, as account `user` if signed in, until the
+    /// result is dropped.
+    pub fn watching(&self, id: &str, user: Option<&str>) -> Result<Watching, HubError> {
         let game = self.read(id)?;
+        if let Some(user) = user {
+            lock(&game.watching).push(user.to_string());
+        }
         game.watchers.fetch_add(1, Ordering::Relaxed);
-        Ok(Watching(game))
+        Ok(Watching(game, user.map(str::to_string)))
+    }
+
+    /// How many watch game `id`, and the accounts among them, each once, sorted.
+    pub fn watchers(&self, id: &str) -> Result<(u32, Vec<String>), HubError> {
+        let game = self.read(id)?;
+        let mut users = lock(&game.watching).clone();
+        users.sort();
+        users.dedup();
+        Ok((game.watchers.load(Ordering::Relaxed), users))
     }
 
     /// The name of `seat`.

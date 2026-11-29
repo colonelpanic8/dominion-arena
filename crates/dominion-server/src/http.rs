@@ -1269,8 +1269,12 @@ async fn events(
             if !watchable && holder().is_none() {
                 return Err(refused);
             }
-            let attendance = api.ident(&headers).map(|ident| api.arena.attend(&ident));
-            let held = (api.hub.watching(&id)?, attendance);
+            let ident = api.ident(&headers);
+            let watching = api
+                .hub
+                .watching(&id, ident.as_ref().map(|i| i.user.as_str()))?;
+            let attendance = ident.map(|ident| api.arena.attend(&ident));
+            let held = (watching, attendance);
             let f = feed_of(&api)?;
             Ok(feed(&api, f.version, f.chat, held, change))
         }

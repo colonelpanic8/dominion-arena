@@ -46,6 +46,8 @@ struct Playing {
     /// `None` for a spectator.
     seat: Option<Seat>,
     connected: Option<Connection>,
+    /// A spectator's watch, counted among the game's watchers.
+    _watching: Option<crate::hub::Watching>,
     feed: watch::Receiver<u64>,
     stamp: Option<(Option<String>, u64, bool)>,
     initialized: bool,
@@ -370,10 +372,20 @@ impl Session {
                     .map(|seat| self.arena.hub.connect(seat))
                     .transpose()
                     .map_err(|_| Failure(1008, "game unavailable"))?;
+                let watching = match seat {
+                    Some(_) => None,
+                    None => Some(
+                        self.arena
+                            .hub
+                            .watching(&game, Some(&ident.user))
+                            .map_err(|_| Failure(1008, "game unavailable"))?,
+                    ),
+                };
                 let playing = Playing {
                     game,
                     seat,
                     connected,
+                    _watching: watching,
                     feed,
                     stamp: None,
                     initialized: false,

@@ -869,7 +869,11 @@ async fn an_account_without_a_seat_watches_a_running_game_and_leaves_it() {
     let server = Server::new(catalog()).await;
     let a = server.arena.identify(&server.account("Alice")).unwrap();
     let b = server.arena.identify(&server.account("Bobby")).unwrap();
-    server.account("Wendy");
+    let wendy = server
+        .arena
+        .identify(&server.account("Wendy"))
+        .unwrap()
+        .user;
     let mut spec = server.spec();
     spec.randomize_order = false;
     let table = server
@@ -927,6 +931,19 @@ async fn an_account_without_a_seat_watches_a_running_game_and_leaves_it() {
             .iter()
             .any(|m| matches!(m, ServerMessage::Question(_)))
     );
+    // Everyone's table list counts the spectator.
+    let game = server.arena.table(&table.id).unwrap().game.unwrap();
+    assert_eq!(server.arena.hub.watchers(&game).unwrap(), (1, vec![wendy]));
+    server.account("Xenia");
+    let mut lobby = server.socket("/").await;
+    lobby.login("Xenia").await;
+    lobby.send(Command::RequestUpdate { kind: 3 }).await;
+    lobby
+        .until(|m| {
+            matches!(m, ServerMessage::Tables(t)
+            if t.iter().any(|s| s.table_id == wire_table && s.spectators == 1))
+        })
+        .await;
     client
         .send(Command::LeaveTable {
             table: wire_table,
@@ -936,6 +953,41 @@ async fn an_account_without_a_seat_watches_a_running_game_and_leaves_it() {
     client
         .until(|m| matches!(m, ServerMessage::PlayerLeft { player_id, .. } if *player_id == me))
         .await;
+    assert_eq!(server.arena.hub.watchers(&game).unwrap(), (0, vec![]));
+}
+
+#[tokio::test]
+async fn friends_only_spectating_lets_nobody_watch() {
+    let server = Server::new(catalog()).await;
+    let a = server.arena.identify(&server.account("Alice")).unwrap();
+    let mut client = server.socket("/").await;
+    let me = client.login("Alice").await.player_id;
+    let spectate = |value| transport::TableRule { id: 5, value };
+    client
+        .send(Command::NewTableRequest {
+            rules: vec![
+                required(&server),
+                spectate(transport::RuleValue::Group(transport::Group::FriendsOf(
+                    transport::NamedId {
+                        id: me,
+                        name: "Alice".into(),
+                    },
+                ))),
+            ],
+        })
+        .await;
+    let joined = client
+        .until(|m| matches!(m, ServerMessage::TableJoined { .. }))
+        .await;
+    assert!(
+        joined
+            .iter()
+            .any(|m| matches!(m, ServerMessage::TableJoined { table, .. }
+        if table.rules.iter().any(|(r, _)| r.id == 5
+            && r.value == transport::RuleValue::Group(transport::Group::Nobody))))
+    );
+    let table = server.arena.lobby(Some(&a)).table.unwrap();
+    assert!(!server.arena.table(&table.id).unwrap().spec.watchable);
 }
 
 #[tokio::test]
