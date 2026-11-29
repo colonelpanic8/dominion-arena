@@ -717,23 +717,20 @@ enum Slot {
 
 /// A window's cards when they are all one card each of the cards looked at: every card
 /// looked at, as they lie in `order`, the ones not offered among them, as dominion.games
-/// shows the zone they are in. Otherwise the options as they are.
+/// shows the zone they are in.
 fn in_look_order(
-    slots: Vec<(usize, Option<usize>)>,
+    slots: &[(usize, Option<usize>)],
     targets: &[Target],
     order: &[String],
-) -> Vec<Slot> {
+) -> Option<Vec<Slot>> {
     let looked_at = |&(i, copy): &(usize, Option<usize>)| {
         let t = &targets[i];
         t.zone.as_deref() == Some("looking") && (copy.is_some() || t.options.len() == 1)
     };
-    let as_they_are = |slots: Vec<(usize, Option<usize>)>| {
-        slots.into_iter().map(|(i, c)| Slot::Option(i, c)).collect()
-    };
     if slots.is_empty() || slots.len() > order.len() || !slots.iter().all(looked_at) {
-        return as_they_are(slots);
+        return None;
     }
-    let mut left = slots.clone();
+    let mut left = slots.to_vec();
     let mut out = Vec::with_capacity(order.len());
     for name in order {
         match left
@@ -747,10 +744,84 @@ fn in_look_order(
             None => out.push(Slot::Seen(name.clone())),
         }
     }
-    if !left.is_empty() {
-        return as_they_are(slots);
+    left.is_empty().then_some(out)
+}
+
+/// The cards of a decision's window, left to right: the tray's options, each copy alone
+/// unless dominion.games stacks them, with the cards looked at beside them.
+/// `from_trash`: all picked from the trash; `one_zone`: all from one place.
+struct WindowSlots {
+    slots: Vec<Slot>,
+    from_trash: bool,
+    one_zone: bool,
+}
+
+fn window_slots(u: &Ui, tray: &[usize]) -> WindowSlots {
+    let zones: std::collections::HashSet<_> = tray
+        .iter()
+        .map(|&i| u.inter.targets[i].zone.as_deref())
+        .collect();
+    let one_zone = zones.len() == 1;
+    let from_trash = one_zone && zones.contains(&Some("trash"));
+    let stacked = from_trash
+        || u.decision
+            .source
+            .as_deref()
+            .is_some_and(|c| STACKED_WINDOWS.contains(&c));
+    let options: Vec<(usize, Option<usize>)> = tray
+        .iter()
+        .flat_map(|&i| {
+            let t = &u.inter.targets[i];
+            let n = t.options.len();
+            if t.card.is_some() && n > 1 && !stacked {
+                (0..n).map(|k| (i, Some(k))).collect::<Vec<_>>()
+            } else {
+                vec![(i, None)]
+            }
+        })
+        .collect();
+    // Cards looked at lie as they were taken, as dominion.games shows their zone. Cards
+    // to put onto a deck in order lie as they will, its bottom at the left: the first
+    // taken on top, as they were.
+    let mut slots = in_look_order(&options, &u.inter.targets, &u.look_order).unwrap_or_else(|| {
+        options
+            .into_iter()
+            .map(|(i, c)| Slot::Option(i, c))
+            .collect()
+    });
+    if u.inter.ordered {
+        slots.reverse();
     }
-    out
+    WindowSlots {
+        slots,
+        from_trash,
+        one_zone,
+    }
+}
+
+/// For a decision ordering all its cards, the order they lie in its window, the
+/// rightmost on top: dominion.games lets that be confirmed as it stands.
+pub(super) fn window_order(u: &Ui) -> Option<Vec<u32>> {
+    let offered = crate::game::state::default_order(&u.decision)?;
+    let tray: Vec<usize> = (0..u.spots.len())
+        .filter(|&i| u.spots[i] == Spot::Tray)
+        .collect();
+    let mut order = vec![];
+    for slot in window_slots(u, &tray).slots.iter().rev() {
+        match *slot {
+            Slot::Option(i, Some(k)) => order.push(u.inter.targets[i].options[k]),
+            Slot::Option(i, None) if u.inter.targets[i].options.len() == 1 => {
+                order.push(u.inter.targets[i].options[0])
+            }
+            Slot::Seen(_) => {}
+            Slot::Option(..) => return Some(offered),
+        }
+    }
+    let mut placed = order.clone();
+    placed.sort_unstable();
+    let mut all = offered.clone();
+    all.sort_unstable();
+    Some(if placed == all { order } else { offered })
 }
 
 fn zone_text(zone: &str) -> &str {
@@ -776,9 +847,6 @@ pub fn DecisionWindow(
     /// Cards looked at while answering a question about something else.
     #[props(default)]
     looking: Rc<Vec<String>>,
-    /// The seat's cards looked at or revealed, in the order they were taken.
-    #[props(default)]
-    look_order: Rc<Vec<String>>,
 ) -> Element {
     let ctx = use_table();
     let cards = use_cards();
@@ -885,44 +953,14 @@ pub fn DecisionWindow(
             }
         };
     }
-    // Where the cards are goes without saying when they are all in one place.
-    let zones: std::collections::HashSet<_> = tray
-        .iter()
-        .map(|&i| u.inter.targets[i].zone.as_deref())
-        .collect();
-    let one_zone = zones.len() == 1;
-    // Cards picked from the trash: dominion.games opens the trash's own window.
-    let from_trash = one_zone && zones.contains(&Some("trash"));
-    // Each card drawn alone, unless the question is one dominion.games stacks.
-    let stacked = from_trash
-        || u.decision
-            .source
-            .as_deref()
-            .is_some_and(|c| STACKED_WINDOWS.contains(&c));
-    let mut options: Vec<(usize, Option<usize>)> = tray
-        .iter()
-        .flat_map(|&i| {
-            let t = &u.inter.targets[i];
-            let n = t.options.len();
-            if t.card.is_some() && n > 1 && !stacked {
-                (0..n).map(|k| (i, Some(k))).collect::<Vec<_>>()
-            } else {
-                vec![(i, None)]
-            }
-        })
-        .collect();
-    // Cards to put onto a deck in order lie as they will: its bottom at the left.
+    // Where the cards are goes without saying when they are all in one place; cards
+    // picked from the trash are shown in the trash's own window.
+    let WindowSlots {
+        slots,
+        from_trash,
+        one_zone,
+    } = window_slots(&u, &tray);
     let ordering = u.inter.ordered;
-    let slots = if ordering {
-        options.reverse();
-        options
-            .into_iter()
-            .map(|(i, c)| Slot::Option(i, c))
-            .collect()
-    } else {
-        // Cards looked at lie as they were taken, as dominion.games shows their zone.
-        in_look_order(options, &u.inter.targets, &look_order)
-    };
     let wide: Vec<bool> = slots
         .iter()
         .map(|slot| {
@@ -1189,18 +1227,15 @@ mod tests {
             .into();
         let targets = [looked_at("Copper", vec![0]), looked_at("Silver", vec![1])];
         assert_eq!(
-            in_look_order(vec![(0, None), (1, None)], &targets, &order),
+            in_look_order(&[(0, None), (1, None)], &targets, &order).unwrap(),
             [
                 Slot::Option(1, None),
                 Slot::Seen("Fortune Hunter".into()),
                 Slot::Option(0, None)
             ]
         );
-        // An option that isn't among the cards looked at leaves them as they are.
+        // An option that isn't among the cards looked at: no look order.
         let targets = [looked_at("Gold", vec![0])];
-        assert_eq!(
-            in_look_order(vec![(0, None)], &targets, &order),
-            [Slot::Option(0, None)]
-        );
+        assert_eq!(in_look_order(&[(0, None)], &targets, &order), None);
     }
 }
