@@ -793,6 +793,47 @@ fn log_entries_carry_turns_players_and_entry_names() {
     );
 }
 
+#[test]
+fn adventures_tokens_and_piles_go_by_their_names() {
+    let mut r = reducer();
+    let token = |kind, owner| model::Token {
+        kind,
+        owner,
+        zone: 20,
+        is_flipped: false,
+    };
+    r.state.as_mut().unwrap().tokens = vec![token(1, 0), token(0, 1)];
+    let tokens = &r.view().unwrap().supply[0].tokens.players;
+    assert_eq!(
+        tokens.iter().map(|t| t.token.as_str()).collect::<Vec<_>>(),
+        ["+buy", "+action"]
+    );
+    // A log's token is an index into the table's tokens, not a kind.
+    assert_eq!(
+        r.render_argument(&LogArgument::Token(1)).as_deref(),
+        Some("+Action token")
+    );
+    assert_eq!(
+        r.render_argument(&LogArgument::Zone(20)).as_deref(),
+        Some("Village")
+    );
+    let mut q = question();
+    q.kind = QuestionKind::Choice {
+        min: 1,
+        max: 1,
+        elements: crate::questions::QuestionElements::Zones(vec![20]),
+        decline: -1,
+        defaults: vec![],
+        affected: vec![],
+    };
+    r.ask(q).unwrap();
+    let d = r.view().unwrap().decision.unwrap();
+    assert_eq!(
+        (d.options[0].action.as_str(), d.options[0].card.as_deref()),
+        ("pile", Some("Village"))
+    );
+}
+
 mod campaign;
 
 fn inspect(r: &mut Reducer, zone: i32, cards: Vec<i32>) {

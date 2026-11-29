@@ -306,6 +306,10 @@ pub struct Turn {
     /// The types each of `played` had as it was played.
     #[serde(default)]
     pub played_types: Vec<Types>,
+    /// The plays whose card's own instructions were replaced (by index into `played`),
+    /// with the card that replaced them (Enchantress, Enlightenment).
+    #[serde(default)]
+    pub(crate) replaced: Vec<(usize, Card)>,
     pub gained: Vec<Card>,
     /// The types each of `gained` had as it was gained.
     #[serde(default)]
@@ -345,6 +349,7 @@ impl Turn {
             played_ids: vec![],
             played_at: vec![],
             played_types: vec![],
+            replaced: vec![],
             gained: vec![],
             gained_types: vec![],
             gained_in_buy_phase: vec![],
@@ -721,6 +726,9 @@ pub struct PlayState {
     pub way: Option<Card>,
     /// The card's own effect is replaced: do this instead (Enchantress: +1 Card +1 Action).
     pub replaced: Option<crate::Plus>,
+    /// The card whose effect set `replaced`.
+    #[serde(default)]
+    pub replaced_by: Option<Card>,
     /// Its own effect does nothing (Highwayman).
     pub blocked: bool,
     /// The log's length when the play began: effects set up later ("the next time you
@@ -851,6 +859,16 @@ impl Game {
         plays
             .filter(|&(&c, &at)| self.stayed(c, at))
             .map(|(&c, _)| c)
+    }
+
+    /// The card whose effect replaced the instructions of the play that put `id` in play
+    /// this turn (Enchantress, Enlightenment), if `id` has stayed in play since.
+    pub(crate) fn replaced_by(&self, id: CardId) -> Option<Card> {
+        let t = &self.turn;
+        t.replaced.iter().rev().find_map(|&(i, by)| {
+            (t.played_ids.get(i) == Some(&id) && self.stayed(id, *t.played_at.get(i)?))
+                .then_some(by)
+        })
     }
 
     /// `id` where it is now.

@@ -64,11 +64,12 @@ impl Arena {
         Ok(())
     }
 
-    pub fn transcript(&self, game: &str, after: u64) -> Result<TranscriptPage> {
+    /// A page of `game`'s transcript; `notes`: only what its notes are worked out from.
+    pub fn transcript(&self, game: &str, after: u64, notes: bool) -> Result<TranscriptPage> {
         if !is_official(game) {
             self.hub.meta(game)?;
         }
-        self.db.transcript(game, after)
+        self.db.transcript(game, after, notes)
     }
 
     /// Bumped whenever a dominion.games game's transcript grows.

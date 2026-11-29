@@ -738,6 +738,7 @@ pub fn Players() -> Element {
     let here = store::here(&t.id);
     let filled = t.seats.iter().filter(|s| s.kind != SeatKind::Open).count();
     let has_add = assets.has("images/elements/add.png");
+    let chevrons = assets.has("images/elements/white-chevron-up.png");
     let icon = move |name: &str, path: &str, glyph: &str| -> (String, Option<String>) {
         let has = assets.has(path);
         (
@@ -782,7 +783,7 @@ pub fn Players() -> Element {
                     {
                         let line_class = if seat.kind == SeatKind::Open { "lb-person empty" } else { "lb-person" };
                         let (crown, crown_g) = icon("crown", "images/elements/crown.png", "♛");
-                        let (person, person_g) = icon("person", "images/elements/person.png", "☺");
+                        let (person, person_g) = icon("person", "images/materials/copper_person.png", "☺");
                         let (bot, bot_g) = icon("bot", "images/elements/bot.png", "⚙");
                         let (add_bot, add_bot_g) = icon("add-bot", "images/elements/add-bot.png", "+⚙");
                         let (play, play_g) = icon("play", "images/elements/play.png", "▶");
@@ -859,7 +860,7 @@ pub fn Players() -> Element {
                                     }
                                 }
                                 if up || down {
-                                    div { class: "lb-order",
+                                    div { class: if chevrons { "lb-order lb-chevrons" } else { "lb-order" },
                                         if up { div { class: "lb-order-up", title: "Earlier", onclick: move |_| change_seats(ctx, toast, move |_, s| s.swap(i, i - 1)) } }
                                         if down { div { class: "lb-order-down", title: "Later", onclick: move |_| change_seats(ctx, toast, move |_, s| s.swap(i, i + 1)) } }
                                     }
@@ -1161,12 +1162,12 @@ fn LockedPlayers(game: GameSummary) -> Element {
                         let user = game.users.get(i).cloned().flatten();
                         let joined = here || user.is_some() || game.joined.get(i).copied().unwrap_or(false);
                         let (icon, path, glyph, what) = match &user {
-                            Some(u) if u.name == host => ("lb-icon lb-icon-crown c3", "crown", "♛", "Host"),
-                            Some(_) => ("lb-icon lb-icon-person c3", "person", "☺", "Player"),
-                            None if here => ("lb-icon lb-icon-play c3", "play", "▶", "Played at this screen"),
-                            None => ("lb-icon lb-icon-bot c3", "bot", "⚙", "Played with the seat's token"),
+                            Some(u) if u.name == host => ("lb-icon lb-icon-crown c3", "elements/crown", "♛", "Host"),
+                            Some(_) => ("lb-icon lb-icon-person c3", "materials/copper_person", "☺", "Player"),
+                            None if here => ("lb-icon lb-icon-play c3", "elements/play", "▶", "Played at this screen"),
+                            None => ("lb-icon lb-icon-bot c3", "elements/bot", "⚙", "Played with the seat's token"),
                         };
-                        let glyph = (!assets.has(&format!("images/elements/{path}.png"))).then_some(glyph);
+                        let glyph = (!assets.has(&format!("images/{path}.png"))).then_some(glyph);
                         let light = if joined { "lb-icon lb-icon-ready active c4" } else { "lb-icon lb-icon-ready c4" };
                         let state = if here { "Here" } else if joined { "Joined" } else { "Hasn't joined yet" };
                         let deciding = game.deciding == Some(i as u8);

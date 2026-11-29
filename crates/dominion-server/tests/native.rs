@@ -472,7 +472,7 @@ async fn all_native_adapters_play_watchable_games_and_preserve_complete_logs() {
         let mut cursor = 0;
         let mut central = vec![];
         loop {
-            let page = h.arena.transcript(&created.game_id, cursor).unwrap();
+            let page = h.arena.transcript(&created.game_id, cursor, false).unwrap();
             cursor = page.next;
             central.extend(page.entries);
             if !page.more {
@@ -902,7 +902,7 @@ async fn live_native_game() {
     let game_id = h.arena.hub.list()[0].game_id.clone();
     let (mut cursor, mut trace) = (0, vec![]);
     loop {
-        let page = h.arena.transcript(&game_id, cursor).unwrap();
+        let page = h.arena.transcript(&game_id, cursor, false).unwrap();
         cursor = page.next;
         trace.extend(page.entries);
         if !page.more {
@@ -1037,7 +1037,7 @@ async fn reasoning_reaches_the_server_before_the_native_response_finishes() {
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let page = h.arena.transcript(&created.game_id, 0).unwrap();
+            let page = h.arena.transcript(&created.game_id, 0, false).unwrap();
             if page.entries.iter().any(|e| {
                 e.activity.kind == TranscriptKind::Reasoning
                     && e.activity.text == "streaming reasoning"
@@ -1112,7 +1112,10 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     let page: TranscriptPage = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].activity, input);
-    let empty = h.arena.transcript(&created.game_id, page.next).unwrap();
+    let empty = h
+        .arena
+        .transcript(&created.game_id, page.next, false)
+        .unwrap();
     assert!(empty.entries.is_empty());
     assert_eq!(
         http.get(&url).send().await.unwrap().status(),

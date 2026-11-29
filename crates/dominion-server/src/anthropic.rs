@@ -3,8 +3,8 @@
 //! (`crate::openai`), and signs in with an API key.
 //!
 //! Claude's thinking blocks are bound to the conversation before them, so the history is
-//! only ever appended to: the API clears old game updates itself (`clear_tool_uses`)
-//! where the OpenAI agent replaces them in its input.
+//! only ever appended to: once it has outgrown its limit the API clears old game updates
+//! itself (`clear_tool_uses`) where the OpenAI agent replaces them in its input.
 
 use crate::archive::{Archive, call};
 use crate::openai::{
@@ -13,6 +13,7 @@ use crate::openai::{
 };
 use crate::runner::AgentSpec;
 use crate::runner::provider::{PlayerOpening, Seat};
+use crate::usage::Tally;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -23,8 +24,9 @@ const DEFAULT_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 /// The workspace a key that isn't scoped to one bills to (a user key, `sk-ant-usr-`).
 const WORKSPACE_ENV: &str = "ANTHROPIC_WORKSPACE_ID";
 const MAX_TOKENS: u64 = 64_000;
-/// Old game updates are cleared this many at a time, as the OpenAI agent prunes them.
-const CLEAR_BATCH: usize = 20;
+/// The input tokens a conversation may reach before old game updates are cleared: well
+/// over any game played, and inside every current model's window but Haiku 4.5's.
+const DEFAULT_CONTEXT_TOKENS: u64 = 500_000;
 /// The playbook's tools: reference the model read once, never cleared.
 const PLAYBOOK_TOOLS: [&str; 3] = ["read_file", "list_files", "card_ratings"];
 
@@ -259,13 +261,15 @@ fn tools(playbook: bool) -> Vec<Value> {
         .collect()
 }
 
-/// Once more than `keep` + `CLEAR_BATCH` game updates are in the conversation, clears all
-/// but the newest `keep`.
-fn context_management(keep: usize) -> Value {
+/// Once the conversation passes `limit` input tokens, clears all but the newest `keep`
+/// game updates. Each clearing rewrites the cached conversation, so one that would free
+/// little is skipped.
+fn context_management(keep: usize, limit: u64) -> Value {
     json!({"edits": [{
         "type": "clear_tool_uses_20250919",
-        "trigger": {"type": "tool_uses", "value": keep + CLEAR_BATCH},
+        "trigger": {"type": "input_tokens", "value": limit},
         "keep": {"type": "tool_uses", "value": keep},
+        "clear_at_least": {"type": "input_tokens", "value": limit / 20},
         "exclude_tools": PLAYBOOK_TOOLS,
     }]})
 }
@@ -306,6 +310,17 @@ pub(crate) async fn play_player(
     archive: &mut Archive,
     opening: PlayerOpening,
 ) -> Result<Result<String, String>, String> {
+    let mut tally = Tally::default();
+    let played = converse(seat, archive, opening, &mut tally).await;
+    tally.finish(archive, played)
+}
+
+async fn converse(
+    seat: &Seat<'_>,
+    archive: &mut Archive,
+    opening: PlayerOpening,
+    tally: &mut Tally,
+) -> Result<Result<String, String>, String> {
     let (client, spec, sandbox, job) = (seat.client.as_ref(), seat.spec, seat.sandbox, seat.job);
     let PlayerOpening {
         message: first,
@@ -327,7 +342,11 @@ pub(crate) async fn play_player(
     let system =
         json!([{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]);
     let tools = tools(playbook.is_some());
-    let context = context_management(spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS));
+    let context = context_management(
+        spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS),
+        spec.context_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS),
+    );
+    let mut cleared = 0;
     let mut nudges = 0;
     let mut over = false;
     let mut debrief = crate::harness::debrief_request(job).filter(|_| !job.official);
@@ -353,8 +372,23 @@ pub(crate) async fn play_player(
             json!({"model": model, "items": messages.len()}),
         )?;
         let reply = session.respond(&body).await?;
+        let count = |field: &str| reply.usage[field].as_u64().unwrap_or(0);
+        tally.request(
+            count("cache_read_input_tokens"),
+            count("cache_creation_input_tokens"),
+            count("input_tokens"),
+            count("output_tokens"),
+        );
         archive.record("direct_usage", reply.usage.clone())?;
-        if (reply.context_management["applied_edits"].as_array()).is_some_and(|e| !e.is_empty()) {
+        // The API reports its clearing with every reply after it.
+        let now_cleared = (reply.context_management["applied_edits"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["cleared_tool_uses"].as_u64())
+            .sum::<u64>();
+        if now_cleared != cleared {
+            cleared = now_cleared;
+            tally.cleared();
             archive.record("direct_context", reply.context_management.clone())?;
         }
         let mut calls = vec![];
@@ -567,10 +601,14 @@ mod tests {
         assert!(step["input_schema"]["properties"]["token"].is_null());
         assert!(step.get("parameters").is_none());
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-        let edit = &context_management(60)["edits"][0];
+        let edit = &context_management(60, 500_000)["edits"][0];
         for tool in edit["exclude_tools"].as_array().unwrap() {
             assert!(names.contains(&tool.as_str().unwrap()));
         }
         assert_eq!(edit["keep"]["value"], 60);
+        assert_eq!(
+            edit["trigger"],
+            json!({"type": "input_tokens", "value": 500_000})
+        );
     }
 }

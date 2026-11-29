@@ -423,6 +423,12 @@ impl<'a> View<'a> {
         self.game.lasting().iter().any(|l| l.keeps.contains(&id))
     }
 
+    /// The card whose effect replaced the instructions of the play that put card `id` in
+    /// play this turn (Enchantress, Enlightenment), while it stays there.
+    pub fn replaced_by(&self, id: CardId) -> Option<Card> {
+        self.game.replaced_by(id)
+    }
+
     /// Whether card `id` has something of its own beside it: cards its lasting effect
     /// set aside (Haven's, seen or not), or tokens on it (Garrison's).
     pub fn holds(&self, id: CardId) -> bool {

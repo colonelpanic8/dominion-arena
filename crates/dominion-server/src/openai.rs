@@ -9,6 +9,7 @@ use crate::harness::Sandbox;
 use crate::house::Job;
 use crate::runner::AgentSpec;
 use crate::runner::provider::{PlayerOpening, Seat};
+use crate::usage::Tally;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,14 +19,20 @@ const API_URL: &str = "https://api.openai.com/v1/responses";
 const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 /// Codex's OAuth client: refreshing its login keeps `auth.json` usable by Codex too.
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-/// Game results kept verbatim; older ones are replaced by a note, a batch at a time so
-/// the cached prefix of the conversation changes rarely.
+/// Game results kept verbatim once the conversation has outgrown its limit; older ones
+/// are replaced by a note. Each replacing rewrites the provider's cached conversation,
+/// so it waits for the limit and then for a batch of results to replace.
 pub(crate) const DEFAULT_KEEP_RESULTS: usize = 60;
 const PRUNE_BATCH: usize = 20;
+/// The share of a model's context window a conversation may fill before then.
+const WINDOW_PERCENT: u64 = 60;
+/// The limit for a model whose window isn't known (an API key, or a model Codex's
+/// catalog doesn't list).
+const DEFAULT_CONTEXT_TOKENS: u64 = 160_000;
 /// Times the model may stop calling tools while the game still runs.
 pub(crate) const MAX_NUDGES: u32 = 3;
 
-pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never resign or ask a person for help.";
+pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never resign or ask a person for help.";
 pub(crate) const CLOCKED_BRIEF_NOTE: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears.";
 pub(crate) const PLAYBOOK: &str = "The Dominion playbook is open to you, read-only: its AGENTS.md follows. read_file reads its other files and card_ratings is its `python3 data/card-ratings.py` lookup. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan.";
 
@@ -195,6 +202,48 @@ impl Session {
             }
         }
     }
+}
+
+/// The input tokens a seat's conversation may reach before old game results are replaced:
+/// `context_tokens`, else most of the model's context window as Codex's catalog gives it.
+fn context_limit(spec: &AgentSpec, auth: &Auth) -> u64 {
+    let window = || {
+        let Auth::ChatGpt { file } = auth else {
+            return None;
+        };
+        let catalog = std::fs::read_to_string(file.with_file_name("models_cache.json")).ok()?;
+        let catalog: Value = serde_json::from_str(&catalog).ok()?;
+        (catalog["models"].as_array()?.iter())
+            .find(|m| m["slug"].as_str() == spec.model.as_deref())?["context_window"]
+            .as_u64()
+    };
+    spec.context_tokens.unwrap_or_else(|| {
+        window().map_or(DEFAULT_CONTEXT_TOKENS, |tokens| {
+            tokens * WINDOW_PERCENT / 100
+        })
+    })
+}
+
+/// Replaces all but the newest `keep` game results (`results`: their places in `input`)
+/// with a note, once the last request's input passed `limit` and a batch of them has
+/// gathered. Returns the call ids of those replaced.
+fn prune(
+    input: &mut [Value],
+    results: &mut Vec<usize>,
+    keep: usize,
+    size: u64,
+    limit: u64,
+) -> Vec<Value> {
+    if size <= limit || results.len() < keep + PRUNE_BATCH {
+        return vec![];
+    }
+    let old = results.len() - keep;
+    (results.drain(..old))
+        .map(|index| {
+            input[index]["output"] = json!(PRUNED);
+            input[index]["call_id"].clone()
+        })
+        .collect()
 }
 
 /// The most one request waits out OpenAI's overload in all, under the server's 30 minutes
@@ -413,7 +462,7 @@ fn description(tool: &str) -> &'static str {
     match tool {
         "state" => "The whole game as your seat sees it, and your decision.",
         "step" => {
-            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 600). Returns what changed and the next decision."
+            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 600). Returns what changed and the next decision. why, plan, standing and read are optional notes for whoever follows your game: why with an answer that changes your deck, the others when a NOTES line asks."
         }
         "wait" => {
             "Wait without answering until your next decision, an undo request (answer_undo) or the game's end. WAITING means call it again."
@@ -561,6 +610,17 @@ pub(crate) async fn play_player(
     archive: &mut Archive,
     opening: PlayerOpening,
 ) -> Result<Result<String, String>, String> {
+    let mut tally = Tally::default();
+    let played = converse(seat, archive, opening, &mut tally).await;
+    tally.finish(archive, played)
+}
+
+async fn converse(
+    seat: &Seat<'_>,
+    archive: &mut Archive,
+    opening: PlayerOpening,
+    tally: &mut Tally,
+) -> Result<Result<String, String>, String> {
     let (client, spec, sandbox, job) = (seat.client.as_ref(), seat.spec, seat.sandbox, seat.job);
     let PlayerOpening {
         message: first,
@@ -577,6 +637,7 @@ pub(crate) async fn play_player(
     give(archive, &mut input, user_message(&first))?;
     let tools = tools(playbook.is_some());
     let keep = spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS);
+    let limit = context_limit(spec, &session.auth);
     let mut game_results: Vec<usize> = vec![];
     let mut nudges = 0;
     let mut over = false;
@@ -608,6 +669,14 @@ pub(crate) async fn play_player(
             json!({"model": spec.model, "items": input.len(), "service_tier": body.get("service_tier")}),
         )?;
         let (items, usage) = session.respond(&body).await?;
+        let size = usage["input_tokens"].as_u64().unwrap_or(0);
+        let cached = (usage["input_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0);
+        tally.request(
+            cached,
+            0,
+            size.saturating_sub(cached),
+            usage["output_tokens"].as_u64().unwrap_or(0),
+        );
         archive.record("direct_usage", usage)?;
         let mut calls = vec![];
         let mut said = String::new();
@@ -728,12 +797,9 @@ pub(crate) async fn play_player(
                 json!({"type": "function_call_output", "call_id": item["call_id"], "output": output}),
             )?;
         }
-        if game_results.len() > keep + PRUNE_BATCH {
-            let mut pruned = vec![];
-            for index in game_results.drain(..PRUNE_BATCH) {
-                pruned.push(input[index]["call_id"].clone());
-                input[index]["output"] = json!(PRUNED);
-            }
+        let pruned = prune(&mut input, &mut game_results, keep, size, limit);
+        if !pruned.is_empty() {
+            tally.cleared();
             archive.record(
                 "direct_pruned",
                 json!({"call_ids": pruned, "output": PRUNED}),
@@ -788,6 +854,55 @@ pub(crate) fn playbook_call(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn game_results_are_replaced_only_past_the_limit_and_a_batch_at_a_time() {
+        let mut input: Vec<_> = (0..100)
+            .map(|n| json!({"type": "function_call_output", "call_id": n, "output": "update"}))
+            .collect();
+        let mut results: Vec<usize> = (0..100).collect();
+        let pruned = |input: &[serde_json::Value]| {
+            (input.iter())
+                .filter(|i| i["output"] == super::PRUNED)
+                .count()
+        };
+        assert!(super::prune(&mut input, &mut results, 60, 1_000, 1_000).is_empty());
+        assert_eq!(pruned(&input), 0);
+
+        let ids = super::prune(&mut input, &mut results, 60, 1_001, 1_000);
+        assert_eq!(ids, (0..40).map(|n| json!(n)).collect::<Vec<_>>());
+        assert_eq!((pruned(&input), results.len()), (40, 60));
+        assert_eq!(input[40]["output"], "update");
+
+        // Still over the limit: nothing more until another batch has gathered.
+        results.extend(100..119);
+        assert!(super::prune(&mut input, &mut results, 60, 1_001, 1_000).is_empty());
+    }
+
+    #[test]
+    fn the_limit_is_most_of_the_window_codex_lists_for_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            r#"{"models":[{"slug":"small","context_window":200000}]}"#,
+        )
+        .unwrap();
+        let auth = super::Auth::ChatGpt {
+            file: dir.path().join("auth.json"),
+        };
+        let mut spec = crate::runner::default_agents().remove(0);
+        spec.model = Some("small".into());
+        assert_eq!(super::context_limit(&spec, &auth), 120_000);
+        spec.model = Some("unlisted".into());
+        assert_eq!(
+            super::context_limit(&spec, &auth),
+            super::DEFAULT_CONTEXT_TOKENS
+        );
+        spec.context_tokens = Some(90_000);
+        assert_eq!(super::context_limit(&spec, &auth), 90_000);
+    }
+
     #[test]
     fn timed_instructions_load_the_configured_playbook_reference_when_available() {
         let dir = tempfile::tempdir().unwrap();

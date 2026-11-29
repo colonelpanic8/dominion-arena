@@ -467,6 +467,7 @@ pub fn Aside(heading: bool) -> Element {
         if on_model {
             ModelPane {}
         } else if let (true, Some(game)) = (on_agents, transcript) {
+            crate::transcript::AgentNotes {}
             crate::transcript::AgentsPane { feed, show, game }
         } else {
             super::chat::Chat {}

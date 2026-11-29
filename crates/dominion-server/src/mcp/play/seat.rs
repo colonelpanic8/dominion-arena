@@ -252,6 +252,7 @@ pub(crate) struct Play<'a, S> {
     pub seat: &'a S,
     pub shown: &'a Mutex<Presentation>,
     pub clock_cues: bool,
+    pub note_cues: bool,
 }
 
 impl<S: PlaySeat> Play<'_, S> {
@@ -292,11 +293,11 @@ impl<S: PlaySeat> Play<'_, S> {
         {
             value["decisionConsequence"] = serde_json::json!(note);
         }
-        let (text, glossary) = self
-            .shown
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .render(&seat, &observation, full, self.clock_cues);
+        let (text, glossary) = {
+            let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            shown.note_cues = self.note_cues;
+            shown.render(&seat, &observation, full, self.clock_cues)
+        };
         if let Some(clock) = &observation.clock {
             value["clock"] = serde_json::json!(clock);
         }
@@ -404,6 +405,14 @@ impl<S: PlaySeat> Play<'_, S> {
         if let Err(e) = self.seat.answer(&answer, p.expect.as_deref()).await {
             return self.failure(e);
         }
+        // What the answer said of the plan and the position is kept by the seat's
+        // harness, from its arguments; here it only settles what to ask for next.
+        let turn = &observation.view.turn;
+        (self.shown.lock().unwrap_or_else(PoisonError::into_inner)).noted(
+            p.plan.is_some(),
+            p.read.is_some() || p.standing.is_some(),
+            turn.number.filter(|_| turn.your_turn),
+        );
         self.wait(p.timeout_s).await
     }
 

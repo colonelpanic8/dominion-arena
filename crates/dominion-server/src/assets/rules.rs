@@ -193,8 +193,9 @@ impl Tables {
     }
 
     /// Variants of `card`'s files that aren't its own: the mini frame with a Trait on
-    /// its pile, a State's or Artifact's reminder icon, and a Way's picture on the Way
-    /// button of the Action cards in hand (`CardAssets::way_button_art`).
+    /// its pile, a State's or Artifact's reminder icon, a Way's picture on the Way
+    /// button of the Action cards in hand (`CardAssets::way_button_art`), and the Pig
+    /// Enchantress makes of a card (`CardAssets::pig_art`).
     pub fn extra_files(&self, card: &UpCard, engine: Card) -> Vec<String> {
         let types = self.render_types(card, engine);
         let landscape = types.iter().any(|t| LANDSCAPE_TYPES.contains(&t.as_str()));
@@ -208,6 +209,7 @@ impl Tables {
         if types.iter().any(|t| t == "Way") {
             out.extend(self.card_files(card, engine).way_button_art());
         }
+        out.extend(self.card_files(card, engine).pig_art());
         out
     }
 }
@@ -475,6 +477,7 @@ mod tests {
             extra("Way of the Mouse"),
             ["images/cards/art/menagerie/card-of-the-mouse.webp"]
         );
+        assert!(extra("Enchantress").contains(&"images/cards/art/empires/pig.webp".into()));
         assert!(extra("Copper").is_empty());
         assert!(extra("Alms").is_empty());
     }

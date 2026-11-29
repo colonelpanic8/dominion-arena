@@ -41,6 +41,8 @@ pub struct Ui {
     pub spots: Vec<Spot>,
     pub by_spot: HashMap<Spot, usize>,
     pub click_answers: bool,
+    /// The seat's cards looked at or revealed, in the order they were taken.
+    pub look_order: Vec<String>,
 }
 
 /// How a card on the table takes part in the open decision.
@@ -242,6 +244,19 @@ impl TableCtx {
         });
     }
 
+    /// Answers the open decision with `options`.
+    pub fn answer_options(&self, options: Vec<u32>) {
+        let Some(ui) = self.ui.peek().clone() else {
+            return;
+        };
+        if self.busy() {
+            return;
+        }
+        if let Some(a) = Selection::new(options).answer(&ui.decision) {
+            self.submit(a);
+        }
+    }
+
     /// A click on target `t`.
     pub fn act(&self, t: usize) {
         let Some(ui) = self.ui.peek().clone() else {
@@ -390,9 +405,7 @@ impl TableCtx {
         let sel = self.edit_sel(&ui.decision.id);
         if let Some(a) = sel.answer(&ui.decision) {
             self.submit(a);
-        } else if let Some(order) =
-            super::state::default_order(&ui.decision).filter(|_| sel.picks().is_empty())
-        {
+        } else if let Some(order) = prompt::window_order(&ui).filter(|_| sel.picks().is_empty()) {
             self.submit(Answer::indices(ui.decision.id.clone(), order));
         }
     }
@@ -636,6 +649,7 @@ fn shape(
             && others_turn
             && !b.status.your_turn
             && !at_start(b),
+        spectator: b.watching && b.you.is_none(),
     }
 }
 
@@ -686,6 +700,13 @@ pub fn TableGame(controls: Element) -> Element {
             inter,
             spots,
             by_spot,
+            look_order: b
+                .you
+                .iter()
+                .flat_map(|y| &y.zones)
+                .find(|z| z.key == "looking")
+                .map(|z| z.order.clone())
+                .unwrap_or_default(),
         }))
     });
     let costs = use_memo(move || {
@@ -829,14 +850,6 @@ pub fn TableGame(controls: Element) -> Element {
         .as_ref()
         .is_some_and(|u| !u.inter.treasures.is_empty());
     let looking = Rc::new(looked_at(&b, ui_now.as_deref()));
-    let look_order = Rc::new(
-        b.you
-            .iter()
-            .flat_map(|y| &y.zones)
-            .find(|z| z.key == "looking")
-            .map(|z| z.order.clone())
-            .unwrap_or_default(),
-    );
     rsx! {
         document::Style { "{CSS}" }
         style { "{extra_css}" }
@@ -887,7 +900,7 @@ pub fn TableGame(controls: Element) -> Element {
                 can_treasures,
                 looking: !looking.is_empty(),
             }
-            prompt::DecisionWindow { g: g.clone(), ui: ui_now.clone(), sel: sel.clone(), looking, look_order }
+            prompt::DecisionWindow { g: g.clone(), ui: ui_now.clone(), sel: sel.clone(), looking }
             if !starting {
                 super::WaitingNotice {
                     style: format!(

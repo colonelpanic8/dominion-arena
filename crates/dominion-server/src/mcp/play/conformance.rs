@@ -33,6 +33,7 @@ async fn keeps_the_contract(seat: &impl PlaySeat) {
         seat,
         shown: &shown,
         clock_cues: true,
+        note_cues: false,
     };
     let state = play.observation(true);
     assert!(!failed(&state), "{}", text(&state));
@@ -48,6 +49,10 @@ async fn keeps_the_contract(seat: &impl PlaySeat) {
         name: None,
         expect: expect.map(|e| e.into_iter().map(String::from).collect()),
         timeout_s: Some(0),
+        why: None,
+        plan: None,
+        standing: None,
+        read: None,
     };
     for (params, why) in [
         (step("stale", vec![0], None), "decision stale is not open"),
@@ -170,6 +175,7 @@ async fn an_official_seat_keeps_the_contract() {
         seat: &seat,
         shown: &shown,
         clock_cues: true,
+        note_cues: false,
     }
     .step(StepParams {
         token: None,
@@ -178,6 +184,10 @@ async fn an_official_seat_keeps_the_contract() {
         name: None,
         expect: None,
         timeout_s: Some(0),
+        why: None,
+        plan: None,
+        standing: None,
+        read: None,
     })
     .await;
     assert!(
@@ -249,6 +259,7 @@ async fn an_arena_buy_says_it_ends_treasure_plays() {
         seat: &arena,
         shown: &shown,
         clock_cues: false,
+        note_cues: false,
     };
     let state = play.observation(true);
     let said = text(&state);
@@ -272,6 +283,10 @@ async fn an_arena_buy_says_it_ends_treasure_plays() {
         name: None,
         expect: None,
         timeout_s: Some(0),
+        why: None,
+        plan: None,
+        standing: None,
+        read: None,
     };
     let waited = play.wait(Some(0)).await;
     assert_eq!(
