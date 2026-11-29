@@ -994,11 +994,16 @@ impl Runtime {
                 _ => return Err("unexpected official message before authentication".into()),
             }
         }
-        // Login can repeat a result after the account has already left its table.
-        if let Message::GameFinished { result, .. } = &message
+        // Login can repeat a result, whether or not the account has left its table. Its
+        // table is the finished game's, whatever was known of it here: the next start may
+        // leave it.
+        if let Message::GameFinished { table, result, .. } = &message
             && self.update.reducer.result.is_some()
             && self.update.reducer.game_id == Some(result.game_id)
         {
+            if !self.update.reducer.running && table.table_id == result.table_id {
+                self.completed_table = Some(result.table_id);
+            }
             return Ok(false);
         }
         let awaiting_match = self.awaiting_match();
@@ -1796,11 +1801,11 @@ impl Runtime {
             None => self.endpoint,
         };
         if destination != self.endpoint && self.holds_finished_table() {
-            // The finished table ID belongs to the server we left.
+            // The finished table ID belongs to the server we left. `completed_table` stays,
+            // so that a new server still seating the account there knows the table finished.
             self.table = None;
             self.human = None;
             self.bots.clear();
-            self.completed_table = None;
         }
         self.endpoint = destination;
         if self.reconnect_to.is_some() || !idle || self.credentials.is_none() {
