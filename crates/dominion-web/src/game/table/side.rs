@@ -175,11 +175,13 @@ impl Tab {
     }
 }
 
-/// The column. The log is there from the start, with Undo and Decks under it and then
-/// `tools` (a replay's controls); the chat, the seats shared with models and the
-/// agents' transcript have a tab each where the game has them; the Game tab holds
-/// `about` (which game it is, whose view, what its source adds), the sound and the ways
-/// out. `tab` is the one picked, kept by the table: the column goes while a view loads.
+/// The column. The log is there from the start, with Undo and Decks under it; the
+/// chat, the seats shared with models and the agents' transcript (in a game looked
+/// back at, what they had said by then) have a tab each where the game has them; the
+/// Game tab holds `about` (which game it is, whose view, what its source adds), the
+/// sound and the ways out. `tools` (a replay's controls) stay under whichever tab
+/// shows. `tab` is the one picked, kept by the table: the column goes while a view
+/// loads.
 #[component]
 pub fn Column(
     g: Rc<Geometry>,
@@ -206,7 +208,7 @@ pub fn Column(
         Some(Tab::Log),
         offers.chat.then_some(Tab::Chat),
         (!seats.is_empty()).then_some(Tab::Seat),
-        offers.transcript.is_some().then_some(Tab::Agents),
+        model::has_agents(&game).then_some(Tab::Agents),
         Some(Tab::Game),
     ]
     .into_iter()
@@ -266,19 +268,13 @@ pub fn Column(
                         "Decks"
                     }
                 }
-                {tools}
             }
             match current {
                 Tab::Log => rsx! {},
                 Tab::Chat => rsx! { div { class: "dt-side-pane", chat::Chat {} } },
                 Tab::Seat => rsx! { div { class: "dt-side-pane", model::SeatPane {} } },
                 Tab::Agents => rsx! {
-                    div { class: "dt-side-pane",
-                        if let Some(game) = offers.transcript.clone() {
-                            crate::transcript::AgentNotes {}
-                            crate::transcript::AgentsPane { feed, show, game }
-                        }
-                    }
+                    div { class: "dt-side-pane", model::Agents { feed, show } }
                 },
                 Tab::Game => rsx! {
                     div { class: "dt-side-pane dt-side-game dt-controls",
@@ -289,6 +285,7 @@ pub fn Column(
                     }
                 },
             }
+            div { class: "dt-side-foot", {tools} }
         }
     }
 }

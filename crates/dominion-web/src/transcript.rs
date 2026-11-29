@@ -684,17 +684,25 @@ fn Said(
 /// What the agents said with their moves, over their transcript. A card an agent, in
 /// the colour of how it now judges its game: its assessment, with its assessments
 /// charted across the turns, then its plan and why it made its last move, every one with
-/// the turn it is from and the earlier ones under it. Nothing for a game whose agents
-/// said none of it.
+/// the turn it is from and the earlier ones under it. A game looked back at has them as
+/// they stood at the point shown. Nothing for a game whose agents said none of it.
 #[component]
 pub fn AgentNotes() -> Element {
     let ctx = crate::game::use_game();
     let picked: Picked = use_signal(|| None);
-    let notes = ctx.notes.read();
-    let turns = Turns::of(&ctx.state.read().log);
+    let whole = ctx.notes.read();
+    let state = ctx.state.read();
+    let past = (ctx.offers.read().looking_back()).then(|| whole.before(state.log_from()));
+    let notes = past.as_ref().unwrap_or(&whole);
+    let turns = Turns::of(&state.log);
     let seats = notes.agents();
     if seats.is_empty() {
-        return rsx! {};
+        return rsx! {
+            if !whole.agents().is_empty() {
+                style { {CSS} }
+                p { class: "agent-notes agent-notes-none", "The agents have said nothing yet." }
+            }
+        };
     }
     let when = |n: &Note| turns.name(n.seq, n.seat).unwrap_or_default();
     let ago = |n: &Note| match turns.since(n.seq, n.seat) {

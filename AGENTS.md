@@ -251,19 +251,24 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           agent, in the colour of how it now judges its game, with its
                           assessment (and its assessments charted across the turns, each
                           in its colour), plan and last move's why, every one with its
-                          turn and the earlier ones folded under it
+                          turn and the earlier ones folded under it; in a game looked
+                          back at (`Offers::looking_back`: a replay), what they had said
+                          at the point shown
   src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,
                           `standing`, `read`), placed at the log line each move made,
                           from the move on and not only once that line reaches the
                           transcript (`Notes`, pure, folded from the transcript's notes
                           page; what a model wrote before a move stands in for a missing
                           `why`); `Turns`, the game's turns read from its log, says which
-                          turn a note is from and how long ago that is;
+                          turn a note is from and how long ago that is; `Notes::before`,
+                          the notes as they stood at a point of the log;
                           `use_notes` keeps a game's in `GameCtx::notes`, which the log's
                           marks and `AgentNotes` read
   src/game/undo.rs        the undo request waiting: withdraw yours, allow or refuse another's
   src/game/replay.rs      `/game/<id>/replay`: a finished game on the table at any answer, stepped
-                          or played through, as everyone or one seat saw it
+                          or played through, as everyone or one seat saw it, its controls
+                          under every tab of the column; the Agents tab has the agents'
+                          notes as of the step shown
   src/game/plain.rs       the plain text-and-buttons page and `DecisionControls`
   src/game/interaction.rs where each option is answered on the table (`Target`, `Place`),
                           "Play Treasures" (`TreasureRun`)

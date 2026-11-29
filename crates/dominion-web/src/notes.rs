@@ -296,6 +296,17 @@ impl Notes {
             .collect()
     }
 
+    /// The notes as they stood when the log ended before entry `end`: those placed in
+    /// it, and a seat's last move's once it holds every entry that seat saw.
+    pub fn before(&self, end: usize) -> Notes {
+        let mut notes = self.clone();
+        notes.notes.retain(|n| n.seq < end);
+        for seat in notes.seats.values_mut() {
+            seat.waiting.retain(|n| n.seq <= end);
+        }
+        notes
+    }
+
     /// The notes placed at log entries `from..until`.
     pub fn within(&self, from: usize, until: usize) -> Vec<Note> {
         (self.all().filter(|n| (from..until).contains(&n.seq)))
@@ -525,6 +536,32 @@ mod tests {
         notes.merge(all);
         assert_eq!(said(&notes), [(NoteKind::Read, 8), (NoteKind::Why, 8)]);
         assert_eq!(notes.notes.len(), 2);
+    }
+
+    #[test]
+    fn a_game_looked_back_at_has_the_notes_made_by_then() {
+        let mut notes = Notes::default();
+        notes.merge(page(&[
+            (0, Kind::Game, "game/0", "Ada starts turn 1", false),
+            (0, Kind::Standing, "s1", "even", false),
+            (0, Kind::Action, "a1", "Buy Silver ($3)", false),
+            (0, Kind::Game, "game/1", "Ada buys a Silver", false),
+            (0, Kind::Game, "game/2", "Ada starts turn 2", false),
+            (0, Kind::Standing, "s2", "ahead", false),
+            (0, Kind::Action, "a2", "Buy Province ($8)", false),
+            (0, Kind::Game, "game/3", "Ada buys a Province", false),
+            (0, Kind::Standing, "s3", "far ahead", false),
+            (0, Kind::Action, "a3", "End Buys", false),
+        ]));
+        let read = |end| -> Vec<Option<Standing>> {
+            let notes = notes.before(end);
+            notes.of(0, NoteKind::Read).map(|n| n.standing).collect()
+        };
+        assert!(read(1).is_empty());
+        assert_eq!(read(2), [Some(Standing::Even)]);
+        assert_eq!(read(3), [Some(Standing::Even)]);
+        // The last move's line never came: its note is there once the log is whole.
+        assert_eq!(read(4).len(), 3);
     }
 
     fn entry(seq: usize, kind: &str, player: u8, text: &str) -> LogEntry {
