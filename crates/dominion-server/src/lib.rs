@@ -29,6 +29,7 @@ pub mod steps;
 pub mod store;
 pub mod t3;
 mod transcript;
+mod usage;
 
 /// The commit this build is from, where that is known.
 pub fn commit() -> Option<String> {

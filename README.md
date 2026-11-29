@@ -837,10 +837,18 @@ writing the new tokens back for Codex, or with an API key named by `api_key_env`
 (`api.openai.com`). Its system prompt is the game brief plus, with `playbook_dir`, the
 playbook's AGENTS.md; its only tools are the game's and, with a playbook, `read_file`,
 `list_files` and `card_ratings` (the playbook's ratings lookup, run by the runner), so
-it needs no sandbox. Game results reach it as text; it keeps the newest
-`context_results` of them (default 60) and replaces older ones with a note, 20 at a
-time. Its reasoning summaries and replies are archived as `native_event`s, so they
-appear in the agent transcript, and each request's token usage as `direct_usage`.
+it needs no sandbox. Game results reach it as text, and stay in its conversation: a
+game fills a fraction of a model's context window, and taking results out rewrites the
+provider's cached conversation, which costs more than their room saves. Only once a
+request's input passes `context_tokens` (default: 60% of the model's context window as
+Codex's `models_cache.json` gives it, else 160,000) does it replace all but the newest
+`context_results` of them (default 60) with a note, and then again each time 20 more
+have gathered. Its reasoning summaries and replies are archived as `native_event`s, so
+they appear in the agent transcript, each request's token usage as `direct_usage`, and
+at the end a `direct_summary` of the game: its requests, input and output tokens, the
+share of the input the prompt cache served (`cached_percent`), the requests the cache
+missed (`cache_misses`), the largest input (`peak_context_tokens`) and how often results
+were taken out (`clears`).
 
 A seat on a ChatGPT login, this one or a `codex` CLI seat, also writes its token usage
 to a usage-only Codex rollout under that login's `sessions/dominion-arena/`, so
@@ -866,10 +874,11 @@ module sets both from `services.dominion.agents.anthropic`: `apiKeyCredential`, 
 systemd-creds encrypted key, and `workspace`. Claude's thinking blocks are bound to the
 conversation before them, so its history is only appended to: instead of replacing old
 game results, it asks the API to clear them (context editing, `clear_tool_uses`): like
-the OpenAI agent, it keeps the newest `context_results` (default 60) and clears older
-ones 20 at a time, never the playbook's reads. Thinking summaries, replies and usage are archived as
-for the OpenAI agent, and each clearing as `direct_context`. Its models aren't listed
-in a catalog: offer each as an `[[agents]]` profile.
+the OpenAI agent, only once the input passes `context_tokens` (default 500,000: set it
+for a model whose window is smaller), keeping the newest `context_results` (default 60)
+and never clearing the playbook's reads. Thinking summaries, replies, usage and the
+summary are archived as for the OpenAI agent, and each clearing as `direct_context`.
+Its models aren't listed in a catalog: offer each as an `[[agents]]` profile.
 
 ```toml
 [[agents]]
@@ -1087,7 +1096,7 @@ network_allow = []             # agents: hosts seats may reach beyond their prov
 # efforts = ["high", "max"]    # default: every effort the model has
 # tag = "Codex"                # appended to the agents' names
 # (and command, auth_dir, conversations_dir, instructions, response_seconds, api_key_env,
-#  context_results)
+#  context_tokens, context_results)
 server = "http://127.0.0.1:7317/mcp"  # play: the endpoint to connect to (default: at listen and port)
 reconnect_seconds = 30         # play: how long to keep trying to reach a server that went away
 solo_dir = "/srv/dominion/solo"    # solo: where its games are kept (default $XDG_STATE_HOME/dominion/solo)
