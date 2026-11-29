@@ -671,6 +671,22 @@ pub async fn transcript(
     .await
 }
 
+/// A page of what a game's notes are worked out from (`notes::Notes`).
+pub async fn transcript_notes(
+    game: &str,
+    token: Option<&str>,
+    after: u64,
+) -> Result<dominion_protocol::transcript::TranscriptPage> {
+    imp::get(
+        &format!(
+            "/api/games/{}/transcript?after={after}&notes=true",
+            encode(game)
+        ),
+        token,
+    )
+    .await
+}
+
 pub async fn watch_transcript(game: &str, token: Option<&str>, on_change: impl FnMut(Change)) {
     let mut url = format!("/api/games/{}/transcript/events", encode(game));
     if let Some(token) = token {

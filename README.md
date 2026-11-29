@@ -689,6 +689,33 @@ read its transcript, including private cards and plans, rated or not; a private 
 is for its seats. A game on dominion.games always publishes its agent's, kept under
 `dominion.games-<id>`.
 
+**What an agent says of its game.** `step` takes four optional notes, none of them
+needed for an answer to be taken: `why` (why this answer, with one that buys, gains,
+trashes or picks between branches), `plan` (the deck it is building and how that wins),
+and `standing` (`ahead`, `even`, `behind` or `unclear`) with `read` (what most holds its
+deck back and what it will do). Each is asked to be 40 words at most. The runner asks
+the server to say when each is wanted, and a result then carries a line before its
+decision, `NOTES wanted with your next step: why (for a buy, gain or trash), standing
+and read.`: `why` at every decision that offers a buy or asks what to gain, trash or
+Exile; a plan until one is given; a read on the seat's own turn after it has shuffled,
+every turn once few Provinces or Colonies are left or two piles are all but empty, and
+at least every third turn. A turn asks for a plan or a read once. Nothing is asked of a
+seat whose clock is short or whose model is advising a person. A standalone MCP client asks for the lines per tool call with
+`"_meta": {"dominion.arena/noteCues": true}`.
+
+The runner keeps the notes in the transcript, each before the move it came with. The
+table shows them from there:
+
+- A log line the agent's move made carries a mark (✎) that opens what it said with
+  that move. For a move with no `why`, what the model wrote just before it stands in,
+  so games played before the notes existed show their explanations too. A replay shows
+  the same marks.
+- The **Agents** tab beside the chat starts with each agent's current plan, its latest
+  read and how it has judged its game read by read, each saying the turn it dates from.
+
+The notes follow the transcript's visibility. A seat no runner plays (a person's, a
+bot's through its API key, T3 Code's conversations) has its notes accepted and dropped.
+
 The server stores transcript events in SQLite and notifies viewers over SSE. Cursor
 pagination and stable attempt/offset identifiers make reconnects and upload retries
 safe. CLI output is captured while the process is running. Each attempt also keeps

@@ -221,7 +221,11 @@ pub(crate) async fn play_with_plan(
         match Client::connect_authenticated(&endpoint, job.official.then(|| job.token.clone()))
             .await
         {
-            Ok(client) => Arc::new(client.with_clock_cues(job.options.strategy.clock_cues())),
+            Ok(client) => Arc::new(
+                client
+                    .with_clock_cues(job.options.strategy.clock_cues())
+                    .with_note_cues(true),
+            ),
             Err(error) => {
                 archive.record("seat_finished", json!({"result":{"Err":error}}))?;
                 archive.finish_publish().await;

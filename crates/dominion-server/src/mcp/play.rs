@@ -55,7 +55,36 @@ pub struct StepParams {
     /// Give each selected option's label or card, in index order, to detect mistakes.
     pub expect: Option<Vec<String>>,
     pub timeout_s: Option<u64>,
+    /// Why this answer, in at most 40 words, when it buys, gains, trashes or otherwise
+    /// changes your deck for good, passes up a buy, or picks between branches: what the
+    /// deck is short of and what you weighed. Write it here instead of before the call;
+    /// leave it out of routine answers.
+    // The seat's harness keeps it, from the call; the server only accepts it.
+    #[allow(dead_code)]
+    pub why: Option<String>,
+    /// Your plan for this game in at most 40 words: the deck you are building and how
+    /// it wins. Only when a NOTES line asks for it, or when you change it.
+    pub plan: Option<String>,
+    /// How your game stands. Only with `read`.
+    #[schemars(with = "Option<Standing>")]
+    pub standing: Option<String>,
+    /// Only when a NOTES line asks for it: in at most 40 words, what most holds your
+    /// deck back and what you will do about it.
+    pub read: Option<String>,
 }
+
+/// How a model judges its game to stand.
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum Standing {
+    Ahead,
+    Even,
+    Behind,
+    Unclear,
+}
+
+pub(crate) const STANDINGS: [&str; 4] = ["ahead", "even", "behind", "unclear"];
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +195,72 @@ pub struct Presentation {
     /// The last chat line shown.
     last_chat: Option<u64>,
     undos: u64,
+    /// The session asked to be told when its plan or a read of its position is wanted.
+    pub note_cues: bool,
+    notes: NotesAsked,
+}
+
+/// What one session's model has been asked for and has given of its plan and its reads
+/// of the position. A new session starts over: its model has a plan to state afresh.
+#[derive(Clone, Copy, Default)]
+struct NotesAsked {
+    plan: bool,
+    /// The seat's own turn its last read was given in.
+    read_turn: Option<u32>,
+    /// The seat has shuffled since that read.
+    reshuffled: bool,
+    /// The turn the session was last asked in, by its player and number: once a turn.
+    asked: Option<(Option<u8>, Option<u32>)>,
+}
+
+/// A read is wanted at least every this many of the seat's own turns.
+const READ_EVERY: u32 = 3;
+
+/// Whether the game's end is near enough that the seat's read is wanted every turn:
+/// few Provinces or Colonies left, or two piles all but empty.
+fn ending_in_view(view: &AgentView) -> bool {
+    let low = view.supply.iter().filter(|p| p.count <= 2).count();
+    low >= 2
+        || (view.supply.iter())
+            .any(|p| matches!(p.card.as_str(), "Province" | "Colony") && p.count <= 4)
+}
+
+/// Whether an answer to `d` may change the seat's deck for good: its `why` is wanted.
+fn changes_deck(d: &AgentDecision) -> bool {
+    matches!(d.purpose.as_str(), "gain" | "trash" | "exile")
+        || d.options.iter().any(|o| o.action == "buy")
+}
+
+impl NotesAsked {
+    /// The `NOTES` line for the decision `view` shows its own seat: `why` where the
+    /// answer may change its deck, and its plan or a read when one is due and the turn
+    /// hasn't asked already.
+    fn cue(&mut self, view: &AgentView) -> Option<String> {
+        let mut wanted = vec![];
+        if view.decision.as_ref().is_some_and(changes_deck) {
+            wanted.push("why (for a buy, gain or trash)");
+        }
+        let turn = (view.turn.player, view.turn.number);
+        if self.asked != Some(turn) {
+            let own = view.turn.number.filter(|_| view.turn.your_turn);
+            let read = own.is_some_and(|n| {
+                self.reshuffled
+                    || n >= self.read_turn.unwrap_or(0) + READ_EVERY
+                    || (ending_in_view(view) && self.read_turn != Some(n))
+            });
+            if !self.plan {
+                wanted.push("plan");
+            }
+            if read {
+                wanted.push("standing and read");
+            }
+            if !self.plan || read {
+                self.asked = Some(turn);
+            }
+        }
+        (!wanted.is_empty())
+            .then(|| format!("NOTES wanted with your next step: {}.", wanted.join(", ")))
+    }
 }
 
 /// How many of the chat's lines a full rendering shows.
@@ -415,6 +510,16 @@ const ADVICE_WANTED: &str = "ADVISING: a person holds this seat and answers its 
 /// Request metadata controlling instructional clock text. Clock observations are always returned.
 pub(crate) const CLOCK_CUES_META: &str = "dominion.arena/clockCues";
 
+/// Request metadata asking for `NOTES` lines: when the seat's plan or a read of its
+/// position is wanted with its next step. For a harness that keeps what its model says.
+pub(crate) const NOTE_CUES_META: &str = "dominion.arena/noteCues";
+
+pub(crate) fn show_note_cues(meta: &rmcp::model::RequestMetaObject) -> bool {
+    meta.get(NOTE_CUES_META)
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
 pub(crate) fn show_clock_cues(meta: &rmcp::model::RequestMetaObject) -> bool {
     meta.get(CLOCK_CUES_META)
         .and_then(serde_json::Value::as_bool)
@@ -472,6 +577,16 @@ pub(crate) fn clock_cue(
 }
 
 impl Presentation {
+    /// Takes note of what an answer just given said of the seat's plan and position,
+    /// `turn` being the seat's own turn if it answered in one.
+    pub fn noted(&mut self, plan: bool, read: bool, turn: Option<u32>) {
+        self.notes.plan |= plan;
+        if read {
+            self.notes.reshuffled = false;
+            self.notes.read_turn = turn.or(self.notes.read_turn);
+        }
+    }
+
     pub fn render(
         &mut self,
         seat: &crate::hub::Seat,
@@ -503,6 +618,7 @@ impl Presentation {
                 seat: Some(seat.clone()),
                 shown,
                 undos,
+                note_cues: self.note_cues,
                 ..Self::default()
             };
         } else if self.undos != undos {
@@ -570,6 +686,12 @@ impl Presentation {
                 }
             }
         }
+        if (logs.iter())
+            .filter(|e| self.last_log.is_none_or(|seq| e.seq > seq))
+            .any(|e| e.kind.starts_with("shuffle") && e.player == Some(seat.seat.0))
+        {
+            self.notes.reshuffled = true;
+        }
         if !unseen.is_empty() {
             text.push_str("\nLOG");
             for entry in unseen.iter().skip(unseen.len().saturating_sub(50)) {
@@ -614,7 +736,21 @@ impl Presentation {
         }
         let rendered = dominion_agent::text::render(view);
         if let Some(index) = rendered.find("DECISION ") {
-            if clock_cues && let Some(cue) = clock_cue(view, clock.as_ref(), clock_info.as_ref()) {
+            let own = (view.decision.as_ref())
+                .is_some_and(|d| d.player.is_none_or(|p| Some(p) == view.seat));
+            // A seat short of time is asked for nothing but its move.
+            let pressed = clock_cue(view, clock.as_ref(), clock_info.as_ref());
+            if self.note_cues
+                && pressed.is_none()
+                && advising.is_none()
+                && own
+                && view.game.running
+                && let Some(cue) = self.notes.cue(view)
+            {
+                text.push('\n');
+                text.push_str(&cue);
+            }
+            if clock_cues && let Some(cue) = pressed {
                 text.push('\n');
                 text.push_str(&cue);
             }
@@ -698,6 +834,107 @@ mod tests {
                 advising: None,
             },
         )
+    }
+
+    #[test]
+    fn a_plan_and_reads_are_asked_for_once_a_turn_when_due() {
+        let (seat, mut observation) = observation();
+        let d = observation.view.decision.as_mut().unwrap();
+        d.options.retain(|o| o.action != "buy");
+        let notes = |shown: &mut Presentation, observation: &PlayObservation| {
+            let (text, _) = shown.render(&seat, observation, false, false);
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("NOTES"))
+                .map(String::from);
+            let before = (text.find("NOTES")).zip(text.find("DECISION "));
+            assert!(before.is_none_or(|(notes, decision)| notes < decision));
+            line
+        };
+        assert_eq!(notes(&mut Presentation::default(), &observation), None);
+        let mut shown = Presentation {
+            note_cues: true,
+            ..Presentation::default()
+        };
+        let plan = Some("NOTES wanted with your next step: plan.".to_string());
+        assert_eq!(notes(&mut shown, &observation), plan);
+        // Not again in the turn it went unanswered in, but in the next.
+        assert_eq!(notes(&mut shown, &observation), None);
+        observation.view.turn.number = Some(2);
+        assert_eq!(notes(&mut shown, &observation), plan);
+        shown.noted(true, false, Some(2));
+        let read = Some("NOTES wanted with your next step: standing and read.".to_string());
+        observation.view.turn.number = Some(3);
+        assert_eq!(notes(&mut shown, &observation), read);
+        shown.noted(false, true, Some(3));
+        observation.view.turn.number = Some(5);
+        assert_eq!(notes(&mut shown, &observation), None);
+        // Its own shuffle makes one due, another player's doesn't.
+        let shuffle = |seq, player| LogEntry {
+            seq,
+            kind: "shuffled".into(),
+            player: Some(player),
+            card: None,
+            text: "shuffles".into(),
+        };
+        observation.log.push(shuffle(900, 1));
+        assert_eq!(notes(&mut shown, &observation), None);
+        observation.view.turn.number = Some(6);
+        observation.log.push(shuffle(901, 0));
+        assert_eq!(notes(&mut shown, &observation), read);
+        shown.noted(false, true, Some(6));
+        // Every turn once the Provinces run low, and in no turn of another player's.
+        (observation.view.supply.iter_mut())
+            .find(|p| p.card == "Province")
+            .unwrap()
+            .count = 4;
+        observation.view.turn.number = Some(7);
+        observation.view.turn.your_turn = false;
+        assert_eq!(notes(&mut shown, &observation), None);
+        observation.view.turn.number = Some(8);
+        observation.view.turn.your_turn = true;
+        assert_eq!(notes(&mut shown, &observation), read);
+        // Never of a seat short of time, or of a model advising a person.
+        observation.view.turn.number = Some(9);
+        observation.advising = Some(crate::hub::Advising { wanted: false });
+        assert_eq!(notes(&mut shown, &observation), None);
+    }
+
+    #[test]
+    fn why_is_asked_for_wherever_an_answer_may_change_the_deck() {
+        let (seat, mut observation) = observation();
+        let mut shown = Presentation {
+            note_cues: true,
+            ..Presentation::default()
+        };
+        shown.noted(true, true, Some(1));
+        let asked = |shown: &mut Presentation, observation: &PlayObservation| {
+            let (text, _) = shown.render(&seat, observation, false, false);
+            text.lines()
+                .any(|l| l == "NOTES wanted with your next step: why (for a buy, gain or trash).")
+        };
+        let d = observation.view.decision.as_mut().unwrap();
+        d.options.retain(|o| o.action != "buy");
+        assert!(!asked(&mut shown, &observation));
+        // At every such decision, not once a turn.
+        observation.view.decision.as_mut().unwrap().purpose = "trash".into();
+        assert!(asked(&mut shown, &observation));
+        assert!(asked(&mut shown, &observation));
+    }
+
+    #[test]
+    fn step_takes_the_notes_as_optional_arguments() {
+        let tool = crate::mcp::tool_definition("step").unwrap();
+        let properties = &tool.input_schema["properties"];
+        for name in ["why", "plan", "read"] {
+            assert!(properties[name]["description"].as_str().is_some(), "{name}");
+        }
+        let schema = serde_json::to_string(&*tool.input_schema).unwrap();
+        for word in STANDINGS {
+            assert!(schema.contains(&format!("\"{word}\"")), "{word}");
+        }
+        let required = serde_json::to_string(&tool.input_schema["required"]).unwrap();
+        assert_eq!(required, r#"["decision"]"#);
     }
 
     #[test]
@@ -938,6 +1175,10 @@ mod tests {
                 name: None,
                 expect: Some(vec![expected]),
                 timeout_s: None,
+                why: None,
+                plan: None,
+                standing: None,
+                read: None,
             };
             assert!(validate_expect(&d, &params).is_ok());
         }

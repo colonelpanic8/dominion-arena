@@ -870,7 +870,7 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
     }
     let kept = dominion_protocol::lobby::official_game_id(&first.game_id);
     assert!(crate::arena::is_official(&kept));
-    let page = arena.transcript(&kept, 0).unwrap();
+    let page = arena.transcript(&kept, 0, false).unwrap();
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].agent, "fixture-agent");
     let response = http
