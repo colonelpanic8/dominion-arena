@@ -158,6 +158,8 @@ pub(super) enum ChoiceShape {
     Select(Selection, (dominion_engine::Opt, &'static str)),
     /// A COMPLEX_OR of one branch per option.
     Branches(Vec<Branch>),
+    /// An ability (AbilityNames) of the asking card per option, about this card.
+    Abilities(Vec<(dominion_engine::Opt, &'static str)>, Option<Card>),
 }
 
 /// Option `select` leads straight to the engine's next question, `purpose`'s choice of
@@ -257,6 +259,23 @@ fn base_choice_shape(
             )),
             Branch::Button(Opt::Mode(1), "TORTURER_GAIN_CURSE", "TORTURER_MAY_CURSE"),
         ]),
+        // What a split ability's outcomes answer, asked alone: the same abilities.
+        (card, options) if d.purpose == Purpose::Either => {
+            let (_, outcomes) =
+                (0..4).find_map(|a| split_ability(card, a).filter(|(p, _)| *p == d.purpose))?;
+            if options.len() != outcomes.len()
+                || outcomes.iter().zip(options).any(|((_, o), x)| o != x)
+            {
+                return None;
+            }
+            let gained = view.log().iter().rev().find_map(|e| match e {
+                dominion_engine::Event::Gained { player, card, .. } if *player == d.player => {
+                    Some(*card)
+                }
+                _ => None,
+            });
+            ChoiceShape::Abilities(outcomes.iter().map(|&(s, o)| (o, s)).collect(), gained)
+        }
         (Card::Mill, [Opt::Yes, Opt::No]) => ChoiceShape::Select(
             select_from_hand(
                 view,
@@ -393,6 +412,7 @@ pub(super) fn binding(
         (Some(Steward), P::Trash) => ("TRASH", "STEWARD_TRASH"),
         (Some(Swindler), P::Gain) => ("GAIN", "SWINDLER"),
         (Some(Torturer), P::Either) => ("COMPLEX_OR", "TORTURER_DISCARD_OR_CURSE"),
+        (Some(Watchtower | Sleigh), P::Either) => ("RESOLVE_ABILITY", "GAME_RESOLVE_ABILITY"),
         (Some(Torturer), P::Discard) => ("DISCARD", "TORTURER_MAY_DISCARD"),
         (Some(TradingPost), P::Trash) => ("TRASH", "TRADING_POST"),
         (Some(Upgrade), P::Trash) => ("TRASH", "UPGRADE_TRASH"),
@@ -484,6 +504,33 @@ pub(super) fn mode(card: Card, mode: u8) -> Option<&'static str> {
         _ => return SETS.iter().find_map(|s| (s.mode)(card, mode)),
     };
     choices.get(usize::from(mode)).copied()
+}
+
+/// An ability their client offers as one per outcome, where the engine asks which once
+/// it is used: each outcome's AbilityNames symbol and the option answering the engine's
+/// question (`purpose`'s, from the card).
+pub(super) fn split_ability(
+    card: Card,
+    ability: u8,
+) -> Option<(Purpose, &'static [(&'static str, dominion_engine::Opt)])> {
+    use dominion_engine::Opt::Mode;
+    Some(match (card, ability) {
+        (Card::Watchtower, 0) => (
+            Purpose::Either,
+            &[
+                ("WATCHTOWER_TRASH_REACTION", Mode(0)),
+                ("WATCHTOWER_TOPDECK_REACTION", Mode(1)),
+            ],
+        ),
+        (Card::Sleigh, 1) => (
+            Purpose::Either,
+            &[
+                ("SLEIGH_PUT_IN_HAND_REACTION", Mode(0)),
+                ("SLEIGH_TOPDECK_REACTION", Mode(1)),
+            ],
+        ),
+        _ => return None,
+    })
 }
 
 pub(super) fn ability(card: Card, ability: u8) -> Option<&'static str> {

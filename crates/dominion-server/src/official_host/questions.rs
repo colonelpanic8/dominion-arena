@@ -712,6 +712,39 @@ fn shaped(
                 },
             )
         }
+        semantics::ChoiceShape::Abilities(abilities, about) => {
+            let arguments = match about {
+                Some(card) => vec![semantics::names_of(c, [card])?],
+                None => vec![],
+            };
+            let elements = abilities
+                .iter()
+                .map(|(_, symbol)| {
+                    Ok(Ability {
+                        description_type: if arguments.is_empty() { 1 } else { 2 },
+                        name: c.symbol("AbilityNames", symbol)?,
+                        association: desc.association,
+                        arguments: arguments.clone(),
+                        optional: false,
+                        copy_index: 0,
+                        copy_total: 1,
+                    })
+                })
+                .collect::<Result<Vec<_>, ProjectionError>>()?;
+            let targets = abilities
+                .iter()
+                .map(|(o, _)| offered(o))
+                .collect::<Result<Vec<_>, _>>()?;
+            (
+                choice(desc, QuestionElements::Abilities(elements), 1, 1, -1)?,
+                AnswerPlan::Options {
+                    targets,
+                    min: 1,
+                    max: 1,
+                    decline: None,
+                },
+            )
+        }
         semantics::ChoiceShape::Branches(branches) => {
             let mut children = vec![];
             let mut plans = vec![];
@@ -1037,6 +1070,8 @@ pub(super) fn prepare(
             let triggers = view.pending_triggers();
             let mut abilities = vec![];
             let mut targets = vec![];
+            let mut plans = vec![];
+            let mut split = false;
             let mut optional = false;
             for &o in options {
                 match o {
@@ -1044,9 +1079,19 @@ pub(super) fn prepare(
                         let t = triggers
                             .get(usize::from(i))
                             .ok_or(ProjectionError::Inconsistent("trigger index"))?;
-                        let symbol = semantics::ability(t.card, t.ability).ok_or_else(|| {
-                            semantics::gap(d, &format!("ability {}:{}", t.card.name(), t.ability))
-                        })?;
+                        let outcomes = semantics::split_ability(t.card, t.ability);
+                        let symbols: Vec<_> = match outcomes {
+                            Some((_, outcomes)) => outcomes.iter().map(|(s, _)| *s).collect(),
+                            None => {
+                                vec![semantics::ability(t.card, t.ability).ok_or_else(|| {
+                                    semantics::gap(
+                                        d,
+                                        &format!("ability {}:{}", t.card.name(), t.ability),
+                                    )
+                                })?]
+                            }
+                        };
+                        let symbol = symbols[0];
                         let arguments = if t.card == Card::Haven {
                             let lasting = view
                                 .lasting()
@@ -1066,44 +1111,57 @@ pub(super) fn prepare(
                         } else {
                             semantics::ability_arguments(view, d, t, symbol, c)?
                         };
-                        abilities.push(Ability {
-                            description_type: if arguments.is_empty() { 1 } else { 2 },
-                            name: c.symbol("AbilityNames", symbol)?,
-                            association: t
-                                .source
-                                .and_then(|s| ids.get(&s).copied())
-                                .or_else(|| landscapes.get(&t.card).copied())
-                                .or_else(|| {
-                                    // A lasting effect's: its card, else the cards it holds.
-                                    let l = view
-                                        .lasting()
-                                        .into_iter()
-                                        .find(|l| Some(l.id) == t.lasting)?;
-                                    l.source
-                                        .into_iter()
-                                        .chain(l.data.cards.iter().copied())
-                                        .find_map(|id| ids.get(&id).copied())
-                                })
-                                // Another of that card's effects (Tiara's names none; a
-                                // second Scheme's card may be on the deck already).
-                                .or_else(|| {
-                                    view.lasting()
-                                        .iter()
-                                        .filter(|l| l.card == t.card && l.owner == t.owner)
-                                        .find_map(|l| ids.get(&l.source?).copied())
-                                })
-                                // A State is no card on the table to point at.
-                                .or_else(|| {
-                                    (t.card.kind() == dominion_engine::Kind::State).then_some(-1)
-                                })
-                                .ok_or_else(|| {
-                                    semantics::gap(d, "ability association unavailable")
-                                })?,
-                            arguments,
-                            optional: t.optional,
-                            copy_index: 0,
-                            copy_total: 1,
-                        });
+                        let association = t
+                            .source
+                            .and_then(|s| ids.get(&s).copied())
+                            .or_else(|| landscapes.get(&t.card).copied())
+                            .or_else(|| {
+                                // A lasting effect's: its card, else the cards it holds.
+                                let l = view
+                                    .lasting()
+                                    .into_iter()
+                                    .find(|l| Some(l.id) == t.lasting)?;
+                                l.source
+                                    .into_iter()
+                                    .chain(l.data.cards.iter().copied())
+                                    .find_map(|id| ids.get(&id).copied())
+                            })
+                            // Another of that card's effects (Tiara's names none; a
+                            // second Scheme's card may be on the deck already).
+                            .or_else(|| {
+                                view.lasting()
+                                    .iter()
+                                    .filter(|l| l.card == t.card && l.owner == t.owner)
+                                    .find_map(|l| ids.get(&l.source?).copied())
+                            })
+                            // A State is no card on the table to point at.
+                            .or_else(|| {
+                                (t.card.kind() == dominion_engine::Kind::State).then_some(-1)
+                            })
+                            .ok_or_else(|| semantics::gap(d, "ability association unavailable"))?;
+                        for (n, symbol) in symbols.iter().enumerate() {
+                            abilities.push(Ability {
+                                description_type: if arguments.is_empty() { 1 } else { 2 },
+                                name: c.symbol("AbilityNames", symbol)?,
+                                association,
+                                arguments: arguments.clone(),
+                                optional: t.optional,
+                                copy_index: 0,
+                                copy_total: 1,
+                            });
+                            plans.push(match outcomes {
+                                Some((purpose, outcomes)) => AnswerPlan::Then {
+                                    first: Response::option(o),
+                                    purpose,
+                                    source: Some(t.card),
+                                    then: Box::new(AnswerPlan::Constant(Response::option(
+                                        outcomes[n].1,
+                                    ))),
+                                },
+                                None => AnswerPlan::Constant(Response::option(o)),
+                            });
+                        }
+                        split |= outcomes.is_some();
                         targets.push(o);
                     }
                     Opt::No => optional = true,
@@ -1127,11 +1185,22 @@ pub(super) fn prepare(
                         -1
                     },
                 )?,
-                AnswerPlan::Options {
-                    targets,
-                    min: *min,
-                    max: *max,
-                    decline: optional.then_some(Opt::No),
+                match (split, optional) {
+                    (false, _) => AnswerPlan::Options {
+                        targets,
+                        min: *min,
+                        max: *max,
+                        decline: optional.then_some(Opt::No),
+                    },
+                    // One ability per outcome: one of them at a time.
+                    _ if *max != 1 => {
+                        return Err(semantics::gap(d, "abilities by outcome, several at once"));
+                    }
+                    (true, false) => AnswerPlan::Or(plans),
+                    (true, true) => AnswerPlan::Decline {
+                        decline: Response::option(Opt::No),
+                        otherwise: Box::new(AnswerPlan::Or(plans)),
+                    },
                 },
             )
         }

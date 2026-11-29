@@ -296,6 +296,7 @@ pub(super) fn ability_arguments(
             .ok()
             .and_then(|i| Card::ALL.get(i).copied()),
         "GATEKEEPER_EXILE" | "TOPDECK_REACTION" => t.source.and_then(|id| view.card(id)),
+        "SLEIGH_PUT_IN_HAND_REACTION" | "SLEIGH_TOPDECK_REACTION" => super::occasion_card(view, t),
         "DELAY_PLAY" | "TURTLE_PLAY" => view
             .lasting()
             .into_iter()
@@ -338,6 +339,10 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("QuestionTypes", "EXILE"),
         ],
         Cavalry => &[("AbilityNames", "CAVALRY")],
+        Sleigh => &[
+            ("AbilityNames", "SLEIGH_PUT_IN_HAND_REACTION"),
+            ("AbilityNames", "SLEIGH_TOPDECK_REACTION"),
+        ],
         Displace => &[
             ("QuestionIds", "DISPLACE_EXILE"),
             ("QuestionIds", "DISPLACE_GAIN"),
@@ -503,6 +508,7 @@ pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
         CamelTrain => &["exile", "pile-selection", "duration-ability"],
         Cardinal => &["exile", "off-turn-attack", "looking", "card-selection"],
         Cavalry => &["non-supply-pile", "duration-ability"],
+        Sleigh => &["non-supply-pile", "reaction-ability"],
         Coven => &["exile", "off-turn-attack"],
         Displace => &[
             "exile",

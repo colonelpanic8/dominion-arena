@@ -47,4 +47,10 @@ export const OFFICIAL_TRANSPORT = [
     },
     steps: ['until Alice Copper+Copper+Copper: Silver', 'treasures', 'buy Transport'],
   },
+  {
+    name: 'watchtower-reaction',
+    about: "Watchtower's reaction to a gain, an ability for trashing it and one for topdecking it",
+    spec: { kingdom: ['Watchtower', 'Workshop', 'Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Festival'] },
+    steps: ['until Alice Workshop+Watchtower: Workshop, Watchtower, Silver', 'play Workshop', 'pick Silver'],
+  },
 ];

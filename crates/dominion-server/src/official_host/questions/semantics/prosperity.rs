@@ -147,7 +147,9 @@ pub(super) fn choice_shape(
 
 pub(super) fn ability_arguments(view: &View<'_>, t: &Trigger, c: &WireCatalog) -> AbilityArguments {
     match (t.card, t.ability) {
-        (Card::RoyalSeal | Card::Tiara, 0) => Some(ability_card(t, occasion_card(view, t), c)),
+        (Card::RoyalSeal | Card::Tiara | Card::Watchtower, 0) => {
+            Some(ability_card(t, occasion_card(view, t), c))
+        }
         // "gain Smithy (Talisman)"
         (Card::Talisman, 0) => Some(ability_card(t, occasion_card(view, t), c).and_then(
             |mut args| {
@@ -235,6 +237,10 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("QuestionTypes", "PLAY"),
         ],
         TradeRoute => &[("QuestionIds", "TRADE_ROUTE"), ("QuestionTypes", "TRASH")],
+        Watchtower => &[
+            ("AbilityNames", "WATCHTOWER_TOPDECK_REACTION"),
+            ("AbilityNames", "WATCHTOWER_TRASH_REACTION"),
+        ],
         Vault => &[
             ("DeclineButtonIds", "VAULT_NO_DISCARD"),
             ("QuestionIds", "VAULT_OTHER"),
@@ -277,6 +283,7 @@ pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
         Tiara => &["repeated-play", "card-selection", "optional-ability"],
         TradeRoute => &["card-selection", "pile-tokens"],
         Vault => &["card-selection", "optional-effect"],
+        Watchtower => &["reaction-ability"],
         _ => return None,
     })
 }
