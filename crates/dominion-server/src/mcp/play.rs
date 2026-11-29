@@ -65,7 +65,7 @@ pub struct StepParams {
     /// Your plan for this game in at most 40 words: the deck you are building and how
     /// it wins. Only when a NOTES line asks for it, or when you change it.
     pub plan: Option<String>,
-    /// How your game stands. Only with `read`.
+    /// How your game stands, from far behind to far ahead. Only with `read`.
     #[schemars(with = "Option<Standing>")]
     pub standing: Option<String>,
     /// Only when a NOTES line asks for it: in at most 40 words, what most holds your
@@ -78,13 +78,35 @@ pub struct StepParams {
 #[serde(rename_all = "lowercase")]
 #[allow(dead_code)]
 pub enum Standing {
-    Ahead,
-    Even,
+    #[serde(rename = "far behind")]
+    FarBehind,
     Behind,
+    Even,
+    Ahead,
+    #[serde(rename = "far ahead")]
+    FarAhead,
     Unclear,
 }
 
-pub(crate) const STANDINGS: [&str; 4] = ["ahead", "even", "behind", "unclear"];
+pub(crate) const STANDINGS: [&str; 6] = [
+    "far behind",
+    "behind",
+    "even",
+    "ahead",
+    "far ahead",
+    "unclear",
+];
+
+/// A standing as a model wrote it, if it is one: "Far-Behind" is "far behind".
+pub(crate) fn standing(said: &str) -> Option<&'static str> {
+    let words: Vec<String> = said
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '_'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let said = words.join(" ");
+    STANDINGS.into_iter().find(|s| *s == said)
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

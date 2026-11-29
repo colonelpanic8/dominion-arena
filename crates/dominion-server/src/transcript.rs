@@ -642,8 +642,8 @@ impl Normalizer {
                 if matches!(data["tool"].as_str(), Some("answer" | "step")) {
                     let standing = args["standing"]
                         .as_str()
-                        .map(|s| s.trim().to_lowercase())
-                        .filter(|s| crate::mcp::play::STANDINGS.contains(&s.as_str()));
+                        .and_then(crate::mcp::play::standing)
+                        .map(String::from);
                     for (kind, name, said) in [
                         (Kind::Plan, "plan", note(&args["plan"])),
                         (Kind::Standing, "standing", standing),
@@ -771,7 +771,7 @@ mod tests {
         let said = n.record(
             "request",
             &json!({"tool":"step","arguments":{"decision":"d1","indices":[],
-                "why":"  short of draw:\nSmithy  ","plan":long,"standing":"Behind","read":"no village yet"}}),
+                "why":"  short of draw:\nSmithy  ","plan":long,"standing":"Far_Behind","read":"no village yet"}}),
             1,
         );
         assert_eq!(
@@ -786,7 +786,7 @@ mod tests {
         );
         assert!(said[0].text.ends_with("word…"));
         assert_eq!(said[0].text.split_whitespace().count(), NOTE_WORDS);
-        assert_eq!(said[1].text, "behind");
+        assert_eq!(said[1].text, "far behind");
         assert_eq!(said[3].text, "short of draw: Smithy");
         let none = n.record(
             "request",

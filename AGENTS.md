@@ -240,7 +240,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/game/menu.rs        the game menu (Resign, Lobby) and the question before resigning
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
                           beside the chat, the dialog over the game, `/game/<id>/agents`;
-                          `AgentNotes`, each agent's plan and reads over the pane
+                          `AgentNotes`, the agents' standings charted and each one's
+                          plan and read, over the pane
   src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,
                           `standing`, `read`), placed at the log line each move made
                           (`Notes`, pure, folded from the transcript's notes page; what a

@@ -32,18 +32,22 @@ impl NoteKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
-    Ahead,
-    Even,
+    FarBehind,
     Behind,
+    Even,
+    Ahead,
+    FarAhead,
     Unclear,
 }
 
 impl Standing {
     fn parse(word: &str) -> Option<Standing> {
         Some(match word.trim() {
-            "ahead" => Standing::Ahead,
-            "even" => Standing::Even,
+            "far behind" => Standing::FarBehind,
             "behind" => Standing::Behind,
+            "even" => Standing::Even,
+            "ahead" => Standing::Ahead,
+            "far ahead" => Standing::FarAhead,
             "unclear" => Standing::Unclear,
             _ => return None,
         })
@@ -51,11 +55,30 @@ impl Standing {
 
     pub fn word(self) -> &'static str {
         match self {
-            Standing::Ahead => "ahead",
-            Standing::Even => "even",
+            Standing::FarBehind => "far behind",
             Standing::Behind => "behind",
+            Standing::Even => "even",
+            Standing::Ahead => "ahead",
+            Standing::FarAhead => "far ahead",
             Standing::Unclear => "unclear",
         }
+    }
+
+    /// Its CSS class: `standing-far-behind`.
+    pub fn class(self) -> String {
+        format!("standing-{}", self.word().replace(' ', "-"))
+    }
+
+    /// How far ahead, from -2 to 2. An unclear game is nowhere on that line.
+    pub fn level(self) -> Option<i8> {
+        Some(match self {
+            Standing::FarBehind => -2,
+            Standing::Behind => -1,
+            Standing::Even => 0,
+            Standing::Ahead => 1,
+            Standing::FarAhead => 2,
+            Standing::Unclear => return None,
+        })
     }
 }
 
@@ -226,6 +249,33 @@ impl Notes {
         (self.notes.iter()).filter(move |n| n.seat == seat && n.kind == kind)
     }
 
+    /// Each seat's judgements of its game as a line: where its reads fall across the
+    /// game (0 at the first read anyone gave, 1 at the last) and how far ahead it
+    /// judged itself (`Standing::level`). Unclear reads are no point of it.
+    pub fn standings(&self) -> Vec<(u8, Vec<(f64, i8)>)> {
+        let points = |seat| {
+            (self.of(seat, NoteKind::Read))
+                .filter_map(|n| Some((n.seq, n.standing?.level()?)))
+                .collect::<Vec<_>>()
+        };
+        let lines: Vec<(u8, Vec<(usize, i8)>)> = (self.agents().into_keys())
+            .map(|seat| (seat, points(seat)))
+            .filter(|(_, points)| !points.is_empty())
+            .collect();
+        let seqs = || lines.iter().flat_map(|(_, points)| points).map(|p| p.0);
+        let (first, last) = (seqs().min().unwrap_or(0), seqs().max().unwrap_or(0));
+        let across = |seq: usize| match last - first {
+            0 => 0.5,
+            span => (seq - first) as f64 / span as f64,
+        };
+        (lines.iter())
+            .map(|(seat, points)| {
+                let points = points.iter().map(|&(seq, level)| (across(seq), level));
+                (*seat, points.collect())
+            })
+            .collect()
+    }
+
     /// The notes placed at log entries `from..until`.
     pub fn within(&self, from: usize, until: usize) -> Vec<Note> {
         (self.notes.iter())
@@ -342,7 +392,7 @@ mod tests {
         let all = page(&[
             (0, Kind::Game, "game/1", "Ada starts turn 1", false),
             (0, Kind::Plan, "plan-2", "Smithy money", false),
-            (0, Kind::Standing, "standing-3", "even", false),
+            (0, Kind::Standing, "standing-3", "far ahead", false),
             (0, Kind::Read, "read-4", "no draw yet", false),
             (0, Kind::Why, "why-5", "first draw card", false),
             (0, Kind::Action, "action-6", "Buy Smithy ($4)", false),
@@ -365,9 +415,34 @@ mod tests {
                 (0, NoteKind::Why, "first draw card", 2, false),
             ]
         );
-        assert_eq!(notes.notes[1].standing, Some(Standing::Even));
+        assert_eq!(notes.notes[1].standing, Some(Standing::FarAhead));
+        assert_eq!(Standing::FarAhead.class(), "standing-far-ahead");
         assert_eq!(notes.within(2, 3).len(), 3);
         assert!(notes.within(3, 9).is_empty());
+    }
+
+    #[test]
+    fn standings_are_lines_across_the_game_without_the_unclear_reads() {
+        let mut notes = Notes::default();
+        notes.merge(page(&[
+            (0, Kind::Standing, "s1", "behind", false),
+            (0, Kind::Action, "a1", "Buy Silver ($3)", false),
+            (0, Kind::Game, "game/10", "Ada buys a Silver", false),
+            (1, Kind::Standing, "s2", "unclear", false),
+            (1, Kind::Action, "a2", "Buy Silver ($3)", false),
+            (1, Kind::Game, "game/20", "Bo buys a Silver", false),
+            (0, Kind::Standing, "s3", "far ahead", false),
+            (0, Kind::Action, "a3", "Buy Gold ($6)", false),
+            (0, Kind::Game, "game/30", "Ada buys a Gold", false),
+            (1, Kind::Standing, "s4", "even", false),
+            (1, Kind::Action, "a4", "Buy Gold ($6)", false),
+            (1, Kind::Game, "game/50", "Bo buys a Gold", false),
+        ]));
+        assert_eq!(
+            notes.standings(),
+            [(0, vec![(0.0, -1), (0.5, 2)]), (1, vec![(1.0, 0)])]
+        );
+        assert!(Notes::default().standings().is_empty());
     }
 
     #[test]

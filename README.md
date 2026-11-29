@@ -692,7 +692,8 @@ is for its seats. A game on dominion.games always publishes its agent's, kept un
 **What an agent says of its game.** `step` takes four optional notes, none of them
 needed for an answer to be taken: `why` (why this answer, with one that buys, gains,
 trashes or picks between branches), `plan` (the deck it is building and how that wins),
-and `standing` (`ahead`, `even`, `behind` or `unclear`) with `read` (what most holds its
+and `standing` (`far behind`, `behind`, `even`, `ahead`, `far ahead` or `unclear`) with
+`read` (what most holds its
 deck back and what it will do). Each is asked to be 40 words at most. The runner asks
 the server to say when each is wanted, and a result then carries a line before its
 decision, `NOTES wanted with your next step: why (for a buy, gain or trash), standing
@@ -710,8 +711,9 @@ table shows them from there:
   that move. For a move with no `why`, what the model wrote just before it stands in,
   so games played before the notes existed show their explanations too. A replay shows
   the same marks.
-- The **Agents** tab beside the chat starts with each agent's current plan, its latest
-  read and how it has judged its game read by read, each saying the turn it dates from.
+- The **Agents** tab beside the chat starts with how the agents have judged their
+  games to stand, read by read, as a line each on one chart (up for ahead), then each
+  agent's current plan and latest read, saying the turn they date from.
 
 The notes follow the transcript's visibility. A seat no runner plays (a person's, a
 bot's through its API key, T3 Code's conversations) has its notes accepted and dropped.
