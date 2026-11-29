@@ -257,6 +257,11 @@ impl<'a> View<'a> {
         self.game.cost(card)
     }
 
+    /// The types a card has right now, asked by name (the cards of an empty pile).
+    pub fn card_types(&self, card: Card) -> Types {
+        self.game.card_types(card)
+    }
+
     /// Whether this viewer sees what `p` holds: their hand, face-down cards, Native
     /// Village mat.
     fn sees_held(&self, p: PlayerId) -> bool {

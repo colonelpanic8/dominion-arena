@@ -114,6 +114,24 @@ pub fn use_game() -> GameCtx {
     use_context::<GameCtx>()
 }
 
+/// Provides the game's [`card::EstateTypes`] to the cards drawn under it.
+pub fn use_estate_types(game: GameCtx) {
+    let types = use_memo(move || {
+        let st = game.state.read();
+        let pile = st
+            .view
+            .as_ref()?
+            .supply
+            .iter()
+            .find(|p| p.card == "Estate")?;
+        pile.types
+            .iter()
+            .any(|t| t == "Action")
+            .then(|| pile.types.clone())
+    });
+    use_context_provider(|| crate::card::EstateTypes(types));
+}
+
 /// What the source of a game shown without a seat lets its viewer do besides look.
 #[derive(Clone, Copy)]
 pub struct Powers {
