@@ -361,6 +361,10 @@ pub struct UndoAsk {
 pub struct TableExtras {
     /// Every player, by seat.
     pub players: Vec<PlayerTable>,
+    /// Supply piles, by `card`, known to hold cards of more than one name, never a
+    /// shuffled pile: dominion.games draws a card back under them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadowed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

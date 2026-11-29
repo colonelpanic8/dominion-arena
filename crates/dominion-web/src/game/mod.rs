@@ -28,6 +28,7 @@ use dioxus::prelude::*;
 use dominion_protocol::Answer;
 use dominion_protocol::api::{Change, GameSummary, SeatView};
 use futures_util::StreamExt;
+pub use model::Standby;
 pub use state::{Applied, GameState, Selection};
 
 /// A game as its page is given it: what every source of games provides (this server's
@@ -58,6 +59,10 @@ pub struct GameCtx {
     pub resign: Callback<()>,
     /// The question before resigning is open.
     pub resigning: Signal<bool>,
+    /// The viewer may resign the game.
+    pub may_resign: Memo<bool>,
+    /// What the source lets the viewer do with the agent at the seat shown.
+    pub standby: Memo<Option<Standby>>,
     pub offers: Memo<Offers>,
     /// The seats with a model at them, as the viewer may see them.
     pub models: model::Models,
@@ -102,11 +107,30 @@ pub fn use_game() -> GameCtx {
     use_context::<GameCtx>()
 }
 
-/// Provides a game that is only looked at: nothing is answered, undone or resigned.
+/// What the source of a game shown without a seat lets its viewer do besides look.
+#[derive(Clone, Copy)]
+pub struct Powers {
+    pub resign: Callback<()>,
+    pub may_resign: Memo<bool>,
+    pub standby: Memo<Option<Standby>>,
+}
+
+/// Those of a game only looked at: none.
+pub fn use_no_powers() -> Powers {
+    Powers {
+        resign: use_callback(|()| {}),
+        may_resign: use_memo(|| false),
+        standby: use_memo(|| None),
+    }
+}
+
+/// Provides a game shown without a seat here: nothing is answered or undone, and it is
+/// resigned only as `powers` allow.
 pub fn use_watched_game(
     game: Signal<String>,
     state: Signal<GameState>,
     offers: Memo<Offers>,
+    powers: Powers,
 ) -> GameCtx {
     let seat = use_signal(|| None);
     let watching = use_memo(|| true);
@@ -129,8 +153,10 @@ pub fn use_watched_game(
         undo: Callback::new(|_| {}),
         answer_undo: Callback::new(|_| {}),
         cancel_undo: Callback::new(|_| {}),
-        resign: Callback::new(|_| {}),
+        resign: powers.resign,
         resigning,
+        may_resign: powers.may_resign,
+        standby: powers.standby,
         offers,
         models,
         notes,
@@ -597,7 +623,7 @@ pub fn WaitingNotice(#[props(default)] style: String) -> Element {
 #[component]
 pub fn ViewToggle(table_on: Signal<bool>) -> Element {
     rsx! {
-        span { class: "view-toggle",
+        span { class: "seg view-toggle",
             button {
                 class: if table_on() { "toggle on" } else { "toggle" },
                 "data-view": "table",
@@ -614,54 +640,57 @@ pub fn ViewToggle(table_on: Signal<bool>) -> Element {
     }
 }
 
-/// The bar over every game: its title, whose view is shown (the children), how many
-/// watch, the view toggle and the menu.
+/// The plain page's bar: the game's title, whose view is shown (the children), how many
+/// watch, the view toggle and the ways out.
 #[component]
 pub fn GameBar(title: String, table_on: Signal<bool>, children: Element) -> Element {
-    let ctx = use_game();
-    let watchers = ctx.state.read().meta.watchers;
-    let endpoint = ctx.offers.read().model_controls.clone();
-    let me = use_account().me.read().clone();
-    let running = ctx
-        .state
-        .read()
-        .view
-        .as_ref()
-        .is_none_or(|v| v.game.running);
-    let game = ctx.game.read().clone();
     rsx! {
         div { class: "seat-bar",
             span { class: "game-title", "{title}" }
             {children}
-            if watchers > 0 {
-                span { class: "muted", "data-watchers": "{watchers}", title: "People watching this game", "{watchers} watching" }
-            }
-            if running && let (Some(url), Some(me)) = (endpoint, me) {
-                model::ModelControls { key: "{url}-{game}-{me.user.name}" }
-            }
+            Watchers {}
             ViewToggle { table_on }
-            menu::GameMenu {}
+            span { class: "right game-leave", menu::Leave {} }
+        }
+    }
+}
+
+#[component]
+fn Watchers() -> Element {
+    let watchers = use_game().state.read().meta.watchers;
+    rsx! {
+        if watchers > 0 {
+            span { class: "muted", "data-watchers": "{watchers}", title: "People watching this game", "{watchers} watching" }
         }
     }
 }
 
 /// The game of the [`GameCtx`] provided, on the table or as plain text under its bar:
 /// the one page every source of games is shown through. `who` says whose view it is and
-/// switches it; `extra` is what only this source has (an official account's panel).
+/// switches it; `extra` is what only this source has (an official account's connection).
+/// On the table both go in its Game tab.
 #[component]
 pub fn GameShell(title: String, who: Element, extra: Element) -> Element {
     let table_on = use_signal(table::table_mode);
-    let bar = rsx! {
-        GameBar { title, table_on, {who} }
-    };
     if table_on() {
         return rsx! {
-            table::TableGame { controls: rsx! { {bar} {extra} } }
+            table::TableGame {
+                about: rsx! {
+                    p { class: "game-name", "{title}" }
+                    div { class: "game-who", {who} Watchers {} }
+                    div { class: "game-opt",
+                        span { class: "game-opt-name", "View" }
+                        ViewToggle { table_on }
+                    }
+                    {extra}
+                },
+                tools: rsx! {},
+            }
         };
     }
     rsx! {
         div { class: "game-page",
-            {bar}
+            GameBar { title, table_on, {who} }
             {extra}
             WaitingNotice {}
             model::HeldNotice {}
@@ -718,6 +747,10 @@ pub fn GamePage(id: String) -> Element {
         }
     });
     let models = model::use_models(game, state, offers);
+    let may_resign = use_memo(move || {
+        seat.read().is_some() && (state.read().view.as_ref()).is_some_and(|v| v.game.running)
+    });
+    let standby = use_memo(|| None);
     let notes = crate::notes::use_notes(use_memo(move || offers.read().notes()));
     use_context_provider(|| GameCtx {
         game,
@@ -748,6 +781,8 @@ pub fn GamePage(id: String) -> Element {
             spawn(send_resign(live));
         }),
         resigning: Signal::new(false),
+        may_resign,
+        standby,
         offers,
         models,
         notes,

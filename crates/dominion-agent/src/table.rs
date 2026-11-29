@@ -662,6 +662,12 @@ impl Table {
                     discard_top: p.discard_top().and_then(name),
                 })
                 .collect(),
+            shadowed: view
+                .piles()
+                .filter(|p| p.in_supply() && !p.removed())
+                .filter(|p| p.names().is_some_and(|n| n.iter().any(|c| *c != n[0])))
+                .map(|p| p.card().name().to_string())
+                .collect(),
         }
     }
 

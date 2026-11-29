@@ -1,12 +1,13 @@
 //! What every producer of a view holds to beyond its JSON Schema: the names zones and
-//! landscape kinds go by, counts that add up (a zone's `order` too), decisions whose
-//! groups can be told apart, notes that count only tokens, and table extras that say no
-//! more than the view. The table and the agents read a view by these, whoever made it:
-//! the engine's projection and the dominion.games reducer both test theirs against
+//! landscape kinds go by, how piles out of the Supply and face-down ones are given,
+//! counts that add up (a zone's `order` too), decisions whose groups can be told
+//! apart, notes that count only tokens, and table extras that say no more than the
+//! view. The table and the agents read a view by these, whoever made it: the
+//! engine's projection and the dominion.games reducer both test theirs against
 //! [`violations`].
 
 use crate::api::TableExtras;
-use crate::{AgentDecision, AgentView, CardCount, PlayerView, SetupRole};
+use crate::{AgentDecision, AgentView, CardCount, PileKind, PlayerView, SetupRole};
 use std::collections::BTreeSet;
 
 /// The zones a player's `otherZones` holds: set-aside cards, cards taken off a deck
@@ -153,6 +154,22 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
             out.push(format!("uncertain cards are in {:?}", z.zone));
         }
     }
+    // A Kingdom pile is in the Supply. A face-down pile shows no card and is named for
+    // its own (the Black Market deck: "Black Market"). The Boons' and the Hexes' decks are
+    // `boons` and `hexes`, never piles.
+    for p in &view.non_supply {
+        if p.kingdom {
+            out.push(format!("{} is a Kingdom pile out of the Supply", p.card));
+        }
+    }
+    for p in view.supply.iter().chain(&view.non_supply) {
+        if p.hidden && (p.top.is_some() || p.cost.is_some()) {
+            out.push(format!("{} is face down with a card to show", p.card));
+        }
+        if p.types.iter().any(|t| t == "Boon" || t == "Hex") {
+            out.push(format!("{} is a pile of Boons or Hexes", p.card));
+        }
+    }
     for l in &view.landscapes {
         if !LANDSCAPE_KINDS.contains(&l.kind.as_str()) {
             out.push(format!("{} is a landscape of kind {:?}", l.card, l.kind));
@@ -210,6 +227,21 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
         }
         if t.discard_top.is_some() && p.discard.count == 0 {
             out.push(format!("{}'s empty discard pile has a top card", p.name));
+        }
+    }
+    for name in &table.shadowed {
+        let Some(p) = view.supply.iter().find(|p| &p.card == name) else {
+            out.push(format!(
+                "the table extras shadow {name}, which is no Supply pile"
+            ));
+            continue;
+        };
+        let alike = (p.structure.as_ref())
+            .is_some_and(|s| s.kind == PileKind::Shuffled || s.cards.len() < 2);
+        if p.hidden || p.count < 2 || alike {
+            out.push(format!(
+                "the table extras shadow {name}, whose cards the view can't know to differ"
+            ));
         }
     }
     out
