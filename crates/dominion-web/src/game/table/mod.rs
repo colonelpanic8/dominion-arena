@@ -244,6 +244,19 @@ impl TableCtx {
         });
     }
 
+    /// Answers the open decision with `options`.
+    pub fn answer_options(&self, options: Vec<u32>) {
+        let Some(ui) = self.ui.peek().clone() else {
+            return;
+        };
+        if self.busy() {
+            return;
+        }
+        if let Some(a) = Selection::new(options).answer(&ui.decision) {
+            self.submit(a);
+        }
+    }
+
     /// A click on target `t`.
     pub fn act(&self, t: usize) {
         let Some(ui) = self.ui.peek().clone() else {

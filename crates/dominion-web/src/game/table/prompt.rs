@@ -340,6 +340,8 @@ struct Btn {
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
     Target(usize),
+    /// Answers these options at once.
+    Options(Vec<u32>),
     Treasures,
     SelectAll,
     Confirm,
@@ -385,6 +387,19 @@ pub fn Buttons(
         && main.iter().all(|&i| u.inter.targets[i].action == "number");
     let picks = sel.picks().len();
     let mut row: Vec<Btn> = vec![];
+    let both: Vec<u32> = d.options.iter().take(2).map(|o| o.index).collect();
+    if let Some((label, icon)) = wording::shortcut(d)
+        && Selection::new(both.clone()).is_legal(d)
+    {
+        row.push(Btn {
+            label: label.into(),
+            icon: Some(icon),
+            count: None,
+            disabled: busy,
+            on: false,
+            what: Act::Options(both),
+        });
+    }
     if !numbers {
         for &i in &main {
             let t = &u.inter.targets[i];
@@ -397,7 +412,7 @@ pub fn Buttons(
                 } else if let Some((label, _)) = named {
                     label.into()
                 } else {
-                    t.label.clone()
+                    wording::mode_label(d, &t.label).unwrap_or_else(|| t.label.clone())
                 },
                 icon: if resolving {
                     Some("continue")
@@ -452,10 +467,13 @@ pub fn Buttons(
         let icon = match d.purpose.as_str() {
             _ if as_they_lie => Some("continue"),
             _ if none.is_some() => Some("refuse"),
-            "discard" => Some("discard-icon"),
+            "discard" | "pass" => Some("discard-icon"),
             "trash" => Some("trash-icon"),
             "top-deck" => Some("topdeck-icon"),
-            _ => None,
+            "overpay" => Some("buy"),
+            "set-aside" => Some("put-on-mat"),
+            "exile" => None,
+            _ => Some("continue"),
         };
         row.push(Btn {
             label: none.unwrap_or_else(|| wording::done(d)).into(),
@@ -546,7 +564,8 @@ pub fn Buttons(
                 let icon_url = b.icon.and_then(|k| {
                     let path = match k {
                         "1-card" | "2-card" | "3-card" | "1-coin" | "2-coin" | "3-coin"
-                        | "action" | "2-action" | "buy" | "gold" => {
+                        | "action" | "2-action" | "buy" | "gold" | "card-action"
+                        | "steed-card-action" | "put-on-mat" => {
                             return assets.file_url(&format!("images/buttons/{k}.png"));
                         }
                         "treasures" => "images/buttons/autoplay-treasures.png",
@@ -569,6 +588,7 @@ pub fn Buttons(
                     Act::SelectAll => Some("select-all"),
                     Act::Confirm => Some("confirm"),
                     Act::Decline => Some("decline"),
+                    Act::Options(_) => Some("shortcut"),
                     Act::Target(_) => None,
                 };
                 rsx! {
@@ -590,6 +610,7 @@ pub fn Buttons(
                                 Act::SelectAll => ctx.select_all(),
                                 Act::Confirm => ctx.confirm(),
                                 Act::Decline => ctx.decline(),
+                                Act::Options(o) => ctx.answer_options(o.clone()),
                             }
                         },
                         span { class: "dt-btn-label",

@@ -446,6 +446,27 @@ pub fn done(d: &AgentDecision) -> &'static str {
     }
 }
 
+/// dominion.games' button answering a "choose two" with its first two choices at once.
+pub fn shortcut(d: &AgentDecision) -> Option<(&'static str, &'static str)> {
+    if d.purpose != "mode" || d.options.len() < 2 {
+        return None;
+    }
+    Some(match d.source.as_deref()? {
+        "Pawn" => ("Card & Action", "card-action"),
+        "Trusty Steed" | "Courser" => ("Cards & Actions", "steed-card-action"),
+        _ => return None,
+    })
+}
+
+/// A choice's label as dominion.games' card modes word it: "+1 Coin" for "+$1".
+pub fn mode_label(d: &AgentDecision, label: &str) -> Option<String> {
+    if !matches!(d.purpose.as_str(), "mode" | "either") {
+        return None;
+    }
+    let n: u32 = label.strip_prefix("+$")?.parse().ok()?;
+    Some(format!("+{n} {}", if n == 1 { "Coin" } else { "Coins" }))
+}
+
 /// The Done button of a decision that may pick nothing, while nothing is picked.
 pub fn done_with_none(d: &AgentDecision) -> Option<&'static str> {
     if d.ordered || bounds(d).0 != 0 {
@@ -869,5 +890,15 @@ mod tests {
             ability_detail("Fair", "Fair: +1 Buy (optional)"),
             Some("+1 Buy (optional)")
         );
+    }
+
+    #[test]
+    fn coins_are_named_as_dominion_games_names_card_modes() {
+        let pawn = decision("choose", "mode", 2, 2, Some("Pawn"));
+        assert_eq!(mode_label(&pawn, "+$1").as_deref(), Some("+1 Coin"));
+        assert_eq!(mode_label(&pawn, "+$2").as_deref(), Some("+2 Coins"));
+        assert_eq!(mode_label(&pawn, "+1 Buy"), None);
+        let gain = decision("choose", "gain", 1, 1, Some("Workshop"));
+        assert_eq!(mode_label(&gain, "+$1"), None);
     }
 }
