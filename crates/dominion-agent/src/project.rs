@@ -190,7 +190,7 @@ fn view_of(game: &Game, known: &KnownCards, seat: Option<PlayerId>, cx: &Context
             None if pile.hidden() => Some(vec![]),
             None => None,
         }
-        .unwrap_or_else(|| shown.type_names().into_iter().map(String::from).collect());
+        .unwrap_or_else(|| v.card_types(shown).names().map(String::from).collect());
         let pile_cost = match pile.top() {
             Some(c) => v.cost_of(c),
             None if pile.hidden() => None,

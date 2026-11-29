@@ -74,6 +74,30 @@ fn price(cost: Option<dominion_protocol::Cost>, printed: Option<CardCost>) -> Op
     })
 }
 
+/// The Estate's types while it is an Action (Inheritance, during the turns of a player
+/// who bought it), provided by the game shown. Every Estate is then drawn as
+/// dominion.games draws a card from the types it has now: in Mill's frame and boxes, its
+/// text Inheritance's instruction.
+#[derive(Clone, Copy)]
+pub struct EstateTypes(pub Memo<Option<Vec<String>>>);
+
+/// dominion.games' text for an Estate that is an Action (its `INHERITANCE_INSTRUCTIONS`).
+const INHERITED_ESTATE_TEXT: &str = "Play the card with//your Estate token,//leaving it there.";
+
+/// The card whose frame and boxes an Estate that is an Action is drawn with.
+const INHERITED_ESTATE_FRAME: &str = "Mill";
+
+/// `info` as an Estate with `types` is drawn.
+fn inherited_estate(info: CardInfo, types: Vec<String>) -> CardInfo {
+    CardInfo {
+        types,
+        basic: false,
+        text: INHERITED_ESTATE_TEXT.replace("//", " "),
+        online_text: Some(INHERITED_ESTATE_TEXT.into()),
+        ..info
+    }
+}
+
 /// One card. `cost` replaces the printed cost (cost reducers). `class` is added to the
 /// card's root, for highlighting; `children` are drawn over the card (count badges,
 /// tokens), in a layer covering it.
@@ -113,7 +137,14 @@ pub fn CardView(
 ) -> Element {
     let cards = use_cards();
     let assets = use_assets();
-    let info = cards.get(&name).cloned();
+    let estate = try_use_context::<EstateTypes>()
+        .and_then(|e| e.0())
+        .filter(|_| name == "Estate");
+    let frame = estate.is_some().then_some(INHERITED_ESTATE_FRAME);
+    let info = cards.get(&name).cloned().map(|info| match estate {
+        Some(types) => inherited_estate(info, types),
+        None => info,
+    });
     let price = price(cost, info.as_ref().and_then(|c| c.cost));
     let m = measure::measurer(assets.fonts);
     let body = match &info {
@@ -129,6 +160,7 @@ pub fn CardView(
                 title: title.as_deref(),
                 inverted: inverted && size == CardSize::Full,
                 art: art.as_deref(),
+                frame,
             },
             &assets,
             m.as_ref(),
@@ -293,6 +325,8 @@ struct Placing<'a> {
     title: Option<&'a str>,
     inverted: bool,
     art: Option<&'a str>,
+    /// The card whose frame templates to draw instead of this one's own.
+    frame: Option<&'a str>,
 }
 
 fn draw(
@@ -311,21 +345,23 @@ fn draw(
         title,
         inverted,
         art: art_instead,
+        frame,
     } = placing;
     let shape = Shape::of(info);
     let inverted = inverted && !shape.landscape;
     let ratio = shape.ratio(size);
     let files = assets.card(&info.name);
+    let frames = frame.map_or(files, |f| assets.card(f));
     let (art, template) = match size {
         CardSize::Full => (
             files.and_then(|f| f.art.as_deref()),
-            files.and_then(|f| f.template.as_deref()),
+            frames.and_then(|f| f.template.as_deref()),
         ),
         CardSize::Mini => (
             files.and_then(|f| f.mini_art.as_deref().or(f.art.as_deref())),
-            files.and_then(|f| f.mini_template.as_deref()),
+            frames.and_then(|f| f.mini_template.as_deref()),
         ),
-        CardSize::Micro => (None, files.and_then(|f| f.micro_template.as_deref())),
+        CardSize::Micro => (None, frames.and_then(|f| f.micro_template.as_deref())),
     };
     let art = art_instead.filter(|_| size != CardSize::Micro).or(art);
     // A pile with a Trait has its frame with room for it, where the cache has one.
