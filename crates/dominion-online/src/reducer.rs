@@ -23,6 +23,8 @@ const DRUID_BOONS: i32 = 20;
 const MOUSE_CARD: i32 = 22;
 const THE_BOX: i32 = 30;
 const SINISTER_PLOT: i32 = 13;
+/// The pile marker of a split pile.
+const SPLIT_PILE: i32 = 2;
 
 /// A zone as a snapshot gives it: each card's identity and name where it shows them.
 struct Stock {
@@ -947,7 +949,7 @@ impl Reducer {
                         kingdom: info.kingdom,
                         hidden: false,
                         members: Vec::new(),
-                        structure: None,
+                        structure: self.split_recipe(zone.index),
                         tokens: view::PileTokens {
                             embargo: state
                                 .counters
@@ -1169,6 +1171,27 @@ impl Reducer {
             since_last_decision: self.logs.clone(),
         })
     }
+    /// The recipe of a pile the server marks as split, while its cards are seen to have
+    /// both names: by the rules five of each, the bottom card's under the other's.
+    fn split_recipe(&self, zone: i32) -> Option<view::PileStructure> {
+        let state = self.state().ok()?;
+        (state.pile_markers.iter()).find(|m| m.zone_index == zone && m.kind == SPLIT_PILE)?;
+        let known = &self.zones.get(&zone)?.exact;
+        let mut names = (self.pile_cards.get(&zone)?.iter()).filter_map(|id| known.get(id));
+        let bottom = names.next()?;
+        let top = names.find(|n| *n != bottom)?;
+        let group = |name: &i32| {
+            Some(view::PileGroup {
+                card: self.catalog.card(*name).ok()?.name.clone(),
+                count: 5,
+            })
+        };
+        Some(view::PileStructure {
+            kind: view::PileKind::Stacked,
+            cards: vec![group(top)?, group(bottom)?],
+            sample_size: None,
+        })
+    }
     fn notes(&self) -> Result<Vec<view::NoteView>> {
         let state = self.state()?;
         let mut notes = Vec::new();
@@ -1198,7 +1221,7 @@ impl Reducer {
             let (source, setup) = match marker.kind {
                 0 => ("Young Witch", Some(view::SetupRole::Bane)),
                 1 => ("Obelisk", Some(view::SetupRole::ChosenPile)),
-                2 => ("Split pile", None),
+                SPLIT_PILE => ("Split pile", None),
                 3 => ("Mixed pile", None),
                 4 => ("Ferryman", Some(view::SetupRole::ExtraPile)),
                 _ => ("Pile marker", None),

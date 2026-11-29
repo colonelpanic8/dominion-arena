@@ -1032,3 +1032,7 @@ mod rules_q_darkages;
 #[cfg(test)]
 #[path = "projection/late_sets.rs"]
 mod late_sets;
+
+#[cfg(test)]
+#[path = "projection/boards.rs"]
+mod boards;
