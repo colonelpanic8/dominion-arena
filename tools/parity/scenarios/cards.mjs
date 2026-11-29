@@ -159,6 +159,8 @@ export const CARDS = [
     },
     steps: [],
   },
+  batch('landscapes-play', 'Events and Traits no table had yet: Rush, Practice, Receive Tribute, Sea Trade, Peril bought; Inspiring, Nearby, Pious, Reckless, Shy', K.plunder2, ['Rush', 'Practice', 'Receive Tribute', 'Sea Trade', 'Peril', 'Inspiring', 'Nearby'], { focus: true }),
+  batch('landscapes-play-2', 'Traits no table had yet: Pious, Reckless, Shy', K.base, ['Pious', 'Reckless', 'Shy']),
   // The same cards played: only the question a scenario stops at must be one the
   // transport maps, and these stop at Alice's Buy phase.
   batch('unplayed-play', "cards whose questions the transport doesn't map, played in the steps: Watchtower, Farmhands, Scepter, Rice Broker, Tea House, Ghost Ship, Embassy, Haunted Woods, Sleigh, Stash", ['Watchtower', 'Farmhands', 'Scepter', 'Rice Broker', 'Tea House', 'Ghost Ship', 'Embassy', 'Haunted Woods', 'Sleigh', 'Stash'], ['Road Network', 'Quest', 'Transport', 'Scrounge', 'Asceticism', 'Approaching Army', 'Family of Inventors'], { focus: true }),
