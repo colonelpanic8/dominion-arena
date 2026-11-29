@@ -401,3 +401,97 @@ async fn an_idle_timeout_probes_for_a_normal_server_before_logging_in() {
     assert!(runtime.update.reducer.result.is_some());
     peer.await.unwrap();
 }
+
+/// A finished game's table, as dominion.games may still seat the account at it after a
+/// reconnect, is left by the next search: when the reconnect moved servers, and when the
+/// account had lost track of the table finishing and the server repeats the result.
+#[tokio::test]
+async fn a_finished_table_seen_again_after_a_reconnect_is_left_by_the_next_search() {
+    for lost_mark in [false, true] {
+        finished_table_after_reconnect(lost_mark).await;
+    }
+}
+
+async fn finished_table_after_reconnect(lost_mark: bool) {
+    let (_dir, mut runtime) = active_runtime();
+    runtime.auto_endpoint = true;
+    runtime.credentials = Some(Credentials {
+        username: "fixture-account".into(),
+        password: "pw".into(),
+    });
+    runtime.process(finished(table())).unwrap();
+    if lost_mark {
+        runtime.completed_table = None;
+    }
+    runtime.close().await;
+    let options = OnlineMatching {
+        min_rating: 4,
+        ..Default::default()
+    };
+    let criteria = matching::criteria(OnlineMode::Rated, &options, true).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let peer = tokio::spawn(async move {
+        let mut peer = Peer::accept(&listener).await;
+        let table_joined = Message::TableJoined {
+            table: table(),
+            show: true,
+        };
+        if lost_mark {
+            // Holding a table it doesn't know finished, the account isn't idle: it keeps
+            // its server and session.
+            peer.expect(&command::reconnect_session(
+                42,
+                "private-fixture-authority",
+                VERSION,
+            ))
+            .await;
+            peer.send(&[Message::Succeeded(10), table_joined, finished(table())])
+                .await;
+        } else {
+            peer.expect(&command::login("fixture-account", "pw", VERSION, 0))
+                .await;
+            peer.send(&[Message::Login(login(false)), table_joined])
+                .await;
+        }
+        peer.expect(
+            &Command::LeaveTable {
+                table: 10,
+                player: 42,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await;
+        peer.send(&[Message::PlayerLeft {
+            table_id: 10,
+            player_id: 42,
+        }])
+        .await;
+        peer.expect(&criteria).await;
+        peer.socket
+            .send(queued(3 + i32::from(lost_mark)))
+            .await
+            .unwrap();
+    });
+    let destination = if lost_mark {
+        Endpoint::Alpha
+    } else {
+        Endpoint::Beta
+    };
+    runtime
+        .reconnect(async { Ok(Endpoint::Beta) }, async |endpoint| {
+            assert_eq!(endpoint, destination);
+            connect_local(addr).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(runtime.table.as_ref().map(|t| t.table_id), Some(10));
+    runtime
+        .start_match(OnlineMode::Rated, options)
+        .await
+        .unwrap();
+    assert!(runtime.update.searching && runtime.table.is_none());
+    assert!(runtime.update.reducer.result.is_some());
+    peer.await.unwrap();
+}
