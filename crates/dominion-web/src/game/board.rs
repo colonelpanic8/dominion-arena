@@ -470,10 +470,7 @@ pub struct ExtraTurn {
 pub struct Note {
     pub source: String,
     pub player: Option<Who>,
-    pub pile: Option<String>,
-    pub card: Option<String>,
-    pub count: i32,
-    /// The note in words.
+    /// What the source holds or says, in words; empty when its name says it all.
     pub text: String,
 }
 
@@ -965,7 +962,7 @@ fn kingdom_rows(mut piles: Vec<PileEntry>) -> Vec<Vec<PileEntry>> {
 
 /// Puts a note where it belongs: tokens it counts on the pile or landscape they sit on
 /// (Family of Inventors' Favors, Sinister Plot's), or the pile it names (the Bane,
-/// Obelisk's pile). Every note is also listed with the other effects.
+/// Obelisk's pile). Whether it found that place.
 fn note_badge(
     n: &dominion_protocol::NoteView,
     names: &Names<'_>,
@@ -973,9 +970,9 @@ fn note_badge(
     kingdom: &mut [PileEntry],
     non_supply: &mut [PileEntry],
     landscapes: &mut [LandscapeEntry],
-) {
+) -> bool {
     let Some((on, b)) = note_tokens(n, names).or_else(|| note_card_badge(n)) else {
-        return;
+        return false;
     };
     if let Some(p) = basic
         .iter_mut()
@@ -1003,8 +1000,113 @@ fn note_badge(
             }
             None => p.badges.push(b),
         }
+        true
     } else if let Some(l) = landscapes.iter_mut().find(|l| l.card == on) {
         l.badges.push(b);
+        true
+    } else {
+        false
+    }
+}
+
+/// The notes the table draws nowhere else, in words: one line for what a source says of
+/// a player, the cards and piles it names listed and those named alike counted.
+fn listed_notes(notes: &[&dominion_protocol::NoteView], names: &Names<'_>) -> Vec<Note> {
+    struct Line {
+        note: Note,
+        head: &'static str,
+        items: Vec<(String, i32)>,
+    }
+    let mut lines: Vec<Line> = vec![];
+    for n in notes {
+        let (head, item, times) = note_item(n);
+        let at = lines.iter().position(|l| {
+            let player = l.note.player.as_ref().map(|w| w.seat);
+            (l.note.source.as_str(), player, l.head) == (n.source.as_str(), n.player, head)
+        });
+        let at = at.unwrap_or_else(|| {
+            let note = Note {
+                source: n.source.clone(),
+                player: n.player.map(|p| names.who(p)),
+                text: String::new(),
+            };
+            lines.push(Line {
+                note,
+                head,
+                items: vec![],
+            });
+            lines.len() - 1
+        });
+        let items = &mut lines[at].items;
+        match items.iter_mut().find(|(i, _)| *i == item) {
+            Some((_, t)) => *t += times,
+            None if item.is_empty() => {}
+            None => items.push((item, times)),
+        }
+    }
+    lines
+        .into_iter()
+        .map(
+            |Line {
+                 mut note,
+                 head,
+                 items,
+             }| {
+                let items: Vec<String> = items
+                    .into_iter()
+                    .map(|(item, times)| match times {
+                        ..=1 => item,
+                        _ => format!("{item} ×{times}"),
+                    })
+                    .collect();
+                note.text = match (head, items.is_empty()) {
+                    (head, true) => head.into(),
+                    ("", false) => items.join(", "),
+                    (head, false) => format!("{head}: {}", items.join(", ")),
+                };
+                note
+            },
+        )
+        .collect()
+}
+
+/// What a note's line starts with, the thing it names and how many of it.
+fn note_item(n: &dominion_protocol::NoteView) -> (&'static str, String, i32) {
+    let amount = |one: &str| match n.count {
+        1 => format!("1 {one}"),
+        c => format!("{c} {one}s"),
+    };
+    let head = match n.setup {
+        Some(SetupRole::SetAside) => "set aside",
+        Some(SetupRole::Bane) => "Bane",
+        Some(SetupRole::ExtraPile) => "extra pile",
+        Some(SetupRole::ChosenPile) => "chosen pile",
+        Some(SetupRole::Deck) => "deck",
+        None => "",
+    };
+    let pile = (n.pile.as_ref()).filter(|p| n.setup != Some(SetupRole::Deck) && **p != n.source);
+    let counted = match (n.source.as_str(), n.setup) {
+        ("Voyage", None) => Some(format!("{} to play from their hand", amount("more card"))),
+        ("Trade Route", None) => Some(format!("{} on its mat", amount("Coin token"))),
+        ("Family of Inventors", None) => Some(amount("Favor token")),
+        ("Sinister Plot", None) => Some(amount("token")),
+        ("Fleet", None) if n.player.is_some() => Some("still to play".into()),
+        ("Fleet", None) => Some("the game has ended, and its last round is being played".into()),
+        _ => None,
+    };
+    if let Some(mut text) = counted {
+        if let Some(pile) = pile {
+            text.push_str(&format!(" on the {pile} pile"));
+        }
+        return (head, text, 1);
+    }
+    let named: Vec<String> = (n.card.iter().cloned())
+        .chain(pile.map(|p| format!("the {p} pile")))
+        .collect();
+    match (named.is_empty(), n.count) {
+        (true, 0) => (head, String::new(), 1),
+        (true, c) => (head, c.to_string(), 1),
+        (false, c) => (head, named.join(", "), c.max(1)),
     }
 }
 
@@ -1210,15 +1312,24 @@ pub fn board(
             l.pile = Some(Box::new(p.clone()));
         }
     }
+    // A note drawn where it belongs is listed nowhere: as a badge or marker, a card set
+    // aside beside the kingdom, or the points on its Landmark.
+    let mut undrawn = vec![];
     for n in &view.notes {
-        note_badge(
+        let drawn = note_badge(
             n,
             &names,
             &mut basic,
             &mut kingdom,
             &mut non_supply,
             &mut landscapes,
-        );
+        ) || structure_marker(n).is_some()
+            || (n.setup, n.player, n.card.is_some()) == (Some(SetupRole::SetAside), None, true)
+            || (n.player.is_none() && n.pile.is_none() && n.card.is_none())
+                && (view.landscapes.iter()).any(|l| l.card == n.source && l.vp.is_some());
+        if !drawn {
+            undrawn.push(n);
+        }
     }
     Board {
         status,
@@ -1268,31 +1379,7 @@ pub fn board(
                 source: e.source.clone(),
             })
             .collect(),
-        notes: view
-            .notes
-            .iter()
-            .filter(|n| structure_marker(n).is_none())
-            .map(|n| {
-                let mut text = format!("{}: {}", n.source, n.count);
-                for (what, v) in [
-                    ("player", n.player.map(|p| names.name(p))),
-                    ("pile", n.pile.clone()),
-                    ("card", n.card.clone()),
-                ] {
-                    if let Some(v) = v {
-                        text.push_str(&format!(", {what} {v}"));
-                    }
-                }
-                Note {
-                    source: n.source.clone(),
-                    player: n.player.map(|p| names.who(p)),
-                    pile: n.pile.clone(),
-                    card: n.card.clone(),
-                    count: n.count,
-                    text,
-                }
-            })
-            .collect(),
+        notes: listed_notes(&undrawn, &names),
         counters: counters(&view.counters),
         uncertain: view
             .uncertain
