@@ -636,6 +636,7 @@ fn shape(
             && others_turn
             && !b.status.your_turn
             && !at_start(b),
+        spectator: b.watching && b.you.is_none(),
     }
 }
 

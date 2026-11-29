@@ -270,7 +270,7 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>, active: Option<u8>) -> Eleme
         if let Some(o) = them {
             {
                 let slots = hand_slots(&o.hand, b.watching);
-                let row = g.opp_hand_row(slots.len());
+                let row = g.opp_hand_row(slots.len(), slots.iter().any(|(_, back)| *back));
                 let hand = zone_popup(format!("{}'s hand", o.name), &o.hand, None);
                 let deck = deck_popup(&o);
                 let hand_box = if !slots.is_empty() {
@@ -290,7 +290,7 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>, active: Option<u8>) -> Eleme
                                 name: s.card.clone(),
                                 size: CardSize::Full,
                                 back: *back,
-                                inverted: true,
+                                inverted: !g.spectator,
                                 count: (s.count > 1).then_some(s.count),
                                 at: Rect::new(row.xs[i] - hand_box.x, 0.0, row.w, row.h),
                                 z: if *back { (2 * slots.len() - 2 * i) as i32 } else { 0 },
@@ -303,7 +303,7 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>, active: Option<u8>) -> Eleme
                             cost: o.discard_top.as_deref().and_then(|c| b.changed_cost(c, &cards)),
                             size: CardSize::Full,
                             back: o.discard_top.is_none(),
-                            inverted: true,
+                            inverted: !g.spectator,
                             at: g.opp_discard,
                             anchor: format!("discard:{}", o.seat),
                             opens: deck.clone(),
@@ -317,7 +317,7 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>, active: Option<u8>) -> Eleme
                             name: "",
                             size: CardSize::Full,
                             back: true,
-                            inverted: true,
+                            inverted: !g.spectator,
                             count: Some(o.deck.count),
                             badges: o.deck_tokens(),
                             at: g.opp_deck,

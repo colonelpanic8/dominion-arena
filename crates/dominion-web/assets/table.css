@@ -406,8 +406,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-ticker .dt-name, .dt-ticker .dt-pc { font-family: var(--title); }
 .dt-error { color: #ff7f7f; }
 .dt-forfeit { color: #ffb347; margin-left: 0.8em; }
-.dt-watch-mark + .dt-forfeit, .dt-ticker > .dt-forfeit:first-child { margin-left: 0; }
-.dt-watch-mark { color: #f5d36a; }
+.dt-ticker > .dt-forfeit:first-child { margin-left: 0; }
 .dt-end {
   position: absolute;
   box-sizing: border-box;

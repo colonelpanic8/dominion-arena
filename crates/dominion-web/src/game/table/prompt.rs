@@ -154,15 +154,9 @@ pub fn StatusBar(
         }
     } else {
         // dominion.games says nothing while another player decides.
-        let waiting = match &s.deciding {
+        match &s.deciding {
             Some(_) => rsx! {},
             None => rsx! { "Waiting…" },
-        };
-        rsx! {
-            if board.watching {
-                span { class: "dt-watch-mark", "data-watching": "1", "Watching. " }
-            }
-            {waiting}
         }
     };
     let forfeit = forfeit.filter(|_| s.running && !starting);
