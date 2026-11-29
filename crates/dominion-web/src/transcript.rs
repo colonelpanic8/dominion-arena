@@ -497,8 +497,42 @@ pub fn AgentsPane(feed: Feed, show: Show, game: String) -> Element {
     }
 }
 
-/// Each agent's plan and latest read of its game, with how it has judged its game to
-/// stand turn by turn: what it said with its moves. Nothing for a game whose agents
+/// How the agents have judged their games, read by read, on one chart: a line a seat,
+/// in its colour, up for ahead and down for behind. Nothing until some agent has
+/// judged its game twice.
+#[component]
+fn StandingChart(lines: Vec<(u8, Vec<(f64, i8)>)>) -> Element {
+    if lines.iter().all(|(_, points)| points.len() < 2) {
+        return rsx! {};
+    }
+    let at = |&(across, level): &(f64, i8)| (8.0 + across * 184.0, 18.0 - f64::from(level) * 7.0);
+    rsx! {
+        svg { class: "standing-chart", "viewBox": "0 0 200 36", role: "img",
+            "aria-label": "How each agent judged its game to stand, read by read",
+            line { class: "standing-even-line", x1: "8", y1: "18", x2: "192", y2: "18" }
+            text { x: "2", y: "6", "ahead" }
+            text { x: "2", y: "35", "behind" }
+            for (seat, points) in lines {
+                {
+                    let path: Vec<String> = (points.iter().map(at))
+                        .map(|(x, y)| format!("{x:.1},{y:.1}"))
+                        .collect();
+                    rsx! {
+                        g { key: "{seat}", "data-seat": "{seat}", style: "--seat: var(--seat-{seat % 6})",
+                            polyline { points: "{path.join(\" \")}" }
+                            for (i, (x, y)) in points.iter().map(at).enumerate() {
+                                circle { key: "{i}", cx: "{x:.1}", cy: "{y:.1}", r: "1.6" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Each agent's plan and latest read of its game, under how they have judged their
+/// games to stand: what they said with their moves. Nothing for a game whose agents
 /// said none of it.
 #[component]
 pub fn AgentNotes() -> Element {
@@ -519,6 +553,7 @@ pub fn AgentNotes() -> Element {
     rsx! {
         style { {CSS} }
         div { class: "agent-notes",
+            StandingChart { lines: notes.standings() }
             for (seat, agent) in seats {
                 {
                     let plans: Vec<_> = notes.of(seat, NoteKind::Plan).collect();
@@ -530,17 +565,7 @@ pub fn AgentNotes() -> Element {
                             header {
                                 span { class: "trace-agent", span { class: "seat-dot" } "P{seat + 1} · {agent}" }
                                 if let Some(standing) = standing {
-                                    span { class: "standing standing-{standing.word()}", "{standing.word()}" }
-                                }
-                            }
-                            if reads.iter().filter(|n| n.standing.is_some()).count() > 1 {
-                                div { class: "standing-strip", "aria-label": "How it judged its game, read by read",
-                                    for (i, n) in reads.iter().enumerate() {
-                                        if let Some(standing) = n.standing {
-                                            span { key: "{i}", class: "standing-cell standing-{standing.word()}",
-                                                title: "{when(n)}: {standing.word()}" }
-                                        }
-                                    }
+                                    span { class: "standing {standing.class()}", "{standing.word()}" }
                                 }
                             }
                             if let Some(plan) = plans.last() {
