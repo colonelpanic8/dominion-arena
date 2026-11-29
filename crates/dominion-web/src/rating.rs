@@ -122,6 +122,12 @@ pub struct Point {
     pub low: Option<f64>,
 }
 
+/// A dominion.games skill (μ) and deviation (σ) on its level scale, where a level is the
+/// skill less two deviations: `50 + 7.5μ` and `7.5σ`.
+pub fn level_scale(skill: f64, deviation: f64) -> (f64, f64) {
+    (50.0 + 7.5 * skill, 7.5 * deviation)
+}
+
 /// A rating on dominion.games' scale: "38.2", or "< 30.0" beyond the anchors.
 pub fn official_text(o: &OfficialSkill) -> String {
     match o.beyond {
@@ -185,10 +191,11 @@ pub fn GlickoBell(rating: f64, deviation: f64) -> Element {
     }
 }
 
-/// dominion.games' skill as a bell curve, with its level marked where the margin under it
-/// puts it.
+/// dominion.games' skill as a bell curve on its level scale, with its level marked where
+/// the margin under it puts it.
 #[component]
 pub fn LevelBell(skill: f64, deviation: f64, level: f64, best: Option<f64>) -> Element {
+    let (skill, deviation) = level_scale(skill, deviation);
     let (w, base, top) = (440.0, 64.0, 50.0);
     let reach = (3.6 * deviation).max(4.0);
     let axis = Axis {
@@ -533,18 +540,14 @@ fn OfficialScale(official: OfficialSkill) -> Element {
 
 /// The numbers a dominion.games rating is made of.
 pub fn level_cells(level: f64, skill: f64, deviation: f64, games: u32) -> Vec<Cell> {
-    let margin = skill - level;
-    let k = if deviation > 0.0 {
-        margin / deviation
-    } else {
-        0.0
-    };
+    let (scaled, _) = level_scale(skill, deviation);
+    let margin = scaled - level;
     vec![
         Cell::new(
             "Skill",
             Some("μ"),
             format!("{skill:.2}"),
-            "estimated strength".into(),
+            format!("{scaled:.2} on the level scale"),
         ),
         Cell {
             meter: Some(certainty(deviation, 8.0)),
@@ -556,12 +559,12 @@ pub fn level_cells(level: f64, skill: f64, deviation: f64, games: u32) -> Vec<Ce
             )
         },
         Cell {
-            unit: Some(format!("{k:.1}σ")),
+            unit: Some("2σ".into()),
             ..Cell::new(
                 "Margin",
                 None,
                 format!("−{margin:.2}"),
-                "level = μ − margin".into(),
+                "level = 50 + 7.5 (μ − 2σ)".into(),
             )
         },
         Cell::new(
@@ -591,7 +594,7 @@ pub fn OnlineRatingCard(rating: OnlineRating) -> Element {
         .first()
         .map(|p| short_date(p.date))
         .unwrap_or_default();
-    let best_date = r.best_level_date.map(short_date);
+    let best = r.best_level_date.map(|d| (r.best_level, short_date(d)));
     let streaks = format!(
         "streaks: best {} W · worst {} L",
         r.best_win_streak, r.best_loss_streak
@@ -606,13 +609,18 @@ pub fn OnlineRatingCard(rating: OnlineRating) -> Element {
                     caption: rsx! {
                         "level"
                         if r.provisional { span { class: "rt-pill rt-warn", "provisional" } }
-                        br {}
-                        "best " b { "{r.best_level:.2}" }
-                        if let Some(d) = best_date { " ({d})" }
-                        if let Some(n) = r.best_rank { ", best rank " b { "#{n}" } }
+                        if let Some((level, d)) = &best {
+                            br {}
+                            "best " b { "{level:.2}" }
+                            if !d.is_empty() { " ({d})" }
+                        }
+                        if let Some(n) = r.best_rank {
+                            if best.is_some() { ", " } else { br {} }
+                            "best rank " b { "#{n}" }
+                        }
                     },
                 }
-                LevelBell { skill: r.skill, deviation: r.deviation, level: r.level, best: Some(r.best_level) }
+                LevelBell { skill: r.skill, deviation: r.deviation, level: r.level, best: best.as_ref().map(|b| b.0) }
             }
             Cells { cells }
             div { class: "rt-pair",
@@ -821,6 +829,12 @@ mod tests {
         let week = idle_deviation(62.0, 0.06, 7.0);
         assert!(week > 62.0 && week < 80.0);
         assert_eq!(idle_deviation(340.0, 0.06, 10_000.0), NEW_DEVIATION);
+    }
+
+    #[test]
+    fn a_level_is_the_skill_less_two_deviations_on_the_level_scale() {
+        let (skill, deviation) = level_scale(0.9115452851854905, 0.18481949202812895);
+        assert!((skill - 2.0 * deviation - 54.06429725846924).abs() < 1e-9);
     }
 
     #[test]

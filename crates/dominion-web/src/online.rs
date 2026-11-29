@@ -742,9 +742,12 @@ fn OfficialRating(account: String, running: bool) -> Element {
         }
     });
     rsx! {
-        div { class: "online-controls online-rating",
-            label { "Rating"
+        div { class: "online-rating",
+            div { class: "lb-row",
+                div { class: "lb-row-label", "Rating" }
+                div { class: "lb-row-rule" }
                 select {
+                    class: "lb-agent-select",
                     value: "{rating_type.read().ordinal()}",
                     onchange: move |e| {
                         if let Some(kind) = e.value().parse().ok().and_then(OnlineRatingType::from_ordinal) {
