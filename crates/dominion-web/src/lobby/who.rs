@@ -27,7 +27,7 @@ pub fn Face(user: Option<UserRef>, played_by: Option<PlayedBy>, size: String) ->
 }
 
 /// What played a seat, in a few words under its name: "Claude Code · High", "rook's bot".
-/// An agent whose seat isn't named after its model (an official account's) is named.
+/// An agent or person whose seat isn't named after them (an official account's) is named.
 /// Whoever shared the seat with what played it follows: the model a person had attached,
 /// the person who held a model's seat for a time.
 pub fn caption(p: &PastPlayer) -> String {
@@ -40,7 +40,10 @@ pub fn caption(p: &PastPlayer) -> String {
 
 fn played_by(p: &PastPlayer) -> String {
     match &p.played_by {
-        PlayedBy::Person => "Registered".into(),
+        // A person playing under another name (an official account's) is named.
+        PlayedBy::Person => (p.account.clone())
+            .filter(|a| *a != p.name)
+            .unwrap_or_else(|| "Registered".into()),
         PlayedBy::Guest => "Guest".into(),
         PlayedBy::Token => "Seat token".into(),
         PlayedBy::Bot { owner: Some(owner) } => format!("{owner}'s bot"),

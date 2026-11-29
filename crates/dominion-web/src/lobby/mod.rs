@@ -37,7 +37,7 @@ pub use account::AccountTab;
 pub use cardlists::CardlistsTab;
 pub use history::HistoryTab;
 pub use home::AutomatchTab;
-pub use leaderboard::{LeaderboardTab, UserPage};
+pub use leaderboard::{LeaderboardTab, OfficialPlayerPage, UserPage};
 pub use my_table::MyTableTab;
 pub use tables::TablesTab;
 

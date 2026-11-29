@@ -35,6 +35,8 @@ pub struct Ask<'a> {
     pub text: Option<&'a str>,
     /// With this opponent: a `Matchup::key`.
     pub vs: Option<&'a str>,
+    /// With a seat of this name in the game.
+    pub player: Option<&'a str>,
 }
 
 impl Ask<'_> {
@@ -47,6 +49,14 @@ impl Ask<'_> {
         }
         if let Some(vs) = self.vs
             && !game.players.iter().any(|p| key(p).eq_ignore_ascii_case(vs))
+        {
+            return false;
+        }
+        if let Some(name) = self.player
+            && !game
+                .players
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(name))
         {
             return false;
         }
@@ -162,13 +172,18 @@ fn key(p: &PastPlayer) -> &str {
 /// together first, then the latest met. A game where they sat more than once counts
 /// their first seat, and none against themselves; a voided game counts for no one.
 pub fn head_to_head(games: &[PastGame], name: &str) -> Vec<Matchup> {
+    head_to_head_of(games, |p| {
+        p.account
+            .as_deref()
+            .is_some_and(|a| a.eq_ignore_ascii_case(name))
+    })
+}
+
+/// The record of the seats `mine` picks against each opponent in `games`, as
+/// [`head_to_head`] counts it.
+pub fn head_to_head_of(games: &[PastGame], mine: impl Fn(&PastPlayer) -> bool) -> Vec<Matchup> {
     let mut by_key: HashMap<String, Matchup> = HashMap::new();
     for game in games.iter().filter(|g| g.voided.is_none()) {
-        let mine = |p: &PastPlayer| {
-            p.account
-                .as_deref()
-                .is_some_and(|a| a.eq_ignore_ascii_case(name))
-        };
         let Some(me) = game.players.iter().find(|p| mine(p)) else {
             continue;
         };

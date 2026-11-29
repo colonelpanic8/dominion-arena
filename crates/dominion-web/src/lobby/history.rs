@@ -49,12 +49,14 @@ pub fn HistoryTab() -> Element {
 }
 
 /// Finished games beside the sheet of the one picked: everyone's (`me` may narrow them
-/// to their own), or only `user`'s, told from their side.
+/// to their own), only `user`'s, told from their side, or only those with `player` on
+/// dominion.games.
 #[component]
 pub fn GameBrowser(
     title: String,
     #[props(default)] me: Option<String>,
     #[props(default)] user: Option<String>,
+    #[props(default)] player: Option<String>,
     #[props(default = VNode::empty())] top: Element,
 ) -> Element {
     let mut venue = use_signal(|| None::<Venue>);
@@ -74,9 +76,15 @@ pub fn GameBrowser(
     let mut vs = use_signal(|| None::<(String, String)>);
     let fixed = user.clone();
     let me_now = me.clone();
+    let named = player.clone();
     let query = use_memo(move || HistoryQuery {
         user: fixed.clone().or_else(|| me_now.clone().filter(|_| mine())),
-        venue: venue(),
+        venue: if named.is_some() {
+            Some(Venue::Official)
+        } else {
+            venue()
+        },
+        player: named.clone(),
         rated: rated(),
         voided: voided(),
         q: Some(text()).filter(|t| !t.trim().is_empty()),
@@ -131,7 +139,7 @@ pub fn GameBrowser(
             div { class: "lb-history-side",
                 {top}
                 Fieldset { class: "lb-history-games", title: title.clone(),
-                    div { class: "lb-history-filters",
+                    div { class: "lb-history-filters", display: if player.is_some() { "none" },
                         div { class: "lb-multibutton",
                             for (v, label) in VENUES {
                                 Oval {
@@ -349,6 +357,17 @@ fn Rivals(
     }
 }
 
+/// Where an opponent's name leads: their account's page, else their dominion.games page.
+pub fn rival_route(seat: &PastPlayer) -> Option<Route> {
+    match (&seat.account, &seat.played_by) {
+        (Some(name), _) => Some(Route::User { name: name.clone() }),
+        (None, PlayedBy::Official) => Some(Route::OfficialPlayer {
+            name: seat.name.clone(),
+        }),
+        (None, _) => None,
+    }
+}
+
 /// One opponent's row: who they are, the record as numbers and a bar, the share won.
 #[component]
 fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
@@ -392,12 +411,12 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
             },
             SeatIcon { played_by: seat.played_by.clone() }
             span { class: "lb-h2h-who",
-                match seat.account.clone() {
-                    Some(name) => rsx! {
+                match rival_route(&seat) {
+                    Some(to) => rsx! {
                         span {
                             onclick: |e| e.stop_propagation(),
                             onkeydown: |e| e.stop_propagation(),
-                            Link { class: "lb-h2h-name", to: Route::User { name }, "{seat.name}" }
+                            Link { class: "lb-h2h-name", to, "{seat.name}" }
                         }
                     },
                     None => rsx! { span { class: "lb-h2h-name", "{seat.name}" } },
@@ -424,6 +443,23 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
             span { class: "lb-h2h-num lb-h2h-games", "{games}" }
         }
     }
+}
+
+/// Where a seat's name leads: a dominion.games seat to that name's page, any other to
+/// the page of the account that played it.
+pub fn name_route(venue: Venue, p: &PastPlayer) -> Option<Route> {
+    match venue {
+        Venue::Official => Some(Route::OfficialPlayer {
+            name: p.name.clone(),
+        }),
+        Venue::Arena => (p.account.clone()).map(|name| Route::User { name }),
+    }
+}
+
+/// The account behind a seat played under another name (an official account's): its
+/// caption leads to that account's page.
+fn behind(p: &PastPlayer) -> Option<String> {
+    p.account.clone().filter(|a| *a != p.name)
 }
 
 /// The seat `name`'s account played.
@@ -512,7 +548,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
         None => (None, vec![]),
     };
     let rest: Vec<PastPlayer> = rest;
-    let arena = game.venue == Venue::Arena;
+    let at = game.venue;
     rsx! {
         div {
             class,
@@ -533,7 +569,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                 span { class: "lb-history-entry-line",
                     span { class: "lb-entry-side",
                         if let Some(p) = first {
-                            Seated { won: p.rank == 1, arena, player: p }
+                            Seated { won: p.rank == 1, venue: at, player: p }
                         }
                     }
                     span { class: "lb-history-score",
@@ -546,7 +582,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                     }
                     span { class: "lb-entry-side right",
                         for p in rest.iter() {
-                            Seated { key: "{p.seat}", player: p.clone(), won: p.rank == 1, arena, right: true }
+                            Seated { key: "{p.seat}", player: p.clone(), won: p.rank == 1, venue: at, right: true }
                         }
                     }
                 }
@@ -668,13 +704,14 @@ fn Crown() -> Element {
     }
 }
 
-/// A seat in the list: an icon for what played it, its name (linking to its Arena
-/// account's page), and under it a caption.
+/// A seat in the list: an icon for what played it, its name (linking to its page), and
+/// under it a caption (linking to the account behind a name played under on
+/// dominion.games).
 #[component]
 fn Seated(
     player: PastPlayer,
     #[props(default)] won: bool,
-    #[props(default)] arena: bool,
+    venue: Venue,
     /// On the right of the line: aligned to it, its icon outermost.
     #[props(default)]
     right: bool,
@@ -685,7 +722,8 @@ fn Seated(
         (false, true) => "lb-seat right",
         (false, false) => "lb-seat",
     };
-    let account = player.account.clone().filter(|_| arena);
+    let to = name_route(venue, &player);
+    let behind = behind(&player).filter(|_| venue == Venue::Official);
     rsx! {
         span { class,
             SeatIcon { played_by: player.played_by.clone() }
@@ -694,18 +732,33 @@ fn Seated(
                     if won {
                         Crown {}
                     }
-                    match account {
-                        Some(name) => rsx! {
+                    match to {
+                        Some(to) => rsx! {
                             span {
                                 onclick: |e| e.stop_propagation(),
                                 onkeydown: |e| e.stop_propagation(),
-                                Link { class: "lb-seat-link", to: Route::User { name }, "{player.name}" }
+                                Link { class: "lb-seat-link", to, "{player.name}" }
                             }
                         },
                         None => rsx! { "{player.name}" },
                     }
                 }
-                span { class: "lb-caption lb-seat-caption", "{caption(&player)}" }
+                match behind {
+                    Some(name) => rsx! {
+                        span {
+                            class: "lb-caption lb-seat-caption",
+                            onclick: |e| e.stop_propagation(),
+                            onkeydown: |e| e.stop_propagation(),
+                            Link {
+                                class: "lb-seat-link",
+                                to: Route::User { name: name.clone() },
+                                title: "Played by {name}",
+                                "{caption(&player)}"
+                            }
+                        }
+                    },
+                    None => rsx! { span { class: "lb-caption lb-seat-caption", "{caption(&player)}" } },
+                }
             }
         }
     }
@@ -857,7 +910,7 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
             for p in by_seat(&game) {
                 {
                     let (by, link) = played_by(&game, p);
-                    let own = p.account.clone().filter(|_| game.venue == Venue::Arena);
+                    let own = name_route(game.venue, p);
                     let row = if mine.is_some_and(|m| m.seat == p.seat) { "lb-sheet-line mine" } else { "lb-sheet-line" };
                     rsx! {
                         div { key: "{p.seat}", class: row,
@@ -868,7 +921,7 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                                     Crown {}
                                 }
                                 match own {
-                                    Some(a) => rsx! { Link { to: Route::User { name: a }, "{p.name}" } },
+                                    Some(to) => rsx! { Link { to, "{p.name}" } },
                                     None => rsx! { "{p.name}" },
                                 }
                                 if p.resigned {

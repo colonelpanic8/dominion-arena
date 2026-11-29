@@ -8,8 +8,8 @@ use crate::hub::{Ended, Hub, lock, now_ms};
 use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    Leader, Leaderboard, PastGame, PastPlayer, PlayedBy, Profile, RecordPlayer, SeatAgent, Source,
-    UserKind, Venue,
+    KeptAccount, Leader, Leaderboard, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
+    Profile, RecordPlayer, SeatAgent, Sitter, Source, UserKind, Venue,
 };
 use rusqlite::Transaction;
 use std::sync::Arc;
@@ -176,8 +176,99 @@ impl Arena {
             rating: user.rating_info(self.skill_scale().as_ref()),
             stats: user.stats(),
             official_games: self.history.count(&user.id, Venue::Official)?,
+            official_names: self.official_names(&user)?,
             agent,
             recent,
+        })
+    }
+
+    /// The names `user` played under on dominion.games, most games first.
+    fn official_names(&self, user: &User) -> Result<Vec<OfficialName>> {
+        let ask = Ask {
+            user: Some(&user.id),
+            venue: Some(Venue::Official),
+            ..Ask::default()
+        };
+        let mut names: Vec<OfficialName> = vec![];
+        for game in self.history.all(&ask)? {
+            let theirs = |p: &&PastPlayer| {
+                (p.account.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(&user.name))
+            };
+            let Some(seat) = game.players.iter().find(theirs) else {
+                continue;
+            };
+            match names
+                .iter_mut()
+                .find(|n| n.name.eq_ignore_ascii_case(&seat.name))
+            {
+                Some(n) => n.games += 1,
+                None => names.push(OfficialName {
+                    name: seat.name.clone(),
+                    games: 1,
+                }),
+            }
+        }
+        names.sort_by_key(|n| std::cmp::Reverse(n.games));
+        Ok(names)
+    }
+
+    /// Player `name` on dominion.games, as the games recorded here know them.
+    pub fn official_player(&self, name: &str) -> Result<OfficialPlayer> {
+        let ask = Ask {
+            venue: Some(Venue::Official),
+            player: Some(name),
+            ..Ask::default()
+        };
+        let mut games = self.history.all(&ask)?;
+        complete_agents(&mut games, &lock(&self.state).house.setups());
+        let kept = (lock(&self.state).official.values())
+            .find(|o| o.info.account.eq_ignore_ascii_case(name))
+            .map(|o| KeptAccount {
+                id: o.info.id.clone(),
+                owner: o.info.owner.clone(),
+            });
+        let theirs = |p: &PastPlayer| p.name.eq_ignore_ascii_case(name);
+        let seats: Vec<&PastPlayer> = (games.iter())
+            .filter_map(|g| g.players.iter().find(|p| theirs(p)))
+            .collect();
+        if seats.is_empty() && kept.is_none() {
+            return Err(Error::NotFound(format!(
+                "no game here has {name} on dominion.games"
+            )));
+        }
+        let mut played_by: Vec<Sitter> = vec![];
+        for seat in &seats {
+            let Some(account) = &seat.account else {
+                continue;
+            };
+            let same = |s: &&mut Sitter| {
+                (s.seat.account.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(account))
+            };
+            let sitter = match played_by.iter_mut().find(same) {
+                Some(s) => s,
+                None => {
+                    played_by.push(Sitter {
+                        seat: PastPlayer {
+                            agent: None,
+                            ..(*seat).clone()
+                        },
+                        games: 0,
+                        wins: 0,
+                    });
+                    played_by.last_mut().expect("just pushed")
+                }
+            };
+            sitter.games += 1;
+            sitter.wins += u32::from(seat.rank == 1);
+        }
+        played_by.sort_by_key(|s| std::cmp::Reverse(s.games));
+        Ok(OfficialPlayer {
+            name: seats.first().map_or(name.to_string(), |s| s.name.clone()),
+            kept,
+            games: seats.len() as u32,
+            level: seats.iter().find_map(|s| s.level),
+            played_by,
+            opponents: history::head_to_head_of(&games, theirs),
         })
     }
 
@@ -191,6 +282,7 @@ impl Arena {
             voided: q.voided,
             text: q.q.as_deref(),
             vs: q.vs.as_deref(),
+            player: q.player.as_deref(),
         };
         let before = q.before.unwrap_or(u64::MAX);
         let mut found = (self.history).find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))?;

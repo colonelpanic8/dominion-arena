@@ -1412,8 +1412,19 @@ a.lb-h2h-name:hover { text-decoration: underline; }
 .lb-profile-who { display: flex; align-items: center; gap: 1vh; padding: .6vh 1.5vh 0; font: 1.7vh var(--ui); color: #c9b98f; }
 .lb-profile-who .lb-note-link { margin: 0 0 0 auto; font-size: 1.6vh; }
 .lb-profile-sub { font-size: 1.4vh; color: var(--text-muted); }
+.lb-profile-sub .lb-profile-as { color: var(--gold); }
 .lb-profile .rt-card { padding: 1.2vh 1.5vh 1.5vh; }
 .lb-profile .rt { --rt: .9vh; }
+
+/* A dominion.games player's card: who played as them here, their record. */
+.lb-dg-facts { display: flex; gap: 2vh; padding: .6vh 1.5vh 0; font: 1.5vh var(--ui); color: var(--text-soft); }
+.lb-dg-head { margin: 1vh 1.5vh 0; }
+.lb-dg-rows { display: flex; flex-direction: column; gap: .4vh; padding: .5vh 1.5vh 1.2vh; max-height: 24vh; overflow-y: auto; }
+.lb-dg-row { display: flex; align-items: center; gap: 1vh; min-width: 0; }
+.lb-dg-who { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.lb-dg-name { font: 600 1.6vh var(--ui); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-dg-num { font: 1.5vh var(--num); color: var(--text-soft); white-space: nowrap; }
+.lb-dg-more { padding-left: 3vh; }
 
 /* Cardlists. */
 .lb-cardlists-page { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; }
