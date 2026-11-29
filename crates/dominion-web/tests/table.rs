@@ -338,7 +338,6 @@ fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
     assert_eq!(b.artifacts.len(), view.artifacts.len());
     assert_eq!(b.lasting.len(), view.lasting.len());
     assert_eq!(b.extra_turns.len(), view.extra_turns.len());
-    assert_eq!(b.notes.len(), view.notes.len());
     assert_eq!(b.counters.len(), view.counters.len());
     assert_eq!(b.uncertain.len(), view.uncertain.len());
     let s = &b.status;
@@ -1443,6 +1442,63 @@ fn counted_tokens_sit_on_their_pile_or_landscape_as_tokens() {
     assert_eq!(
         (plot.kind.as_str(), plot.count, plot.player),
         ("sinister-plot", Some(3), Some(1))
+    );
+}
+
+#[test]
+fn notes_are_listed_in_words_unless_the_table_draws_them() {
+    let cards = card_db();
+    let c = config(&["Village", "Smithy"], 2, 1);
+    let table = Table::new("g", c, vec!["Ada".into(), "Bo".into()]).unwrap();
+    let mut view = table.view(PlayerId(0));
+    let note = |source: &str, player, pile: Option<&str>, card: Option<&str>, count, setup| {
+        dominion_protocol::NoteView {
+            source: source.into(),
+            player,
+            pile: pile.map(Into::into),
+            card: card.map(Into::into),
+            count,
+            setup,
+        }
+    };
+    view.notes = vec![
+        // Drawn as its pile's marker, and as a card beside the kingdom.
+        note(
+            "Young Witch",
+            None,
+            Some("Village"),
+            None,
+            0,
+            Some(SetupRole::Bane),
+        ),
+        note(
+            "Druid",
+            None,
+            None,
+            Some("The Sea's Gift"),
+            0,
+            Some(SetupRole::SetAside),
+        ),
+        note("Contraband", Some(1), None, Some("Gold"), 0, None),
+        note("Reminder", Some(0), None, Some("Merchant"), 1, None),
+        note("Trade Route", None, None, None, 1, None),
+        note("Reminder", Some(0), None, Some("Bridge"), 1, None),
+        note("Reminder", Some(0), None, Some("Merchant"), 1, None),
+    ];
+    let b = board(&view, None, &table.extras(PlayerId(0)), &cards);
+    let lines: Vec<(&str, Option<&str>, &str)> = (b.notes.iter())
+        .map(|n| {
+            let player = n.player.as_ref().map(|w| w.name.as_str());
+            (n.source.as_str(), player, n.text.as_str())
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("Contraband", Some("Bo"), "Gold"),
+            ("Reminder", Some("Ada"), "Merchant ×2, Bridge"),
+            ("Trade Route", None, "1 Coin token on its mat"),
+        ]
     );
 }
 

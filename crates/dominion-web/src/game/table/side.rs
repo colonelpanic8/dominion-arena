@@ -470,7 +470,14 @@ fn More(board: Rc<Board>) -> Element {
                         }
                     }
                     for (i, note) in b.notes.iter().enumerate() {
-                        li { key: "n{i}", CardName { name: note.source.clone() } " — {note.text}" }
+                        li { key: "n{i}",
+                            CardName { name: note.source.clone() }
+                            if let Some(w) = &note.player {
+                                " "
+                                span { class: "dt-pc {seat_class(w.seat)}", "({w.name})" }
+                            }
+                            if !note.text.is_empty() { " — {note.text}" }
+                        }
                     }
                     for (k, v) in b.counters.iter() {
                         li { key: "c{k}", "{k}: {v}" }

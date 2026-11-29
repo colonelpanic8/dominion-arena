@@ -1349,9 +1349,11 @@ impl Reducer {
                 });
             }
         }
+        // Their client draws a card's associations beside it in its study view, which says
+        // nothing of the game. Riverboat's alone names a card, the one set aside for it:
+        // told even when that card is allocated off-table or in the Box. Player zones
+        // still use normal visibility.
         for association in &state.associations {
-            // The official table shows Riverboat's association even when its card is
-            // allocated off-table or in the Box. Player zones still use normal visibility.
             if association.linked_cards.iter().any(|&id| {
                 self.disclosed(id)
                     .ok()
@@ -1367,21 +1369,6 @@ impl Reducer {
                 let note = setup_set_aside("Riverboat", self.catalog.card(name)?.name.clone());
                 if !notes.contains(&note) {
                     notes.push(note);
-                }
-                continue;
-            }
-            if let Some(card) = self.card_name(association.card) {
-                for linked in &association.linked_cards {
-                    if let Some(name) = self.card_name(*linked) {
-                        notes.push(view::NoteView {
-                            setup: None,
-                            source: format!("Associated with {name}"),
-                            player: None,
-                            pile: None,
-                            card: Some(card.clone()),
-                            count: 1,
-                        });
-                    }
                 }
             }
         }

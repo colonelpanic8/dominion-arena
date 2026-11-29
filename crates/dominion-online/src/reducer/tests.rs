@@ -600,7 +600,7 @@ fn controlled_turn_reveals_only_the_controlled_hand_and_not_its_deck() {
     assert_eq!(r.card_name(5), None);
 }
 #[test]
-fn visible_auxiliary_state_is_projected_and_hidden_associations_stay_hidden() {
+fn visible_auxiliary_state_is_projected_and_associations_are_no_notes() {
     let mut r = reducer();
     r.apply(model::Event::BehaviourChange(model::BehaviourChange {
         id: 0,
@@ -658,9 +658,8 @@ fn visible_auxiliary_state_is_projected_and_hidden_associations_stay_hidden() {
     assert!(v.counters.is_empty());
     assert_eq!(v.supply[0].tokens.players.len(), 1);
     assert_eq!(v.lasting[0].cards, vec!["Copper"]);
-    assert!(v.notes.iter().any(|n| n.source == "Uses Village abilities"));
-    assert!(v.notes.iter().any(|n| n.source == "Associated with Copper"));
-    assert!(!v.notes.iter().any(|n| n.source.contains("Gold")));
+    let sources: Vec<&str> = v.notes.iter().map(|n| n.source.as_str()).collect();
+    assert_eq!(sources, ["Uses Village abilities"]);
     assert_eq!(r.state().unwrap().temporary_effects.image_changes.len(), 1);
 }
 

@@ -316,9 +316,11 @@ traffic is used. The production Rust client parses the cached bundle as data.
 
 Complete wire coverage is distinct from exhaustive live validation. The shared
 view projects legal knowledge, counters, reminders, projects, states, Boons,
-Artifacts, pile/adventure tokens, lasting-card details and visible associations.
-It does not expose allocation identities from hidden zones. Cosmetic image
-changes are retained in the raw model but do not affect text gameplay. Upstream
+Artifacts, pile/adventure tokens and lasting-card details. It does not expose
+allocation identities from hidden zones. Cosmetic image changes and card
+associations (the cards upstream's study view shows beside a card) are retained
+in the raw model but do not affect text gameplay; only Riverboat's association
+is projected, as its set-aside card. Upstream
 itself lacks serializers for a few table settings; this client rejects those
 rather than inventing undocumented server requests.
 
