@@ -1,6 +1,7 @@
 //! dominion.games through the official accounts the server keeps connected: the page
-//! watching one's game on the table, the lobby's panel where its owner sends one of the
-//! server's agents to play as it, and its rating there for the Account tab.
+//! watching one's game on the table (for its owner with the game's connection, stopping
+//! its agent and resigning), the lobby's panel where its owner sends one of the server's
+//! agents to play as it, and its rating there for the Account tab.
 
 use crate::account::use_account;
 use crate::app::Route;
@@ -8,7 +9,7 @@ use crate::lobby::agent_picker::AgentPicker;
 use crate::lobby::{Fieldset, use_lobby};
 use crate::{
     api,
-    game::{GameShell, GameState, Offers, Say, table, use_watched_game},
+    game::{GameShell, GameState, Offers, Powers, Say, Standby, table, use_watched_game},
     platform,
 };
 use dioxus::prelude::*;
@@ -30,6 +31,156 @@ enum Action {
     Resign,
     Reconnect,
     Cancel,
+}
+
+/// What its owner does with an official account's running game from the game's page.
+#[derive(Clone)]
+enum Upkeep {
+    Pause,
+    Resume(String),
+    Resign,
+    Reconnect,
+}
+
+/// An official account's management as its game's page keeps it for the account's owner.
+#[derive(Clone, Copy, PartialEq)]
+struct Running {
+    management: Signal<Option<OnlineManagement>>,
+    busy: Signal<bool>,
+    error: Signal<Option<String>>,
+    act: Callback<Upkeep>,
+}
+
+/// Keeps the management of official account `owned` current: none while the viewer
+/// doesn't own the account shown.
+fn use_running(owned: Option<String>) -> Running {
+    let mut account = use_signal(|| owned.clone());
+    if *account.peek() != owned {
+        account.set(owned);
+    }
+    let mut management = use_signal(|| None::<OnlineManagement>);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    use_future(move || async move {
+        loop {
+            let id = account.peek().clone();
+            let Some(id) = id else {
+                if management.peek().is_some() {
+                    management.set(None);
+                }
+                platform::sleep(500).await;
+                continue;
+            };
+            match api::online_management(Some(&id)).await {
+                Ok(status) if !*busy.peek() => management.set(Some(status)),
+                Err(e) if matches!(e.status, 401 | 403) => management.set(None),
+                _ => {}
+            }
+            platform::sleep(3000).await;
+        }
+    });
+    let act = use_callback(move |action: Upkeep| {
+        let id = account.peek().clone();
+        let Some(id) = id.filter(|_| !*busy.peek()) else {
+            return;
+        };
+        busy.set(true);
+        error.set(None);
+        let game = (management.peek().as_ref()).and_then(|m| m.game.clone());
+        spawn(async move {
+            let account = Some(id.as_str());
+            let result = match action {
+                Upkeep::Pause => api::online_manage_action(account, "pause").await,
+                Upkeep::Resume(agent) => api::online_attach(account, agent, None).await,
+                Upkeep::Reconnect => api::online_manage_action(account, "reconnect").await,
+                Upkeep::Resign => {
+                    let reason = "resigned by the owner from the game's page";
+                    api::online_resign(account, game.unwrap_or_default(), reason).await
+                }
+            };
+            match result {
+                Ok(status) => management.set(Some(status)),
+                Err(e) => error.set(Some(e.to_string())),
+            }
+            busy.set(false);
+        });
+    });
+    Running {
+        management,
+        busy,
+        error,
+        act,
+    }
+}
+
+/// What the owner of the account may do with its running game besides look.
+fn use_powers(running: Running) -> Powers {
+    let management = running.management;
+    let stop = use_callback(move |()| running.act.call(Upkeep::Pause));
+    let start = use_callback(move |()| {
+        let stopped = (management.peek().as_ref()).and_then(|m| m.game_agent.clone());
+        if let Some(agent) = stopped {
+            running.act.call(Upkeep::Resume(agent));
+        }
+    });
+    Powers {
+        resign: use_callback(move |()| running.act.call(Upkeep::Resign)),
+        may_resign: use_memo(move || {
+            (management.read().as_ref()).is_some_and(|m| m.running && m.game.is_some())
+        }),
+        standby: use_memo(move || {
+            let management = management.read();
+            let status = management.as_ref().filter(|m| m.running)?;
+            Some(Standby {
+                running: status.agent.is_some(),
+                stopped: (status.game_agent.clone()).filter(|_| status.agent.is_none()),
+                busy: (running.busy)(),
+                error: (running.error)(),
+                stop,
+                start,
+            })
+        }),
+    }
+}
+
+fn mode_words(status: &OnlineManagement) -> &'static str {
+    match status.mode {
+        _ if status.paired => "Unrated, against your other account",
+        OnlineMode::Bots => "Unrated, server bots",
+        OnlineMode::Unrated => "Unrated, public humans",
+        OnlineMode::Rated => "Rated, public humans",
+    }
+}
+
+/// The running game's rows for its account's owner: what is played, and the account's
+/// connection with the way to make it again.
+#[component]
+fn RunningRows(running: Running) -> Element {
+    let management = running.management.read();
+    let Some(status) = management.as_ref() else {
+        return rsx! {};
+    };
+    let busy = (running.busy)();
+    rsx! {
+        div { class: "game-opt",
+            span { class: "game-opt-name", "Match" }
+            span { "{mode_words(status)}" }
+        }
+        div { class: "game-opt", "data-connected": "{status.connected}",
+            span { class: "game-opt-name", "Connection" }
+            span { class: if status.connected { "dot dot-ok" } else { "dot dot-down" }, "aria-hidden": "true" }
+            span { if status.connected { "Connected" } else { "Disconnected" } }
+            button {
+                class: if status.connected { "link right" } else { "primary right" },
+                "data-action": "reconnect",
+                disabled: busy,
+                title: "Connect the account to dominion.games again; its game plays on",
+                onclick: move |_| running.act.call(Upkeep::Reconnect),
+                "Reconnect"
+            }
+        }
+        if let Some(error) = &status.error { p { class: "error", "{error}" } }
+    }
 }
 
 fn card_names(text: &str) -> Vec<String> {
@@ -85,6 +236,8 @@ pub fn OnlinePage(account: Option<String>) -> Element {
     let owned = use_owned();
     let shown = account.clone().or(primary());
     let owner = (shown.as_ref()).filter(|s| owned.iter().any(|a| &&a.id == s));
+    let running = use_running(owner.cloned());
+    let powers = use_powers(running);
     let mut state = use_signal(GameState::default);
     let game = use_signal(String::new);
     let summary = use_signal(|| None::<GameSummary>);
@@ -108,7 +261,7 @@ pub fn OnlinePage(account: Option<String>) -> Element {
             .map(|g| official_game_id(&g)),
         notes: None,
     }));
-    use_watched_game(game, state, offers);
+    use_watched_game(game, state, offers, powers);
     use_future(move || async move {
         loop {
             let account = id.peek().clone();
@@ -139,10 +292,7 @@ pub fn OnlinePage(account: Option<String>) -> Element {
     let controls = rsx! {
         if let Some(account) = owner.cloned() {
             if state.read().view.is_some() {
-                details { class: "online-table-management",
-                    summary { "Official account controls" }
-                    OfficialPanel { key: "{account}", account }
-                }
+                RunningRows { running }
             } else {
                 OfficialPanel { key: "{account}", account }
             }
@@ -373,14 +523,7 @@ fn OfficialPanel(account: String) -> Element {
                     if let Some(account) = &status.account { " · {account}" }
                 }
                 if status.running || status.searching {
-                    p { class: "muted",
-                        match status.mode {
-                            _ if status.paired => "Unrated game against your other account",
-                            OnlineMode::Bots => "Unrated server bots",
-                            OnlineMode::Unrated => "Unrated public humans",
-                            OnlineMode::Rated => "Rated public humans",
-                        }
-                    }
+                    p { class: "muted", "{mode_words(status)}" }
                 }
                 // A running game keeps the agent it started with.
                 if !status.running || (status.agent.is_none() && status.game_agent.is_none()) {
@@ -402,7 +545,9 @@ fn OfficialPanel(account: String) -> Element {
                 if status.agents.is_empty() {
                     p { class: "muted", "The agent runner is unavailable. No game will be started without an agent." }
                 }
-                for feedback in &status.queue_feedback { p { class: "muted", "{feedback}" } }
+                if status.searching && !status.queue_feedback.is_empty() {
+                    p { class: "muted", "dominion.games' feedback on the search: {status.queue_feedback.join(\", \")}" }
+                }
                 if status.searching {
                     p { "Searching for a public match… The selected agent starts when a match is found." }
                     button { disabled: busy(), onclick: move |_| execute.call(Action::Cancel), "Cancel matchmaking" }

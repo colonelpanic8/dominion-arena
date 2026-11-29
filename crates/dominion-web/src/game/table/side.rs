@@ -1,13 +1,16 @@
-//! The right-hand column: the log at the top (under it, our seat and view controls and
-//! the panel with everything else the board carries), and the end of the game: the "The
+//! The right-hand column: a strip of tabs and, under it at the column's whole height, the
+//! pane of the one picked (the log, the chat, the seats shared with models, the agents'
+//! transcript, the game itself), each doing one thing. And the end of the game: the "The
 //! game has ended." notice, then the score screen.
 
 use super::layout::Geometry;
 use super::pieces::{CardName, TableCard, seat_class};
+use super::{TableCtx, players, sound};
 use crate::app::{Route, use_cards};
 use crate::card::CardSize;
 use crate::game::board::{Board, Stack};
 use crate::game::logfmt::{LogLine, LogTurn, Span, initials, log_turns, tally_spans};
+use crate::game::{chat, menu, model, use_game};
 use crate::notes::{Note, Notes};
 use dioxus::prelude::*;
 use dominion_protocol::LogEntry;
@@ -139,15 +142,166 @@ fn TurnHead(turn: LogTurn, short: Vec<String>, open: bool, ontoggle: EventHandle
     }
 }
 
+/// A tab of the column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Log,
+    Chat,
+    Seat,
+    Agents,
+    Game,
+}
+
+impl Tab {
+    fn key(self) -> &'static str {
+        match self {
+            Tab::Log => "log",
+            Tab::Chat => "chat",
+            Tab::Seat => "seat",
+            Tab::Agents => "agents",
+            Tab::Game => "game",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Log => "Log",
+            Tab::Chat => "Chat",
+            Tab::Seat => "Seat",
+            Tab::Agents => "Agents",
+            Tab::Game => "Game",
+        }
+    }
+}
+
+/// The column. The log is there from the start, with Undo and Decks under it and then
+/// `tools` (a replay's controls); the chat, the seats shared with models and the
+/// agents' transcript have a tab each where the game has them; the Game tab holds
+/// `about` (which game it is, whose view, what its source adds), the sound and the ways
+/// out. `tab` is the one picked, kept by the table: the column goes while a view loads.
+#[component]
+pub fn Column(
+    g: Rc<Geometry>,
+    tab: Signal<Tab>,
+    entries: Vec<LogEntry>,
+    names: Vec<String>,
+    game_id: Option<String>,
+    board: Rc<Board>,
+    busy: bool,
+    muted: Signal<bool>,
+    about: Element,
+    tools: Element,
+) -> Element {
+    let game = use_game();
+    let ctx = use_context::<TableCtx>();
+    let offers = game.offers.read().clone();
+    let st = game.state.read();
+    let can_undo = st.can_undo;
+    let undo_title = crate::game::undo_title(st.undo.rule);
+    let shown = st.view.as_ref().and_then(|v| v.seat);
+    drop(st);
+    let seats = game.models.listed(shown);
+    let tabs: Vec<Tab> = [
+        Some(Tab::Log),
+        offers.chat.then_some(Tab::Chat),
+        (!seats.is_empty()).then_some(Tab::Seat),
+        offers.transcript.is_some().then_some(Tab::Agents),
+        Some(Tab::Game),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let current = Some(tab()).filter(|t| tabs.contains(t)).unwrap_or(Tab::Log);
+    let (feed, show) = model::use_agents(current == Tab::Agents);
+    let notes = model::use_unread_notes(current == Tab::Seat);
+    let said = chat::use_unread(current == Tab::Chat);
+    // Who answers the seat shown, or the first shared one, says so on its tab.
+    let seat_at = (seats.iter().find(|s| Some(s.seat) == shown))
+        .or(seats.first())
+        .filter(|s| !(s.attach && s.holding))
+        .map(model::at);
+    rsx! {
+        div { class: "dt-side", style: "{g.side.style()}", "data-side-tab": current.key(),
+            div { class: "dt-side-tabs", role: "tablist",
+                for t in tabs.iter().copied() {
+                    button {
+                        key: "{t.key()}",
+                        role: "tab",
+                        class: if t == current { "on" },
+                        "data-tab": t.key(),
+                        "aria-selected": "{t == current}",
+                        onclick: move |e| { e.stop_propagation(); tab.set(t); },
+                        if let (Tab::Seat, Some(at)) = (t, seat_at) {
+                            span { class: "dot dot-{at.key()}", "aria-hidden": "true" }
+                        }
+                        "{t.name()}"
+                        if t == Tab::Chat && said > 0 {
+                            span { class: "dt-unread", "data-unread": "{said}", "{said}" }
+                        }
+                        if t == Tab::Seat && notes > 0 {
+                            span { class: "dt-unread", "data-unread": "{notes}", "{notes}" }
+                        }
+                    }
+                }
+            }
+            // Kept while another tab shows: it holds which turns are open.
+            div { class: "dt-side-pane", hidden: current != Tab::Log,
+                Log { entries, names, game_id, board: board.clone(), shown: current == Tab::Log }
+                More { board: board.clone() }
+                div { class: "dt-side-tools dt-controls",
+                    if can_undo {
+                        button {
+                            "data-action": "undo",
+                            title: undo_title,
+                            disabled: busy,
+                            onclick: move |_| ctx.undo(),
+                            "Undo"
+                        }
+                    }
+                    button {
+                        "data-action": "all-decks",
+                        title: "Every player's deck composition",
+                        onclick: move |e| { e.stop_propagation(); ctx.open(players::all_decks_popup()); },
+                        "Decks"
+                    }
+                }
+                {tools}
+            }
+            match current {
+                Tab::Log => rsx! {},
+                Tab::Chat => rsx! { div { class: "dt-side-pane", chat::Chat {} } },
+                Tab::Seat => rsx! { div { class: "dt-side-pane", model::SeatPane {} } },
+                Tab::Agents => rsx! {
+                    div { class: "dt-side-pane",
+                        if let Some(game) = offers.transcript.clone() {
+                            crate::transcript::AgentNotes {}
+                            crate::transcript::AgentsPane { feed, show, game }
+                        }
+                    }
+                },
+                Tab::Game => rsx! {
+                    div { class: "dt-side-pane dt-side-game dt-controls",
+                        {about}
+                        sound::MuteRow { muted }
+                        span { class: "dt-side-fill" }
+                        div { class: "game-leave", menu::Leave {} }
+                    }
+                },
+            }
+        }
+    }
+}
+
 /// The log, a turn to a group that opens and closes, following its end unless scrolled
 /// up. The last round's turns are open until someone opens or closes them.
 #[component]
-pub fn Log(
+fn Log(
     entries: Vec<LogEntry>,
     names: Vec<String>,
-    g: Rc<Geometry>,
     game_id: Option<String>,
     board: Rc<Board>,
+    shown: bool,
 ) -> Element {
     let cards = use_cards();
     let turns = use_memo(use_reactive!(|entries, names| {
@@ -159,9 +313,9 @@ pub fn Log(
         crate::game::meta::log_header(game_id.as_deref(), board.rated, board.voided, board.timed);
     let mut stick = use_signal(|| true);
     let len = entries.len();
-    use_effect(use_reactive!(|len| {
+    use_effect(use_reactive!(|len, shown| {
         let _ = len;
-        if *stick.peek() {
+        if shown && *stick.peek() {
             document::eval(
                 "requestAnimationFrame(() => { const e = document.getElementById('dt-log'); if (e) e.scrollTop = e.scrollHeight; });",
             );
@@ -183,11 +337,15 @@ pub fn Log(
     let headed = turns.iter().filter(|t| t.head.is_some()).count();
     let recent = headed.saturating_sub(names.len().max(1));
     rsx! {
-        div { class: "dt-log-wrap", style: "{g.log.style()}",
+        div { class: "dt-log-wrap",
             ol {
                 id: "dt-log",
                 class: "dt-log",
                 onscroll: move |e| {
+                    // Hidden, it has no height to be scrolled to the end of.
+                    if e.client_height() == 0 {
+                        return;
+                    }
                     let end = e.scroll_top() + f64::from(e.client_height()) >= f64::from(e.scroll_height()) - 100.0;
                     if end != *stick.peek() {
                         stick.set(end);
@@ -259,7 +417,7 @@ fn extra_count(b: &Board) -> usize {
 /// Lasting effects, extra turns, notes, counters, uncertain cards, Boons, Hexes and
 /// Artifacts in words.
 #[component]
-pub fn More(board: Rc<Board>) -> Element {
+fn More(board: Rc<Board>) -> Element {
     let mut open = use_signal(|| true);
     let b = &board;
     let n = extra_count(b);
