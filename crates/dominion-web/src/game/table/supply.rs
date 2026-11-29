@@ -244,6 +244,7 @@ fn TrashTab(board: Rc<Board>, g: Rc<Geometry>) -> Element {
         note: None,
         composition: None,
         played: false,
+        heading: None,
     };
     let w = 11.0 * g.vw;
     let at = Rect::new(
@@ -438,6 +439,7 @@ fn Deck(label: &'static str, deck: CardDeck, at: Rect) -> Element {
         note: Some(format!("{} left to draw", deck.count)),
         composition: None,
         played: false,
+        heading: None,
     };
     rsx! {
         TableCard {

@@ -156,6 +156,9 @@ pub struct Popup {
     pub composition: Option<Composition>,
     /// Cards in play, in the order played: drawn as the play row is.
     pub played: bool,
+    /// The title and the line under it the window shows, where they aren't `title`
+    /// (which tells windows apart): dominion.games' name of a mat's zone.
+    pub heading: Option<(String, Option<String>)>,
 }
 
 /// What a window shows other than cards: whose deck composition, or the ratings.
@@ -1012,7 +1015,15 @@ fn PopupView(popup: Popup, g: Rc<layout::Geometry>, board: Rc<Board>) -> Element
             class: "dt-window dt-popup",
             style: "{win.style()}",
             onclick: move |e| e.stop_propagation(),
-            div { class: "dt-window-title", "{p.title}" }
+            match &p.heading {
+                Some((title, sub)) => rsx! {
+                    div { class: "dt-window-title", class: if sub.is_some() { "dt-window-title-sub" }, "{title}" }
+                    if let Some(sub) = sub {
+                        div { class: "dt-window-subtitle", "{sub}" }
+                    }
+                },
+                None => rsx! { div { class: "dt-window-title", "{p.title}" } },
+            }
             button { class: "dt-x", "data-close": "popup", onclick: move |_| ctx.close(), "✕" }
             if let Some(note) = &p.note {
                 p { class: "dt-note", "{note}" }
