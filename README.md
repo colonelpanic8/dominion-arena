@@ -731,7 +731,8 @@ is for its seats. A game on dominion.games always publishes its agent's, kept un
 **What an agent says of its game.** `step` takes four optional notes, none of them
 needed for an answer to be taken: `why` (why this answer, with one that buys, gains,
 trashes or picks between branches), `plan` (the deck it is building and how that wins),
-and `standing` (`far behind`, `behind`, `even`, `ahead`, `far ahead` or `unclear`) with
+and `standing` (`far behind`, `behind`, `slightly behind`, `even`, `slightly ahead`,
+`ahead`, `far ahead` or `unclear`) with
 `read` (what most holds its
 deck back and what it will do). Each is asked to be 40 words at most. The runner asks
 the server to say when each is wanted, and a result then carries a line before its
@@ -751,7 +752,7 @@ table shows them from there:
   so games played before the notes existed show their explanations too. A replay shows
   the same marks.
 - The **Agents** tab beside the chat starts with how each agent has judged its own
-  game, as a line each on one chart: the five steps from far behind to far ahead,
+  game, as a line each on one chart: the seven steps from far behind to far ahead,
   across the game's turns. Then each agent's plan, its assessment (the `standing` and
   `read`) and why it made its last move, every one saying the turn it is from, with
   the earlier ones folded under it. A point of the chart opens its assessment. A

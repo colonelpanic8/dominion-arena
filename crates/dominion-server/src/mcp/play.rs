@@ -96,17 +96,23 @@ pub enum Standing {
     #[serde(rename = "far behind")]
     FarBehind,
     Behind,
+    #[serde(rename = "slightly behind")]
+    SlightlyBehind,
     Even,
+    #[serde(rename = "slightly ahead")]
+    SlightlyAhead,
     Ahead,
     #[serde(rename = "far ahead")]
     FarAhead,
     Unclear,
 }
 
-pub(crate) const STANDINGS: [&str; 6] = [
+pub(crate) const STANDINGS: [&str; 8] = [
     "far behind",
     "behind",
+    "slightly behind",
     "even",
+    "slightly ahead",
     "ahead",
     "far ahead",
     "unclear",
@@ -969,6 +975,8 @@ mod tests {
         let schema = serde_json::to_string(&*tool.input_schema).unwrap();
         for word in STANDINGS {
             assert!(schema.contains(&format!("\"{word}\"")), "{word}");
+            let spoken = word.to_uppercase().replace(' ', "_");
+            assert_eq!(standing(&spoken), Some(word));
         }
         let required = serde_json::to_string(&tool.input_schema["required"]).unwrap();
         assert_eq!(required, r#"["decision"]"#);
