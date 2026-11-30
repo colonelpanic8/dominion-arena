@@ -77,17 +77,10 @@ pub(super) fn fate_zones(
 ) -> Result<Vec<VisibleZone>, ProjectionError> {
     let kept = view.players().any(|p| !p.boons_kept().is_empty());
     let mut zones = vec![];
-    for (deck, kept, (draw, discard, kind)) in [
-        (
-            view.boons(),
-            kept,
-            ("Boon Drawpile", "Boon Discardpile", zone::BOON_DISCARD),
-        ),
-        (
-            view.hexes(),
-            false,
-            ("Hex Drawpile", "Hex Discardpile", zone::HEX_DISCARD),
-        ),
+    // dominion.games names a discard pile's zone by no card: its kind says which it is.
+    for (deck, kept, (draw, kind)) in [
+        (view.boons(), kept, ("Boon Drawpile", zone::BOON_DISCARD)),
+        (view.hexes(), false, ("Hex Drawpile", zone::HEX_DISCARD)),
     ] {
         if deck.draw_size + deck.discard.len() == 0 && !kept {
             continue;
@@ -98,11 +91,7 @@ pub(super) fn fate_zones(
             catalog.named(draw)?,
             vec![None; deck.draw_size],
         ));
-        zones.push(VisibleZone::named(
-            kind,
-            catalog.named(discard)?,
-            deck.discard,
-        ));
+        zones.push(VisibleZone::named(kind, 0, deck.discard));
     }
     let druid: Vec<Card> = druid_boons(view).collect();
     if !druid.is_empty() {
