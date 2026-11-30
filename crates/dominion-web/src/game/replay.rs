@@ -42,14 +42,13 @@ fn target(r: &Replay, step: usize, go: Go) -> usize {
     }
 }
 
-/// Takes in the view at another point: a step forward adds to the log held, any other
-/// move replaces it.
+/// Takes in the view at another point: a step forward goes on from the one held, its
+/// cards seen moving, any other move replaces it.
 fn take(mut state: Signal<GameState>, sv: SeatView, onward: bool) {
     table::reset_motion();
     let mut st = state.write();
     let ahead = server_ahead(sv.meta.now, st.server_ahead);
-    let first = sv.view.since_last_decision.first().map(|e| e.seq);
-    if onward && first.is_none_or(|seq| seq == st.log_from()) {
+    if onward && st.goes_on(&sv) {
         table::before_change();
     } else {
         let jumps = st.jumps + 1;
@@ -74,6 +73,8 @@ pub fn ReplayPage(id: String) -> Element {
     let mut failed = use_signal(|| None::<String>);
     // What is shown: the step and seat of the last view taken in.
     let mut shown = use_signal(|| None::<(usize, Option<u8>)>);
+    // Counts the views asked for: only the last one's answer is taken in.
+    let mut asked = use_signal(|| 0u64);
     let summary = use_signal(|| None::<GameSummary>);
     use_context_provider(|| summary);
     let offers = use_memo(move || super::Offers {
@@ -85,17 +86,20 @@ pub fn ReplayPage(id: String) -> Element {
     // Fetches the view whenever the step or seat wanted differs from the one shown.
     use_effect(move || {
         let want = (step(), watch_as());
+        let ask = *asked.peek() + 1;
+        asked.set(ask);
         if *shown.peek() == Some(want) {
             return;
         }
         let id = game.peek().clone();
+        let onward = shown
+            .peek()
+            .is_some_and(|(s, a)| a == want.1 && s + 1 == want.0);
+        let from = if onward { state.peek().log_from() } else { 0 };
         spawn(async move {
-            let onward = shown
-                .peek()
-                .is_some_and(|(s, a)| a == want.1 && s + 1 == want.0);
-            let from = if onward { state.peek().log_from() } else { 0 };
             let result = api::replay_view(&id, want.0, from, want.1).await;
-            if (step(), watch_as()) != want {
+            // An answer to an earlier ask was worked out from a view no longer shown.
+            if *asked.peek() != ask {
                 return;
             }
             match result {

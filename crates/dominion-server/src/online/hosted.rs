@@ -479,11 +479,8 @@ async fn authorize(State(access): State<Access>, request: Request, next: Next) -
     next.run(request).await
 }
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ReplayQuery {
     step: usize,
-    #[serde(default)]
-    log_from: usize,
 }
 
 /// A recorded game at a step, as its account saw it.
@@ -492,7 +489,7 @@ async fn replay(
     Path(id): Path<String>,
     Query(q): Query<ReplayQuery>,
 ) -> Response {
-    let shown = tokio::task::spawn_blocking(move || replays.view(&id, q.step, q.log_from)).await;
+    let shown = tokio::task::spawn_blocking(move || replays.view(&id, q.step)).await;
     let (status, error) = match shown {
         Ok(Ok(view)) => return axum::Json(view).into_response(),
         Ok(Err(Refused::Missing(e))) => (StatusCode::NOT_FOUND, e),

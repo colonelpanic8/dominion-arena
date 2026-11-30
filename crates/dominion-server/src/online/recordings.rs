@@ -379,9 +379,10 @@ impl Replays {
         Ok(catalog)
     }
 
-    /// Game `id` as it stood at `step`, as its recording account saw it, with the log
-    /// from entry `log_from` on.
-    pub fn view(&self, id: &str, step: usize, log_from: usize) -> Result<SeatView, Refused> {
+    /// Game `id` as it stood at `step`, as its recording account saw it. Its log is whole
+    /// at every step: dominion.games rewrites entries, so no step's log goes on from
+    /// another's.
+    pub fn view(&self, id: &str, step: usize) -> Result<SeatView, Refused> {
         let game = Self::number(id)
             .ok_or_else(|| Refused::BadRequest(format!("{id} is no dominion.games game")))?;
         let recording = self.recording(game)?;
@@ -413,7 +414,6 @@ impl Replays {
             .map_err(|e| Refused::Failed(format!("dominion.games game {game}: {e}")))?;
         let deciding = view.decision.take().and(view.seat);
         view.spectating = true;
-        view.since_last_decision.retain(|e| e.seq >= log_from);
         let seen = SeatView {
             view,
             version: step as u64,
