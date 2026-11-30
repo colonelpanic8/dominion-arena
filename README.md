@@ -560,7 +560,26 @@ and more"). A T3 Code agent can't be attached.
 **A model's own seat.** The Arena game host or linked dominion.games account owner can
 tell a model's seat something from the line of the Seat tab, and admins can on either
 backend. The model receives it with its next game observation, and the tab lists what
-it was told. Whoever may hold the seat (an admin, and on dominion.games the account's
+it was told.
+
+While the model plays, the same line also **asks** it things on the side: why it made a
+move, what it plans, what it makes of an idea of yours. The question never reaches the
+model at the table, which plays on at its own pace and is told nothing. The server's
+runner answers it beside the game, and the answer appears under the question in the tab
+("Answering on the side…" until it has). For one of the server's direct API agents
+(`openai`, `anthropic`) the question is put to a copy of the player's own conversation
+as of its last request, so it answers from all it has seen and thought, mostly out of
+the prompt cache. For a CLI agent (Claude Code, Codex, Antigravity) a fresh
+conversation with the same model answers from the record of what the player was shown,
+thought and said; a T3 Code agent answers nothing. An answer may end with something
+to tell the model at the table ("To tell Opus High · …"): **Tell it** sends that as if
+you had typed it, and nothing crosses over unless you send it. The seat offers **Ask**
+once whatever runs its model listens for questions; an agent the server doesn't run
+answers them by calling `aside` itself. Everyone who may tell the seat's model
+something may ask it and read what was asked, rated game or not. What was asked and
+answered joins the agent's transcript only once the game is over.
+
+Whoever may hold the seat (an admin, and on dominion.games the account's
 owner) can pick **You** on its switch. The page then shows that seat's own view, and
 they play it on the table, with the tab as for a seat of their own: its notes, asking
 it, and the switch to return the seat. The model keeps following the game meanwhile. Someone
@@ -579,14 +598,18 @@ key. The server marks such a seat the first time an agent uses it. While a perso
 holds a seat, its model's answers are refused; results tell it `ADVISING`, its `wait`
 returns only once a note is wanted, and `advise` writes the note. `note` (`from`, `text`)
 is for a harness: it keeps what an analyst beside the model wrote with the model's own
-notes.
+notes. `aside` (`id`, `text`, `suggest`, `timeout_s`) is a harness's too: it keeps the
+answer to one question asked on the side, if given one, then waits for a question with
+no answer and returns them all (`{asides}`); the first call says the seat answers
+them.
 
 Both backends answer `GET` and `POST .../model` (`/api/games/{id}/model`,
 `/api/online/{id}/model`) the same way: the seats the caller shares with a model or may
 (`ModelSeat`), each saying what they may do with it (`canHold`, `attach`), and for a
 seat they hold from a view with no decision of theirs, its decision (`playing`); an
 action is `{game, seat, action}` (`prompt`, `take`, `release`, `answer`, `attach`,
-`detach`, `advise`, `request`). Whoever holds a model's seat in an Arena game reads its
+`detach`, `advise`, `request`, `ask`); a seat says whether its model answers
+questions on the side (`aside`) and lists them (`asides`). Whoever holds a model's seat in an Arena game reads its
 view from `GET /api/games/{id}/watch?as=<seat>`, watchable or not.
 
 The server's log says when a seat changes hands (a model attached or sent away, the seat

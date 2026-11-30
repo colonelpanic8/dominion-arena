@@ -327,6 +327,49 @@ impl Hub {
         self.write_note(seat, Some(from), text)
     }
 
+    /// What `seat`'s model was asked on the side, for whatever runs it.
+    pub(crate) fn asides(
+        &self,
+        seat: &Seat,
+    ) -> Result<Vec<dominion_protocol::api::Aside>, HubError> {
+        self.beside(seat, |shared| model_control::asides(shared))
+    }
+
+    /// Keeps the answer to question `id` put to `seat`'s model on the side.
+    pub(crate) fn answer_aside(
+        &self,
+        seat: &Seat,
+        id: u32,
+        text: &str,
+        suggestion: Option<&str>,
+    ) -> Result<(), HubError> {
+        self.beside(seat, |shared| {
+            model_control::answer_aside(shared, id, text, suggestion)
+        })
+    }
+
+    /// Does `f` with `seat` for whatever runs its model beside the game.
+    fn beside<T>(
+        &self,
+        seat: &Seat,
+        f: impl FnOnce(&mut HubSeat<'_>) -> Result<T, HubError>,
+    ) -> Result<T, HubError> {
+        let game = self.game(&seat.game)?;
+        let mut table = lock(&game.table);
+        if table.is_over() || game.party(seat) != model_control::Party::Model {
+            return Err(HubError::Conflict(
+                "Only the model of a seat in a running game is asked on the side".into(),
+            ));
+        }
+        f(&mut HubSeat {
+            hub: self,
+            id: &seat.game,
+            game: &game,
+            table: &mut table,
+            i: seat.seat.index(),
+        })
+    }
+
     fn write_note(&self, seat: &Seat, from: Option<&str>, text: &str) -> Result<(), HubError> {
         let game = self.game(&seat.game)?;
         let mut table = lock(&game.table);
@@ -435,6 +478,95 @@ mod tests {
         )
         .unwrap();
         assert!(!hub.model_seats(&id, "admin", admin, true).unwrap()[0].controlled);
+    }
+
+    #[tokio::test]
+    async fn a_model_playing_its_seat_is_asked_on_the_side() {
+        use crate::mcp::play::{AsideParams, Play, Presentation};
+        let hub = Hub::default();
+        let config = config(&NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let meta = Meta {
+            agents: vec![true, false],
+            ..Default::default()
+        };
+        let created = hub.host(config, vec!["Model".into(), "Opponent".into()], meta);
+        let created = created.unwrap();
+        let id = created.game_id;
+        let model = hub.claim(&id, &created.seats[0].token).unwrap();
+        let host = Some(Standing::Prompt);
+        let ask = |text: &str| {
+            let action = ModelAction::Ask { text: text.into() };
+            let request = ModelRequest {
+                game: id.clone(),
+                seat: 0,
+                action,
+            };
+            hub.model_action(&id, "host", host, &request)
+        };
+        let shown = |who| hub.model_seats(&id, who, host, true).unwrap().remove(0);
+        // Nothing runs the model that would answer.
+        assert!(matches!(ask("Why Village?"), Err(HubError::Conflict(_))));
+        assert!(!shown("host").aside);
+
+        let seat = crate::mcp::ArenaSeat {
+            hub: &hub,
+            seat: model.clone(),
+            max_wait: Duration::from_secs(1),
+        };
+        let presentation = std::sync::Mutex::new(Presentation::default());
+        let play = Play {
+            seat: &seat,
+            shown: &presentation,
+            clock_cues: false,
+            note_cues: false,
+        };
+        let listed = |result: rmcp::model::CallToolResult| -> Vec<dominion_protocol::api::Aside> {
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+            let asides = result.structured_content.unwrap()["asides"].clone();
+            serde_json::from_value(asides).unwrap()
+        };
+        let soon = || AsideParams {
+            timeout_s: Some(0),
+            ..Default::default()
+        };
+        assert!(listed(play.aside(&soon()).await).is_empty());
+        assert!(shown("host").aside);
+
+        ask("Why Village?").unwrap();
+        let open = listed(play.aside(&AsideParams::default()).await);
+        assert_eq!(open.len(), 1);
+        assert_eq!(
+            (open[0].question.as_str(), &open[0].answer),
+            ("Why Village?", &None)
+        );
+        // The model at the table is told nothing of it.
+        assert!(hub.model_prompts(&model).is_empty());
+        let before = hub.view(&model).unwrap().0.decision.map(|d| d.id);
+
+        let answer = AsideParams {
+            id: Some(open[0].id),
+            text: Some("It draws.".into()),
+            suggest: Some("Buy Duchy at $5.".into()),
+            timeout_s: Some(0),
+            ..Default::default()
+        };
+        let answered = listed(play.aside(&answer).await);
+        assert_eq!(answered[0].answer.as_deref(), Some("It draws."));
+        // An answer is given once.
+        assert_eq!(play.aside(&answer).await.is_error, Some(true));
+        let seat = shown("host");
+        assert_eq!(seat.asides, answered);
+        assert_eq!(
+            seat.asides[0].suggestion.as_deref(),
+            Some("Buy Duchy at $5.")
+        );
+        assert_eq!(hub.view(&model).unwrap().0.decision.map(|d| d.id), before);
     }
 
     #[tokio::test]

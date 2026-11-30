@@ -158,6 +158,8 @@ fn label(kind: Kind) -> &'static str {
         Kind::Plan => "Plan",
         Kind::Standing => "Standing",
         Kind::Read => "Read",
+        Kind::Asked => "Asked on the side",
+        Kind::Answered => "Answered on the side",
     }
 }
 

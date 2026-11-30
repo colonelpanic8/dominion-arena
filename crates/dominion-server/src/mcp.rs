@@ -286,6 +286,14 @@ impl PlaySeat for ArenaSeat<'_> {
         (self.hub.helper_note(&self.seat, from, text)).map_err(|e| format!("REFUSED: {e}"))
     }
 
+    fn asides(&self) -> Result<Vec<dominion_protocol::api::Aside>, String> {
+        (self.hub.asides(&self.seat)).map_err(|e| format!("REFUSED: {e}"))
+    }
+
+    fn answer_aside(&self, id: u32, text: &str, suggest: Option<&str>) -> Result<(), String> {
+        (self.hub.answer_aside(&self.seat, id, text, suggest)).map_err(|e| format!("REFUSED: {e}"))
+    }
+
     fn no_game(&self) -> String {
         NO_GAME.into()
     }
@@ -602,6 +610,20 @@ impl Session {
             Err(e) => return Ok(e),
         };
         Ok(self.play(&seat).note(&p.from, &p.text))
+    }
+
+    #[tool(
+        description = "dominion/play@1: for a harness, not the seat's model: the questions people asked the seat's model on the side, which the harness answers beside the game without telling the model. With id and text, first keeps the answer to one (suggest: what it offers to tell the model, for a person to send). Then waits up to timeout_s (default 45) for a question with no answer and returns them all, answered or not, in structured {asides}. Calling it says the seat answers such questions. Returns no view."
+    )]
+    async fn aside(
+        &self,
+        Parameters(p): Parameters<play::AsideParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let seat = match self.play_seat(p.token.as_deref()) {
+            Ok(seat) => self.arena_seat(seat),
+            Err(e) => return Ok(e),
+        };
+        Ok(self.play(&seat).aside(&p).await)
     }
 
     #[tool(

@@ -883,6 +883,32 @@ pub struct ModelSeat {
     /// the seat's player holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<ModelNote>,
+    /// The seat's model answers questions on the side: whatever runs it listens for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
+    /// What was asked of the model on the side and what was answered, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asides: Vec<Aside>,
+}
+
+/// A question asked of a seat's model on the side: answered beside the game from what
+/// the model knows, by whatever runs it, while the model itself plays on untold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Aside {
+    pub id: u32,
+    pub question: String,
+    /// None: not answered yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// What the answer offers to tell the model playing the seat, for a person to send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    /// The turn it was asked in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u32>,
+    /// Milliseconds since the Unix epoch.
+    pub at: u64,
 }
 
 /// When a model writes about the decisions of the person holding its seat.
@@ -963,4 +989,9 @@ pub enum ModelAction {
     },
     /// Ask for a note on the next decision of the seat.
     Request,
+    /// Ask the model something on the side: it is answered beside the game, and the
+    /// model playing the seat is told nothing.
+    Ask {
+        text: String,
+    },
 }

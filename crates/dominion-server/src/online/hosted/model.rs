@@ -142,6 +142,29 @@ impl Hosted {
             .map_err(|e| format!("REFUSED: {e}"))
     }
 
+    /// What the account's model was asked on the side in the running game `view` shows,
+    /// for whatever runs it.
+    pub(in crate::online) fn asides(
+        &self,
+        view: &dominion_protocol::AgentView,
+    ) -> Result<Vec<dominion_protocol::api::Aside>, String> {
+        let mut seat = self.seat(view).ok_or("REFUSED: no game is running")?;
+        model_control::asides(&mut seat).map_err(|e| format!("REFUSED: {e}"))
+    }
+
+    /// Keeps the answer to question `id` put to the account's model on the side.
+    pub(in crate::online) fn answer_aside(
+        &self,
+        view: &dominion_protocol::AgentView,
+        id: u32,
+        text: &str,
+        suggestion: Option<&str>,
+    ) -> Result<(), String> {
+        let mut seat = self.seat(view).ok_or("REFUSED: no game is running")?;
+        model_control::answer_aside(&mut seat, id, text, suggestion)
+            .map_err(|e| format!("REFUSED: {e}"))
+    }
+
     /// Whether the MCP session of `generation` is the seat's model's and may answer for
     /// the seat.
     pub(in crate::online) fn check_model(&self, generation: u64) -> Result<(), String> {
@@ -295,6 +318,7 @@ pub(super) async fn model_action(
         ModelAction::Detach => Err(conflict("No model is attached to this seat")),
         // A seat with no model at it is still its holder's to play.
         ModelAction::Prompt { .. }
+        | ModelAction::Ask { .. }
         | ModelAction::Release
         | ModelAction::Advise { .. }
         | ModelAction::Request
