@@ -34,7 +34,9 @@ impl NoteKind {
 pub enum Standing {
     FarBehind,
     Behind,
+    SlightlyBehind,
     Even,
+    SlightlyAhead,
     Ahead,
     FarAhead,
     Unclear,
@@ -45,7 +47,9 @@ impl Standing {
         Some(match word.trim() {
             "far behind" => Standing::FarBehind,
             "behind" => Standing::Behind,
+            "slightly behind" => Standing::SlightlyBehind,
             "even" => Standing::Even,
+            "slightly ahead" => Standing::SlightlyAhead,
             "ahead" => Standing::Ahead,
             "far ahead" => Standing::FarAhead,
             "unclear" => Standing::Unclear,
@@ -57,7 +61,9 @@ impl Standing {
         match self {
             Standing::FarBehind => "far behind",
             Standing::Behind => "behind",
+            Standing::SlightlyBehind => "slightly behind",
             Standing::Even => "even",
+            Standing::SlightlyAhead => "slightly ahead",
             Standing::Ahead => "ahead",
             Standing::FarAhead => "far ahead",
             Standing::Unclear => "unclear",
@@ -69,14 +75,16 @@ impl Standing {
         format!("standing-{}", self.word().replace(' ', "-"))
     }
 
-    /// How far ahead, from -2 to 2. An unclear game is nowhere on that line.
+    /// How far ahead, from -3 to 3. An unclear game is nowhere on that line.
     pub fn level(self) -> Option<i8> {
         Some(match self {
-            Standing::FarBehind => -2,
-            Standing::Behind => -1,
+            Standing::FarBehind => -3,
+            Standing::Behind => -2,
+            Standing::SlightlyBehind => -1,
             Standing::Even => 0,
-            Standing::Ahead => 1,
-            Standing::FarAhead => 2,
+            Standing::SlightlyAhead => 1,
+            Standing::Ahead => 2,
+            Standing::FarAhead => 3,
             Standing::Unclear => return None,
         })
     }
@@ -578,7 +586,7 @@ mod tests {
     fn standings_are_lines_across_the_turns_without_the_unclear_ones() {
         let mut notes = Notes::default();
         notes.merge(page(&[
-            (0, Kind::Standing, "s1", "behind", false),
+            (0, Kind::Standing, "s1", "slightly behind", false),
             (0, Kind::Action, "a1", "Buy Silver ($3)", false),
             (0, Kind::Game, "game/10", "Ada buys a Silver", false),
             (1, Kind::Standing, "s2", "unclear", false),
@@ -590,7 +598,7 @@ mod tests {
             (0, Kind::Standing, "s4", "far ahead", false),
             (0, Kind::Action, "a4", "Buy Gold ($6)", false),
             (0, Kind::Game, "game/31", "Ada buys a Gold", false),
-            (1, Kind::Standing, "s5", "even", false),
+            (1, Kind::Standing, "s5", "slightly ahead", false),
             (1, Kind::Action, "a5", "Buy Gold ($6)", false),
             (1, Kind::Game, "game/50", "Bo buys a Gold", false),
         ]));
@@ -611,11 +619,14 @@ mod tests {
         assert_eq!(
             line(0),
             [
-                (0.125, Some(Standing::Behind), "Buy Silver ($3)"),
+                (0.125, Some(Standing::SlightlyBehind), "Buy Silver ($3)"),
                 (0.625, Some(Standing::FarAhead), "Buy Gold ($6)"),
             ]
         );
-        assert_eq!(line(1), [(0.875, Some(Standing::Even), "Buy Gold ($6)")]);
+        assert_eq!(
+            line(1),
+            [(0.875, Some(Standing::SlightlyAhead), "Buy Gold ($6)")]
+        );
         assert!(Notes::default().standings(&turns).is_empty());
     }
 

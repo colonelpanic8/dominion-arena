@@ -23,8 +23,8 @@ pub enum TranscriptKind {
     Why,
     /// The model's plan for the game, as it stood when the move that follows was made.
     Plan,
-    /// How the model judged its game to stand: `far behind`, `behind`, `even`, `ahead`,
-    /// `far ahead` or `unclear`.
+    /// How the model judged its game to stand: `far behind`, `behind`, `slightly behind`,
+    /// `even`, `slightly ahead`, `ahead`, `far ahead` or `unclear`.
     Standing,
     /// What the model said holds its deck back and what it would do about it.
     Read,

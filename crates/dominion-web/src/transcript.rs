@@ -513,13 +513,18 @@ struct Judged {
 /// An assessment picked on the chart: its seat and its log entry.
 type Picked = Signal<Option<(u8, usize)>>;
 
-const LEVELS: [Standing; 5] = [
+const LEVELS: [Standing; 7] = [
     Standing::FarAhead,
     Standing::Ahead,
+    Standing::SlightlyAhead,
     Standing::Even,
+    Standing::SlightlyBehind,
     Standing::Behind,
     Standing::FarBehind,
 ];
+
+/// The height of one level's band, in the chart's 100 units.
+const BAND: f64 = 100.0 / LEVELS.len() as f64;
 
 /// The most turn numbers written under the chart.
 const TURN_LABELS: usize = 10;
@@ -536,7 +541,7 @@ fn show_picked() {
 }
 
 /// How one agent has judged its own game, assessment by assessment: each a point on the
-/// five steps from far behind to far ahead, in its step's colour, across the game's
+/// seven steps from far behind to far ahead, in its step's colour, across the game's
 /// turns with now at the right edge. A point picks its assessment below.
 #[component]
 fn StandingChart(
@@ -549,7 +554,7 @@ fn StandingChart(
     if points.is_empty() {
         return rsx! {};
     }
-    let height = |standing: Standing| 50 - 20 * i32::from(standing.level().unwrap_or(0));
+    let height = |standing: Standing| 50.0 - BAND * f64::from(standing.level().unwrap_or(0));
     let step = rounds.len().div_ceil(TURN_LABELS).max(1);
     let rounds: Vec<(f64, u32)> = rounds.into_iter().step_by(step).collect();
     let last = points.len() - 1;
@@ -566,13 +571,13 @@ fn StandingChart(
                         linearGradient { id: "standing-fade-{seat}", "gradientUnits": "userSpaceOnUse",
                             x1: "0", y1: "0", x2: "0", y2: "100",
                             for level in LEVELS {
-                                stop { key: "{level.word()}", class: "{level.class()}", offset: "{height(level)}%" }
+                                stop { key: "{level.word()}", class: "{level.class()}", offset: "{height(level):.2}%" }
                             }
                         }
                     }
                     for level in LEVELS.into_iter().filter(|level| *level != Standing::Even) {
                         rect { key: "{level.word()}", class: "standing-band {level.class()}",
-                            x: "0", y: "{height(level) - 10}", width: "100", height: "20" }
+                            x: "0", y: "{height(level) - BAND / 2.0:.2}", width: "100", height: "{BAND:.2}" }
                     }
                     line { class: "standing-even-line", x1: "0", y1: "50", x2: "100", y2: "50" }
                     for (across, number) in rounds.iter() {
@@ -581,7 +586,7 @@ fn StandingChart(
                     }
                     polyline { stroke: "url(#standing-fade-{seat})",
                         points: (points.iter())
-                            .map(|p| format!("{:.2},{}", p.across * 100.0, height(p.standing)))
+                            .map(|p| format!("{:.2},{:.2}", p.across * 100.0, height(p.standing)))
                             .collect::<Vec<_>>()
                             .join(" ") }
                 }
@@ -590,7 +595,7 @@ fn StandingChart(
                         class: "standing-point {p.standing.class()}",
                         class: if i == last { "latest" },
                         class: if picked() == Some((seat, p.seq)) { "on" },
-                        style: "left: {p.across * 100.0:.2}%; top: {height(p.standing)}%",
+                        style: "left: {p.across * 100.0:.2}%; top: {height(p.standing):.2}%",
                         title: "{p.title}",
                         "aria-label": "{p.title}",
                         "aria-pressed": "{picked() == Some((seat, p.seq))}",
