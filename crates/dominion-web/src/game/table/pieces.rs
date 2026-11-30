@@ -391,7 +391,7 @@ pub fn TableCard(
         picked,
         ordered,
         tone,
-        copy,
+        option,
     } = mark;
     let n_menu = name.clone();
     let n_inspect = name.clone();
@@ -522,11 +522,7 @@ pub fn TableCard(
             onclick: move |e| {
                 if let Some(t) = target {
                     e.stop_propagation();
-                    if copy && whole_picked {
-                        ctx.unpick(t);
-                    } else {
-                        ctx.act(t);
-                    }
+                    ctx.act_target(t, option);
                 } else if let Some(p) = open.clone() {
                     e.stop_propagation();
                     ctx.open(p);

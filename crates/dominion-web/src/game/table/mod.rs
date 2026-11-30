@@ -61,8 +61,8 @@ pub struct Mark {
     pub ordered: bool,
     /// What a click does, for the border's colour: see [`tone`].
     pub tone: &'static str,
-    /// One copy of the target's cards drawn alone: a click on it picked takes it back.
-    pub copy: bool,
+    /// The option index for an individual copy of a grouped target.
+    pub option: Option<u32>,
 }
 
 impl Ui {
@@ -83,14 +83,15 @@ impl Ui {
             } else {
                 tone(&self.decision, target)
             },
-            copy: false,
+            option: None,
         }
     }
 
-    /// Copy `k` of target `t`'s cards, drawn alone: picked if that many are.
+    /// Copy `k` of target `t`'s cards, drawn alone.
     pub fn mark_copy(&self, sel: &Selection, t: usize, k: usize) -> Mark {
         let m = self.mark_target(sel, t);
-        let picked = m.picked.get(k).map(|&p| vec![p]).unwrap_or_default();
+        let option = self.inter.targets[t].options[k];
+        let picked: Vec<_> = sel.position(option).into_iter().collect();
         let full = !self.click_answers
             && sel.picks().len() >= self.inter.max as usize
             && picked.is_empty();
@@ -102,7 +103,7 @@ impl Ui {
             } else {
                 tone(&self.decision, &self.inter.targets[t])
             },
-            copy: true,
+            option: Some(option),
             ..m
         }
     }
@@ -271,6 +272,10 @@ impl TableCtx {
 
     /// A click on target `t`.
     pub fn act(&self, t: usize) {
+        self.act_target(t, None);
+    }
+
+    fn act_target(&self, t: usize, option: Option<u32>) {
         let Some(ui) = self.ui.peek().clone() else {
             return;
         };
@@ -280,9 +285,12 @@ impl TableCtx {
         let Some(target) = ui.inter.targets.get(t) else {
             return;
         };
+        if option.is_some_and(|o| !target.options.contains(&o)) {
+            return;
+        }
         let d = &ui.decision;
         if ui.click_answers {
-            if let Some(a) = Selection::new(vec![target.options[0]]).answer(d) {
+            if let Some(a) = Selection::new(vec![option.unwrap_or(target.options[0])]).answer(d) {
                 if target.takes_way {
                     self.game.submit_way.call((a, "none".into()));
                 } else {
@@ -292,9 +300,11 @@ impl TableCtx {
             return;
         }
         let mut sel = self.edit_sel(&d.id);
-        // A click picks one more copy; on a stack whose copies are all picked it takes
-        // one back. With the picks full it does nothing.
-        if !sel.click(d, &target.options) && sel.count(&target.options) == target.options.len() {
+        if let Some(option) = option {
+            sel.toggle(d, option);
+        } else if !sel.click(d, &target.options)
+            && sel.count(&target.options) == target.options.len()
+        {
             sel.unclick(&target.options);
         }
         self.set_sel(&d.id, sel);
