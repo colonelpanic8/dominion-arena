@@ -901,11 +901,12 @@ pub fn DecisionWindow(
     let mut query = use_signal(String::new);
     let Some(u) = ui else {
         // Waiting while another player picks among the cards this seat revealed.
-        if looking.is_empty() || hidden().as_deref() == Some("") {
+        if looking.is_empty() {
             return rsx! {};
         }
+        let reveal = looking.join("\u{1f}");
         return rsx! {
-            LookingWindow { g, cards: looking, answer: None, low: false, onhide: move |_| hidden.set(Some(String::new())) }
+            LookingWindow { key: "revealed:{reveal}", g, cards: looking, answer: None, low: false }
         };
     };
     // Naming a card, dominion.games shows its input box alone, even for cards on no pile.
@@ -922,11 +923,12 @@ pub fn DecisionWindow(
         let id = u.decision.id.clone();
         return rsx! {
             LookingWindow {
+                key: "{id}",
                 g,
                 cards: looking,
                 answer,
                 low: u.piles_clickable(),
-                onhide: move |_| hidden.set(Some(id.clone())),
+                onhide: Some(EventHandler::new(move |_| hidden.set(Some(id.clone())))),
             }
         };
     }
@@ -1208,9 +1210,13 @@ fn LookingWindow(
     cards: Rc<Vec<String>>,
     answer: Option<usize>,
     low: bool,
-    onhide: EventHandler<()>,
+    #[props(default)] onhide: Option<EventHandler<()>>,
 ) -> Element {
     let ctx = use_table();
+    let mut hidden = use_signal(|| false);
+    if hidden() {
+        return rsx! {};
+    }
     let n = cards.len();
     let win = g.window(n as f64, low);
     let row = g.window_row(&win, n, &vec![false; n], 0.0);
@@ -1224,7 +1230,13 @@ fn LookingWindow(
                 class: "dt-x",
                 title: "Hide (to see the table under it)",
                 "data-action": "hide-tray",
-                onclick: move |_| onhide.call(()),
+                onclick: move |_| {
+                    if let Some(onhide) = onhide {
+                        onhide.call(());
+                    } else {
+                        hidden.set(true);
+                    }
+                },
                 "✕"
             }
             for (k, card) in cards.iter().enumerate() {
