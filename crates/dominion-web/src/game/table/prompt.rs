@@ -1025,10 +1025,6 @@ pub fn DecisionWindow(
     } = window_slots(&u, &tray);
     let ordering = u.inter.ordered;
     let hand_order = hand_deck_order(&u.decision);
-    let hound_reacts = tray.iter().any(|&i| hound_discard(&u.inter.targets[i]));
-    let heading = hand_order
-        .then_some("Deck order")
-        .or(hound_reacts.then_some("Reacting card"));
     let wide: Vec<bool> = slots
         .iter()
         .map(|slot| {
@@ -1064,13 +1060,7 @@ pub fn DecisionWindow(
         &cards_box,
         slots.len(),
         &wide,
-        if heading.is_some() {
-            0.12
-        } else if from_trash {
-            0.15
-        } else {
-            0.0
-        },
+        if from_trash { 0.15 } else { 0.0 },
     );
     let q = query().trim().to_lowercase();
     let results: Vec<String> = if u.inter.name_any && q.len() >= 2 {
@@ -1097,14 +1087,11 @@ pub fn DecisionWindow(
     rsx! {
         div {
             class: "dt-window dt-tray",
-            class: if heading.is_some() { "dt-decision-panel" },
             style: "{win.style()}",
             "data-tray": "1",
             "data-anchor": anchor,
             onclick: move |e| e.stop_propagation(),
-            if let Some(title) = heading {
-                h2 { class: "dt-decision-heading", "{title}" }
-            } else if from_trash {
+            if from_trash {
                 div { class: "dt-window-title", "Trash" }
             }
             button {
