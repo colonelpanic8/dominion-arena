@@ -6,6 +6,7 @@
 import { OFFICIAL_TRANSPORT } from './scenarios/official-transport.mjs';
 import { TRANSPORT_6 } from './scenarios/transport-6.mjs';
 import { CARDS } from './scenarios/cards.mjs';
+import { TABLE_6 } from './scenarios/table-6.mjs';
 
 const bigHand = (d) => d.name === 'Alice' && d.view.you.hand.count >= 10;
 // Kingdoms of the decision scenarios (the block at the end of the list).
@@ -1212,6 +1213,7 @@ export const SCENARIOS = [
   ...OFFICIAL_TRANSPORT,
   ...TRANSPORT_6,
   ...CARDS,
+  ...TABLE_6,
 ];
 
 // Plays until one `card` is left and Alice, in her Buy phase with her Treasures played,
