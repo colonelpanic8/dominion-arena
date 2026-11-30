@@ -3390,7 +3390,7 @@ fn check_turn_records(g: &Game, flags: &mut Flags) {
     for e in &log[start..] {
         match e {
             Event::Gained { player, card, .. } if *player == t.player => gained.push(*card),
-            Event::Trashed { player, card } if *player == t.player => trashed.push(*card),
+            Event::Trashed { player, card, .. } if *player == t.player => trashed.push(*card),
             Event::Bought { player, card } if *player == t.player => bought.push(*card),
             Event::Played { player, card } => {
                 played.push(*card);

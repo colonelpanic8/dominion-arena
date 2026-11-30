@@ -3,7 +3,8 @@
 
 use dominion_engine::{
     Card, CardId, Decision, DecisionKind, EndReason, Event, Game, Kind, KnownCards, Mat, Move,
-    Note, Opt, Phase, PileId, PlayerId, Purpose, Response, Token, Types, Until, View, Zone,
+    Note, Opt, Phase, PileId, PlayerId, Purpose, Response, Token, TrashedFrom, Types, Until, View,
+    Zone,
 };
 use dominion_protocol::view::{self as types, *};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1557,10 +1558,18 @@ pub(crate) fn log_entry(seq: usize, event: &Event, game: &Game, cx: &Context<'_>
                 format!("{} gains {card}{to}", name(*player)),
             )
         }
-        Event::Trashed { player, card } => (
+        Event::Trashed { player, card, from } => (
             Some(*player),
             Some(*card),
-            format!("{} trashes {card}", name(*player)),
+            format!(
+                "{} trashes {card}{}",
+                name(*player),
+                match from {
+                    Some(TrashedFrom::Supply) => " from the Supply",
+                    Some(TrashedFrom::Pile) => " from its pile",
+                    Some(TrashedFrom::Player) | None => "",
+                }
+            ),
         ),
         Event::Discarded { player, card } => (
             Some(*player),

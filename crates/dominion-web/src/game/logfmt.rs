@@ -279,6 +279,8 @@ fn listed(e: &Entry) -> Option<(&'static str, &'static str, Option<&str>)> {
     Some(match e {
         Entry::Discarded(c) => ("discards ", ".", Some(c)),
         Entry::Trashed(c) => ("trashes ", ".", Some(c)),
+        Entry::TrashedFromSupply(c) => ("trashes ", " from the Supply.", Some(c)),
+        Entry::TrashedFromPile(c) => ("trashes ", " from its pile.", Some(c)),
         Entry::Revealed(c) => ("reveals ", ".", Some(c)),
         Entry::Received(c) => ("receives ", ".", Some(c)),
         Entry::SetAside(c) => ("sets ", " aside.", Some(c)),
@@ -684,6 +686,8 @@ pub fn log_lines(entries: &[LogEntry], names: &[String], cards: &CardDb) -> Vec<
             Some(
                 first @ (Entry::Discarded(_)
                 | Entry::Trashed(_)
+                | Entry::TrashedFromSupply(_)
+                | Entry::TrashedFromPile(_)
                 | Entry::Revealed(_)
                 | Entry::Received(_)
                 | Entry::SetAside(_)

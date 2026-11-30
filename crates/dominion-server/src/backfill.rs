@@ -26,7 +26,7 @@ use crate::hub::{self, Meta, SavedMeta, Stream, StreamError};
 use crate::store::{self, EXPIRED, Store};
 use dominion_agent::recording::{self, Encoding};
 use dominion_agent::{Table, Unreplayed, replay};
-use dominion_engine::{EndReason, Event as LogEntry, PlayerId};
+use dominion_engine::{EndReason, Event as LogEntry, PlayerId, logs_agree};
 use dominion_protocol::events::{Event, Header};
 use serde::Deserialize;
 use serde_json::Value;
@@ -189,7 +189,7 @@ fn convert_read(saved: &Read) -> Result<Converted, Refusal> {
         }) => return Err(diverged(table, &partial, answer, Some(why))),
     };
     let (old, new) = (table.game(), again.game());
-    if old.log() != new.log() {
+    if !logs_agree(old.log(), new.log()) {
         return Err(diverged(table, &again, None, None));
     }
     if old.outcome() != new.outcome() {
@@ -218,7 +218,7 @@ fn convert_read(saved: &Read) -> Result<Converted, Refusal> {
     }
     let replayed = replay::replay(&events)
         .map_err(|d| Refusal::Unreplayable(d.to_string().replace('\n', "; ")))?;
-    if replayed.game.log() != old.log() || replayed.game.outcome() != old.outcome() {
+    if !logs_agree(old.log(), replayed.game.log()) || replayed.game.outcome() != old.outcome() {
         return Err(Refusal::Unreplayable(
             "it replays to another game than the saved one".into(),
         ));

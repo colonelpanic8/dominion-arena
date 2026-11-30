@@ -34,7 +34,7 @@ pub use agent::{
 pub use card::{Card, CardDef, CardRelations, Cost, Kind, Plus, Set, TYPE_NAMES, Types};
 pub use chance::{Given, Outcomes, Refused, Site};
 pub use decision::{Decision, DecisionKind, Move, Opt, Purpose, Response, ResponseError};
-pub use event::{Counter, Dest, Event, Marker};
+pub use event::{Counter, Dest, Event, Marker, TrashedFrom, logs_agree};
 pub use game::{
     CardDeck, EndReason, ExtraLimit, ExtraTurn, Game, Lasting, Mat, Outcome, Phase, Pile,
     PileGroup, PileKind, PileStructure, Player, STALL_ROUNDS, ScorePart, Scratch, Token, Turn,

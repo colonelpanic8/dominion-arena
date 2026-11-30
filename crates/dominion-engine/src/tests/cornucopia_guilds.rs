@@ -316,6 +316,22 @@ fn ferryman_gains_a_card_from_its_pile() {
     assert_eq!(g.pile(pile).cards.len(), 9);
 }
 
+/// Gladiator trashes a Gladiator from its pile, which Ferryman set aside out of the
+/// Supply: nobody's card.
+#[test]
+fn gladiator_trashes_from_ferrymans_pile() {
+    let mut g = with_setup_choice(&[Card::Ferryman], Card::Ferryman, Card::Gladiator);
+    hand(&mut g, P0, &[Card::Gladiator, Card::Estate]);
+    hand(&mut g, P1, &[Card::Copper]);
+    g.start();
+    play(&mut g, Card::Gladiator);
+    assert!(g.log().contains(&Event::Trashed {
+        player: P0,
+        card: Card::Gladiator,
+        from: Some(TrashedFrom::Pile),
+    }));
+}
+
 /// A 2-player game in which `by` set aside or added `pile` in setup.
 fn with_setup_choice(kingdom: &[Card], by: Card, pile: Card) -> Game {
     let mut config = GameConfig {

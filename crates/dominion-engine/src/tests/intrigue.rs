@@ -365,9 +365,24 @@ fn lurker_trashes_from_the_supply_or_gains_from_the_trash() {
     modes(&mut g, &[0]);
     choose_pile(&mut g, Card::Nobles);
     assert_eq!(kinds(&g, g.trash()).last(), Some(&Card::Nobles));
+    assert!(g.log().contains(&Event::Trashed {
+        player: P0,
+        card: Card::Nobles,
+        from: Some(TrashedFrom::Supply),
+    }));
     play(&mut g, Card::Lurker);
     modes(&mut g, &[1]);
     assert_eq!(discard_kinds(&g, P0), [Card::Nobles]);
+    // A log saved before trashes said where their card was.
+    let mut saved = serde_json::to_value(g.log()).unwrap();
+    for e in saved.as_array_mut().unwrap() {
+        if let Some(t) = e.get_mut("Trashed") {
+            t.as_object_mut().unwrap().remove("from");
+        }
+    }
+    let saved: Vec<Event> = serde_json::from_value(saved).unwrap();
+    assert_ne!(saved, g.log());
+    assert!(logs_agree(&saved, g.log()));
 }
 
 #[test]
