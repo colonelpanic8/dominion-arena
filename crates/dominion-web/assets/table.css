@@ -638,7 +638,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-side .dt-side-foot .replay-bar:last-child { margin-bottom: calc(1 * var(--vh)); }
 .dt-side-fill { flex: 1; }
 /* Our buttons, at the height of an oval. */
-.dt-side .dt-controls :where(button, .button) { padding: 0.44em 0.8em; font-size: 0.95em; }
+.dt-side .dt-controls :where(button, .button):not(.link) { padding: 0.44em 0.8em; font-size: 0.95em; }
 .dt-side .dt-controls button.toggle { padding: 0.32em 0.85em; }
 .dt-side select { font: inherit; padding: calc(0.3 * var(--vh)) calc(0.5 * var(--vh)); background: rgba(0, 0, 0, 0.6); color: #fff; border: calc(0.15 * var(--vh)) solid #888; border-radius: calc(0.4 * var(--vh)); }
 

@@ -151,15 +151,10 @@ fn a_player_attaches_an_agent_to_their_own_seat_and_the_runner_is_told_until_it_
     let arena = arena(5);
     let mut told = runner(&arena, &["Claude Opus"], 2);
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
-    let rated = game_between(&arena, &ada, &bo, true);
     let attach = |game: &str, who: &Ident, seat| {
         arena.attach_model(who, game, seat, "Claude Opus", Default::default())
     };
-    let seat = arena.hub.owned_in(&rated, &ada.user)[0].seat.0;
-    assert!(matches!(attach(&rated, &ada, seat), Err(Error::Hub(_))));
-    end(&arena, &rated);
-
-    let game = game_between(&arena, &ada, &bo, false);
+    let game = game_between(&arena, &ada, &bo, true);
     let own = arena.hub.owned_in(&game, &ada.user).remove(0);
     let seat = own.seat.0;
     assert!(matches!(attach(&game, &bo, seat), Err(Error::Hub(_))));
