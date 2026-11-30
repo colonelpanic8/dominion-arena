@@ -96,7 +96,7 @@ span.rt-down-text { color: var(--rt-loss); font-weight: 700; }
 .rt-meter { display: block; height: calc(.5 * var(--rt)); border-radius: 99px; background: rgba(255, 255, 255, .08); overflow: hidden; }
 .rt-meter > span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--rt-accent) 55%, #000), var(--rt-accent)); }
 
-.rt-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(26 * var(--rt)), 1fr)); gap: calc(1.4 * var(--rt)); }
+.rt-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(26 * var(--rt))), 1fr)); gap: calc(1.4 * var(--rt)); }
 .rt-box { display: flex; flex-direction: column; gap: calc(.7 * var(--rt)); min-width: 0; padding: calc(1 * var(--rt)) calc(1.2 * var(--rt)); background: rgba(0, 0, 0, .25); border: 1px solid var(--rt-line); border-radius: calc(.8 * var(--rt)); }
 .rt-box-title { display: flex; justify-content: space-between; gap: calc(1 * var(--rt)); font: 600 calc(1.05 * var(--rt)) var(--rt-ui); letter-spacing: .09em; text-transform: uppercase; color: var(--rt-mut); }
 .rt-box-title > span { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--rt-dim); text-align: right; }

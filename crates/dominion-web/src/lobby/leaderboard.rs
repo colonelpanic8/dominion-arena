@@ -7,10 +7,12 @@ use super::who::{Face, SeatIcon, agent_title, caption, effort_title, makers_line
 use super::{Fieldset, LobbyFrame, Tab};
 use crate::api;
 use crate::app::Route;
+use crate::rating::{OnlineRatingCard, OnlineRatingSelect, RecordedLevelCard};
 use dioxus::prelude::*;
+use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
     Beyond, Leader, Leaderboard, Matchup, OfficialPlayer, OfficialSkill, PastGame, PlayedBy,
-    Profile, Sitter, UserKind,
+    Profile, RecordedLevels, Sitter, UserKind,
 };
 
 const OFFICIAL_TITLE: &str =
@@ -334,12 +336,13 @@ fn OfficialCard(player: OfficialPlayer) -> Element {
         kept,
         games: count,
         level,
+        recorded_levels,
         played_by,
         opponents,
     } = player;
     let more = opponents.len().saturating_sub(RIVALS_SHOWN);
     rsx! {
-        Fieldset { title: name.clone(), class: "lb-profile lb-dg", "data-official-player": "{name}",
+        div { class: "lb-profile lb-dg", "data-official-player": "{name}",
             div { class: "lb-profile-who",
                 SeatIcon { played_by: PlayedBy::Official }
                 match &kept {
@@ -353,11 +356,11 @@ fn OfficialCard(player: OfficialPlayer) -> Element {
                     None => rsx! { span { "dominion.games player" } },
                 }
             }
-            div { class: "lb-dg-facts",
-                span { "{games(count)} recorded here" }
-                if let Some(l) = level {
-                    span { title: "dominion.games level as their latest game here began", "Level {l:.2}" }
-                }
+            div { class: "lb-dg-facts", "{games(count)} recorded here" }
+            OfficialRatings {
+                account: kept.as_ref().map(|k| k.id.clone()),
+                levels: recorded_levels,
+                latest: level,
             }
             if !played_by.is_empty() {
                 div { class: "lb-dg-head lb-list-head", "Played as them here by" }
@@ -379,6 +382,68 @@ fn OfficialCard(player: OfficialPlayer) -> Element {
                 }
             }
         }
+    }
+}
+
+#[component]
+fn OfficialRatings(
+    account: Option<String>,
+    levels: Vec<RecordedLevels>,
+    latest: Option<f64>,
+) -> Element {
+    let mut kind = use_signal(OnlineRatingType::default);
+    let recorded = if levels.is_empty() {
+        rsx! {
+            p { class: "lb-note",
+                if let Some(level) = latest { "Last recorded level {level:.2}" }
+                else { "No level recorded here yet." }
+            }
+        }
+    } else {
+        rsx! {
+            for series in levels {
+                RecordedLevelCard { key: "{series.players}", levels: series }
+            }
+        }
+    };
+    rsx! {
+        section { "aria-label": "dominion.games rating",
+            div { class: "lb-dg-head lb-dg-rating-head lb-list-head",
+                h2 { "Rating" }
+                if account.is_some() {
+                    OnlineRatingSelect { kind: kind(), onchange: move |value| kind.set(value) }
+                }
+            }
+            if let Some(account) = account {
+                LiveOfficialRating {
+                    key: "{account}-{kind().ordinal()}",
+                    account,
+                    kind: kind(),
+                    fallback: recorded,
+                }
+            } else {
+                {recorded}
+            }
+        }
+    }
+}
+
+#[component]
+fn LiveOfficialRating(account: String, kind: OnlineRatingType, fallback: Element) -> Element {
+    let rating = use_resource(move || {
+        let account = account.clone();
+        async move { api::online_rating(Some(&account), kind).await }
+    });
+    match rating.read().as_ref() {
+        Some(Ok(r)) if r.games > 0 || r.wins > 0 || r.losses > 0 || r.ties > 0 => rsx! {
+            OnlineRatingCard { rating: r.clone() }
+        },
+        Some(Ok(_)) => rsx! { p { class: "lb-note", "No rated games in this format." } },
+        Some(Err(_)) => rsx! {
+            p { class: "lb-note", "Current rating unavailable from dominion.games." }
+            {fallback}
+        },
+        None => rsx! { p { class: "lb-note", "Asking dominion.games…" } },
     }
 }
 
@@ -458,6 +523,7 @@ pub fn OfficialPlayerPage(name: String) -> Element {
                         key: "{p.name}",
                         title: "Games",
                         player: Some(p.name.clone()),
+                        profile: Some(p.name.clone()),
                         top: rsx! { OfficialCard { player: p.clone() } },
                     }
                 },

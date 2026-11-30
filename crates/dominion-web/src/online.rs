@@ -746,16 +746,7 @@ fn OfficialRating(account: String, running: bool) -> Element {
             div { class: "lb-row",
                 div { class: "lb-row-label", "Rating" }
                 div { class: "lb-row-rule" }
-                select {
-                    class: "lb-agent-select",
-                    value: "{rating_type.read().ordinal()}",
-                    onchange: move |e| {
-                        if let Some(kind) = e.value().parse().ok().and_then(OnlineRatingType::from_ordinal) {
-                            rating_type.set(kind);
-                        }
-                    },
-                    for kind in OnlineRatingType::ALL { option { value: "{kind.ordinal()}", "{kind.label()}" } }
-                }
+                crate::rating::OnlineRatingSelect { kind: rating_type(), onchange: move |kind| rating_type.set(kind) }
             }
             match rating.read().as_ref() {
                 None => rsx! { p { class: "muted", "Asking dominion.games…" } },

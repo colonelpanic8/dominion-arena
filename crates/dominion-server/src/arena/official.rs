@@ -266,7 +266,7 @@ impl Arena {
 mod tests {
     use super::*;
     use crate::hub::Hub;
-    use dominion_protocol::lobby::{Credentials, HistoryQuery, PlayedBy};
+    use dominion_protocol::lobby::{Credentials, HistoryQuery, PlayedBy, RecordedLevel};
     use dominion_protocol::view::ResultPlayer;
     use std::sync::Arc;
 
@@ -372,5 +372,60 @@ mod tests {
         };
         assert_eq!(arena.history(&with_rival).unwrap().games.len(), 1);
         assert!(arena.official_player("Nobody").is_err());
+    }
+
+    #[test]
+    fn official_player_keeps_recent_levels_by_player_count() {
+        let arena = Arena::open(Arc::new(Hub::default()), Default::default()).unwrap();
+        let add_game = |id: u64, started: u64, names: &[&str], level| {
+            let game = OfficialGame {
+                id: id.to_string(),
+                players: names.iter().map(|&name| name.into()).collect(),
+                levels: vec![level],
+                ..OfficialGame::default()
+            };
+            let result = GameResult {
+                reason: None,
+                players: names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &name)| ResultPlayer {
+                        index: i as u8,
+                        name: name.into(),
+                        vp: 10,
+                        rank: i as u32 + 1,
+                        turns: 15,
+                        resigned: false,
+                    })
+                    .collect(),
+            };
+            arena
+                .record_official(&game, &result, Some(started), None, "", Default::default())
+                .unwrap();
+        };
+        for time in (1..=32).rev() {
+            add_game(time, time, &["Rival", "Other"], Some(30.0 + time as f64));
+        }
+        add_game(33, 33, &["RIVAL", "Other", "Third"], Some(45.0));
+        add_game(34, 34, &["Rival", "Other"], None);
+        add_game(35, 35, &["Someone Else", "Other"], Some(55.0));
+
+        let profile = arena.official_player("rival").unwrap();
+        assert_eq!(profile.games, 34);
+        assert_eq!(profile.recorded_levels.len(), 2);
+        let two = &profile.recorded_levels[0];
+        assert_eq!(two.players, 2);
+        assert_eq!(two.points.len(), 30);
+        assert!(two.points.iter().map(|p| p.started).eq(3..=32));
+        assert_eq!(two.points.last().unwrap().level, 62.0);
+        let three = &profile.recorded_levels[1];
+        assert_eq!(three.players, 3);
+        assert_eq!(
+            three.points,
+            [RecordedLevel {
+                started: 33,
+                level: 45.0
+            }]
+        );
     }
 }

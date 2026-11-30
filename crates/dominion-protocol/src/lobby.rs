@@ -1221,12 +1221,31 @@ pub struct OfficialPlayer {
     /// Their dominion.games level as their latest game here began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<f64>,
+    /// Levels observed at the start of up to 30 recent recorded games per player count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recorded_levels: Vec<RecordedLevels>,
     /// Who here played as them (an official account's agents, or its owner), most games
     /// first; empty for anyone else on dominion.games.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub played_by: Vec<Sitter>,
     /// Their record against each opponent, most games together first.
     pub opponents: Vec<Matchup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedLevels {
+    pub players: usize,
+    /// Oldest first.
+    pub points: Vec<RecordedLevel>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedLevel {
+    /// When the game began, in milliseconds since the Unix epoch.
+    pub started: u64,
+    pub level: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
