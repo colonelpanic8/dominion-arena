@@ -35,7 +35,7 @@ pub(crate) fn player_name(view: &AgentView, seat: u8) -> String {
 #[component]
 pub fn PlainGame() -> Element {
     let ctx = use_game();
-    super::use_estate_types(ctx);
+    super::use_card_types(ctx);
     let forfeit = use_forfeit();
     let st = ctx.state.read();
     let Some(view) = st.view.clone() else {

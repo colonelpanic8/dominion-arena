@@ -14,6 +14,7 @@ use crate::app::use_cards;
 use crate::assets::{AssetDb, url, use_assets};
 use crate::platform;
 use dioxus::prelude::*;
+use dominion_protocol::AgentView;
 use dominion_protocol::api::{CardCost, CardInfo};
 use fit::{Font, Measure, fit_line, fit_text};
 use layout::{Rect, Shape};
@@ -74,12 +75,51 @@ fn price(cost: Option<dominion_protocol::Cost>, printed: Option<CardCost>) -> Op
     })
 }
 
-/// The Estate's types while it is an Action (Inheritance, during the turns of a player
-/// who bought it), provided by the game shown. Every Estate is then drawn as
-/// dominion.games draws a card from the types it has now: in Mill's frame and boxes, its
-/// text Inheritance's instruction.
+/// The game's public changes to the type lines of cards on the table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveTypes {
+    estate: Option<Vec<String>>,
+    action_treasures: bool,
+    curse: Option<Vec<String>>,
+}
+
+impl LiveTypes {
+    pub fn from_view(view: &AgentView) -> Self {
+        let action_pile = |name| {
+            view.supply
+                .iter()
+                .find(|p| p.card == name && p.types.iter().any(|t| t == "Action"))
+        };
+        Self {
+            estate: action_pile("Estate").map(|p| p.types.clone()),
+            action_treasures: action_pile("Copper").is_some()
+                || view
+                    .landscapes
+                    .iter()
+                    .any(|l| l.card == "Enlightenment" && l.active.unwrap_or(l.suns == Some(0))),
+            curse: action_pile("Curse").map(|p| p.types.clone()),
+        }
+    }
+
+    pub fn added_types(&self, info: &CardInfo) -> Vec<&str> {
+        let has = |kind: &str| info.types.iter().any(|t| t == kind);
+        if info.name == "Curse" {
+            self.curse
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .filter(|t| !has(t))
+                .collect()
+        } else if self.action_treasures && has("Treasure") && !has("Action") {
+            vec!["Action"]
+        } else {
+            vec![]
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-pub struct EstateTypes(pub Memo<Option<Vec<String>>>);
+pub struct CardTypeContext(pub Memo<LiveTypes>);
 
 /// dominion.games' text for an Estate that is an Action (its `INHERITANCE_INSTRUCTIONS`).
 const INHERITED_ESTATE_TEXT: &str = "Play the card with//your Estate token,//leaving it there.";
@@ -137,9 +177,11 @@ pub fn CardView(
 ) -> Element {
     let cards = use_cards();
     let assets = use_assets();
-    let estate = try_use_context::<EstateTypes>()
-        .and_then(|e| e.0())
-        .filter(|_| name == "Estate");
+    let live_types = try_use_context::<CardTypeContext>().map(|ctx| ctx.0());
+    let estate = live_types
+        .as_ref()
+        .filter(|_| name == "Estate")
+        .and_then(|types| types.estate.clone());
     let frame = estate.is_some().then_some(INHERITED_ESTATE_FRAME);
     let info = cards.get(&name).cloned().map(|info| match estate {
         Some(types) => inherited_estate(info, types),
@@ -161,6 +203,10 @@ pub fn CardView(
                 inverted: inverted && size == CardSize::Full,
                 art: art.as_deref(),
                 frame,
+                added_types: &live_types
+                    .as_ref()
+                    .map(|t| t.added_types(info))
+                    .unwrap_or_default(),
             },
             &assets,
             m.as_ref(),
@@ -327,6 +373,8 @@ struct Placing<'a> {
     art: Option<&'a str>,
     /// The card whose frame templates to draw instead of this one's own.
     frame: Option<&'a str>,
+    /// Additional live types printed on the existing card face.
+    added_types: &'a [&'a str],
 }
 
 fn draw(
@@ -346,6 +394,7 @@ fn draw(
         inverted,
         art: art_instead,
         frame,
+        added_types,
     } = placing;
     let shape = Shape::of(info);
     let inverted = inverted && !shape.landscape;
@@ -416,7 +465,13 @@ fn draw(
         } else {
             rect
         };
-        let line = title_text(&layout::type_line(info), assets);
+        let printed = layout::type_line(info);
+        let line = if added_types.is_empty() {
+            printed
+        } else {
+            format!("{} - {printed}", added_types.join(" - "))
+        };
+        let line = title_text(&line, assets);
         let s = fit_line(
             &line,
             Font::Title,
@@ -427,9 +482,18 @@ fn draw(
         );
         (rect, line, s)
     });
-    let pile_types = pile.filter(|_| size == CardSize::Mini).and_then(|markers| {
+    let pile_types = (size == CardSize::Mini).then_some(()).and_then(|_| {
         let rect = shape.pile_types()?;
-        let parts: Vec<&str> = markers.iter().map(String::as_str).collect();
+        let mut parts: Vec<&str> = pile
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for &kind in added_types {
+            if !parts.contains(&kind) {
+                parts.push(kind);
+            }
+        }
         if parts.is_empty() {
             return None;
         }

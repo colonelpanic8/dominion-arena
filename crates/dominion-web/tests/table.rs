@@ -9,6 +9,7 @@ use dominion_engine::{Card, GameConfig, PlayerId, Set};
 use dominion_protocol::api::SeatView;
 use dominion_protocol::lobby::{GameMeta, UserKind, UserRef};
 use dominion_protocol::{AgentDecision, AgentView, PileMarker, PlayerView, SetupRole, Tokens};
+use dominion_web::card::LiveTypes;
 use dominion_web::cards::CardDb;
 use dominion_web::game::board::{Board, PileAt, PileEntry, PlayerEntry, Zone, board};
 use dominion_web::game::interaction::{Interaction, Place, Target, TreasureRun, interaction};
@@ -1272,6 +1273,43 @@ fn prophecy_badge_changes_from_suns_to_active() {
         assert_eq!(badge.kind, "prophecy-active");
         assert_eq!(badge.count, None);
     }
+}
+
+#[test]
+fn enlightenment_adds_action_to_treasures_on_the_table() {
+    let cards = card_db();
+    let mut c = config(&["Poet", "Charlatan"], 2, 1);
+    c.landscapes = vec![Card::Enlightenment];
+    let table = Table::new("g", c, vec![]).unwrap();
+    let mut view = table.view(PlayerId(0));
+    let copper = cards.get("Copper").unwrap();
+    let curse = cards.get("Curse").unwrap();
+    let initial = LiveTypes::from_view(&view);
+    assert!(initial.added_types(copper).is_empty());
+    assert!(initial.added_types(curse).is_empty());
+
+    view.landscapes[0].suns = Some(0);
+    view.landscapes[0].active = None;
+    let curse_pile = view.supply.iter_mut().find(|p| p.card == "Curse").unwrap();
+    curse_pile.types = ["Action", "Treasure", "Curse"].map(String::from).to_vec();
+    let active = LiveTypes::from_view(&view);
+    assert_eq!(active.added_types(copper), ["Action"]);
+    assert_eq!(active.added_types(curse), ["Action", "Treasure"]);
+    assert_eq!(
+        active.added_types(cards.get("Lucky Coin").unwrap()),
+        ["Action"]
+    );
+    assert!(
+        active
+            .added_types(cards.get("Farm").unwrap())
+            .contains(&"Action")
+    );
+    assert!(active.added_types(cards.get("Estate").unwrap()).is_empty());
+
+    view.landscapes[0].suns = None;
+    let copper_pile = view.supply.iter_mut().find(|p| p.card == "Copper").unwrap();
+    copper_pile.types.insert(0, "Action".into());
+    assert_eq!(LiveTypes::from_view(&view).added_types(copper), ["Action"]);
 }
 
 #[test]

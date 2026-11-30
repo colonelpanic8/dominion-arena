@@ -692,7 +692,7 @@ fn shape(
 #[component]
 pub fn TableGame(about: Element, tools: Element) -> Element {
     let game = use_game();
-    super::use_estate_types(game);
+    super::use_card_types(game);
     let cards = use_context::<Cards>().0;
     let settings = use_context::<Settings>().0;
     let board_memo: Memo<Option<Rc<Board>>> = use_memo(move || {
