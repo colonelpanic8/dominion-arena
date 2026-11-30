@@ -531,6 +531,8 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
     let opp_y = if spec { 4.0 } else { -10.0 } * vh;
     let your_card_h = 18.0 * vh;
     let your_card_w = your_card_h / FULL;
+    let your_bar_y = (79.5 * vh).max(base_y + base_rows * bh);
+    let your_piles_y = your_bar_y + 6.5 * vh;
     let opp_card_h = 17.0 * vh;
     let opp_card_w = opp_card_h / FULL;
     Geometry {
@@ -557,9 +559,14 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         hand_right: 76.0 * vw,
         hand_y: 99.0 * vh - hand_h,
         hand_h,
-        your_bar: Rect::new(0.0, 79.5 * vh, 12.5 * vw, 6.0 * vh),
-        your_discard: Rect::new(0.5 * vw, 86.0 * vh, your_card_w, your_card_h),
-        your_deck: Rect::new(1.0 * vw + your_card_w, 86.0 * vh, your_card_w, your_card_h),
+        your_bar: Rect::new(0.0, your_bar_y, 12.5 * vw, 6.0 * vh),
+        your_discard: Rect::new(0.5 * vw, your_piles_y, your_card_w, your_card_h),
+        your_deck: Rect::new(
+            1.0 * vw + your_card_w,
+            your_piles_y,
+            your_card_w,
+            your_card_h,
+        ),
         opponent_bars: (0..opps)
             .map(|i| Rect::new(0.0, 4.0 * vh + i as f64 * bar_h, 12.5 * vw, bar_h))
             .collect(),
@@ -813,11 +820,24 @@ mod tests {
     #[test]
     fn basic_piles_stack_below_the_opponents() {
         let mut s = shape(10, 0, 0);
-        s.opponents = 3;
-        s.victory = 5;
-        let g = geometry(1920.0, 1080.0, &s);
-        assert!(g.victory[0].y >= g.opponent_bars[2].bottom() - 1.0);
-        assert!(g.treasures[0].x > g.victory[0].right() - 1.0);
-        assert!(g.victory[4].bottom() <= 1080.0);
+        for (w, h, victory) in [(1920.0, 1080.0, 5), (3440.0, 1440.0, 4)] {
+            s.victory = victory;
+            for opponents in 1..=5 {
+                s.opponents = opponents;
+                let g = geometry(w, h, &s);
+                let last_bar = g.opponent_bars.last().unwrap();
+                assert!(g.victory[0].y >= last_bar.bottom());
+                assert!(g.treasures[0].x >= g.victory[0].right());
+                for pile in g.victory.iter().chain(&g.treasures) {
+                    assert!(
+                        pile.bottom() <= g.your_bar.y,
+                        "{w}x{h} {opponents} opponents: {pile:?}"
+                    );
+                }
+                for pile in [g.your_deck, g.your_discard] {
+                    assert!(pile.y >= g.your_bar.bottom() && pile.y < h);
+                }
+            }
+        }
     }
 }
