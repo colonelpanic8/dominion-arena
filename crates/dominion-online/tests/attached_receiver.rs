@@ -1,12 +1,15 @@
 mod common;
 use common::*;
 use dominion_online::{
-    model::GameResult,
+    catalog::CardInfo,
+    model::{CardFrequency, GameResult, LogEntry, ScorePart},
     reducer::Reducer,
     server::{AttachedReceiver, ServerEncoder},
     transport::{Decoder, Message, Transport, command},
 };
 use dominion_protocol::Answer;
+use dominion_protocol::contract::violations;
+use std::sync::Arc;
 fn receiver() -> AttachedReceiver {
     AttachedReceiver::new(Reducer::new(catalog(), 10))
 }
@@ -65,6 +68,84 @@ fn completion_retains_scores_turns_one_based_ranks_and_resignation() {
         fresh.reducer.view().unwrap().game.result,
         r.reducer.view().unwrap().game.result
     );
+}
+
+#[test]
+fn completion_attributes_landmarks_cards_and_vp_tokens() {
+    let mut catalog = catalog();
+    let cards = &mut Arc::get_mut(&mut catalog).unwrap().cards;
+    let [tower, palace, wall] = ["Tower", "Palace", "Wall"].map(|name| {
+        let id = cards.len() as i32;
+        cards.push(CardInfo {
+            key: name.to_uppercase(),
+            name: name.into(),
+            cost: Default::default(),
+            types: vec!["Landmark".into()],
+            kingdom: false,
+        });
+        id
+    });
+    let mut r = AttachedReceiver::new(Reducer::new(catalog, 10));
+    apply(
+        &mut r,
+        &[
+            Message::TableDetails(table()),
+            Message::Snapshot(snapshot()),
+        ],
+    );
+    assert!(r.reducer.table().unwrap().players[0].score.is_none());
+
+    let mut result = result();
+    let part = |card_name, points, frequency| ScorePart {
+        card_name,
+        points,
+        frequency,
+        reserved: 0,
+        explanation: LogEntry::Named {
+            name: 0,
+            depth: 0,
+            arguments: vec![],
+        },
+    };
+    let player = &mut result.players[0];
+    player.score.total_points = 10;
+    player.score.parts = vec![
+        part(tower, 2, 2),
+        part(palace, 3, 1),
+        part(wall, -1, 1),
+        part(1, 2, 2),
+        part(0, 0, 4),
+    ];
+    player.card_names = vec![CardFrequency {
+        card_name: 1,
+        frequency: 2,
+    }];
+    result.players.reverse();
+    apply(&mut r, &[terminal(result)]);
+
+    let view = r.reducer.view().unwrap();
+    let table = r.reducer.table().unwrap();
+    let you = view.you.as_ref().unwrap();
+    assert_eq!((you.vp, you.tokens.vp_tokens), (Some(10), 4));
+    let parts = table.players[0].score.as_ref().unwrap();
+    assert_eq!(
+        parts
+            .iter()
+            .map(|p| (p.card.as_str(), p.count, p.vp))
+            .collect::<Vec<_>>(),
+        [
+            ("Estate", 2, 2),
+            ("Tower", 0, 2),
+            ("Palace", 0, 3),
+            ("Wall", 0, -1),
+        ]
+    );
+    assert!(table.players[1].score.is_none());
+    assert_eq!(view.opponents[0].vp, Some(25));
+    assert!(violations(&view, Some(&table)).is_empty());
+
+    r.reducer.replace(snapshot()).unwrap();
+    assert!(r.reducer.table().unwrap().players[0].score.is_none());
 }
 #[test]
 fn tied_ranks_are_preserved_in_snapshot_player_order() {

@@ -664,10 +664,10 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                         {
                             let entry = entries.iter().find(|e| e.seat == p.index);
                             let mut owned = entry.map(|e| e.owned.known.clone()).unwrap_or_default();
-                            let sources = match entry {
-                                Some(e) => score::breakdown(e, p.vp, &cards).lines,
-                                None => vec![],
-                            };
+                            let (sources, estimated) = entry
+                                .map(|e| score::breakdown(e, p.vp, &cards, &board.landscapes))
+                                .map(|b| (b.lines, !b.exact))
+                                .unwrap_or_default();
                             owned.sort_by_key(|s| deck_order(&s.card, &cards));
                             rsx! {
                                 div { key: "f{p.index}", class: "dt-score-content",
@@ -685,7 +685,7 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                                                                     span { class: "dt-strip-n", "{line.count}" }
                                                                     span { class: "dt-strip-text", "VP tokens" }
                                                                 },
-                                                                Source::Other => rsx! { span { class: "dt-strip-text", "Other" } },
+                                                                Source::Unattributed => rsx! { span { class: "dt-strip-text", {score::UNATTRIBUTED} } },
                                                                 Source::Card(card) => rsx! {
                                                                     TableCard { name: card.clone(), size: CardSize::Micro, count: (line.count > 0).then_some(line.count) }
                                                                 },
@@ -694,6 +694,9 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                                                         div { class: "dt-score-gold" }
                                                         span { class: "dt-score-vp", "{line.vp}" }
                                                     }
+                                                }
+                                                if estimated {
+                                                    p { class: "dt-vpw-note", {score::ESTIMATE} }
                                                 }
                                             }
                                             div { class: "dt-score-deck",

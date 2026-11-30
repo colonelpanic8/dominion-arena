@@ -8,7 +8,7 @@ use super::{Composition, Popup, use_table};
 use crate::app::use_cards;
 use crate::card::CardSize;
 use crate::game::board::{Board, PlayerEntry};
-use crate::game::score::{Breakdown, Line, Source, breakdown, sources};
+use crate::game::score::{Breakdown, ESTIMATE, Line, Source, UNATTRIBUTED, breakdown, sources};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -52,7 +52,7 @@ fn What(source: Source, count: u32) -> Element {
             TableCard { name: card, size: CardSize::Micro, count: (count > 0).then_some(count) }
         },
         Source::Tokens => rsx! { span { class: "dt-vpw-words", "VP tokens" } },
-        Source::Other => rsx! { span { class: "dt-vpw-words", "Other" } },
+        Source::Unattributed => rsx! { span { class: "dt-vpw-words", "{UNATTRIBUTED}" } },
     }
 }
 
@@ -68,8 +68,6 @@ fn Shield(vp: i32, #[props(default)] total: bool) -> Element {
     }
 }
 
-const ESTIMATE: &str = "Worked out from the cards known to be owned.";
-
 /// One player's VP, line by line, beside their bar.
 #[component]
 pub fn ScoreWindow(board: Rc<Board>, g: Rc<Geometry>, seat: u8) -> Element {
@@ -81,7 +79,7 @@ pub fn ScoreWindow(board: Rc<Board>, g: Rc<Geometry>, seat: u8) -> Element {
     let (Some(total), Some(bar)) = (p.vp, bar_of(&board, &g, seat)) else {
         return rsx! {};
     };
-    let Breakdown { lines, exact } = breakdown(p, total, &cards);
+    let Breakdown { lines, exact } = breakdown(p, total, &cards, &board.landscapes);
     let kept = ctx.popup.read().as_ref().is_some_and(|(_, kept)| *kept);
     let several = board.players().count() > 1;
     // Beside the bar, growing down from an upper bar and up from a lower one.
@@ -137,7 +135,7 @@ pub fn AllScores(board: Rc<Board>) -> Element {
     let ctx = use_table();
     let cards = use_cards();
     let players: Vec<(&PlayerEntry, i32, Breakdown)> = (board.players())
-        .filter_map(|p| Some((p, p.vp?, breakdown(p, p.vp?, &cards))))
+        .filter_map(|p| Some((p, p.vp?, breakdown(p, p.vp?, &cards, &board.landscapes))))
         .collect();
     let all: Vec<Breakdown> = players.iter().map(|(_, _, b)| b.clone()).collect();
     let rows = sources(&all);
