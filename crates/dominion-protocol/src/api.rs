@@ -375,6 +375,21 @@ pub struct PlayerTable {
     pub in_play: Vec<InPlay>,
     /// The face-up card on top of their discard pile.
     pub discard_top: Option<String>,
+    /// Where their VP come from, VP tokens aside, when the producer can say: with the
+    /// VP tokens of the view, they add up to its `vp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<Vec<ScorePart>>,
+}
+
+/// One source of a player's VP: `count` copies of a card they own, worth `vp` together,
+/// or (with no copies) something else that scores for them: a Landmark, a State.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScorePart {
+    pub card: String,
+    #[serde(default)]
+    pub count: u32,
+    pub vp: i32,
 }
 
 /// A card in play.

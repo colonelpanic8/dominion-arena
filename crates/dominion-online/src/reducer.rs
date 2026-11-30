@@ -881,6 +881,7 @@ impl Reducer {
                     seat: owner as u8,
                     in_play,
                     discard_top: None,
+                    score: None,
                 }
             })
             .collect();
