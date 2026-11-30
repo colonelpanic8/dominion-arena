@@ -890,10 +890,13 @@ pub enum AdviseMode {
 }
 
 /// What a seat's model, or an analyst working beside it, wrote for the person holding
-/// the seat.
+/// the seat, or what that person asked the model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelNote {
+    /// The seat's holder wrote it: their question to the model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question: bool,
     /// Who wrote it, when the seat's model didn't: "Opening analyst".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,

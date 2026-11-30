@@ -104,6 +104,11 @@ pub(crate) fn direct(
 ) -> Result<(), HubError> {
     let mut control = seat.control();
     control.update(who, standing, action)?;
+    if let ModelAction::Prompt { text } = action
+        && control.controller.as_deref() == Some(who)
+    {
+        control.question(&seat.moment(), text, crate::hub::now_ms());
+    }
     if !matches!(action, ModelAction::Answer { .. }) {
         seat.keep(control)?;
     }
@@ -315,6 +320,7 @@ impl ModelControl {
         self.advised = now.decision.clone();
         (self.requested, self.asked) = (false, false);
         self.keep(ModelNote {
+            question: false,
             from: None,
             decision: now.decision.clone(),
             turn: now.turn,
@@ -340,6 +346,7 @@ impl ModelControl {
             ));
         }
         self.keep(ModelNote {
+            question: false,
             from: Some(from.into()),
             decision: None,
             turn: now.turn,
@@ -347,6 +354,18 @@ impl ModelControl {
             at,
         });
         Ok(())
+    }
+
+    /// Keeps what the seat's holder asked its model at `now`, among what it writes back.
+    pub fn question(&mut self, now: &Moment, text: &str, at: u64) {
+        self.keep(ModelNote {
+            question: true,
+            from: None,
+            decision: now.decision.clone(),
+            turn: now.turn,
+            text: text.trim().into(),
+            at,
+        });
     }
 
     fn keep(&mut self, mut note: ModelNote) {

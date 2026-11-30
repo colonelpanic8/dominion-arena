@@ -510,17 +510,22 @@ decisions. A model's own seat taken over and a person's seat with a model attach
 the same thing from either side, and both work the same in Arena's games and in an
 official account's game on dominion.games.
 
-The table's right-hand column has a **Seat** tab (the Plain page has it beside the
-chat) for every seat of the game you share with a model or may. Its switch, **At the
+The table's right-hand column has a **Seat** tab (**Seats** when it has several; the
+Plain page has it beside the chat) for every seat of the game you share with a model or
+may. It lists them, yours first and marked **You**, each named in its player's colour
+with who plays it ("You play, no agent", "Neon High plays for you", "Plays itself"),
+and under the list is the one picked. Its switch, **At the
 seat**, says who answers the seat's decisions and changes it: the model, **You**, and
 on dominion.games for the account's owner **Paused** (nobody: the agent is stopped, and
 picking it again sends it back). The dot on the tab says the same from any other tab.
 
-**Your own seat.** There you attach one of the server's agents, picked as a
-table's are: its model, then its reasoning effort, inference speed and runner strategy
-where the model offers a choice. You hold the seat. The model reads exactly what you
-see and answers nothing. It counts as one of your agent seats for the day. In an Arena
-game the seat is one you play as a registered player, in a game that isn't rated. On
+**Your own seat.** There you pick one of the server's agents, as a
+table's are picked: its model, then its reasoning effort, inference speed and runner
+strategy where the model offers a choice. **Advise me** attaches it and you hold the
+seat: the model reads exactly what you see and answers nothing. **Play for me** attaches
+it and hands it the seat at once. It counts as one of your agent seats for the day. In
+an Arena game the seat is one you play as a registered player, whoever your opponents
+are (another agent among them) and rated or not: a rated game stays rated. On
 dominion.games it is your account's, while no agent is at it; you can also start the
 account's game that way, with **Play it myself, with the agent advising** under the
 agent picked on the Automatch tab. While you hold the seat:
@@ -531,7 +536,9 @@ agent picked on the Automatch tab. While you hold the seat:
   the tab.
 - **When I ask / At my buys / Always** says when it writes unasked: never (the
   default), once a turn when a buy is offered, or at every decision.
-- The line under the notes asks it a question, which it answers in a note.
+- The line under the notes asks it anything about the game: your question joins the
+  notes, marked as yours, the model answers it in a note under it, and the tab says the
+  model is writing until it has.
 - The switch gives the model the seat and takes it back. The model has followed the
   game throughout, so it picks up on the current position. While it holds the seat the
   table offers you no decisions and says so over the play area, and the seat counts as

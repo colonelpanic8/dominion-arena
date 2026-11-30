@@ -236,11 +236,14 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/game/model.rs       a seat shared with a model (README "Sharing a seat with a model"):
                           `Models` (in `GameCtx`) keeps the game's such seats and tells the
                           state who answers the seat shown (`state::Hold`); `SeatPane`
-                          is everything done with one, for every such seat the viewer
-                          may see: its switch (`switch`, pure: its model, the viewer,
+                          lists every such seat the viewer may see, their own first
+                          and marked, each with who plays it (`standing`, pure), and
+                          is everything done with the one picked: its switch
+                          (`switch`, pure: its model, the viewer,
                           and nobody where the source can stop its agent, `Standby`),
                           the notes for whoever holds it or what its model was told,
-                          the line to it, attaching one. It is the column's Seat tab
+                          the line to it, an agent to advise the viewer at a seat
+                          with none or to play it. It is the column's Seat tab
                           and a tab of the plain page's `Aside`; `HeldNotice`. Whoever
                           holds a seat plays it on the table from that seat's view, the
                           decision coming with its `ModelSeat` (`Models::answer`)

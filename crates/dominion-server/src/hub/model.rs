@@ -132,7 +132,7 @@ impl Hub {
                     // Theirs to play, with nobody to share it with yet.
                     (shown.own, shown.holding, shown.controlled) = (true, true, true);
                     shown.attach = true;
-                    return (attach && own(i) && !meta.rated).then_some(shown);
+                    return (attach && own(i)).then_some(shown);
                 }
                 shown.can_hold = standing? == Standing::Hold;
                 if shown.holding {
@@ -220,11 +220,6 @@ impl Hub {
             if meta.owners.get(i).and_then(Option::as_deref) != Some(who) || model_seat(&meta, i) {
                 return Err(HubError::Forbidden(
                     "A model is attached to a seat of your own that you play yourself".into(),
-                ));
-            }
-            if meta.rated {
-                return Err(HubError::Forbidden(
-                    "A rated game is played without a model's help".into(),
                 ));
             }
         }
@@ -529,8 +524,10 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
+        // Rated or not: the game's rating is its players' to keep.
         let meta = Meta {
             owners: vec![Some("ann".into()), Some("bo".into())],
+            rated: true,
             ..Default::default()
         };
         let created = hub.host(config, vec!["Ann".into(), "Bo".into()], meta);
@@ -606,6 +603,23 @@ mod tests {
         assert_eq!(listed.notes[0].text, "Buy Village.");
         assert_eq!(listed.notes[0].decision.as_ref(), Some(&decision.id));
         assert!(!hub.wait(&model, soon).await.unwrap());
+        // What they ask is kept with what it writes back, in the order said.
+        let ask = ModelAction::Prompt {
+            text: "Why not Silver?".into(),
+        };
+        hub.model_action(&id, who, None, &request(ask)).unwrap();
+        assert_eq!(advising(&model), Some(Advising { wanted: true }));
+        hub.advise(&model, "Village draws.").unwrap();
+        let said = hub
+            .model_seats(&id, who, None, true)
+            .unwrap()
+            .remove(0)
+            .notes;
+        let said: Vec<_> = said.iter().map(|n| (n.text.as_str(), n.question)).collect();
+        assert_eq!(
+            said[1..],
+            [("Why not Silver?", true), ("Village draws.", false)]
+        );
 
         let at_seat = |playing| {
             let models = hub.seat_view(&person, None).unwrap().meta.models;

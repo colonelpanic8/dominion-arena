@@ -204,7 +204,7 @@ pub fn Column(
     let undo_title = crate::game::undo_title(st.undo.rule);
     let shown = st.view.as_ref().and_then(|v| v.seat);
     drop(st);
-    let seats = game.models.listed(shown);
+    let seats = game.models.listed();
     let tabs: Vec<Tab> = [
         Some(Tab::Log),
         offers.chat.then_some(Tab::Chat),
@@ -238,7 +238,7 @@ pub fn Column(
                         if let (Tab::Seat, Some(at)) = (t, seat_at) {
                             span { class: "dot dot-{at.key()}", "aria-hidden": "true" }
                         }
-                        "{t.name()}"
+                        if t == Tab::Seat { "{model::tab_name(seats.len())}" } else { "{t.name()}" }
                         if t == Tab::Chat && said > 0 {
                             span { class: "dt-unread", "data-unread": "{said}", "{said}" }
                         }

@@ -1,11 +1,12 @@
 //! A seat a person and a model share (README "Sharing a seat with a model"). `Models`
 //! keeps the game's such seats as the viewer may see them and tells the page's state who
-//! answers the seat shown. `SeatPane` is everything the viewer does with one: its switch
-//! (who answers its decisions: its model, the viewer, and where the game's source can
-//! stop its agent, `Standby`, nobody), what its model wrote for whoever holds it or what
-//! it was told, a line to ask or tell it, attaching a model to a seat with none. Every
-//! source's server says what the viewer may do with a seat (`ModelSeat`), so nothing
-//! here asks which source it is.
+//! answers the seat shown. `SeatPane` lists them, the viewer's own first, each with whose
+//! it is and who plays it, and under the list is everything the viewer does with the one
+//! picked: its switch (who answers its decisions: its model, the viewer, and where the
+//! game's source can stop its agent, `Standby`, nobody), what its model wrote for whoever
+//! holds it or what it was told, a line to ask or tell it, an agent to advise the viewer
+//! at a seat with none or to play it for them. Every source's server says what the
+//! viewer may do with a seat (`ModelSeat`), so nothing here asks which source it is.
 use super::state::Hold;
 use super::{GameState, Offers, use_game};
 use crate::account::use_account;
@@ -27,6 +28,8 @@ pub struct Models {
     pub busy: Signal<bool>,
     pub error: Signal<Option<String>>,
     pub act: Callback<(u8, ModelAction)>,
+    /// Several things done to a seat one after the other, until one is refused.
+    pub run: Callback<(u8, Vec<ModelAction>)>,
     /// The decision the viewer last answered for a seat they hold, which a reading of
     /// the seat from before the answer still carries.
     pub answered: Signal<Option<String>>,
@@ -41,12 +44,12 @@ impl Models {
         found.cloned()
     }
 
-    /// The seats the viewer may see into: every one with a model at it, and the seat
-    /// shown where a model may be attached to it.
-    pub fn listed(&self, shown: Option<u8>) -> Vec<ModelSeat> {
-        let seats = self.seats.read();
-        let listed = seats.iter().filter(|s| !s.attach || Some(s.seat) == shown);
-        listed.cloned().collect()
+    /// The seats the viewer may see into, their own first: every one with a model at
+    /// it, and their own where one may be attached.
+    pub fn listed(&self) -> Vec<ModelSeat> {
+        let mut listed = self.seats.read().clone();
+        listed.sort_by_key(|s| !s.own);
+        listed
     }
 
     /// The models' own seats the viewer holds: each is played where its view is shown.
@@ -148,31 +151,39 @@ pub fn use_models(
             state.write().set_hold(hold);
         }
     });
-    let act = use_callback(move |(seat, action): (u8, ModelAction)| {
+    let run = use_callback(move |(seat, actions): (u8, Vec<ModelAction>)| {
         let Some(url) = endpoint.peek().clone().filter(|_| !*busy.peek()) else {
             return;
         };
         busy.set(true);
         *revision.write() += 1;
         error.set(None);
-        let req = ModelRequest {
-            game: game.peek().clone(),
-            seat,
-            action,
-        };
+        let game = game.peek().clone();
         spawn(async move {
-            match api::model_action(&url, &req).await {
-                Ok(next) => seats.set(next),
-                Err(e) => error.set(Some(e.message)),
+            for action in actions {
+                let req = ModelRequest {
+                    game: game.clone(),
+                    seat,
+                    action,
+                };
+                match api::model_action(&url, &req).await {
+                    Ok(next) => seats.set(next),
+                    Err(e) => {
+                        error.set(Some(e.message));
+                        break;
+                    }
+                }
             }
             busy.set(false);
         });
     });
+    let act = use_callback(move |(seat, action)| run.call((seat, vec![action])));
     Models {
         seats,
         busy,
         error,
         act,
+        run,
         answered,
     }
 }
@@ -196,9 +207,17 @@ fn freshness(
     }
 }
 
-/// What a model wrote, the last note last and in view.
+/// Whether the model owes the seat's holder something: a note asked for, or an answer
+/// to the last thing they asked.
+fn awaited(notes: &[ModelNote], requested: bool) -> bool {
+    let last = notes.iter().rfind(|n| n.question || n.from.is_none());
+    requested || last.is_some_and(|n| n.question)
+}
+
+/// What a seat's holder and its model said to each other, the last line last and in
+/// view. `writing`: the model, named, owes the next one.
 #[component]
-fn Notes(notes: Vec<ModelNote>, empty: String) -> Element {
+fn Notes(notes: Vec<ModelNote>, empty: String, writing: Option<String>) -> Element {
     let ctx = use_game();
     let (decision, turn) = {
         let state = ctx.state.read();
@@ -208,7 +227,7 @@ fn Notes(notes: Vec<ModelNote>, empty: String) -> Element {
             view.and_then(|v| v.turn.number),
         )
     };
-    let count = notes.len();
+    let count = notes.len() + usize::from(writing.is_some());
     let plan = notes.iter().rposition(|n| n.from.is_some());
     use_effect(use_reactive!(|count| {
         let _ = count;
@@ -218,18 +237,23 @@ fn Notes(notes: Vec<ModelNote>, empty: String) -> Element {
     }));
     rsx! {
         ol { id: "model-notes", class: "model-notes", "data-notes": "{count}",
-            if notes.is_empty() {
+            if notes.is_empty() && writing.is_none() {
                 li { class: "model-note-none", "{empty}" }
             }
             for (i, note) in notes.iter().enumerate() {
                 li { key: "{i}", class: "model-note", "data-from": note.from.clone(),
+                    "data-asked": note.question.then_some("1"),
                     "data-fresh": freshness(note, plan == Some(i), decision.as_deref(), turn),
                     span { class: "model-note-when",
+                        if note.question { "You · " }
                         if let Some(from) = &note.from { "{from} · " }
                         if let Some(turn) = note.turn { "Turn {turn} " }
                     }
                     "{note.text}"
                 }
+            }
+            if let Some(model) = &writing {
+                li { class: "model-note-none", "data-writing": "1", "{model} is writing…" }
             }
         }
     }
@@ -285,6 +309,24 @@ pub fn at(s: &ModelSeat) -> At {
     } else {
         At::Model
     }
+}
+
+/// What a seat's row says after its name: who plays it.
+pub fn standing(s: &ModelSeat) -> String {
+    match (at(s), s.own, &s.agent) {
+        (At::You, true, Some(agent)) => format!("You play, {agent} advises"),
+        (At::You, true, None) => "You play, no agent".into(),
+        (At::You, false, _) => "You play it".into(),
+        (At::Model, true, Some(agent)) => format!("{agent} plays for you"),
+        (At::Model, ..) => "Plays itself".into(),
+        (At::Person, ..) => "A person plays it".into(),
+        (At::Nobody, ..) => "Nobody plays it".into(),
+    }
+}
+
+/// The name of the pane's tab: of one seat, or of several.
+pub fn tab_name(seats: usize) -> &'static str {
+    if seats > 1 { "Seats" } else { "Seat" }
 }
 
 /// What a game's source lets the viewer do with the agent at the seat shown besides
@@ -397,10 +439,10 @@ fn Sent(prompts: Vec<String>, empty: String) -> Element {
     }
 }
 
-/// A seat shared with a model, or that may be: who answers its decisions (the switch),
-/// what its model wrote for whoever holds it or what it was told, a line to ask or tell
-/// it, and attaching one to a seat with none. Every such seat of the game the viewer
-/// may see is here, one at a time.
+/// The seats shared with models, or that may be: each named in its player's colour, the
+/// viewer's own marked, with who plays it. Under them, for the one picked: who answers
+/// its decisions (the switch), what its model wrote for whoever holds it or what it was
+/// told, a line to ask or tell it, and an agent for a seat with none.
 #[component]
 pub fn SeatPane() -> Element {
     let ctx = use_game();
@@ -410,7 +452,7 @@ pub fn SeatPane() -> Element {
     let mut draft = use_signal(String::new);
     let mut picked = use_signal(|| None::<AgentSelection>);
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let listed = models.listed(shown);
+    let listed = models.listed();
     let chosen = listed.iter().find(|s| Some(s.seat) == selected());
     let default = listed.iter().find(|s| Some(s.seat) == shown);
     let Some(current) = chosen.or(default).or(listed.first()).cloned() else {
@@ -419,7 +461,7 @@ pub fn SeatPane() -> Element {
     let seat = current.seat;
     let standby = (ctx.standby.read().clone()).filter(|_| Some(seat) == shown);
     let busy = (models.busy)() || standby.as_ref().is_some_and(|s| s.busy);
-    let act = models.act;
+    let (act, run) = (models.act, models.run);
     let error = (models.error)().or_else(|| standby.as_ref().and_then(|s| s.error.clone()));
     let stopped = standby.as_ref().and_then(|s| s.stopped.clone());
     let segments = switch(
@@ -473,23 +515,23 @@ pub fn SeatPane() -> Element {
     rsx! {
         style { {CSS} }
         div { class: "seat-pane dt-controls", "data-seat": "{seat}", "data-at": now.key(),
-            if listed.len() > 1 {
-                div { class: "seat-row",
-                    span { class: "seg", role: "tablist", "aria-label": "Seats",
-                        for s in listed.iter() {
-                            button { key: "{s.seat}", role: "tab",
-                                class: if s.seat == seat { "toggle on" } else { "toggle" },
-                                "aria-selected": "{s.seat == seat}", "data-seat-tab": "{s.seat}",
-                                onclick: {
-                                    let to = s.seat;
-                                    move |_| {
-                                        if to != seat { draft.set(String::new()); }
-                                        selected.set(Some(to));
-                                    }
-                                },
-                                "{s.name}"
+            div { class: "seat-list", role: "tablist", "aria-label": "Seats",
+                for s in listed.iter() {
+                    button { key: "{s.seat}", role: "tab",
+                        class: if s.seat == seat { "toggle on" } else { "toggle" },
+                        "aria-selected": "{s.seat == seat}", "data-seat-tab": "{s.seat}",
+                        "data-own": s.own.then_some("1"),
+                        onclick: {
+                            let to = s.seat;
+                            move |_| {
+                                if to != seat { draft.set(String::new()); }
+                                selected.set(Some(to));
                             }
-                        }
+                        },
+                        span { class: "dot dot-{at(s).key()}", "aria-hidden": "true" }
+                        span { class: "seat-name dt-p{s.seat % 6}", "{s.name}" }
+                        if s.own { span { class: "seat-yours", "You" } }
+                        span { class: "seat-standing", "{standing(s)}" }
                     }
                 }
             }
@@ -525,7 +567,7 @@ pub fn SeatPane() -> Element {
             }
             if let Some(offered) = offered {
                 p { class: "model-about",
-                    "Attach one of the server's agents to your seat. You play it; the agent sees what you see and writes you a note when you ask. You can hand it the seat and take it back."
+                    "Pick one of the server's agents for your seat. It can advise you: you play, and it sees what you see and writes you a note when you ask. Or it can play the seat for you. Either way you can swap who plays at any time."
                 }
                 if offered.is_empty() {
                     p { class: "model-about", "The server's agents aren't available now." }
@@ -539,21 +581,30 @@ pub fn SeatPane() -> Element {
                             disabled: busy,
                             onpick: move |choice| picked.set(choice),
                         }
-                        button { class: "primary", "data-action": "attach-model",
-                            disabled: busy || picked.read().is_none(),
-                            title: "It counts as one of your agent seats for today",
-                            onclick: move |_| {
-                                if let Some(choice) = picked.peek().clone() {
-                                    let action = ModelAction::Attach { agent: choice.name().into(), options: choice.options() };
-                                    act.call((seat, action));
-                                }
-                            },
-                            "Attach"
+                    }
+                    div { class: "seat-row seat-attach",
+                        for (action, name, playing) in [("attach-model", "Advise me", false), ("attach-playing", "Play for me", true)] {
+                            button { key: "{action}", class: if playing { "copper" } else { "primary" }, "data-action": action,
+                                disabled: busy || picked.read().is_none(),
+                                title: if playing { "It plays your seat until you take it back. It counts as one of your agent seats for today" } else { "You play, and it writes you notes. It counts as one of your agent seats for today" },
+                                onclick: move |_| {
+                                    if let Some(choice) = picked.peek().clone() {
+                                        let attach = ModelAction::Attach { agent: choice.name().into(), options: choice.options() };
+                                        let after = playing.then_some(ModelAction::Release);
+                                        run.call((seat, [Some(attach), after].into_iter().flatten().collect()));
+                                    }
+                                },
+                                "{name}"
+                            }
                         }
                     }
                 }
             } else if !current.attach && current.holding {
-                Notes { notes: current.notes.clone(), empty: "Nothing written yet. Ask for a note on your next decision, or ask a question." }
+                Notes {
+                    notes: current.notes.clone(),
+                    empty: "Nothing said yet. Ask {model} anything about the game, or for a note on your next decision.",
+                    writing: awaited(&current.notes, current.requested).then(|| model.clone()),
+                }
                 div { class: "seat-row",
                     button { class: "primary", "data-action": "request-advice", disabled: busy || current.requested,
                         title: "One note, on the decision you are at or reach next",
@@ -579,18 +630,24 @@ pub fn SeatPane() -> Element {
             }
             if let Some(message) = error { p { class: "game-chat-error", role: "alert", "{message}" } }
             if !current.attach {
-                input {
-                    class: "game-chat-input",
-                    "data-action": "prompt-model",
-                    placeholder: if current.holding { format!("Ask {model}…") } else { format!("Tell {model} what to consider…") },
-                    maxlength: "2000",
-                    value: "{draft}",
-                    oninput: move |e| draft.set(e.value()),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Enter {
-                            ask();
-                        }
-                    },
+                div { class: "seat-row seat-ask",
+                    input {
+                        class: "game-chat-input",
+                        "data-action": "prompt-model",
+                        placeholder: if current.holding { format!("Ask {model} about the game…") } else { format!("Tell {model} what to consider…") },
+                        maxlength: "2000",
+                        value: "{draft}",
+                        oninput: move |e| draft.set(e.value()),
+                        onkeydown: move |e| {
+                            if e.key() == Key::Enter {
+                                ask();
+                            }
+                        },
+                    }
+                    button { "data-action": "send-prompt", disabled: busy || draft.read().trim().is_empty(),
+                        onclick: move |_| ask(),
+                        if current.holding { "Ask" } else { "Tell" }
+                    }
                 }
             }
         }
@@ -603,7 +660,8 @@ pub fn use_unread_notes(looking: bool) -> usize {
     let ctx = use_game();
     let mut seen = use_signal(|| None::<usize>);
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let notes = ctx.models.shared(shown).map(|s| s.notes.len());
+    let written = |s: ModelSeat| s.notes.iter().filter(|n| !n.question).count();
+    let notes = ctx.models.shared(shown).map(written);
     if notes.is_some() && (looking || seen().is_none()) && seen() != notes {
         seen.set(notes);
     }
@@ -657,8 +715,8 @@ pub fn Aside() -> Element {
     let ctx = use_game();
     let offers = ctx.offers;
     let chat = offers.read().chat;
-    let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let has_seat = !ctx.models.listed(shown).is_empty();
+    let seats = ctx.models.listed().len();
+    let has_seat = seats > 0;
     let mut tab = use_signal(|| "chat");
     let tabs: Vec<&str> = [
         chat.then_some("chat"),
@@ -689,7 +747,7 @@ pub fn Aside() -> Element {
         style { {CSS} }
         div { class: "aside-tabs",
             span { class: "seg", role: "tablist",
-                for (key, name) in [("chat", "Chat"), ("seat", "Seat"), ("agents", "Agents")] {
+                for (key, name) in [("chat", "Chat"), ("seat", tab_name(seats)), ("agents", "Agents")] {
                     if tabs.contains(&key) {
                         button { key: "{key}", role: "tab", "data-tab": key,
                             class: if current == Some(key) { "toggle on" } else { "toggle" },
@@ -791,6 +849,52 @@ mod tests {
         };
         assert_eq!(hold(held.clone()), taken);
         assert_eq!(hold_of(&[held], Some(0), None), Hold::Served);
+    }
+
+    #[test]
+    fn a_seat_says_whose_it_is_and_who_plays_it() {
+        let own = |holding, agent: Option<&str>| ModelSeat {
+            own: true,
+            holding,
+            controlled: holding,
+            attach: agent.is_none(),
+            agent: agent.map(str::to_string),
+            ..seat()
+        };
+        assert_eq!(standing(&own(true, None)), "You play, no agent");
+        assert_eq!(standing(&own(true, Some("Neon"))), "You play, Neon advises");
+        assert_eq!(standing(&own(false, Some("Neon"))), "Neon plays for you");
+        // A model's own seat, and one the viewer or someone else took over.
+        assert_eq!(standing(&seat()), "Plays itself");
+        let held = |holding| ModelSeat {
+            controlled: true,
+            holding,
+            ..seat()
+        };
+        assert_eq!(standing(&held(true)), "You play it");
+        assert_eq!(standing(&held(false)), "A person plays it");
+    }
+
+    #[test]
+    fn the_model_owes_an_answer_to_the_last_thing_asked() {
+        let note = |question, from: Option<&str>| ModelNote {
+            question,
+            from: from.map(str::to_string),
+            decision: None,
+            turn: None,
+            text: String::new(),
+            at: 0,
+        };
+        let (asked, answer, plan) = (
+            note(true, None),
+            note(false, None),
+            note(false, Some("Analyst")),
+        );
+        assert!(!awaited(&[], false) && awaited(&[], true));
+        assert!(awaited(&[answer.clone(), asked.clone()], false));
+        // An analyst's note answers nothing.
+        assert!(awaited(&[asked.clone(), plan.clone()], false));
+        assert!(!awaited(&[asked, answer, plan], false));
     }
 
     /// A switch as its segments' places, with the one lit starred and what each picks.
