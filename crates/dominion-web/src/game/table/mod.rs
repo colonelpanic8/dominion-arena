@@ -18,7 +18,9 @@ mod supply;
 
 use super::board::{Board, Stack, board};
 use super::counts::DecksSort;
-use super::interaction::{Interaction, TreasureRun, interaction, tone};
+use super::interaction::{
+    Interaction, TorturerChoice, TreasureRun, interaction, tone, torturer_choice,
+};
 use super::state::{Selection, answers_on_click};
 use super::{use_game, wording};
 use crate::app::{Cards, Settings};
@@ -42,6 +44,7 @@ pub struct Ui {
     pub spots: Vec<Spot>,
     pub by_spot: HashMap<Spot, usize>,
     pub click_answers: bool,
+    torturer: Option<TorturerChoice>,
     /// The seat's cards looked at or revealed, in the order they were taken.
     pub look_order: Vec<String>,
 }
@@ -412,10 +415,31 @@ impl TableCtx {
             return;
         }
         let sel = self.edit_sel(&ui.decision.id);
+        if let Some(torturer) = &ui.torturer {
+            if sel.is_legal(&ui.decision)
+                && let Some(submit) = self.game.submit_torturer_discard
+            {
+                let cards = sel
+                    .picks()
+                    .iter()
+                    .filter_map(|&index| ui.inter.target_of(index)?.card.clone())
+                    .collect();
+                submit.call((torturer.discard.clone(), cards));
+            }
+            return;
+        }
         if let Some(a) = sel.answer(&ui.decision) {
             self.submit(a);
         } else if let Some(order) = prompt::window_order(&ui).filter(|_| sel.picks().is_empty()) {
             self.submit(Answer::indices(ui.decision.id.clone(), order));
+        }
+    }
+
+    fn gain_torturer_curse(&self) {
+        if !self.busy()
+            && let Some(torturer) = self.ui.peek().as_ref().and_then(|u| u.torturer.as_ref())
+        {
+            self.submit(torturer.curse.clone());
         }
     }
 
@@ -560,6 +584,7 @@ window.__dtKeys = (e) => {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (typing && e.key !== 'Escape') return;
+  if (e.key === 'Enter' && t?.closest?.('button, a[href]')) return;
   if (!['Enter', 'Escape', 'e', 'E', 't', 'T'].includes(e.key)) return;
   if (!document.querySelector('.dt-root')) return;
   e.preventDefault();
@@ -683,6 +708,19 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         let d = v.decision.as_ref()?;
         let b = board_memo.read();
         let b = b.as_ref()?;
+        let combined = (game.submit_torturer_discard.is_some()
+            && matches!(st.hold, super::state::Hold::Served)
+            && game
+                .seat
+                .read()
+                .as_ref()
+                .is_some_and(|s| Some(s.seat) == d.player))
+        .then(|| torturer_choice(v, d))
+        .flatten();
+        let (d, torturer) = match combined.as_ref() {
+            Some((decision, choice)) => (decision, Some(choice.clone())),
+            None => (d, None),
+        };
         let inter = interaction(v, d, &cards.read());
         let spots = model::spots(b, &inter);
         let by_spot = spots
@@ -694,20 +732,22 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         let confirm_single = settings.read().web_confirm_single;
         Some(Rc::new(Ui {
             // A question dominion.games offers "Select All" for is confirmed with Done.
-            click_answers: (answers_on_click(d)
-                || (d.min == Some(0)
-                    && d.max == Some(1)
-                    && d.groups.len() <= 1
-                    && !d
-                        .source
-                        .as_deref()
-                        .is_some_and(|c| prompt::SELECT_ALL.contains(&c))))
+            click_answers: torturer.is_none()
+                && (answers_on_click(d)
+                    || (d.min == Some(0)
+                        && d.max == Some(1)
+                        && d.groups.len() <= 1
+                        && !d
+                            .source
+                            .as_deref()
+                            .is_some_and(|c| prompt::SELECT_ALL.contains(&c))))
                 && !(confirm_single
                     && matches!(
                         d.purpose.as_str(),
                         "discard" | "trash" | "exile" | "top-deck"
                     )),
             decision: d.clone(),
+            torturer,
             inter,
             spots,
             by_spot,

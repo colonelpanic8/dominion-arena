@@ -4,7 +4,7 @@
 
 use super::board::PileAt;
 use crate::cards::CardDb;
-use dominion_protocol::{AgentDecision, AgentOption, AgentView, Answer};
+use dominion_protocol::{AgentDecision, AgentOption, AgentView, Answer, DecisionGroup};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +66,75 @@ impl Interaction {
     pub fn at(&self, place: Place) -> impl Iterator<Item = &Target> {
         self.targets.iter().filter(move |t| t.place == place)
     }
+}
+
+/// The two engine answers behind Torturer's hand selection and Curse button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TorturerChoice {
+    pub discard: Answer,
+    pub curse: Answer,
+}
+
+pub(crate) fn torturer_choice(
+    view: &AgentView,
+    decision: &AgentDecision,
+) -> Option<(AgentDecision, TorturerChoice)> {
+    let hand = &view.you.as_ref()?.hand;
+    let [discard, curse] = decision.options.as_slice() else {
+        return None;
+    };
+    if decision.source.as_deref() != Some("Torturer")
+        || decision.purpose != "either"
+        || view.seat != decision.player
+        || hand.unknown != 0
+        || discard.action != "mode"
+        || discard.value != Some(0)
+        || curse.action != "mode"
+        || curse.value != Some(1)
+    {
+        return None;
+    }
+    let count = hand.count.min(2);
+    let prompt = super::wording::torturer_prompt(count);
+    let options = hand
+        .known
+        .iter()
+        .flat_map(|(card, &copies)| std::iter::repeat_n(card, copies as usize))
+        .enumerate()
+        .map(|(index, card)| AgentOption {
+            index: index as u32,
+            group: 0,
+            action: "select".into(),
+            label: card.clone(),
+            card: Some(card.clone()),
+            zone: Some("hand".into()),
+            cost: None,
+            value: None,
+            player: None,
+        })
+        .collect();
+    Some((
+        AgentDecision {
+            prompt: prompt.clone(),
+            kind: "cards".into(),
+            purpose: "discard".into(),
+            min: Some(count),
+            max: Some(count),
+            groups: vec![DecisionGroup {
+                group: 0,
+                kind: "cards".into(),
+                prompt,
+                min: count,
+                max: count,
+            }],
+            options,
+            ..decision.clone()
+        },
+        TorturerChoice {
+            discard: Answer::indices(&decision.id, vec![discard.index]),
+            curse: Answer::indices(&decision.id, vec![curse.index]),
+        },
+    ))
 }
 
 /// The visible pile whose top card is `card`.
@@ -406,4 +475,59 @@ pub fn cross(tone: &str) -> Option<&'static str> {
         "exile" => "dark-red-cross",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Selection;
+    use dominion_agent::Table;
+    use dominion_engine::{Card, GameConfig, PlayerId};
+
+    #[test]
+    fn torturer_selection_allows_both_copies_and_handles_short_hands() {
+        let table = Table::new(
+            "torturer",
+            GameConfig::new(2, vec![Card::Torturer], 1),
+            vec![],
+        )
+        .unwrap();
+        let mut view = table.view(PlayerId(0));
+        let mut decision = view.decision.clone().unwrap();
+        decision.kind = "choose".into();
+        decision.purpose = "either".into();
+        decision.source = Some("Torturer".into());
+        decision.options.truncate(2);
+        for (o, value) in decision.options.iter_mut().zip([0, 1]) {
+            o.action = "mode".into();
+            o.value = Some(value);
+        }
+        let discards = decision.options[0].index;
+        let curse = decision.options[1].index;
+        for copies in 0..=3 {
+            let hand = &mut view.you.as_mut().unwrap().hand;
+            hand.count = copies;
+            hand.known.clear();
+            if copies > 0 {
+                hand.known.insert("Copper".into(), copies);
+            }
+            let (shown, choice) = torturer_choice(&view, &decision).unwrap();
+            assert_eq!(
+                choice.discard,
+                Answer::indices(&decision.id, vec![discards])
+            );
+            assert_eq!(choice.curse, Answer::indices(&decision.id, vec![curse]));
+            let inter = interaction(&view, &shown, &CardDb::default());
+            let count = copies.min(2) as usize;
+            let mut picks = Selection::default();
+            if copies > 0 {
+                let target = inter.at(Place::Hand).next().unwrap();
+                for _ in 0..count {
+                    assert!(!picks.is_legal(&shown));
+                    assert!(picks.click(&shown, &target.options));
+                }
+            }
+            assert!(picks.is_legal(&shown));
+        }
+    }
 }

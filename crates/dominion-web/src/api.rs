@@ -1,7 +1,6 @@
 //! A typed client for `dominion serve`'s HTTP API, on the page's own origin.
 
 use crate::platform::{self, encode};
-use dominion_protocol::Answer;
 use dominion_protocol::api::{
     AnswerRequest, CardInfo, Change, Created, DealRequest, Dealt, GameSummary, NewGame, SeatInfo,
     SeatView, WebSettings,
@@ -85,20 +84,10 @@ pub async fn view(game: &str, token: &str, log_from: Option<usize>) -> Result<Se
     imp::get(&url, Some(token)).await
 }
 
-/// Sends an answer; with `way` (`none` or a Way's name) the Way question of the card it
-/// plays is answered with it.
-pub async fn answer(
-    game: &str,
-    token: &str,
-    answer: &Answer,
-    way: Option<String>,
-) -> Result<SeatView> {
+/// Sends an answer to a hosted game.
+pub async fn answer(game: &str, token: &str, request: &AnswerRequest) -> Result<SeatView> {
     let url = format!("/api/games/{}/answer", encode(game));
-    let body = AnswerRequest {
-        answer: answer.clone(),
-        way,
-    };
-    imp::post(&url, Some(token), &body).await
+    imp::post(&url, Some(token), request).await
 }
 
 /// Asks to take back the seat's last answer; the view returned has the whole log.

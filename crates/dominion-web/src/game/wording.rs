@@ -27,6 +27,16 @@ fn cards_word(n: u32) -> String {
     }
 }
 
+pub(crate) fn torturer_prompt(count: u32) -> String {
+    match count {
+        0 => "Discard nothing, or gain a Curse to your hand.".into(),
+        _ => format!(
+            "Choose {} to discard, or gain a Curse to your hand.",
+            cards_word(count)
+        ),
+    }
+}
+
 /// The source card's text, lower-cased, or nothing.
 fn source_text(d: &AgentDecision, cards: &CardDb) -> String {
     d.source

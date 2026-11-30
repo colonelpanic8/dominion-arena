@@ -144,7 +144,11 @@ pub fn StatusBar(
                 .and_then(|b| b.count)
                 .map_or(0, |n| n.max(0) as u32),
         };
-        let parts = wording::prompt_parts(&u.decision, &cards, &asking);
+        let parts = if u.torturer.is_some() {
+            vec![u.decision.prompt.clone()]
+        } else {
+            wording::prompt_parts(&u.decision, &cards, &asking)
+        };
         rsx! {
             span { "data-prompt": "{u.decision.purpose}",
                 for (i, part) in parts.iter().enumerate() {
@@ -346,6 +350,7 @@ enum Act {
     SelectAll,
     Confirm,
     Decline,
+    GainCurse,
 }
 
 #[component]
@@ -475,14 +480,33 @@ pub fn Buttons(
             "exile" => None,
             _ => Some("continue"),
         };
+        let label = if u.torturer.is_some() {
+            if max == 0 {
+                "Discard nothing"
+            } else {
+                "Discard selected cards"
+            }
+        } else {
+            none.unwrap_or_else(|| wording::done(d))
+        };
         row.push(Btn {
-            label: none.unwrap_or_else(|| wording::done(d)).into(),
+            label: label.into(),
             icon,
             count: wording::done_count(d, picks).filter(|_| !as_they_lie),
             disabled: busy || !(sel.is_legal(d) || as_they_lie),
             on: false,
             what: Act::Confirm,
         });
+        if u.torturer.is_some() {
+            row.push(Btn {
+                label: "Gain Curse".into(),
+                icon: None,
+                count: None,
+                disabled: busy,
+                on: false,
+                what: Act::GainCurse,
+            });
+        }
     } else if d.min == Some(0) && picks == 0 && d.kind != "turn" {
         row.push(Btn {
             label: wording::decline(d).into(),
@@ -588,6 +612,7 @@ pub fn Buttons(
                     Act::SelectAll => Some("select-all"),
                     Act::Confirm => Some("confirm"),
                     Act::Decline => Some("decline"),
+                    Act::GainCurse => Some("gain-curse"),
                     Act::Options(_) => Some("shortcut"),
                     Act::Target(_) => None,
                 };
@@ -610,6 +635,7 @@ pub fn Buttons(
                                 Act::SelectAll => ctx.select_all(),
                                 Act::Confirm => ctx.confirm(),
                                 Act::Decline => ctx.decline(),
+                                Act::GainCurse => ctx.gain_torturer_curse(),
                                 Act::Options(o) => ctx.answer_options(o.clone()),
                             }
                         },

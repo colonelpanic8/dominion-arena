@@ -27,7 +27,7 @@ use crate::platform;
 use crate::session::{self, HeldSeat};
 use dioxus::prelude::*;
 use dominion_protocol::Answer;
-use dominion_protocol::api::{Change, GameSummary, SeatView};
+use dominion_protocol::api::{AnswerRequest, Change, GameSummary, SeatView};
 use futures_util::StreamExt;
 pub use model::Standby;
 pub use state::{Applied, GameState, Selection};
@@ -50,6 +50,8 @@ pub struct GameCtx {
     /// Sends an answer with the Way question of the card it plays answered: `none` or a
     /// Way's name.
     pub submit_way: Callback<(Answer, String)>,
+    /// Sends the discard selection with the Torturer answer when the source supports it.
+    pub submit_torturer_discard: Option<Callback<(Answer, Vec<String>)>>,
     /// Asks to take back the shown seat's last answer.
     pub undo: Callback<()>,
     /// Allows (true) or refuses the undo waiting for the shown seat.
@@ -176,6 +178,7 @@ pub fn use_watched_game(
         deciding,
         submit: answer,
         submit_way: Callback::new(move |(a, _): (Answer, String)| answer.call(a)),
+        submit_torturer_discard: None,
         undo: Callback::new(|_| {}),
         answer_undo: Callback::new(|_| {}),
         cancel_undo: Callback::new(|_| {}),
@@ -523,14 +526,14 @@ async fn sent(ctx: Live, via: Via, result: api::Result<SeatView>) {
     }
 }
 
-async fn send_answer(ctx: Live, answer: Answer, way: Option<String>) {
+async fn send_answer(ctx: Live, answer: AnswerRequest) {
     let Some(seat) = ctx.seat.peek().clone() else {
         return;
     };
     let mut state = ctx.state;
     let game = ctx.game.peek().clone();
     state.write().answering = true;
-    let result = api::answer(&game, &seat.token, &answer, way).await;
+    let result = api::answer(&game, &seat.token, &answer).await;
     sent(ctx, Via::Seat(seat.token), result).await;
 }
 
@@ -786,14 +789,38 @@ pub fn GamePage(id: String) -> Element {
         deciding,
         submit: Callback::new(move |answer: Answer| {
             if !models.answer(state, answer.clone()) {
-                spawn(send_answer(live, answer, None));
+                spawn(send_answer(
+                    live,
+                    AnswerRequest {
+                        answer,
+                        way: None,
+                        torturer_discard: None,
+                    },
+                ));
             }
         }),
         submit_way: Callback::new(move |(answer, way): (Answer, String)| {
             if !models.answer(state, answer.clone()) {
-                spawn(send_answer(live, answer, Some(way)));
+                spawn(send_answer(
+                    live,
+                    AnswerRequest {
+                        answer,
+                        way: Some(way),
+                        torturer_discard: None,
+                    },
+                ));
             }
         }),
+        submit_torturer_discard: Some(Callback::new(move |(answer, cards)| {
+            spawn(send_answer(
+                live,
+                AnswerRequest {
+                    answer,
+                    way: None,
+                    torturer_discard: Some(cards),
+                },
+            ));
+        })),
         undo: Callback::new(move |()| {
             spawn(send_undo(live));
         }),

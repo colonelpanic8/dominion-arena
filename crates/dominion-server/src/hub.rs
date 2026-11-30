@@ -2596,6 +2596,52 @@ impl Hub {
         self.mutate(seat, |next| next.answer_with(seat.seat, answer, way))
     }
 
+    /// Resolves Torturer's discard branch and card selection as one table change.
+    pub fn answer_torturer_discard(
+        &self,
+        seat: &Seat,
+        answer: &Answer,
+        cards: &[String],
+    ) -> Result<(), HubError> {
+        use dominion_engine::{Opt, Purpose, Response};
+
+        self.mutate(seat, |next| {
+            let response = next.resolve(seat.seat, answer)?;
+            let game = next.game();
+            let torturer = game
+                .pending()
+                .is_some_and(|d| d.source == Some(Card::Torturer) && d.purpose == Purpose::Either);
+            let hand = game.hand(seat.seat);
+            if !torturer
+                || response != Response::option(Opt::Mode(0))
+                || cards.len() != hand.len().min(2)
+            {
+                return Err(AnswerError::Invalid("invalid Torturer discard".into()));
+            }
+            let mut picked = Vec::with_capacity(cards.len());
+            for card in cards {
+                let id = hand
+                    .iter()
+                    .copied()
+                    .find(|id| !picked.contains(id) && game.card(*id).name() == card);
+                picked.push(id.ok_or_else(|| {
+                    AnswerError::Invalid("Torturer discard must come from your hand".into())
+                })?);
+            }
+            Self::apply_follow_ups(
+                next,
+                seat.seat,
+                &answer.decision,
+                response,
+                &[FollowUp {
+                    purpose: Purpose::Discard,
+                    source: Some(Card::Torturer),
+                    response: Response::Cards(picked),
+                }],
+            )
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn respond(
         &self,
@@ -2617,16 +2663,26 @@ impl Hub {
         then: &[FollowUp],
     ) -> Result<(), HubError> {
         self.mutate(seat, |next| {
-            next.respond(seat.seat, decision, response.clone())?;
-            for f in then {
-                let asked = next.game().pending().is_some_and(|d| f.asks(d, seat.seat));
-                let Some(id) = next.decision_id().filter(|_| asked) else {
-                    break;
-                };
-                next.respond(seat.seat, &id, f.response.clone())?;
-            }
-            Ok(())
+            Self::apply_follow_ups(next, seat.seat, decision, response.clone(), then)
         })
+    }
+
+    fn apply_follow_ups(
+        table: &mut Table,
+        seat: PlayerId,
+        decision: &str,
+        response: dominion_engine::Response,
+        then: &[FollowUp],
+    ) -> Result<(), AnswerError> {
+        table.respond(seat, decision, response)?;
+        for f in then {
+            let asked = table.game().pending().is_some_and(|d| f.asks(d, seat));
+            let Some(id) = table.decision_id().filter(|_| asked) else {
+                break;
+            };
+            table.respond(seat, &id, f.response.clone())?;
+        }
+        Ok(())
     }
 
     /// Ends game `id` if a seat's clock has run out, which nothing may then change.
@@ -3406,6 +3462,90 @@ mod shared_response_tests {
     use super::*;
     use dominion_engine::{Move, Response};
     use std::sync::Barrier;
+
+    #[test]
+    fn torturer_discards_in_one_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(dir.path(), Duration::from_secs(3600)).unwrap();
+        let game = hub
+            .create(&NewGame {
+                players: 2,
+                kingdom: vec!["Torturer".into()],
+                seed: Some(1),
+                ..NewGame::default()
+            })
+            .unwrap();
+        let seats: Vec<_> = game
+            .seats
+            .iter()
+            .map(|s| hub.find(&s.token).unwrap())
+            .collect();
+        let victim = hub
+            .mutate(&seats[0], |table| {
+                for _ in 0..150 {
+                    let player = table.deciding().unwrap();
+                    let d = table.view(player).decision.unwrap();
+                    if d.source.as_deref() == Some("Torturer") {
+                        return Ok(player);
+                    }
+                    let index = d
+                        .options
+                        .iter()
+                        .find(|o| o.action == "play")
+                        .or_else(|| {
+                            ["Torturer", "Silver"].into_iter().find_map(|name| {
+                                d.options
+                                    .iter()
+                                    .find(|o| o.action == "buy" && o.card.as_deref() == Some(name))
+                            })
+                        })
+                        .or_else(|| d.options.iter().find(|o| o.action == "end-phase"))
+                        .unwrap()
+                        .index;
+                    table.answer(player, &Answer::indices(&d.id, vec![index]))?;
+                }
+                panic!("Torturer never attacked");
+            })
+            .unwrap();
+        let seat = &seats[victim.index()];
+        let before = hub.seat_view(seat, None).unwrap();
+        let d = before.view.decision.as_ref().unwrap();
+        let mode = |n| {
+            let index = d.options.iter().find(|o| o.value == Some(n)).unwrap().index;
+            Answer::indices(&d.id, vec![index])
+        };
+        let you = before.view.you.as_ref().unwrap();
+        let cards: Vec<_> = you
+            .hand
+            .known
+            .iter()
+            .flat_map(|(card, &count)| std::iter::repeat_n(card.clone(), count as usize))
+            .take(2)
+            .collect();
+        assert_eq!(cards.len(), 2);
+        assert!(hub.answer_torturer_discard(seat, &mode(1), &cards).is_err());
+        assert!(
+            hub.answer_torturer_discard(seat, &mode(0), &["Platinum".into(), cards[0].clone()])
+                .is_err()
+        );
+        let unchanged = hub.seat_view(seat, None).unwrap();
+        assert_eq!(unchanged.version, before.version);
+        assert_eq!(unchanged.view, before.view);
+
+        hub.answer_torturer_discard(seat, &mode(0), &cards).unwrap();
+        let after = hub.seat_view(seat, None).unwrap();
+        let discarded = after.view.you.unwrap();
+        assert_eq!(after.version, before.version + 1);
+        assert!(after.view.decision.is_none());
+        assert_eq!(discarded.hand.count, you.hand.count - 2);
+        assert_eq!(discarded.discard.count, you.discard.count + 2);
+        let mut remaining = you.hand.known.clone();
+        for card in cards {
+            *remaining.get_mut(&card).unwrap() -= 1;
+        }
+        remaining.retain(|_, count| *count != 0);
+        assert_eq!(discarded.hand.known, remaining);
+    }
 
     #[test]
     fn typed_commit_is_atomic_against_http_style_answers_and_persistence() {

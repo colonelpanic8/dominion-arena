@@ -343,6 +343,14 @@ pub struct AnswerRequest {
     pub answer: Answer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub way: Option<String>,
+    /// Cards from the hand to discard with Torturer's discard option, resolved in
+    /// the same request. An empty hand is represented by an empty selection.
+    #[serde(
+        default,
+        rename = "torturerDiscard",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub torturer_discard: Option<Vec<String>>,
 }
 
 /// What `POST /api/games/{id}/undo` asks for: by default, to take back the seat's last

@@ -1042,7 +1042,21 @@ async fn answer(
         .map(WayChoice::parse)
         .transpose()
         .map_err(|e| Error::new(StatusCode::BAD_REQUEST, e))?;
-    api.hub.answer_with(&seat, &req.answer, way)?;
+    match req.torturer_discard {
+        Some(cards) if way.is_none() => {
+            api.hub
+                .answer_torturer_discard(&seat, &req.answer, &cards)?
+        }
+        Some(_) => {
+            return Err(Error::new(
+                StatusCode::BAD_REQUEST,
+                "a Torturer discard cannot specify a Way",
+            ));
+        }
+        None => {
+            api.hub.answer_with(&seat, &req.answer, way)?;
+        }
+    }
     Ok(axum::Json(api.hub.seat_view(&seat, None)?))
 }
 
