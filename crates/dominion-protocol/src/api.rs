@@ -595,7 +595,8 @@ pub struct OnlineRating {
     /// Skill (mu).
     pub skill: f64,
     pub deviation: f64,
-    /// Rated games counted in it.
+    /// The rating's `n`, as dominion.games' player page labels it: not how many games were
+    /// played (`wins`, `losses` and `ties` count those).
     pub games: u32,
     /// From the open rating period, not yet final.
     pub provisional: bool,

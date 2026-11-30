@@ -949,6 +949,7 @@ pub struct SeatLevel {
     /// Skill (mu).
     pub skill: f64,
     pub deviation: f64,
+    /// dominion.games' `n` (`OnlineRating::games`), not a count of games.
     pub games: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u32>,

@@ -538,8 +538,9 @@ fn OfficialScale(official: OfficialSkill) -> Element {
     }
 }
 
-/// The numbers a dominion.games rating is made of.
-pub fn level_cells(level: f64, skill: f64, deviation: f64, games: u32) -> Vec<Cell> {
+/// The numbers a dominion.games rating is made of, and the record behind it.
+pub fn level_cells(level: f64, skill: f64, deviation: f64, record: [u32; 3]) -> Vec<Cell> {
+    let [wins, losses, ties] = record;
     let (scaled, _) = level_scale(skill, deviation);
     let margin = scaled - level;
     vec![
@@ -570,8 +571,8 @@ pub fn level_cells(level: f64, skill: f64, deviation: f64, games: u32) -> Vec<Ce
         Cell::new(
             "Rated games",
             None,
-            games.to_string(),
-            "counted in it".into(),
+            (wins + losses + ties).to_string(),
+            format!("{wins} W · {losses} L · {ties} T"),
         ),
     ]
 }
@@ -580,8 +581,7 @@ pub fn level_cells(level: f64, skill: f64, deviation: f64, games: u32) -> Vec<Ce
 #[component]
 pub fn OnlineRatingCard(rating: OnlineRating) -> Element {
     let r = &rating;
-    let mut cells = level_cells(r.level, r.skill, r.deviation, r.games);
-    cells[3].sub = format!("{} W · {} L · {} T", r.wins, r.losses, r.ties);
+    let cells = level_cells(r.level, r.skill, r.deviation, [r.wins, r.losses, r.ties]);
     let points: Vec<Point> = (r.history.iter())
         .map(|p| Point {
             value: p.skill,
@@ -789,8 +789,7 @@ fn SeatArena(name: String, rating: RatingInfo) -> Element {
 #[component]
 fn SeatOnline(name: String, rating: SeatLevel) -> Element {
     let r = rating;
-    let mut cells = level_cells(r.level, r.skill, r.deviation, r.games);
-    cells[3].sub = format!("{} W · {} L · {} T", r.wins, r.losses, r.ties);
+    let cells = level_cells(r.level, r.skill, r.deviation, [r.wins, r.losses, r.ties]);
     rsx! {
         div { class: "rt-seat-name", "{name}" }
         Hero {
