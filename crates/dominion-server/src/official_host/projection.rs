@@ -497,6 +497,8 @@ fn build(
         zones.push(zone);
     }
     let mut grouped: BTreeMap<(i32, i32), Vec<Handle>> = BTreeMap::new();
+    // Each group's card, for what is true of a card by its name (its types).
+    let mut group_cards: BTreeMap<(i32, i32), Card> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for (zi, z) in zones.iter().enumerate() {
         integer(z.slots.len(), "zone size")?;
@@ -525,18 +527,19 @@ fn build(
                 .origin_pile(*id)
                 .map(|p| view.pile(p).card())
                 .unwrap_or(card);
-            grouped
-                .entry((catalog.card(card)?, catalog.card(origin)?))
-                .or_default()
-                .push(Handle::Card(*id));
+            let key = (catalog.card(card)?, catalog.card(origin)?);
+            group_cards.insert(key, card);
+            grouped.entry(key).or_default().push(Handle::Card(*id));
         }
         for &(slot, card) in &z.named {
             if z.slots.get(slot) != Some(&None) {
                 return Err(ProjectionError::Inconsistent("named slot"));
             }
             let name = catalog.card(card)?;
+            let key = (name, if z.standalone { name } else { z.wire.pile_name });
+            group_cards.insert(key, card);
             grouped
-                .entry((name, if z.standalone { name } else { z.wire.pile_name }))
+                .entry(key)
                 .or_default()
                 .push(Handle::Named(zi, slot));
         }
@@ -546,13 +549,16 @@ fn build(
     let mut card_names = Vec::new();
     let mut card_counts = Vec::new();
     let mut pile_names = Vec::new();
+    let mut named_ids = Vec::new();
     for ((name, origin), group) in grouped {
+        let card = group_cards[&(name, origin)];
         card_names.push(name);
         pile_names.push(origin);
         card_counts.push(integer(group.len(), "allocation count")?);
         for handle in group {
             let id = integer(cards.len(), "allocated cards")?;
             handles.insert(handle, id);
+            named_ids.push((id, card));
             cards.push(model::Card {
                 id,
                 card_name: name,
@@ -667,12 +673,10 @@ fn build(
     }
     // Whatever changes a card's types (Enlightenment, Charlatan, Capitalism, Inheritance):
     // every update is a whole snapshot, so this says what holds now.
+    // A card's types follow its name, so every card given a name here carries them.
     let mut card_type_changes = vec![];
-    for (&card, &id) in &identities {
-        let (Some(name), Some(types)) = (view.card(card), view.types(card)) else {
-            continue;
-        };
-        let added = types.difference(name.types());
+    for &(id, card) in &named_ids {
+        let added = view.card_types(card).difference(card.types());
         if added.is_empty() {
             continue;
         }
