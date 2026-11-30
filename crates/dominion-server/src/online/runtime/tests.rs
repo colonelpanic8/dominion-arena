@@ -2513,7 +2513,7 @@ async fn a_finished_game_replays_at_each_step_as_the_account_saw_it() {
     views.push(seen(&runtime));
     assert!(replays.has(game));
     for (step, view) in views.iter().enumerate() {
-        let shown = replays.view(game, step, 0).unwrap();
+        let shown = replays.view(game, step).unwrap();
         assert_eq!(
             serde_json::to_value(&shown.view).unwrap(),
             *view,
@@ -2530,8 +2530,8 @@ async fn a_finished_game_replays_at_each_step_as_the_account_saw_it() {
             [(0, 0, 1), (2, 1, 1)]
         );
     }
-    assert_eq!(replays.view(game, 1, 0).unwrap().deciding, Some(0));
-    assert!(replays.view(game, 4, 0).is_err());
+    assert_eq!(replays.view(game, 1).unwrap().deciding, Some(0));
+    assert!(replays.view(game, 4).is_err());
 }
 
 #[test]

@@ -179,6 +179,13 @@ impl GameState {
         }
     }
 
+    /// Whether `sv`, the view one step on in a replay, goes on from the one held: its
+    /// log is whole, or starts where the log held ends.
+    pub fn goes_on(&self, sv: &SeatView) -> bool {
+        let first = sv.view.since_last_decision.first().map(|e| e.seq);
+        self.view.is_some() && first.is_none_or(|seq| seq == 0 || seq == self.log_from())
+    }
+
     /// Takes in a view that is whole in itself, as one relayed from dominion.games is: it
     /// has the whole log, under counters that start again when its server reconnects or
     /// restarts. One of another game, or under other counters, replaces all that is held.

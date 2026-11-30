@@ -324,19 +324,50 @@ fn the_view_offers_the_decision_whoever_holds_the_seat_leaves_the_page() {
     assert!(decision(&st).is_none() && st.view.as_ref().unwrap().spectating);
 }
 
+/// A view whose log is whole and reads `texts`.
+fn whole_view(table: &Table, version: u64, undos: u64, texts: &[&str]) -> SeatView {
+    let mut sv = seat_view(table, PlayerId(0), Some(0), version);
+    sv.undos = undos;
+    sv.view.since_last_decision = entries(0..texts.len());
+    for (e, text) in sv.view.since_last_decision.iter_mut().zip(texts) {
+        e.text = text.to_string();
+    }
+    sv
+}
+
+fn texts(st: &GameState) -> Vec<String> {
+    st.log.iter().map(|e| e.text.clone()).collect()
+}
+
+#[test]
+fn a_replay_stepped_on_holds_each_steps_log_as_dominion_games_rewrote_it() {
+    let table = Table::new("g", config(&["Village"], 1), vec![]).unwrap();
+    // A recorded game's steps, each with its whole log under its step as the version.
+    let steps: [&[&str]; 4] = [
+        &["a buys a Tunnel", "a buys a Tunnel"],
+        &["a buys and gains 2 Tunnels"],
+        &["a buys and gains 2 Tunnels", "a shuffles their deck"],
+        &["a buys and gains 2 Tunnels", "a shuffles their deck"],
+    ];
+    let mut st = GameState::default();
+    for (step, log) in steps.iter().enumerate() {
+        let sv = whole_view(&table, step as u64, 0, log);
+        assert!(step == 0 || st.goes_on(&sv), "step {step}");
+        st.apply(sv);
+        assert_eq!(texts(&st), *log, "step {step}");
+    }
+    // The tail of an Arena log goes on only from where the log held ends.
+    let mut tail = whole_view(&table, 4, 0, &[]);
+    tail.view.since_last_decision = entries(2..3);
+    assert!(st.goes_on(&tail));
+    tail.view.since_last_decision = entries(1..3);
+    assert!(!st.goes_on(&tail));
+}
+
 #[test]
 fn a_whole_view_takes_the_place_of_a_rewritten_log_another_game_or_restarted_counters() {
     let table = Table::new("g", config(&["Village"], 1), vec![]).unwrap();
-    let whole = |version, undos, texts: &[&str]| {
-        let mut sv = seat_view(&table, PlayerId(0), Some(0), version);
-        sv.undos = undos;
-        sv.view.since_last_decision = entries(0..texts.len());
-        for (e, text) in sv.view.since_last_decision.iter_mut().zip(texts) {
-            e.text = text.to_string();
-        }
-        sv
-    };
-    let texts = |st: &GameState| st.log.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
+    let whole = |version, undos, texts: &[&str]| whole_view(&table, version, undos, texts);
     let mut st = GameState::default();
     st.apply_whole(whole(3, 1, &["a plays a Copper", "a plays a Copper"]));
     // dominion.games merged the two lines into one.

@@ -174,7 +174,8 @@ pub async fn watch_view(
 
 /// Finished game `game` as someone watching saw it after `step` answers, with the log
 /// from `log_from` on. A dominion.games game is seen as the account that recorded it saw
-/// it, at each step of its recording.
+/// it, at each step of its recording, and always with its whole log, which that server
+/// rewrites as the game goes.
 pub async fn replay_view(
     game: &str,
     step: usize,
@@ -182,10 +183,7 @@ pub async fn replay_view(
     as_seat: Option<u8>,
 ) -> Result<SeatView> {
     if game.starts_with(OFFICIAL_GAME_PREFIX) {
-        let url = format!(
-            "/api/online/replays/{}?step={step}&logFrom={log_from}",
-            encode(game)
-        );
+        let url = format!("/api/online/replays/{}?step={step}", encode(game));
         return imp::get(&url, None).await;
     }
     let mut url = format!(

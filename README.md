@@ -67,8 +67,9 @@ message its client took, in `<account state>/games/<game>.partial.jsonl` while i
 played and `<game>.jsonl` once it has finished; a message the client refused is kept
 there as `rejected`, with why. The history's Replay button plays a
 finished one back step by step as that account saw it
-(`GET /api/online/replays/{history id}?step=K[&logFrom=N]`, a watcher's `SeatView` with
-`replay.seat` set: no other seat's view can be asked for). A game recorded under an older
+(`GET /api/online/replays/{history id}?step=K`, a watcher's `SeatView` with
+`replay.seat` set: no other seat's view can be asked for; its log is whole at every
+step). A game recorded under an older
 dominion.games client is read with that client's card list, from `online_cache_dir`. Its
 account setup, cache, state, reconnect rules, and current limitations are in
 [the official-backend guide](crates/dominion-online/README.md). Arena's hosted
