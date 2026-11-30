@@ -222,9 +222,10 @@ impl Geometry {
     }
 
     /// The window a tab opens (the trash, a mat, cards in play off their turn) for
-    /// `stacks` stacks: centred over the table, as wide as its cards need up to 69.3vw.
-    pub fn tab_window(&self, stacks: usize) -> Rect {
-        let need = 30.0 * self.vh / FULL * (2.0 + 0.8 * stacks as f64);
+    /// `units` card widths (a landscape counts as two): centred over the table, as wide
+    /// as its cards need up to 69.3vw.
+    pub fn tab_window(&self, units: f64) -> Rect {
+        let need = 30.0 * self.vh / FULL * (2.0 + 0.8 * units);
         let most = 0.9 * (100.0 - RIGHT_COLUMN) * self.vw;
         let x = if need > most {
             self.vw
