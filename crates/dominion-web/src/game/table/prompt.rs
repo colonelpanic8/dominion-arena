@@ -939,9 +939,6 @@ pub fn DecisionWindow(
         .collect();
     let show_order = u.inter.ordered && sel.picks().len() > 1;
     if tray.is_empty() && !u.inter.name_any && !show_order && !looking.is_empty() {
-        if hidden().as_deref() == Some(u.decision.id.as_str()) {
-            return rsx! {};
-        }
         let answer = wording::answered_by_cards(&u.decision)
             .and_then(|label| u.inter.targets.iter().position(|t| t.label == label));
         let id = u.decision.id.clone();
@@ -952,7 +949,6 @@ pub fn DecisionWindow(
                 cards: looking,
                 answer,
                 low: u.piles_clickable(),
-                onhide: Some(EventHandler::new(move |_| hidden.set(Some(id.clone())))),
             }
         };
     }
@@ -1009,21 +1005,8 @@ pub fn DecisionWindow(
         };
     }
     if hidden().as_deref() == Some(u.decision.id.as_str()) {
-        let (bw, bh) = g.button;
-        let r = Rect::new(
-            g.buttons_cx - bw / 2.0,
-            g.buttons_bottom - 2.0 * bh - g.vh,
-            bw,
-            bh,
-        );
         return rsx! {
-            button {
-                class: "dt-btn dt-tray-show",
-                style: "{r.style()}",
-                "data-action": "show-tray",
-                onclick: move |e| { e.stop_propagation(); hidden.set(None); },
-                span { class: "dt-btn-label", "Show choices" }
-            }
+            ShowTray { g, label: "Show choices", onshow: move |_| hidden.set(None) }
         };
     }
     // Where the cards are goes without saying when they are all in one place; cards
@@ -1235,6 +1218,26 @@ pub fn DecisionWindow(
     }
 }
 
+#[component]
+fn ShowTray(g: Rc<Geometry>, label: &'static str, onshow: EventHandler<()>) -> Element {
+    let (bw, bh) = g.button;
+    let r = Rect::new(
+        g.buttons_cx - bw / 2.0,
+        g.buttons_bottom - 2.0 * bh - g.vh,
+        bw,
+        bh,
+    );
+    rsx! {
+        button {
+            class: "dt-btn dt-tray-show",
+            style: "{r.style()}",
+            "data-action": "show-tray",
+            onclick: move |e| { e.stop_propagation(); onshow.call(()); },
+            span { class: "dt-btn-label", "{label}" }
+        }
+    }
+}
+
 /// Cards looked at or revealed, shown in a window of their own; a click on one answers
 /// `answer`, where that is how dominion.games answers.
 #[component]
@@ -1243,12 +1246,13 @@ fn LookingWindow(
     cards: Rc<Vec<String>>,
     answer: Option<usize>,
     low: bool,
-    #[props(default)] onhide: Option<EventHandler<()>>,
 ) -> Element {
     let ctx = use_table();
     let mut hidden = use_signal(|| false);
     if hidden() {
-        return rsx! {};
+        return rsx! {
+            ShowTray { g, label: "Show cards", onshow: move |_| hidden.set(false) }
+        };
     }
     let n = cards.len();
     let win = g.window(n as f64, low);
@@ -1263,13 +1267,7 @@ fn LookingWindow(
                 class: "dt-x",
                 title: "Hide (to see the table under it)",
                 "data-action": "hide-tray",
-                onclick: move |_| {
-                    if let Some(onhide) = onhide {
-                        onhide.call(());
-                    } else {
-                        hidden.set(true);
-                    }
-                },
+                onclick: move |_| hidden.set(true),
                 "✕"
             }
             for (k, card) in cards.iter().enumerate() {
