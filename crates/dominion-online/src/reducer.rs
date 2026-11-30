@@ -1019,14 +1019,17 @@ impl Reducer {
                         .unwrap_or_else(|| "other".into())
                         .to_lowercase();
                     let bought = matches!(kind.as_str(), "event" | "project");
+                    // A Prophecy's Sun tokens, none once it is in effect, as the engine's view.
+                    let suns = (kind == "prophecy")
+                        .then(|| tokens(18).and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
                     landscapes.push(view::LandscapeView {
                         card: info.name.clone(),
                         cost: bought.then(|| info.cost.clone()),
                         kind,
                         types: info.types.clone(),
                         vp: tokens(7),
-                        suns: tokens(18).and_then(|n| u32::try_from(n).ok()),
-                        active: None,
+                        suns,
+                        active: suns.map(|n| n == 0),
                         owners: state
                             .players
                             .iter()
