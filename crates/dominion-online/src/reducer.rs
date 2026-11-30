@@ -37,12 +37,9 @@ const NAMELESS_PILES: [&str; 5] = [
     "LOOT_PILE",
     "REWARDS_PILE",
 ];
-/// The Boons' and the Hexes' decks, each as its draw pile's and its discard pile's
-/// stand-in.
-const FATE_DECKS: [(&str, &str); 2] = [
-    ("BOON_DRAWPILE", "BOON_DISCARDPILE"),
-    ("HEX_DRAWPILE", "HEX_DISCARDPILE"),
-];
+/// The Boons' and the Hexes' decks: each draw pile's stand-in, and the kind of its
+/// discard pile, an unowned zone the server names by no card.
+const FATE_DECKS: [(&str, i32); 2] = [("BOON_DRAWPILE", 15), ("HEX_DRAWPILE", 16)];
 
 /// A zone as a snapshot gives it: each card's identity and name where it shows them.
 struct Stock {
@@ -105,7 +102,6 @@ pub struct Reducer {
     /// snapshot lists a pile bottom first, and its last named card is the top.
     pile_cards: BTreeMap<i32, Vec<i32>>,
     pub logs: Vec<view::LogEntry>,
-    fate_watch: fate_debug::FateWatch,
 }
 impl Reducer {
     pub fn new(catalog: Arc<Catalog>, player_id: i32) -> Self {
@@ -130,7 +126,6 @@ impl Reducer {
             open_id: None,
             pile_cards: BTreeMap::new(),
             logs: Vec::new(),
-            fate_watch: Default::default(),
         }
     }
     pub fn invalidate(&mut self) {
@@ -314,7 +309,7 @@ impl Reducer {
             self.knowledge.create_zone(zone.index);
             let can_see = match zone.kind {
                 // Public by the rules, though the official client has no window for it.
-                14..=19 if self.fate_discard(zone) => true,
+                14..=19 if Self::fate_discard(zone) => true,
                 1 | 9 | 14..=19 | 30 | 33 => false,
                 0 | 11 | 24 | 26..=28 | 31 => {
                     seat == Some(zone.owner)
@@ -362,7 +357,6 @@ impl Reducer {
                 removed: vec![],
             })?;
         }
-        self.fate_debug_snapshot();
         for event in snapshot.events {
             self.apply_inner(event)?;
         }
@@ -381,7 +375,6 @@ impl Reducer {
         Ok(())
     }
     fn apply_inner(&mut self, event: model::Event) -> Result<()> {
-        self.fate_debug_event(&event);
         use model::Event::*;
         match event {
             CardMove(m) => self.move_cards(m)?,
@@ -1447,23 +1440,20 @@ impl Reducer {
         };
         Ok(&card.unwrap_or(info).name)
     }
-    fn fate_discard(&self, zone: &model::Zone) -> bool {
-        (self.catalog.card(zone.pile_name)).is_ok_and(|c| FATE_DECKS.iter().any(|d| d.1 == c.key))
+    fn fate_discard(zone: &model::Zone) -> bool {
+        zone.owner == -1 && FATE_DECKS.iter().any(|d| d.1 == zone.kind)
     }
     /// The Boons or the Hexes, where the game has their zones: how many are left to
     /// draw, and the discarded ones this seat knows, the last one on top.
-    fn fate_deck(&self, (draw, discard): (&str, &str)) -> Result<Option<view::CardDeckView>> {
+    fn fate_deck(&self, (draw, discard): (&str, i32)) -> Result<Option<view::CardDeckView>> {
         let state = self.state()?;
-        let named = |key: &str| {
-            (state.zones.iter()).find(|z| {
-                z.pile_name != 0 && self.catalog.card(z.pile_name).is_ok_and(|c| c.key == key)
-            })
-        };
-        let Some(draw) = named(draw) else {
+        let Some(draw) = (state.zones.iter()).find(|z| {
+            z.pile_name != 0 && self.catalog.card(z.pile_name).is_ok_and(|c| c.key == draw)
+        }) else {
             return Ok(None);
         };
         let mut discarded = vec![];
-        if let Some(zone) = named(discard) {
+        if let Some(zone) = (state.zones.iter()).find(|z| z.owner == -1 && z.kind == discard) {
             // In the order they arrived: a snapshot's bottom first, then each one discarded.
             for (_, name) in self.knowledge.ordered(zone.index) {
                 if let Some(name) = name {
@@ -2175,7 +2165,6 @@ fn zone_label(kind: i32) -> &'static str {
     }
 }
 
-mod fate_debug;
 #[cfg(test)]
 mod tests;
 

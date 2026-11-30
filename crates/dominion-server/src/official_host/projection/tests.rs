@@ -1248,19 +1248,9 @@ fn boons_and_hexes_lie_in_their_decks_whose_order_stays_hidden() {
             bytes(&super::tests::update(&twin, seat, &catalog, 3))
         );
         let state = &update.snapshot.state;
-        for (deck, draw, discard, kind) in [
-            (
-                view.boons(),
-                "Boon Drawpile",
-                "Boon Discardpile",
-                zone::BOON_DISCARD,
-            ),
-            (
-                view.hexes(),
-                "Hex Drawpile",
-                "Hex Discardpile",
-                zone::HEX_DISCARD,
-            ),
+        for (deck, draw, kind) in [
+            (view.boons(), "Boon Drawpile", zone::BOON_DISCARD),
+            (view.hexes(), "Hex Drawpile", zone::HEX_DISCARD),
         ] {
             let pile = state
                 .zones
@@ -1269,7 +1259,7 @@ fn boons_and_hexes_lie_in_their_decks_whose_order_stays_hidden() {
                 .unwrap();
             assert_eq!(pile.cards, vec![-1; deck.draw_size]);
             let discards = zone_of(state, kind).unwrap();
-            assert_eq!(discards.pile_name, catalog.named(discard).unwrap());
+            assert_eq!(discards.pile_name, 0);
             let expected: Vec<i32> = deck
                 .discard
                 .iter()

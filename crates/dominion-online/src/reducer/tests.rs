@@ -1589,17 +1589,17 @@ fn a_supply_pile_known_to_hold_two_names_is_shadowed_unless_marked_mixed() {
     assert!(r.table().unwrap().shadowed.is_empty());
 }
 
+/// The real server's sequence: each discard pile is an unowned zone of its own kind
+/// named by no card, and a Boon kept until Clean-up waits in a hidden zone on its way.
 #[test]
 fn discarded_boons_and_hexes_lie_in_the_order_they_were_discarded() {
     let mut catalog = catalog();
     let cards = &mut Arc::get_mut(&mut catalog).unwrap().cards;
     for (key, name, kind) in [
         ("BOON_DRAWPILE", "Boon Drawpile", "Boon"),
-        ("BOON_DISCARDPILE", "Boon Discardpile", "Boon"),
         ("THE_FIELDS_GIFT", "The Field's Gift", "Boon"),
         ("THE_SKYS_GIFT", "The Sky's Gift", "Boon"),
         ("HEX_DRAWPILE", "Hex Drawpile", "Hex"),
-        ("HEX_DISCARDPILE", "Hex Discardpile", "Hex"),
         ("DELUSION", "Delusion", "Hex"),
         ("FEAR", "Fear", "Hex"),
     ] {
@@ -1612,15 +1612,9 @@ fn discarded_boons_and_hexes_lie_in_the_order_they_were_discarded() {
         });
     }
     let o = |n: &str| catalog.ordinal(n).unwrap();
-    for (draw, discard, kind, first, second) in [
-        (
-            "Boon Drawpile",
-            "Boon Discardpile",
-            15,
-            "The Field's Gift",
-            "The Sky's Gift",
-        ),
-        ("Hex Drawpile", "Hex Discardpile", 16, "Delusion", "Fear"),
+    for (draw, kind, first, second) in [
+        ("Boon Drawpile", 15, "The Field's Gift", "The Sky's Gift"),
+        ("Hex Drawpile", 16, "Delusion", "Fear"),
     ] {
         let mut snap = snapshot();
         // The second card discarded has the lower identity.
@@ -1633,7 +1627,8 @@ fn discarded_boons_and_hexes_lie_in_the_order_they_were_discarded() {
         }
         for (index, kind, pile, cards) in [
             (40, 13, o(draw), vec![-1, -1]),
-            (41, kind, o(discard), vec![]),
+            (41, kind, 0, vec![]),
+            (42, 19, 0, vec![]),
         ] {
             snap.state.zones.push(model::Zone {
                 index,
@@ -1657,17 +1652,21 @@ fn discarded_boons_and_hexes_lie_in_the_order_they_were_discarded() {
                 top_card_id,
             })
         };
-        for (id, draw, discarded, previous_top) in [(9, 1, 0, -2), (8, 0, 1, 9)] {
-            r.apply(status(draw, discarded, previous_top)).unwrap();
-            r.apply(movement(40, 30, vec![id], vec![id])).unwrap();
-            r.apply(status(draw, discarded + 1, id)).unwrap();
-            r.apply(movement(30, 41, vec![id], vec![id])).unwrap();
-        }
+        // The first is kept aside until Clean-up, so the second reaches the pile first.
+        r.apply(status(1, 0, -2)).unwrap();
+        r.apply(movement(40, 30, vec![9], vec![9])).unwrap();
+        r.apply(movement(30, 42, vec![9], vec![9])).unwrap();
+        r.apply(status(0, 0, -2)).unwrap();
+        r.apply(movement(40, 30, vec![8], vec![8])).unwrap();
+        r.apply(status(0, 1, 8)).unwrap();
+        r.apply(movement(30, 41, vec![8], vec![8])).unwrap();
+        r.apply(status(0, 2, 9)).unwrap();
+        r.apply(movement(42, 41, vec![9], vec![9])).unwrap();
         let v = r.view().unwrap();
         let deck = if kind == 15 { v.boons } else { v.hexes }.unwrap();
         assert_eq!(
             (deck.count, deck.discard),
-            (0, vec![first.into(), second.into()])
+            (0, vec![second.into(), first.into()])
         );
         sound(&r);
     }
