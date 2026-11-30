@@ -11,7 +11,7 @@ use crate::app::use_cards;
 use crate::assets::use_assets;
 use crate::card::CardSize;
 use crate::game::board::{self, Board};
-use crate::game::interaction::Target;
+use crate::game::interaction::{Target, hand_deck_order};
 use crate::game::state::Selection;
 use crate::game::wording;
 use dioxus::prelude::*;
@@ -1010,6 +1010,7 @@ pub fn DecisionWindow(
         one_zone,
     } = window_slots(&u, &tray);
     let ordering = u.inter.ordered;
+    let hand_order = hand_deck_order(&u.decision);
     let wide: Vec<bool> = slots
         .iter()
         .map(|slot| {
@@ -1045,7 +1046,13 @@ pub fn DecisionWindow(
         &cards_box,
         slots.len(),
         &wide,
-        if from_trash { 0.15 } else { 0.0 },
+        if hand_order {
+            0.12
+        } else if from_trash {
+            0.15
+        } else {
+            0.0
+        },
     );
     let q = query().trim().to_lowercase();
     let results: Vec<String> = if u.inter.name_any && q.len() >= 2 {
@@ -1072,11 +1079,14 @@ pub fn DecisionWindow(
     rsx! {
         div {
             class: "dt-window dt-tray",
+            class: if hand_order { "dt-decision-panel" },
             style: "{win.style()}",
             "data-tray": "1",
             "data-anchor": anchor,
             onclick: move |e| e.stop_propagation(),
-            if from_trash {
+            if hand_order {
+                h2 { class: "dt-decision-heading", "Deck order" }
+            } else if from_trash {
                 div { class: "dt-window-title", "Trash" }
             }
             button {
@@ -1136,8 +1146,16 @@ pub fn DecisionWindow(
                 }
             }
             if ordering {
-                span { class: "dt-window-end dt-window-bottom", "Bottom" }
-                span { class: "dt-window-end dt-window-top", "Top" }
+                span {
+                    class: "dt-window-end dt-window-bottom",
+                    class: if hand_order && show_order { "dt-window-end-with-picks" },
+                    "Bottom"
+                }
+                span {
+                    class: "dt-window-end dt-window-top",
+                    class: if hand_order && show_order { "dt-window-end-with-picks" },
+                    "Top"
+                }
             }
             if show_order {
                 div { class: "dt-order", "data-order": "1",

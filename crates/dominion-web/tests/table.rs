@@ -790,6 +790,39 @@ fn an_ordered_selection_keeps_the_order_clicked() {
 }
 
 #[test]
+fn haunted_woods_orders_each_hand_card_in_the_tray() {
+    let cards = card_db();
+    let mut table = Table::new("g", config(&["Haunted Woods"], 2, 1), vec![]).unwrap();
+    let mut rng = StdRng::seed_from_u64(1);
+    for _ in 0..160 {
+        let seat = table.deciding().unwrap();
+        let view = table.view(seat);
+        let d = view.decision.as_ref().unwrap();
+        if d.source.as_deref() == Some("Haunted Woods") && d.ordered {
+            let inter = interaction(&view, d, &cards);
+            let board = board(&view, Some(seat.0), &table.extras(seat), &cards);
+            assert_eq!(spots(&board, &inter), vec![Spot::Tray; d.options.len()]);
+            for (target, option) in inter.targets.iter().zip(&d.options) {
+                assert_eq!(target.options, [option.index]);
+            }
+            let order = inter.targets.iter().rev().map(|t| t.options[0]).collect();
+            let answer = Selection::new(order).answer(d).unwrap();
+            table.answer(seat, &answer).unwrap();
+            return;
+        }
+        let copper = d.options.iter().find(|o| {
+            seat == PlayerId(0) && o.action == "buy" && o.card.as_deref() == Some("Copper")
+        });
+        let sel = match copper {
+            Some(o) => Selection::new(vec![o.index]),
+            None => steer(&view, &cards, &["Haunted Woods"], &mut rng),
+        };
+        table.answer(seat, &sel.answer(d).unwrap()).unwrap();
+    }
+    panic!("no Haunted Woods ordering decision met");
+}
+
+#[test]
 fn log_lines_follow_a_real_game() {
     let cards = card_db();
     let c = config(&["Smithy", "Militia", "Moat", "Village", "Chapel"], 2, 4);

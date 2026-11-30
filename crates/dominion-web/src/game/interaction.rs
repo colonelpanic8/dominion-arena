@@ -160,8 +160,16 @@ fn is_treasure(cards: &CardDb, card: &str) -> bool {
 /// tray, label.
 type JoinKey = (Place, String, Option<String>, Option<String>, String);
 
+pub(super) fn hand_deck_order(d: &AgentDecision) -> bool {
+    d.ordered
+        && d.purpose == "top-deck"
+        && d.min == Some(d.options.len() as u32)
+        && d.options.iter().all(|o| o.zone.as_deref() == Some("hand"))
+}
+
 pub fn interaction(view: &AgentView, d: &AgentDecision, cards: &CardDb) -> Interaction {
     let you = view.you.as_ref();
+    let hand_deck_order = hand_deck_order(d);
     let held = |zone: &str, card: &str| -> u32 {
         let z = match zone {
             "hand" => you.map(|y| &y.hand),
@@ -260,7 +268,9 @@ pub fn interaction(view: &AgentView, d: &AgentDecision, cards: &CardDb) -> Inter
             let n = wanted[&(o.action.as_str(), card.clone(), zone)];
             (held(zone, &card) >= n).then_some(zone)
         });
-        if let Some(zone) = placed_in_zone {
+        if hand_deck_order {
+            place = Place::Tray;
+        } else if let Some(zone) = placed_in_zone {
             place = if zone == "hand" {
                 Place::Hand
             } else {

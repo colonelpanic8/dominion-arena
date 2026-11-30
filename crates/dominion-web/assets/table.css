@@ -559,11 +559,14 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   z-index: 13100;
 }
 .dt-window-title { position: absolute; left: 0; right: 0; top: calc(0.6 * var(--vh)); font-family: var(--title); font-size: calc(3.6 * var(--vh)); text-align: center; text-shadow: 2px 2px 0 #000; pointer-events: none; }
+.dt-decision-panel { border-color: var(--gold-deep); border-radius: calc(1 * var(--vh)); }
+.dt-decision-heading { position: absolute; top: calc(1.2 * var(--vh)); left: calc(1.4 * var(--vh)); margin: 0; font: 600 calc(2.3 * var(--vh)) var(--ui); color: var(--gold-pale); }
 .dt-window-title-sub { top: calc(1 * var(--vh)); font-size: calc(2.5 * var(--vh)); }
 .dt-window-subtitle { position: absolute; left: 0; right: 0; top: calc(4.3 * var(--vh)); font-family: var(--title); font-size: calc(1.5 * var(--vh)); text-align: center; text-shadow: 1px 1px 0 #000; pointer-events: none; }
 .dt-window-end { position: absolute; bottom: calc(1.1 * var(--vh)); font-family: var(--title); font-size: calc(2.2 * var(--vh)); color: #fff; }
 .dt-window-bottom { left: calc(1.4 * var(--vh)); }
 .dt-window-top { right: calc(3 * var(--vh)); }
+.dt-window-end-with-picks { bottom: calc(10.1 * var(--vh)); }
 .dt-window-empty { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #aaa; }
 .dt-note { color: #ccc; font-size: calc(1.6 * var(--vh)); margin: 0; }
 .dt-window > .dt-note { position: absolute; left: calc(1 * var(--vh)); bottom: calc(0.5 * var(--vh)); }
