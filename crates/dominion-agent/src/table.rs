@@ -5,9 +5,9 @@ use dominion_engine::{
     Card, CardId, DecisionKind, Game, GameConfig, Kind, Knowledge, Move, Opt, Phase, PlayerId,
     Purpose, Response, SetupError, Types, View,
 };
-use dominion_protocol::api::{InPlay, PlayerTable, ScorePart, TableExtras};
+use dominion_protocol::api::{InPlay, PlayerTable, ScorePart, SetAsideFor, TableExtras};
 use dominion_protocol::events::{Event, History};
-use dominion_protocol::{AgentView, Answer};
+use dominion_protocol::{AgentView, Answer, CardCount};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -671,6 +671,21 @@ impl Table {
                             })
                             .collect(),
                     ),
+                    set_aside: view
+                        .set_aside_for(p.id())
+                        .into_iter()
+                        .map(|(card, count, seen)| {
+                            let mut known = CardCount::new();
+                            for c in seen.into_iter().filter_map(name) {
+                                *known.entry(c).or_default() += 1;
+                            }
+                            SetAsideFor {
+                                card: card.name().to_string(),
+                                count: count as u32,
+                                known,
+                            }
+                        })
+                        .collect(),
                 })
                 .collect(),
             shadowed: view
@@ -704,9 +719,11 @@ impl Table {
         ))
     }
 
-    /// [`Table::extras`] for someone watching.
+    /// [`Table::extras`] for someone watching, who sees the cards players hold as
+    /// [`Table::watch_view`] shows them.
     pub fn watch_extras(&self) -> Option<TableExtras> {
-        self.watchable().then(|| Self::extras_of(self.game.watch()))
+        self.watchable()
+            .then(|| Self::extras_of(self.game.spectate()))
     }
 
     /// Ends the game with `seat` resigning, for good: nothing before it can be undone.

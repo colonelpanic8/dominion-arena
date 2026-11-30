@@ -448,6 +448,22 @@ impl<'a> View<'a> {
             })
     }
 
+    /// For each lasting effect holding cards in `p`'s set-aside zone: the card it is of,
+    /// how many it holds there, and those of them the viewer sees.
+    pub fn set_aside_for(&self, p: PlayerId) -> Vec<(Card, usize, Vec<CardId>)> {
+        let g = self.game;
+        g.lasting()
+            .iter()
+            .filter_map(|l| {
+                let held: Vec<CardId> = (l.holds.iter().copied())
+                    .filter(|&c| g.zone(c) == Zone::SetAside(p))
+                    .collect();
+                let seen = held.iter().copied().filter(|&c| self.visible(c)).collect();
+                (!held.is_empty()).then_some((l.card, held.len(), seen))
+            })
+            .collect()
+    }
+
     /// Public state cards and landscapes keep outside the zones and tokens above.
     pub fn notes(&self) -> Vec<Note> {
         crate::cards::notes(self.game)

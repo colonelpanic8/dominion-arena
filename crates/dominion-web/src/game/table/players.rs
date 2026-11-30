@@ -213,10 +213,21 @@ pub fn RatingsWindow(board: Rc<Board>) -> Element {
     }
 }
 
+/// One of a player's tabs: its zone's key, its label, its cards, its art (a CSS image)
+/// and the heading of its window.
+struct TabSpec {
+    key: String,
+    label: String,
+    zone: Zone,
+    art: Option<String>,
+    heading: Option<(String, Option<String>)>,
+}
+
 /// A player's mats, set-aside cards and (off their turn) cards in play, as tabs, titled
-/// as dominion.games titles them: Native Village's and Island's mats are "Set Aside".
-/// Cards looked at have no tab: their windows show them.
-fn tabs(p: &PlayerEntry, show_in_play: bool) -> Vec<(String, String, Zone, Option<String>)> {
+/// as dominion.games titles them: Native Village's and Island's mats are "Set Aside", and
+/// so are the cards a card's effects hold, in a tab of that card's with its art ("Set
+/// Aside (Archive)"). Cards looked at have no tab: their windows show them.
+fn tabs(p: &PlayerEntry, show_in_play: bool, art: impl Fn(&str) -> Option<String>) -> Vec<TabSpec> {
     let mut out = vec![];
     if show_in_play && p.in_play.count > 0 {
         let shown: u32 = p.play_order.iter().map(|s| s.count).sum();
@@ -225,20 +236,59 @@ fn tabs(p: &PlayerEntry, show_in_play: bool) -> Vec<(String, String, Zone, Optio
             known: p.play_order.clone(),
             unknown: p.in_play.count.saturating_sub(shown),
         };
-        out.push(("inPlay".into(), "Play Area".into(), played, None));
+        out.push(TabSpec {
+            key: "inPlay".into(),
+            label: "Play Area".into(),
+            zone: played,
+            art: None,
+            heading: zone_heading("inPlay", &p.name),
+        });
     }
+    let mat = |key: &str| Some(format!("var(--dt-{key}-mat)"));
     for z in &p.zones {
-        if z.zone.count > 0 && z.key != "looking" {
-            let (label, art) = match z.key.as_str() {
-                "tavern" => (z.label.clone(), Some("tavern-mat".to_string())),
-                "exile" => (z.label.clone(), Some("exile-mat".to_string())),
-                "nativeVillage" => ("Set Aside (Native Village)".to_string(), None),
-                "island" => ("Set Aside (Island)".to_string(), None),
-                "setAside" => ("Set Aside".to_string(), None),
-                _ => (z.label.clone(), None),
-            };
-            out.push((z.key.clone(), label, z.zone.clone(), art));
+        if z.zone.count == 0 || z.key == "looking" {
+            continue;
         }
+        if z.key == "setAside" {
+            for s in &p.set_aside_for {
+                let heading = if s.effects > 1 {
+                    format!("{} ({})", s.card, s.effects)
+                } else {
+                    s.card.clone()
+                };
+                out.push(TabSpec {
+                    key: z.key.clone(),
+                    label: format!("Set Aside ({})", s.card),
+                    zone: s.zone.clone(),
+                    art: art(&s.card),
+                    heading: Some((heading, Some(format!("({})", p.name)))),
+                });
+            }
+            if let Some(rest) = p.set_aside_rest() {
+                out.push(TabSpec {
+                    key: z.key.clone(),
+                    label: "Set Aside".into(),
+                    zone: rest,
+                    art: None,
+                    heading: zone_heading(&z.key, &p.name),
+                });
+            }
+            continue;
+        }
+        let (label, art) = match z.key.as_str() {
+            "tavern" => (z.label.clone(), mat("tavern")),
+            "exile" => (z.label.clone(), mat("exile")),
+            "nativeVillage" => ("Set Aside (Native Village)".to_string(), None),
+            "island" => ("Set Aside (Island)".to_string(), None),
+            _ => (z.label.clone(), None),
+        };
+        out.push(TabSpec {
+            key: z.key.clone(),
+            label,
+            zone: z.zone.clone(),
+            art,
+            heading: zone_heading(&z.key, &p.name),
+        });
     }
     out
 }
@@ -260,26 +310,30 @@ fn zone_heading(key: &str, owner: &str) -> Option<(String, Option<String>)> {
 
 #[component]
 fn PlayerTabs(player: PlayerEntry, g: Rc<Geometry>, you: bool, show_in_play: bool) -> Element {
+    let assets = use_assets();
     let p = &player;
-    let list = tabs(p, show_in_play);
+    let list = tabs(p, show_in_play, |card| {
+        let a = assets.card(card)?.art.as_deref()?;
+        Some(format!("url('{}')", crate::assets::url(a)))
+    });
     let budget = if you { 75.0 } else { 50.0 } * g.vw;
     let n = list.len().max(1) as f64;
     let w = (11.0 * g.vw).min(budget / n);
     let y = if you { 96.0 * g.vh + 1.0 } else { 0.0 };
     rsx! {
-        for (i, (key, label, z, art)) in list.into_iter().enumerate() {
+        for (i, t) in list.into_iter().enumerate() {
             Tab {
-                key: "{key}",
-                label: label.clone(),
-                count: z.count,
+                key: "{t.label}",
+                label: t.label.clone(),
+                count: t.zone.count,
                 at: Rect::new(i as f64 * w * 0.95, y, w, 4.0 * g.vh),
                 popup: Popup {
-                    played: key == "inPlay",
-                    heading: zone_heading(&key, &p.name),
-                    ..zone_popup(format!("{}: {label}", p.name), &z, None)
+                    played: t.key == "inPlay",
+                    heading: t.heading,
+                    ..zone_popup(format!("{}: {}", p.name, t.label), &t.zone, None)
                 },
-                art,
-                anchor: if key == "inPlay" { format!("inplay:{}", p.seat) } else { format!("zone:{}:{key}", p.seat) },
+                art: t.art,
+                anchor: if t.key == "inPlay" { format!("inplay:{}", p.seat) } else { format!("zone:{}:{}", p.seat, t.key) },
                 z: i as i32,
             }
         }

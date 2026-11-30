@@ -1249,6 +1249,50 @@ fn the_table_lists_cards_in_play_in_the_order_they_were_played() {
 }
 
 #[test]
+fn the_table_groups_set_aside_cards_by_the_card_holding_them() {
+    let mut r = reducer();
+    let zone = |index, owner, created_by| {
+        model::Event::ZoneCreated(model::ZoneCreated {
+            index,
+            owner,
+            kind: 24,
+            created_by,
+        })
+    };
+    let status = |card, lists| {
+        model::Event::CardStatus(model::CardStatus {
+            card,
+            stays_out: true,
+            played_card_lists: vec![],
+            set_aside_card_lists: lists,
+            properties: vec![],
+        })
+    };
+    // Ours: a Village in play holds a Gold set aside, which we may look at.
+    r.apply(movement(1, 3, vec![-1], vec![1])).unwrap();
+    r.apply(zone(40, 0, 1)).unwrap();
+    r.apply(movement(1, 40, vec![-1], vec![2])).unwrap();
+    r.apply(status(1, vec![vec![2]])).unwrap();
+    // Theirs: a Copper in play holds a card set aside face down.
+    r.apply(movement(10, 13, vec![4], vec![4])).unwrap();
+    r.apply(zone(41, 1, 4)).unwrap();
+    r.apply(movement(11, 41, vec![-1], vec![-1])).unwrap();
+    r.apply(status(4, vec![vec![-1]])).unwrap();
+    let table = r.table().unwrap();
+    let held = |seat: usize| -> Vec<_> {
+        (table.players[seat].set_aside.iter())
+            .map(|s| (s.card.as_str(), s.count, s.known.clone()))
+            .collect()
+    };
+    assert_eq!(
+        held(0),
+        [("Village", 1, BTreeMap::from([("Gold".into(), 1)]))]
+    );
+    assert_eq!(held(1), [("Gold", 1, BTreeMap::new())]);
+    sound(&r);
+}
+
+#[test]
 fn a_landscape_is_named_by_the_card_in_its_zone() {
     let mut snap = snapshot();
     snap.state.cards.push(model::Card {

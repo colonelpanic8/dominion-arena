@@ -225,6 +225,34 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
                 ));
             }
         }
+        let aside = p.other_zones.get("setAside");
+        let held: u32 = t.set_aside.iter().map(|s| s.count).sum();
+        if held > aside.map_or(0, |z| z.count) {
+            out.push(format!(
+                "the table extras hold {held} of {}'s set-aside cards, more than there are",
+                p.name
+            ));
+        }
+        let mut seen = CardCount::new();
+        for s in &t.set_aside {
+            if s.known.values().sum::<u32>() > s.count {
+                out.push(format!(
+                    "{}'s cards set aside for {} name more than it holds",
+                    p.name, s.card
+                ));
+            }
+            for (card, n) in &s.known {
+                *seen.entry(card.clone()).or_default() += n;
+            }
+        }
+        for (card, n) in &seen {
+            if aside.and_then(|z| z.known.get(card)).copied().unwrap_or(0) < *n {
+                out.push(format!(
+                    "the table extras set aside {n} {card} for {}, more than the view knows",
+                    p.name
+                ));
+            }
+        }
         if t.discard_top.is_some() && p.discard.count == 0 {
             out.push(format!("{}'s empty discard pile has a top card", p.name));
         }
