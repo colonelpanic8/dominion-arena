@@ -4,8 +4,10 @@
 //! and the shapes are pure.
 
 use dioxus::prelude::*;
-use dominion_protocol::api::{OnlineOutcome, OnlineRating};
-use dominion_protocol::lobby::{Beyond, OfficialSkill, RatingInfo, SeatLevel, Stats};
+use dominion_protocol::api::{OnlineOutcome, OnlineRating, OnlineRatingType};
+use dominion_protocol::lobby::{
+    Beyond, OfficialSkill, RatingInfo, RecordedLevels, SeatLevel, Stats,
+};
 use std::f64::consts::PI;
 
 pub const CSS: &str = include_str!("../assets/rating.css");
@@ -577,21 +579,89 @@ pub fn level_cells(level: f64, skill: f64, deviation: f64, record: [u32; 3]) -> 
     ]
 }
 
-/// The Account tab's dominion.games rating in full.
+#[component]
+pub fn OnlineRatingSelect(
+    kind: OnlineRatingType,
+    onchange: EventHandler<OnlineRatingType>,
+) -> Element {
+    rsx! {
+        select {
+            class: "lb-agent-select",
+            "aria-label": "Rating format",
+            value: "{kind.ordinal()}",
+            onchange: move |e| {
+                if let Some(kind) = e.value().parse().ok().and_then(OnlineRatingType::from_ordinal) {
+                    onchange.call(kind);
+                }
+            },
+            for option in OnlineRatingType::ALL {
+                option { value: "{option.ordinal()}", "{option.label()}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn RecordedLevelCard(levels: RecordedLevels) -> Element {
+    let Some(latest) = levels.points.last() else {
+        return rsx! {};
+    };
+    let first = crate::lobby::day(levels.points[0].started);
+    let last = crate::lobby::day(latest.started);
+    let count = levels.points.len();
+    let points = levels
+        .points
+        .iter()
+        .map(|p| Point {
+            value: p.level,
+            deviation: None,
+            low: None,
+        })
+        .collect();
+    rsx! {
+        div { class: "rt rt-card rt-online",
+            Hero {
+                teal: true,
+                value: format!("{:.2}", latest.level),
+                plus: String::new(),
+                caption: rsx! {
+                    "Last recorded level · {levels.players} players"
+                    if count == 1 && !last.is_empty() { " · {last}" }
+                },
+            }
+            if count > 1 {
+                div { class: "rt-box",
+                    div { class: "rt-box-title", "Level by game" span { "{count} recorded game starts" } }
+                    History { points, first, last, teal: true, digits: 1 }
+                }
+            }
+        }
+    }
+}
+
+/// The official server's dominion.games rating in full.
 #[component]
 pub fn OnlineRatingCard(rating: OnlineRating) -> Element {
     let r = &rating;
     let cells = level_cells(r.level, r.skill, r.deviation, [r.wins, r.losses, r.ties]);
     let points: Vec<Point> = (r.history.iter())
-        .map(|p| Point {
-            value: p.skill,
-            deviation: Some(p.deviation),
-            low: Some(p.level),
+        .map(|p| {
+            let (value, deviation) = level_scale(p.skill, p.deviation);
+            Point {
+                value,
+                deviation: Some(deviation),
+                low: Some(p.level),
+            }
         })
         .collect();
     let first = r
         .history
         .first()
+        .map(|p| short_date(p.date))
+        .unwrap_or_default();
+    let last = r
+        .history
+        .last()
         .map(|p| short_date(p.date))
         .unwrap_or_default();
     let best = r.best_level_date.map(|d| (r.best_level, short_date(d)));
@@ -626,8 +696,8 @@ pub fn OnlineRatingCard(rating: OnlineRating) -> Element {
             div { class: "rt-pair",
                 if points.len() >= 2 {
                     div { class: "rt-box",
-                        div { class: "rt-box-title", "History" span { "skill ± σ, level dashed" } }
-                        History { points, first, last: "now".to_string(), teal: true, digits: 0 }
+                        div { class: "rt-box-title", "History" span { "skill ± σ (scaled), level dashed" } }
+                        History { points, first, last, teal: true, digits: 1 }
                     }
                 }
                 div { class: "rt-box",

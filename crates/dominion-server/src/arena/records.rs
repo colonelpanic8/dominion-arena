@@ -9,9 +9,11 @@ use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
     KeptAccount, Leader, Leaderboard, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
-    Profile, RecordPlayer, SeatAgent, Sitter, Source, UserKind, Venue,
+    Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind,
+    Venue,
 };
 use rusqlite::Transaction;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The most rating deviation an anchor may have here to count, and the least spread of
@@ -228,8 +230,8 @@ impl Arena {
                 owner: o.info.owner.clone(),
             });
         let theirs = |p: &PastPlayer| p.name.eq_ignore_ascii_case(name);
-        let seats: Vec<&PastPlayer> = (games.iter())
-            .filter_map(|g| g.players.iter().find(|p| theirs(p)))
+        let seats: Vec<_> = (games.iter())
+            .filter_map(|g| g.players.iter().find(|p| theirs(p)).map(|seat| (g, seat)))
             .collect();
         if seats.is_empty() && kept.is_none() {
             return Err(Error::NotFound(format!(
@@ -237,7 +239,17 @@ impl Arena {
             )));
         }
         let mut played_by: Vec<Sitter> = vec![];
-        for seat in &seats {
+        let mut levels: BTreeMap<usize, Vec<RecordedLevel>> = BTreeMap::new();
+        for &(game, seat) in &seats {
+            if let Some(level) = seat.level {
+                levels
+                    .entry(game.players.len())
+                    .or_default()
+                    .push(RecordedLevel {
+                        started: game.started,
+                        level,
+                    });
+            }
             let Some(account) = &seat.account else {
                 continue;
             };
@@ -250,7 +262,7 @@ impl Arena {
                     played_by.push(Sitter {
                         seat: PastPlayer {
                             agent: None,
-                            ..(*seat).clone()
+                            ..seat.clone()
                         },
                         games: 0,
                         wins: 0,
@@ -262,11 +274,23 @@ impl Arena {
             sitter.wins += u32::from(seat.rank == 1);
         }
         played_by.sort_by_key(|s| std::cmp::Reverse(s.games));
+        let recorded_levels = levels
+            .into_iter()
+            .map(|(players, mut points)| {
+                points.sort_by_key(|p| std::cmp::Reverse(p.started));
+                points.truncate(30);
+                points.reverse();
+                RecordedLevels { players, points }
+            })
+            .collect();
         Ok(OfficialPlayer {
-            name: seats.first().map_or(name.to_string(), |s| s.name.clone()),
+            name: seats
+                .first()
+                .map_or(name.to_string(), |(_, s)| s.name.clone()),
             kept,
             games: seats.len() as u32,
-            level: seats.iter().find_map(|s| s.level),
+            level: seats.iter().find_map(|(_, s)| s.level),
+            recorded_levels,
             played_by,
             opponents: history::head_to_head_of(&games, theirs),
         })

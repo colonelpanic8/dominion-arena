@@ -1407,7 +1407,7 @@ a.lb-h2h-name:hover { text-decoration: underline; }
 .lb-sheet-official { margin-left: auto; font: 1.6vh var(--ui); color: var(--text-soft); }
 .lb-sheet-number { font: 1.6vh var(--num); color: #fff; }
 
-/* A player's profile, in a tab beside their games; a dominion.games player's card, over theirs. */
+/* A player's profile in a tab beside their games. */
 .lb-profile { flex-shrink: 0; }
 .lb-history-games > .lb-profile { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 .lb-profile-who { display: flex; align-items: center; gap: 1.4vh; padding: 1.4vh 1.5vh .2vh; font: 1.8vh var(--ui); color: #c9b98f; }
@@ -1420,9 +1420,11 @@ a.lb-h2h-name:hover { text-decoration: underline; }
 .lb-profile .rt { --rt: 1.1vh; }
 .lb-profile .rt-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
-/* A dominion.games player's card: who played as them here, their record. */
-.lb-dg-facts { display: flex; gap: 2vh; padding: .6vh 1.5vh 0; font: 1.5vh var(--ui); color: var(--text-soft); }
+/* A dominion.games player's profile. */
+.lb-dg-facts { padding: .6vh 1.5vh 0; font: 1.5vh var(--ui); color: var(--text-soft); }
 .lb-dg-head { margin: 1vh 1.5vh 0; }
+.lb-dg-rating-head { display: flex; align-items: center; justify-content: space-between; gap: 1vh; padding-bottom: .4vh; }
+.lb-dg-rating-head h2 { margin: 0; font: inherit; }
 .lb-dg-rows { display: flex; flex-direction: column; gap: .4vh; padding: .5vh 1.5vh 1.2vh; max-height: 24vh; overflow-y: auto; }
 .lb-dg-row { display: flex; align-items: center; gap: 1vh; min-width: 0; }
 .lb-dg-who { display: flex; flex-direction: column; flex: 1; min-width: 0; }
