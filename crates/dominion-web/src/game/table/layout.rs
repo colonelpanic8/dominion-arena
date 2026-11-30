@@ -600,6 +600,37 @@ pub fn inset(on: Rect, landscape_host: bool, landscape_card: bool, i: usize, n: 
     Rect::new(x, on.y + y, w, h)
 }
 
+/// The other cards of a studied card's pile, in the `room` left of it on a screen `vh`
+/// tall: in as few rows as lets them sit side by side, shrunk to fit the height, and
+/// overlapping only where even that leaves too little width.
+pub fn study_members(n: usize, room: f64, vh: f64) -> Vec<Rect> {
+    let gap = 0.02 * vh;
+    let size = |rows: usize| (0.25 * vh).min((0.96 * vh - gap * (rows - 1) as f64) / rows as f64);
+    let mut rows = 1;
+    while rows < n {
+        let cols = n.div_ceil(rows);
+        if cols as f64 * (size(rows) / FULL + gap) - gap <= room || size(rows + 1) < 0.15 * vh {
+            break;
+        }
+        rows += 1;
+    }
+    let cols = n.div_ceil(rows).max(1);
+    let h = size(rows);
+    let w = h / FULL;
+    let step = if cols > 1 {
+        ((room.max(w) - w) / (cols - 1) as f64).min(w + gap)
+    } else {
+        0.0
+    };
+    let top = (vh - rows as f64 * (h + gap) + gap) / 2.0;
+    (0..n)
+        .map(|i| {
+            let (row, col) = (i / cols, i % cols);
+            Rect::new(gap + col as f64 * step, top + row as f64 * (h + gap), w, h)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,6 +653,26 @@ mod tests {
             && b.x < a.right() - 0.5
             && a.y < b.bottom() - 0.5
             && b.y < a.bottom() - 0.5
+    }
+
+    #[test]
+    fn a_pile_of_fifteen_studied_sits_in_rows_side_by_side() {
+        for (vw, vh) in [(1920.0, 1080.0), (2560.0, 1440.0), (3000.0, 1200.0)] {
+            let w = 0.675 * vh / FULL;
+            let room = vw / 2.0 - w / 2.0 - 0.04 * vh;
+            let cards = study_members(15, room, vh);
+            assert!(
+                cards
+                    .iter()
+                    .all(|c| c.x >= 0.0 && c.right() <= room + 0.02 * vh)
+            );
+            assert!(cards.iter().all(|c| c.y >= 0.0 && c.bottom() <= vh));
+            for (i, a) in cards.iter().enumerate() {
+                for b in &cards[i + 1..] {
+                    assert!(!overlaps(a, b), "{vw}x{vh}: {a:?} {b:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -692,14 +692,7 @@ pub fn StudyLayer() -> Element {
         .filter(|c| c.name != name)
         .map(|c| c.name.clone())
         .collect();
-    let mh = 0.25 * vh;
-    let mw = mh / super::layout::FULL;
-    let room = (x - 0.04 * vh).max(mw);
-    let step = if members.len() > 1 {
-        ((room - mw) / (members.len() - 1) as f64).min(mw + 0.02 * vh)
-    } else {
-        0.0
-    };
+    let placed = super::layout::study_members(members.len(), x - 0.04 * vh, vh);
     rsx! {
         div {
             class: "dt-study",
@@ -708,13 +701,13 @@ pub fn StudyLayer() -> Element {
                 e.stop_propagation();
                 ctx.unstudy();
             },
-            for (i, m) in members.iter().enumerate() {
+            for (m, at) in members.iter().zip(placed) {
                 button {
                     key: "{m}",
                     class: "dt-study-member",
                     r#type: "button",
                     "aria-label": "Read {m}",
-                    style: "left:{0.02 * vh + i as f64 * step:.0}px;top:{vh * 0.5 - mh / 2.0:.0}px;width:{mw:.0}px;",
+                    style: "left:{at.x:.0}px;top:{at.y:.0}px;width:{at.w:.0}px;",
                     onmousedown: move |e| e.stop_propagation(),
                     onclick: {
                         let member = m.clone();
