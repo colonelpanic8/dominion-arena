@@ -1604,3 +1604,22 @@ fn a_card_enchantress_replaced_reaches_the_client_drawn_as_the_pig() {
     assert_eq!(in_play.len(), 1);
     assert_eq!(in_play[0].replaced_by.as_deref(), Some("Enchantress"));
 }
+
+#[test]
+fn charlatans_curses_reach_the_client_as_treasures() {
+    let catalog = catalog();
+    let game = Game::new(GameConfig::new(2, kingdom_with(&[Card::Charlatan]), 42)).unwrap();
+    let update = update(&game, 0, &catalog, 1);
+    let state = &update.snapshot.state;
+    let name = |id| state.cards.iter().find(|c| c.id == id).unwrap().card_name;
+    let changes: Vec<_> = (state.temporary_effects.card_type_changes.iter())
+        .map(|c| (name(c.id), c.added.clone()))
+        .collect();
+    let curse = catalog.card(Card::Curse).unwrap();
+    let treasure = catalog.symbol("Types", "TREASURE").unwrap();
+    assert_eq!(changes, [(curse, vec![treasure])]);
+    let receiver = receive(&update, &catalog, 0);
+    let view = receiver.reducer.view().unwrap();
+    let pile = view.supply.iter().find(|p| p.card == "Curse").unwrap();
+    assert_eq!(pile.types, ["Curse", "Treasure"]);
+}

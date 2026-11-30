@@ -236,6 +236,16 @@ impl Reducer {
             .map(|c| c.card_name)
             .ok_or_else(|| invalid(format!("unknown card instance {id}")))
     }
+    /// A pile's types as changed (Enlightenment, Charlatan): its top card's, else those of
+    /// any card of its name, since a change follows a card's name and not its copy.
+    fn changed_types(&self, top: Option<(i32, i32)>, pile: i32) -> Option<&Vec<String>> {
+        let name = top.map_or(pile, |(_, n)| n);
+        top.and_then(|(id, _)| self.types.get(&id)).or_else(|| {
+            (self.types.iter())
+                .find(|(id, _)| self.raw_name(**id).is_ok_and(|n| n == name))
+                .map(|(_, t)| t)
+        })
+    }
     fn disclosed(&self, id: i32) -> Result<Option<i32>> {
         if id == -1 {
             return Ok(None);
@@ -1056,7 +1066,10 @@ impl Reducer {
                                 top.map_or(zone.pile_name, |(_, n)| n),
                             )?),
                         },
-                        types: top_info.types.clone(),
+                        types: self
+                            .changed_types(top, zone.pile_name)
+                            .unwrap_or(&top_info.types)
+                            .clone(),
                         kingdom: info.kingdom && zone.kind == 4,
                         // Face down: a pile of no one card, none of whose cards is shown.
                         hidden: !in_supply && nameless && self.zones[&zone.index].exact.is_empty(),
