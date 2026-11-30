@@ -55,7 +55,8 @@ crates/dominion-protocol/ serde types of agent-view@2, the HTTP API (`api`; acco
                           landscape kinds, piles out of the Supply and face down, counts
                           that add up, a decision's groups told apart by their prompts,
                           notes counting only tokens, table extras saying no more than the
-                          view. The engine's projection and the dominion.games
+                          view (score parts that come to its VP). The engine's projection
+                          and the dominion.games
                           reducer (`dominion-online`) are both tested against it; a view
                           convention goes here before either producer or the client relies
                           on it
@@ -245,6 +246,10 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           decision coming with its `ModelSeat` (`Models::answer`)
   src/game/menu.rs        leaving a game (`Leave`: Resign, Lobby) and the question before
                           resigning
+  src/game/score.rs       where a player's VP come from, line by line (pure): the server's
+                          reckoning (`PlayerTable::score`, the engine's `score_parts`), else
+                          worked out from the cards known to be owned. The VP windows and
+                          the score screen draw it
   src/transcript.rs       agents' transcripts: `use_feed` (loaded, then followed), the pane
                           of the column's Agents tab, the dialog over the game,
                           `/game/<id>/agents`; `AgentNotes`, over the pane: a card an
@@ -310,6 +315,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           watching sees the first player's area with hands face up; deck
                           clicks show composition by zone, using the viewer's knowledge,
                           and the zones it can't see into as one (`PlayerEntry::rest`)
+    score.rs              the VP windows: one player's beside their bar, shown while the
+                          pointer is over the bar's VP shield and kept by a click on it
+                          (as tabs show their windows), and every player's side by side
   src/game/wording.rs     dominion.games' prompts and button names for a decision (pure)
   src/game/question_prompts.tsv  dominion.games' short prompt for each of its question ids
                           (client 2.3.7), which `wording` looks a card's question up in

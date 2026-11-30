@@ -1290,7 +1290,9 @@ same table with the first player where your own would be, every hand face up and
 nothing to answer. Clicking any player’s deck opens its composition: all owned cards,
 remaining deck, hand, discard, in play, mats and set-aside cards. Seated players see
 only their knowledge, including deductions and uncertain locations; spectators see
-the full contents. In a game between accounts each player's bar has their rating (or
+the full contents. Hovering the VP shield on a player's bar shows where their points come
+from (each card that scores with how many they own, Landmarks and the like, VP tokens),
+and clicking it keeps that window open, with every player's side by side a click away. In a game between accounts each player's bar has their rating (or
 `guest`, `bot`) and whether they are connected; when the player who must decide has
 left, the status bar counts down to their forfeit ("Bo has left: forfeits in 0:47"), as
 it does for anyone's last minute, your own included. In a game with a chess clock each

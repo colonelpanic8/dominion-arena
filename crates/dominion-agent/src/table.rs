@@ -5,7 +5,7 @@ use dominion_engine::{
     Card, CardId, DecisionKind, Game, GameConfig, Kind, Knowledge, Move, Opt, Phase, PlayerId,
     Purpose, Response, SetupError, Types, View,
 };
-use dominion_protocol::api::{InPlay, PlayerTable, TableExtras};
+use dominion_protocol::api::{InPlay, PlayerTable, ScorePart, TableExtras};
 use dominion_protocol::events::{Event, History};
 use dominion_protocol::{AgentView, Answer};
 use serde::{Deserialize, Serialize};
@@ -634,8 +634,9 @@ impl Table {
         )
     }
 
-    /// What a graphical table shows beside `seat`'s view (play order, discard tops),
-    /// read through its engine view so that only what it may see is named.
+    /// What a graphical table shows beside `seat`'s view (play order, discard tops, where
+    /// each player's VP come from), read through its engine view so that only what it may
+    /// see is named.
     pub fn extras(&self, seat: PlayerId) -> TableExtras {
         Self::extras_of(self.game.view(seat))
     }
@@ -660,6 +661,16 @@ impl Table {
                         })
                         .collect(),
                     discard_top: p.discard_top().and_then(name),
+                    score: Some(
+                        p.score_parts()
+                            .into_iter()
+                            .map(|s| ScorePart {
+                                card: s.card.name().to_string(),
+                                count: s.count,
+                                vp: s.vp,
+                            })
+                            .collect(),
+                    ),
                 })
                 .collect(),
             shadowed: view

@@ -15,7 +15,7 @@ use dominion_web::game::interaction::{Interaction, Place, Target, TreasureRun, i
 use dominion_web::game::logfmt::{Span, log_lines, log_turns};
 use dominion_web::game::state::{GameState, Selection};
 use dominion_web::game::table::model::{Spot, spots};
-use dominion_web::game::{entry, wording};
+use dominion_web::game::{entry, score, wording};
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 use rand::{Rng, SeedableRng};
@@ -224,6 +224,22 @@ fn check_player(e: &PlayerEntry, p: &PlayerView) {
     );
     assert_eq!(e.uncertain.len(), p.uncertain.len());
     assert_eq!(e.counters.len(), p.counters.len());
+}
+
+/// The VP window's lines come to the VP on the bar: the server's, and the ones worked
+/// out here for a producer that sends none.
+fn check_score(p: &PlayerEntry, cards: &CardDb) {
+    let total = p.vp.expect("the engine's views say every player's VP");
+    let unsent = PlayerEntry {
+        score: None,
+        ..p.clone()
+    };
+    for (p, exact) in [(p, true), (&unsent, false)] {
+        let s = score::breakdown(p, total, cards);
+        assert_eq!(s.exact, exact);
+        let sum: i32 = s.lines.iter().map(|l| l.vp).sum();
+        assert_eq!(sum, total, "{}: {:?}", p.name, s.lines);
+    }
 }
 
 fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
@@ -499,6 +515,7 @@ fn play_checked(table: &mut Table, rng: &mut StdRng, cards: &CardDb, stats: &mut
         stats.record(&d, &inter);
         let b = board(&view, Some(seat.0), &table.extras(seat), cards);
         check_board(&b, &view, Some(seat.0));
+        b.players().for_each(|p| check_score(p, cards));
         check_spots(&b, &inter);
         if rng.random_bool(0.25) {
             let other = PlayerId(((seat.index() + 1) % table.names().len()) as u8);

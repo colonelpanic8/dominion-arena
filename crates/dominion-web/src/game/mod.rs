@@ -14,6 +14,7 @@ mod model;
 pub mod moves;
 pub mod plain;
 mod replay;
+pub mod score;
 pub mod state;
 pub mod table;
 mod undo;

@@ -5,7 +5,7 @@
 use super::meta::{self, SeatAccount};
 use crate::cards::CardDb;
 use crate::rating::SeatRating;
-use dominion_protocol::api::{InPlay, TableExtras};
+use dominion_protocol::api::{InPlay, ScorePart, TableExtras};
 use dominion_protocol::lobby::GameMeta;
 use dominion_protocol::{
     AgentView, CardCount, Cost, DeckView, PileMarker, PileView, PlayerView, ResultPlayer,
@@ -288,6 +288,9 @@ pub struct PlayerEntry {
     pub seat: u8,
     pub name: String,
     pub vp: Option<i32>,
+    /// Where the VP come from, VP tokens aside, where the server says
+    /// ([`super::score::breakdown`] reads it).
+    pub score: Option<Vec<ScorePart>>,
     pub turns: Option<u32>,
     pub is_turn: bool,
     pub deciding: bool,
@@ -888,6 +891,7 @@ fn player_entry(
         seat: p.index,
         name: p.name.clone(),
         vp: p.vp,
+        score: extra.and_then(|t| t.score.clone()),
         turns: p.turns_taken,
         is_turn: view.turn.player == Some(p.index),
         deciding: deciding == Some(p.index),

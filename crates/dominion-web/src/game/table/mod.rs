@@ -11,6 +11,7 @@ mod motion;
 mod pieces;
 mod players;
 mod prompt;
+mod score;
 mod side;
 mod sound;
 mod supply;
@@ -161,7 +162,8 @@ pub struct Popup {
     pub heading: Option<(String, Option<String>)>,
 }
 
-/// What a window shows other than cards: whose deck composition, or the ratings.
+/// What a window shows other than cards: whose deck composition, the ratings, or where
+/// the VP come from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Composition {
     Seat(u8),
@@ -169,6 +171,10 @@ pub enum Composition {
     All,
     /// The players' ratings in full.
     Ratings,
+    /// Where a player's VP come from, beside their bar.
+    Score(u8),
+    /// Every player's VP, source by source.
+    Scores,
 }
 
 /// How the window of every player's deck composition shows them.
@@ -998,6 +1004,8 @@ fn PopupView(popup: Popup, g: Rc<layout::Geometry>, board: Rc<Board>) -> Element
         Some(Composition::Seat(seat)) => return rsx! { players::DeckComposition { board, seat } },
         Some(Composition::All) => return rsx! { players::AllDecks { board } },
         Some(Composition::Ratings) => return rsx! { players::RatingsWindow { board } },
+        Some(Composition::Score(seat)) => return rsx! { score::ScoreWindow { board, g, seat } },
+        Some(Composition::Scores) => return rsx! { score::AllScores { board } },
         None => {}
     }
     let ctx = use_table();

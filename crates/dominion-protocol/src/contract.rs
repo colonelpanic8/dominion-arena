@@ -228,6 +228,24 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
         if t.discard_top.is_some() && p.discard.count == 0 {
             out.push(format!("{}'s empty discard pile has a top card", p.name));
         }
+        if let Some(parts) = &t.score {
+            let total = parts.iter().map(|s| s.vp).sum::<i32>() + p.tokens.vp_tokens;
+            if p.vp != Some(total) {
+                out.push(format!(
+                    "{}'s score parts and VP tokens come to {total}, their VP to {:?}",
+                    p.name, p.vp
+                ));
+            }
+            for s in parts {
+                let known = p.owned.known.get(&s.card).copied().unwrap_or(0);
+                if s.count > known + p.owned.unknown {
+                    out.push(format!(
+                        "the table extras score {} {} for {}, more than the view lets them own",
+                        s.count, s.card, p.name
+                    ));
+                }
+            }
+        }
     }
     for name in &table.shadowed {
         let Some(p) = view.supply.iter().find(|p| &p.card == name) else {

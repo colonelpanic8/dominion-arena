@@ -29,7 +29,8 @@ fn zone_popup(title: String, z: &Zone, note: Option<String>) -> Popup {
     }
 }
 
-/// A player's name bar: name, VP, and under them their tokens and held landscapes.
+/// A player's name bar: name, VP (the shield opens where they come from), and under
+/// them their tokens and held landscapes.
 #[component]
 fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usize) -> Element {
     let ctx = use_table();
@@ -46,6 +47,8 @@ fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usiz
     let beside =
         if p.account.is_some() { 7.5 } else { 5.5 } + if clock.is_some() { 5.0 } else { 0.0 };
     let name_px = (2.5 * vh).min((at.w - beside * vh) / (0.55 * chars));
+    let score = super::score::score_popup(p);
+    let scored = (ctx.popup.read().as_ref()).is_some_and(|(q, _)| *q == score);
     rsx! {
         div {
             class: "dt-bar {seat_class(seat)}",
@@ -85,7 +88,15 @@ fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usiz
                     }
                 }
                 if let Some(vp) = p.vp {
-                    span { class: "dt-vp", title: "Victory points", "{vp}" }
+                    span {
+                        class: "dt-vp",
+                        class: if scored { "dt-vp-open" },
+                        "data-vp": "{seat}",
+                        onmouseenter: { let p = score.clone(); move |_| ctx.peek_open(p.clone()) },
+                        onmouseleave: move |_| ctx.peek_close(),
+                        onclick: { let p = score.clone(); move |e| { e.stop_propagation(); ctx.open(p.clone()); } },
+                        "{vp}"
+                    }
                 }
             }
             div { class: "dt-bar-bottom",
