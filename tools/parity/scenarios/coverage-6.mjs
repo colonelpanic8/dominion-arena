@@ -124,6 +124,13 @@ function trait(card) {
 }
 
 function ally(card) {
+  if (card === 'Plateau Shepherds') {
+    return {
+      ...scenario(`ally-${slug(card)}`, [card], ['turn Moat'], ['Underling', 'Importer']),
+      after: ['resign Bob', (d) => scoreParts(d, [card])],
+      show: [{ button: 'Ok' }],
+    };
+  }
   return scenario(`ally-${slug(card)}`, [card], [
     async (d) => {
       const start = (await alice(d)).view;
@@ -145,10 +152,6 @@ function ally(card) {
           await d.step('end');
           await d.fallback(await d.deciding());
           await d.fallback(await d.deciding());
-        } else if (card === 'Plateau Shepherds') {
-          await d.run(['turn Moat', 'resign Bob']);
-          await scoreParts(d, [card]);
-          return;
         } else if (card === 'Circle of Witches' || card === 'League of Shopkeepers') {
           await d.run(['until Alice Underling: Underling, Silver', 'play Underling']);
           const next = await d.deciding();
@@ -177,6 +180,19 @@ async function scoreParts(d, expected) {
   const parts = table.players.find((p) => p.seat === view.seat).score;
   for (const card of expected) assert.ok(parts.find((p) => p.card === card)?.vp, `${card} has a nonzero score line`);
 }
+
+// Arena can play Inheritance, but the official snapshot rejects its Estate token.
+export const INHERITANCE_COVERAGE = scenario('inheritance', ['Inheritance'], [
+  async (d) => {
+    await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy-landscape' && o.card === 'Inheritance'), ['Gold', 'Silver']);
+  },
+  'buy Inheritance', 'pick Village',
+  async (d) => {
+    const { view } = await alice(d);
+    assert.ok(view.notes?.some((n) => n.source === 'Inheritance' && n.card === 'Village' && n.player === view.seat));
+    assert.equal(view.you.otherZones.setAside.known.Village, 1);
+  },
+]);
 
 export const COVERAGE_6 = [
   scenario('landmark-tokens', ['Aqueduct', 'Arena', 'Basilica', 'Colonnade', 'Tomb'], [
@@ -207,19 +223,22 @@ export const COVERAGE_6 = [
       assert.ok((await log(d)).some((e) => e.card === 'Tomb' && e.type === 'resolved'));
     },
   ]),
-  scenario('landmark-scores', SCORE_LANDMARKS, [
-    'villages',
-    async (d) => {
-      const opening = (await alice(d)).view;
-      const obelisk = opening.notes.find((n) => n.source === 'Obelisk').pile;
-      await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy' && o.card === 'Gold'), ['Silver']);
-      await d.step('buy Gold');
-      await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy' && o.card === obelisk), ['Silver']);
-      await d.step(`buy ${obelisk}`);
-    },
-    'turns 22 Village, Moat, Copper', 'turns 6 Copper',
-    'resign Bob', (d) => scoreParts(d, SCORE_LANDMARKS),
-  ]),
+  {
+    ...scenario('landmark-scores', SCORE_LANDMARKS, [
+      'villages',
+      async (d) => {
+        const opening = (await alice(d)).view;
+        const obelisk = opening.notes.find((n) => n.source === 'Obelisk').pile;
+        await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy' && o.card === 'Gold'), ['Silver']);
+        await d.step('buy Gold');
+        await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy' && o.card === obelisk), ['Silver']);
+        await d.step(`buy ${obelisk}`);
+      },
+      'turns 22 Village, Moat, Copper', 'turns 6 Copper',
+    ]),
+    after: ['resign Bob', (d) => scoreParts(d, SCORE_LANDMARKS)],
+    show: [{ button: 'Ok' }],
+  },
   scenario('mountain-pass', ['Mountain Pass'], [
     async (d) => {
       await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy' && o.card === 'Province'), ['Gold', 'Silver']);
@@ -231,35 +250,28 @@ export const COVERAGE_6 = [
       assert.equal(view.you.tokens?.vpTokens, 8);
     },
   ]),
-  scenario('event-only-buy', ['Mission', 'Borrow'], [
-    async (d) => {
-      await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy-landscape' && o.card === 'Mission'), ['Silver']);
-    },
-    'buy Mission',
-    async (d) => {
-      await d.until((x) => x.name === 'Alice' && x.view.turn.extra === 'Mission' && x.decision.phase === 'buy', [], { limit: 3 });
-    },
-    async (d) => {
-      const { view } = await alice(d);
-      assert.equal(view.turn.extra, 'Mission');
-      assert.equal(view.decision.phase, 'buy');
-      assert.ok(view.decision.options.some((o) => o.action === 'buy-landscape' && o.card === 'Borrow'));
-      assert.ok(view.decision.options.every((o) => o.action !== 'buy'));
-    },
-    'buy Borrow',
-    async (d) => assert.ok((await log(d)).some((e) => e.type === 'bought-landscape' && e.card === 'Borrow')),
-  ]),
-  scenario('inheritance', ['Inheritance'], [
-    async (d) => {
-      await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy-landscape' && o.card === 'Inheritance'), ['Gold', 'Silver']);
-    },
-    'buy Inheritance', 'pick Village',
-    async (d) => {
-      const { view } = await alice(d);
-      assert.ok(view.notes?.some((n) => n.source === 'Inheritance' && n.card === 'Village' && n.player === view.seat));
-      assert.equal(view.you.otherZones.setAside.known.Village, 1);
-    },
-  ]),
+  {
+    ...scenario('event-only-buy', ['Mission', 'Borrow'], [
+      async (d) => {
+        await d.until((x) => x.name === 'Alice' && x.decision.options.some((o) => o.action === 'buy-landscape' && o.card === 'Mission'), ['Silver']);
+      },
+      'buy Mission',
+      async (d) => {
+        await d.until((x) => x.name === 'Alice' && x.view.turn.extra === 'Mission' && x.decision.phase === 'buy', [], { limit: 3 });
+      },
+      async (d) => {
+        const { view } = await alice(d);
+        assert.equal(view.turn.extra, 'Mission');
+        assert.equal(view.decision.phase, 'buy');
+        assert.ok(view.decision.options.some((o) => o.action === 'buy-landscape' && o.card === 'Borrow'));
+        assert.ok(view.decision.options.every((o) => o.action !== 'buy'));
+      },
+    ]),
+    verify: [
+      'buy Borrow',
+      async (d) => assert.ok((await log(d)).some((e) => e.type === 'bought-landscape' && e.card === 'Borrow')),
+    ],
+  },
   scenario('way-of-the-mouse', ['Way of the Mouse'], [
     'until Alice Village: Village, Silver', 'play Village', 'pick Way of the Mouse',
     async (d) => {

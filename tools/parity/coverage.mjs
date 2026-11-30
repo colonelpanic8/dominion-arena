@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// What each scenario's steps actually do with its cards: plays its steps (and `after`) on a
-// throwaway Arena, no clients, and tallies the game's whole log by entry type and card.
+// What each scenario's steps actually do with its cards: plays `steps`, `after`, and any
+// Arena-only `verify` steps, then tallies the game's whole log by entry type and card.
 //
 //   node tools/parity/coverage.mjs --only base-play,intrigue-play [--json out.json]
 //
@@ -12,7 +12,7 @@ import { parseArgs } from 'node:util';
 import { Arena } from './arena.mjs';
 import { Driver } from './drive.mjs';
 import { SCENARIOS } from './scenarios.mjs';
-import { COVERAGE_6 } from './scenarios/coverage-6.mjs';
+import { COVERAGE_6, INHERITANCE_COVERAGE } from './scenarios/coverage-6.mjs';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 const cacheHome = process.env.XDG_CACHE_HOME ?? path.join(process.env.HOME, '.cache');
@@ -28,7 +28,8 @@ const { values: opts } = parseArgs({
   },
 });
 
-const all = [...SCENARIOS, ...COVERAGE_6];
+const all = [...SCENARIOS, INHERITANCE_COVERAGE];
+const asserted = new Set([...COVERAGE_6, INHERITANCE_COVERAGE].map((s) => s.name));
 const scenarios = opts.only ? all.filter((s) => opts.only.split(',').includes(s.name)) : all;
 // Entry types that count as a card being used.
 const USED = ['played', 'bought', 'bought-landscape', 'used-way'];
@@ -54,7 +55,7 @@ async function cover(scenario) {
     await driver.init();
     let error;
     try {
-      await driver.run([...scenario.steps, ...(scenario.after ?? [])]);
+      await driver.run([...scenario.steps, ...(scenario.after ?? []), ...(scenario.verify ?? [])]);
     } catch (e) {
       error = String(e.message ?? e);
     }
@@ -100,4 +101,4 @@ await Promise.all(
   }),
 );
 if (opts.json) fs.writeFileSync(opts.json, JSON.stringify(results, null, 1));
-if (results.some((r) => r.error && COVERAGE_6.some((s) => s.name === r.name))) process.exitCode = 1;
+if (results.some((r) => r.error && asserted.has(r.name))) process.exitCode = 1;
