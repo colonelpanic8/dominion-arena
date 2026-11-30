@@ -305,6 +305,9 @@ pub struct PlayerEntry {
     pub play_order: Vec<Stack>,
     /// Mats and set-aside cards.
     pub zones: Vec<NamedZone>,
+    /// Of the set-aside cards, those a card's effects hold, by that card in the order
+    /// first set aside.
+    pub set_aside_for: Vec<SetAsideFor>,
     pub badges: Vec<Badge>,
     pub projects: Vec<String>,
     pub states: Vec<String>,
@@ -326,6 +329,48 @@ pub struct PlayerEntry {
     pub level: Option<f64>,
     /// The player's rating in full, where the game says it ([`Board::with_meta`]).
     pub rating: Option<SeatRating>,
+}
+
+/// Set-aside cards some card's effects hold (an Archive's): dominion.games gives them a
+/// tab of that card's ("Set Aside (Archive)").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideFor {
+    pub card: String,
+    /// How many of its effects hold cards (two Archives played).
+    pub effects: u32,
+    pub zone: Zone,
+}
+
+/// `extras`' set-aside cards of one player grouped by the card holding them.
+fn set_aside_for(held: &[dominion_protocol::api::SetAsideFor], cards: &CardDb) -> Vec<SetAsideFor> {
+    let mut by_card: Vec<(String, u32, u32, CardCount)> = vec![];
+    for h in held {
+        let i = match by_card.iter().position(|(c, ..)| *c == h.card) {
+            Some(i) => i,
+            None => {
+                by_card.push((h.card.clone(), 0, 0, CardCount::new()));
+                by_card.len() - 1
+            }
+        };
+        let (_, effects, count, known) = &mut by_card[i];
+        *effects += 1;
+        *count += h.count;
+        for (n, c) in &h.known {
+            *known.entry(n.clone()).or_default() += c;
+        }
+    }
+    by_card
+        .into_iter()
+        .map(|(card, effects, count, known)| SetAsideFor {
+            card,
+            effects,
+            zone: Zone {
+                count,
+                unknown: count.saturating_sub(known.values().sum()),
+                known: stacks(&known, cards),
+            },
+        })
+        .collect()
 }
 
 /// The tokens dominion.games draws on a player's deck rather than their bar.
@@ -365,6 +410,27 @@ impl PlayerEntry {
                 .filter(|z| z.zone.count > 0)
                 .map(|z| (z.key.as_str(), z.label.as_str(), &z.zone)),
         )
+    }
+
+    /// The set-aside cards no card's effect holds: what [`PlayerEntry::set_aside_for`]
+    /// leaves of the set-aside zone.
+    pub fn set_aside_rest(&self) -> Option<Zone> {
+        let all = &self.zones.iter().find(|z| z.key == "setAside")?.zone;
+        let held: u32 = self.set_aside_for.iter().map(|s| s.zone.count).sum();
+        let mut known: Vec<Stack> = all.known.clone();
+        for s in self.set_aside_for.iter().flat_map(|s| &s.zone.known) {
+            if let Some(k) = known.iter_mut().find(|k| k.card == s.card) {
+                k.count = k.count.saturating_sub(s.count);
+            }
+        }
+        known.retain(|k| k.count > 0);
+        let count = all.count.saturating_sub(held);
+        let unknown = count.saturating_sub(known.iter().map(|k| k.count).sum());
+        (count > 0).then_some(Zone {
+            count,
+            known,
+            unknown,
+        })
     }
 
     /// The deck breakdown from the viewer's knowledge, without assigning uncertain
@@ -912,6 +978,9 @@ fn player_entry(
                 order: z.order.clone(),
             })
             .collect(),
+        set_aside_for: extra
+            .map(|t| set_aside_for(&t.set_aside, cards))
+            .unwrap_or_default(),
         badges: player_badges(p),
         projects: p.projects.clone(),
         states: p.states.clone(),

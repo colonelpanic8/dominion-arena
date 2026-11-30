@@ -37,12 +37,9 @@ const NAMELESS_PILES: [&str; 5] = [
     "LOOT_PILE",
     "REWARDS_PILE",
 ];
-/// The Boons' and the Hexes' decks, each as its draw pile's and its discard pile's
-/// stand-in.
-const FATE_DECKS: [(&str, &str); 2] = [
-    ("BOON_DRAWPILE", "BOON_DISCARDPILE"),
-    ("HEX_DRAWPILE", "HEX_DISCARDPILE"),
-];
+/// The Boons' and the Hexes' decks: each draw pile's stand-in, and the kind of its
+/// discard pile, an unowned zone the server names by no card.
+const FATE_DECKS: [(&str, i32); 2] = [("BOON_DRAWPILE", 15), ("HEX_DRAWPILE", 16)];
 
 /// A zone as a snapshot gives it: each card's identity and name where it shows them.
 struct Stock {
@@ -239,6 +236,16 @@ impl Reducer {
             .map(|c| c.card_name)
             .ok_or_else(|| invalid(format!("unknown card instance {id}")))
     }
+    /// A pile's types as changed (Enlightenment, Charlatan): its top card's, else those of
+    /// any card of its name, since a change follows a card's name and not its copy.
+    fn changed_types(&self, top: Option<(i32, i32)>, pile: i32) -> Option<&Vec<String>> {
+        let name = top.map_or(pile, |(_, n)| n);
+        top.and_then(|(id, _)| self.types.get(&id)).or_else(|| {
+            (self.types.iter())
+                .find(|(id, _)| self.raw_name(**id).is_ok_and(|n| n == name))
+                .map(|(_, t)| t)
+        })
+    }
     fn disclosed(&self, id: i32) -> Result<Option<i32>> {
         if id == -1 {
             return Ok(None);
@@ -312,7 +319,7 @@ impl Reducer {
             self.knowledge.create_zone(zone.index);
             let can_see = match zone.kind {
                 // Public by the rules, though the official client has no window for it.
-                14..=19 if self.fate_discard(zone) => true,
+                14..=19 if Self::fate_discard(zone) => true,
                 1 | 9 | 14..=19 | 30 | 33 => false,
                 0 | 11 | 24 | 26..=28 | 31 => {
                     seat == Some(zone.owner)
@@ -848,6 +855,61 @@ impl Reducer {
         self.revision += 1;
         Ok((index, values))
     }
+    /// The cards `owner` has set aside for each card's effect: each list of a card status
+    /// of theirs whose cards lie in their set-aside zones (or are hidden), at most as
+    /// many in all as those zones hold.
+    fn set_aside_for(&self, owner: i32) -> Vec<view::api::SetAsideFor> {
+        let Ok(state) = self.state() else {
+            return vec![];
+        };
+        let holder = |id: i32| {
+            (state.zones.iter()).find(|z| {
+                self.zones
+                    .get(&z.index)
+                    .is_some_and(|k| k.exact.contains_key(&id))
+            })
+        };
+        let aside = |z: &model::Zone| z.owner == owner && zone_key(z.kind) == "setAside";
+        let mut room: u32 = (state.zones.iter())
+            .filter(|z| aside(z))
+            .filter_map(|z| self.zones.get(&z.index))
+            .map(|k| k.count)
+            .sum();
+        let mut out = vec![];
+        for s in &state.card_statuses {
+            if holder(s.card).is_none_or(|z| z.owner != owner) {
+                continue;
+            }
+            let Some(card) = self.card_name(s.card) else {
+                continue;
+            };
+            for list in &s.set_aside_card_lists {
+                let mut entry = view::api::SetAsideFor {
+                    card: card.clone(),
+                    ..Default::default()
+                };
+                for &id in list {
+                    let named = match (id >= 0).then(|| holder(id)).flatten() {
+                        Some(z) if !aside(z) => continue,
+                        Some(_) => self.card_name(id),
+                        None => None,
+                    };
+                    if room == 0 {
+                        break;
+                    }
+                    room -= 1;
+                    entry.count += 1;
+                    if let Some(n) = named {
+                        *entry.known.entry(n).or_default() += 1;
+                    }
+                }
+                if entry.count > 0 {
+                    out.push(entry);
+                }
+            }
+        }
+        out
+    }
     /// What a graphical table draws beside the view: each player's cards in play in the
     /// order they came into play, as the official client lays them out, and the piles it
     /// shadows.
@@ -882,6 +944,7 @@ impl Reducer {
                     in_play,
                     discard_top: None,
                     score: None,
+                    set_aside: self.set_aside_for(owner),
                 }
             })
             .collect();
@@ -1003,7 +1066,10 @@ impl Reducer {
                                 top.map_or(zone.pile_name, |(_, n)| n),
                             )?),
                         },
-                        types: top_info.types.clone(),
+                        types: self
+                            .changed_types(top, zone.pile_name)
+                            .unwrap_or(&top_info.types)
+                            .clone(),
                         kingdom: info.kingdom_card() && zone.kind == 4,
                         // Face down: a pile of no one card, none of whose cards is shown.
                         hidden: !in_supply && nameless && self.zones[&zone.index].exact.is_empty(),
@@ -1443,30 +1509,25 @@ impl Reducer {
         };
         Ok(&card.unwrap_or(info).name)
     }
-    fn fate_discard(&self, zone: &model::Zone) -> bool {
-        (self.catalog.card(zone.pile_name)).is_ok_and(|c| FATE_DECKS.iter().any(|d| d.1 == c.key))
+    fn fate_discard(zone: &model::Zone) -> bool {
+        zone.owner == -1 && FATE_DECKS.iter().any(|d| d.1 == zone.kind)
     }
     /// The Boons or the Hexes, where the game has their zones: how many are left to
     /// draw, and the discarded ones this seat knows, the last one on top.
-    fn fate_deck(&self, (draw, discard): (&str, &str)) -> Result<Option<view::CardDeckView>> {
+    fn fate_deck(&self, (draw, discard): (&str, i32)) -> Result<Option<view::CardDeckView>> {
         let state = self.state()?;
-        let named = |key: &str| {
-            (state.zones.iter()).find(|z| {
-                z.pile_name != 0 && self.catalog.card(z.pile_name).is_ok_and(|c| c.key == key)
-            })
-        };
-        let Some(draw) = named(draw) else {
+        let Some(draw) = (state.zones.iter()).find(|z| {
+            z.pile_name != 0 && self.catalog.card(z.pile_name).is_ok_and(|c| c.key == draw)
+        }) else {
             return Ok(None);
         };
         let mut discarded = vec![];
-        if let Some(zone) = named(discard)
-            && let Some(known) = self.zones.get(&zone.index).map(|k| &k.exact)
-        {
-            // In the order a snapshot gave, then whatever arrived since.
-            let listed = zone.cards.iter().filter(|id| known.contains_key(id));
-            let since = known.keys().filter(|id| !zone.cards.contains(id));
-            for id in listed.chain(since) {
-                discarded.push(self.catalog.card(known[id])?.name.clone());
+        if let Some(zone) = (state.zones.iter()).find(|z| z.owner == -1 && z.kind == discard) {
+            // In the order they arrived: a snapshot's bottom first, then each one discarded.
+            for (_, name) in self.knowledge.ordered(zone.index) {
+                if let Some(name) = name {
+                    discarded.push(self.catalog.card(name)?.name.clone());
+                }
             }
         }
         Ok(Some(view::CardDeckView {

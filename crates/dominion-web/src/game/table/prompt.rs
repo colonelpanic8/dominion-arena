@@ -1000,7 +1000,7 @@ pub fn DecisionWindow(
         .max(1.0);
     let mut win = g.window(units, u.piles_clickable());
     if from_trash {
-        let w = g.tab_window(slots.len()).w;
+        let w = g.tab_window(units).w;
         win = Rect::new(win.x + (win.w - w) / 2.0, win.y, w, win.h);
     }
     let extra = if u.inter.name_any || show_order {

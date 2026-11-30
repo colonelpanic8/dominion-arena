@@ -708,7 +708,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 /* The study view. */
 .dt-study { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 25000; }
 .dt-study-card, .dt-study-member { position: absolute; }
-.dt-study-member { padding: 0; border: 0; background: none; cursor: pointer; }
+.dt-study-member { padding: 0; border: 0; background: none; cursor: pointer; isolation: isolate; }
 .dt-study-member:hover, .dt-study-member:focus-visible { z-index: 1; outline: 2px solid #fff; }
 .dt-study-card > .dc-card, .dt-study-member > .dc-card { border-radius: 4.5% / 2.85%; box-shadow: 0 0 0 2px #000; }
 

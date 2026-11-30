@@ -919,6 +919,12 @@ fn official_log_entries_group_by_turn_with_their_gains() {
             "Ann buys and gains 1 Witch.",
         ),
         entry(5, "official-gain", Some(1), "Bo gains 1 Curse."),
+        entry(
+            5,
+            "official-buy-and-gain",
+            Some(0),
+            "Ann buys and gains 1 Sack Of Loot.",
+        ),
         entry(6, "turn-start", Some(1), "Bo starts turn 1"),
         entry(
             8,
@@ -944,12 +950,16 @@ fn official_log_entries_group_by_turn_with_their_gains() {
     assert_eq!(turns[1].head.as_ref().unwrap().turn, Some(1));
     assert_eq!(line(1, 0), "A plays 3 Coppers and a Silver.");
     assert_eq!(line(1, 1), "A buys and gains a Witch.");
+    assert_eq!(line(1, 3), "A buys and gains a Sack of Loot.");
     let items = |v: &[(&str, u32)]| -> Vec<(String, u32)> {
         v.iter().map(|(c, n)| (c.to_string(), *n)).collect()
     };
     assert_eq!(
         turns[1].gains,
-        [(0, items(&[("Witch", 1)])), (1, items(&[("Curse", 1)]))]
+        [
+            (0, items(&[("Witch", 1), ("Sack of Loot", 1)])),
+            (1, items(&[("Curse", 1)]))
+        ]
     );
     assert_eq!(turns[2].gains, [(1, items(&[("Silver", 2)]))]);
     assert!(turns[1].trashes.is_empty());
@@ -1466,6 +1476,60 @@ fn deck_composition_preserves_deductions_and_uncertainty() {
             assert_eq!(zone_sum(&z.zone), z.zone.count);
         }
     }
+}
+
+#[test]
+fn cards_set_aside_for_archive_have_its_tab_for_every_viewer() {
+    let cards = card_db();
+    let mut checked = 0;
+    for seed in 0..6 {
+        let mut table = Table::new("g", config(&["Archive"], 2, seed), vec![]).unwrap();
+        let mut rng = StdRng::seed_from_u64(seed);
+        while let Some(seat) = table.deciding() {
+            let view = table.view(seat);
+            let other = PlayerId(1 - seat.0);
+            let watch = (table.watch_view(0).unwrap(), table.watch_extras().unwrap());
+            for (v, extras) in [
+                (view.clone(), table.extras(seat)),
+                (table.view(other), table.extras(other)),
+                watch,
+            ] {
+                let b = board(&v, Some(seat.0), &extras, &cards);
+                for p in b.you.iter().chain(&b.opponents) {
+                    let aside = p.zones.iter().find(|z| z.key == "setAside");
+                    let effects = v.lasting.iter().filter(|l| l.owner == p.seat).count();
+                    let Some(aside) = aside.filter(|_| effects > 0) else {
+                        assert!(p.set_aside_for.is_empty());
+                        continue;
+                    };
+                    // Archive is the only card here that sets cards aside.
+                    let [archive] = &p.set_aside_for[..] else {
+                        panic!("seed {seed}: {:?}", p.set_aside_for)
+                    };
+                    assert_eq!(archive.card, "Archive");
+                    assert!(archive.effects as usize <= effects);
+                    let rest = p.set_aside_rest();
+                    let rest_n = rest.as_ref().map_or(0, |z| z.count);
+                    assert_eq!(archive.zone.count + rest_n, aside.zone.count);
+                    if aside.zone.unknown == 0 {
+                        assert_eq!(archive.zone.unknown, 0, "seed {seed}");
+                    }
+                    // Only while an Archive asks which card to take are some cards set
+                    // aside that no effect holds yet.
+                    let asking = view
+                        .decision
+                        .as_ref()
+                        .is_some_and(|d| d.source.as_deref() == Some("Archive"));
+                    assert!(asking || rest.is_none(), "seed {seed}: {rest:?}");
+                    checked += 1;
+                }
+            }
+            let sel = steer(&view, &cards, &["Archive"], &mut rng);
+            let d = view.decision.as_ref().unwrap();
+            table.answer(seat, &sel.answer(d).unwrap()).unwrap();
+        }
+    }
+    assert!(checked > 0);
 }
 
 #[test]

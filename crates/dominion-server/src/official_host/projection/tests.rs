@@ -1248,19 +1248,9 @@ fn boons_and_hexes_lie_in_their_decks_whose_order_stays_hidden() {
             bytes(&super::tests::update(&twin, seat, &catalog, 3))
         );
         let state = &update.snapshot.state;
-        for (deck, draw, discard, kind) in [
-            (
-                view.boons(),
-                "Boon Drawpile",
-                "Boon Discardpile",
-                zone::BOON_DISCARD,
-            ),
-            (
-                view.hexes(),
-                "Hex Drawpile",
-                "Hex Discardpile",
-                zone::HEX_DISCARD,
-            ),
+        for (deck, draw, kind) in [
+            (view.boons(), "Boon Drawpile", zone::BOON_DISCARD),
+            (view.hexes(), "Hex Drawpile", zone::HEX_DISCARD),
         ] {
             let pile = state
                 .zones
@@ -1269,7 +1259,7 @@ fn boons_and_hexes_lie_in_their_decks_whose_order_stays_hidden() {
                 .unwrap();
             assert_eq!(pile.cards, vec![-1; deck.draw_size]);
             let discards = zone_of(state, kind).unwrap();
-            assert_eq!(discards.pile_name, catalog.named(discard).unwrap());
+            assert_eq!(discards.pile_name, 0);
             let expected: Vec<i32> = deck
                 .discard
                 .iter()
@@ -1613,4 +1603,23 @@ fn a_card_enchantress_replaced_reaches_the_client_drawn_as_the_pig() {
     let in_play = &table.players[0].in_play;
     assert_eq!(in_play.len(), 1);
     assert_eq!(in_play[0].replaced_by.as_deref(), Some("Enchantress"));
+}
+
+#[test]
+fn charlatans_curses_reach_the_client_as_treasures() {
+    let catalog = catalog();
+    let game = Game::new(GameConfig::new(2, kingdom_with(&[Card::Charlatan]), 42)).unwrap();
+    let update = update(&game, 0, &catalog, 1);
+    let state = &update.snapshot.state;
+    let name = |id| state.cards.iter().find(|c| c.id == id).unwrap().card_name;
+    let changes: Vec<_> = (state.temporary_effects.card_type_changes.iter())
+        .map(|c| (name(c.id), c.added.clone()))
+        .collect();
+    let curse = catalog.card(Card::Curse).unwrap();
+    let treasure = catalog.symbol("Types", "TREASURE").unwrap();
+    assert_eq!(changes, [(curse, vec![treasure])]);
+    let receiver = receive(&update, &catalog, 0);
+    let view = receiver.reducer.view().unwrap();
+    let pile = view.supply.iter().find(|p| p.card == "Curse").unwrap();
+    assert_eq!(pile.types, ["Curse", "Treasure"]);
 }

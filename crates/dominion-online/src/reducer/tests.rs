@@ -889,6 +889,32 @@ fn adventures_tokens_and_piles_go_by_their_names() {
     );
 }
 
+#[test]
+fn a_piles_types_are_its_top_cards_with_their_changes() {
+    let types = |r: &Reducer| r.view().unwrap().supply[0].types.clone();
+    let change = |added, removed| {
+        model::Event::ChangeCardTypes(model::ChangeCardTypes {
+            cards: vec![7],
+            added,
+            removed,
+        })
+    };
+    let mut r = reducer();
+    assert_eq!(types(&r), ["Action"]);
+    r.apply(change(vec![1], vec![])).unwrap();
+    assert_eq!(types(&r), ["Action", "Treasure"]);
+    r.apply(change(vec![], vec![1])).unwrap();
+    assert_eq!(types(&r), ["Action"]);
+
+    let mut snapshot = snapshot();
+    snapshot.state.temporary_effects.card_type_changes = vec![model::CardTypeChange {
+        id: 7,
+        added: vec![1],
+    }];
+    r.replace(snapshot).unwrap();
+    assert_eq!(types(&r), ["Action", "Treasure"]);
+}
+
 mod campaign;
 
 fn inspect(r: &mut Reducer, zone: i32, cards: Vec<i32>) {
@@ -1245,6 +1271,50 @@ fn the_table_lists_cards_in_play_in_the_order_they_were_played() {
         [("Copper", false), ("Village", true), ("Copper", false)]
     );
     assert!(table.players[1].in_play.is_empty());
+    sound(&r);
+}
+
+#[test]
+fn the_table_groups_set_aside_cards_by_the_card_holding_them() {
+    let mut r = reducer();
+    let zone = |index, owner, created_by| {
+        model::Event::ZoneCreated(model::ZoneCreated {
+            index,
+            owner,
+            kind: 24,
+            created_by,
+        })
+    };
+    let status = |card, lists| {
+        model::Event::CardStatus(model::CardStatus {
+            card,
+            stays_out: true,
+            played_card_lists: vec![],
+            set_aside_card_lists: lists,
+            properties: vec![],
+        })
+    };
+    // Ours: a Village in play holds a Gold set aside, which we may look at.
+    r.apply(movement(1, 3, vec![-1], vec![1])).unwrap();
+    r.apply(zone(40, 0, 1)).unwrap();
+    r.apply(movement(1, 40, vec![-1], vec![2])).unwrap();
+    r.apply(status(1, vec![vec![2]])).unwrap();
+    // Theirs: a Copper in play holds a card set aside face down.
+    r.apply(movement(10, 13, vec![4], vec![4])).unwrap();
+    r.apply(zone(41, 1, 4)).unwrap();
+    r.apply(movement(11, 41, vec![-1], vec![-1])).unwrap();
+    r.apply(status(4, vec![vec![-1]])).unwrap();
+    let table = r.table().unwrap();
+    let held = |seat: usize| -> Vec<_> {
+        (table.players[seat].set_aside.iter())
+            .map(|s| (s.card.as_str(), s.count, s.known.clone()))
+            .collect()
+    };
+    assert_eq!(
+        held(0),
+        [("Village", 1, BTreeMap::from([("Gold".into(), 1)]))]
+    );
+    assert_eq!(held(1), [("Gold", 1, BTreeMap::new())]);
     sound(&r);
 }
 
@@ -1628,4 +1698,87 @@ fn ruins_in_the_kingdom_zone_is_no_kingdom_pile() {
     let kingdom = |card: &str| v.supply.iter().find(|p| p.card == card).unwrap().kingdom;
     assert!(kingdom("Village") && !kingdom("Ruins"));
     assert_eq!(v.game.kingdom, ["Village"]);
+}
+
+/// The real server's sequence: each discard pile is an unowned zone of its own kind
+/// named by no card, and a Boon kept until Clean-up waits in a hidden zone on its way.
+#[test]
+fn discarded_boons_and_hexes_lie_in_the_order_they_were_discarded() {
+    let mut catalog = catalog();
+    let cards = &mut Arc::get_mut(&mut catalog).unwrap().cards;
+    for (key, name, kind) in [
+        ("BOON_DRAWPILE", "Boon Drawpile", "Boon"),
+        ("THE_FIELDS_GIFT", "The Field's Gift", "Boon"),
+        ("THE_SKYS_GIFT", "The Sky's Gift", "Boon"),
+        ("HEX_DRAWPILE", "Hex Drawpile", "Hex"),
+        ("DELUSION", "Delusion", "Hex"),
+        ("FEAR", "Fear", "Hex"),
+    ] {
+        cards.push(CardInfo {
+            key: key.into(),
+            name: name.into(),
+            cost: view::Cost::default(),
+            types: vec![kind.into()],
+            kingdom: false,
+        });
+    }
+    let o = |n: &str| catalog.ordinal(n).unwrap();
+    for (draw, kind, first, second) in [
+        ("Boon Drawpile", 15, "The Field's Gift", "The Sky's Gift"),
+        ("Hex Drawpile", 16, "Delusion", "Fear"),
+    ] {
+        let mut snap = snapshot();
+        // The second card discarded has the lower identity.
+        for (id, name) in [(8, second), (9, first)] {
+            snap.state.cards.push(model::Card {
+                id,
+                card_name: o(name),
+                pile_name: o(name),
+            });
+        }
+        for (index, kind, pile, cards) in [
+            (40, 13, o(draw), vec![-1, -1]),
+            (41, kind, 0, vec![]),
+            (42, 19, 0, vec![]),
+        ] {
+            snap.state.zones.push(model::Zone {
+                index,
+                kind,
+                owner: -1,
+                pile_name: pile,
+                cards,
+                created_by: -1,
+                attached_trait: 0,
+                is_visible: true,
+            });
+        }
+        let mut r = Reducer::new(catalog.clone(), 42);
+        r.replace(snap).unwrap();
+        let status = |draw_size, discard_size, top_card_id| {
+            model::Event::PilesStatus(model::PilesStatus {
+                draw_index: 40,
+                draw_size,
+                discard_index: 41,
+                discard_size,
+                top_card_id,
+            })
+        };
+        // The first is kept aside until Clean-up, so the second reaches the pile first.
+        r.apply(status(1, 0, -2)).unwrap();
+        r.apply(movement(40, 30, vec![9], vec![9])).unwrap();
+        r.apply(movement(30, 42, vec![9], vec![9])).unwrap();
+        r.apply(status(0, 0, -2)).unwrap();
+        r.apply(movement(40, 30, vec![8], vec![8])).unwrap();
+        r.apply(status(0, 1, 8)).unwrap();
+        r.apply(movement(30, 41, vec![8], vec![8])).unwrap();
+        r.apply(status(0, 2, 9)).unwrap();
+        r.apply(movement(42, 41, vec![9], vec![9])).unwrap();
+        let v = r.view().unwrap();
+        let deck = if kind == 15 { v.boons } else { v.hexes }.unwrap();
+        assert_eq!(
+            (deck.count, deck.discard),
+            (0, vec![second.into(), first.into()])
+        );
+        sound(&r);
+    }
 }
