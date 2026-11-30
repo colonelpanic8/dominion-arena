@@ -129,4 +129,65 @@ export const TRANSPORT_6 = [
       assert.equal(view.you.inPlay.known.Silver, 1);
     },
   },
+  {
+    name: 'transport-faithful-hound',
+    about: 'Faithful Hound reacts from a multi-card discard and returns to hand',
+    spec: {
+      kingdom: ['Faithful Hound', 'Cellar', 'Village', 'Smithy', 'Market', 'Militia', 'Moat', 'Laboratory', 'Workshop', 'Remodel'],
+    },
+    steps: ['until Alice Cellar+Faithful Hound+Copper: Cellar, Faithful Hound, Silver', 'play Cellar', 'pick Faithful Hound, Copper'],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      await originalAnswer(page, { type: 'RESOLVE_ABILITY', target: 'FAITHFUL_HOUND' });
+      await afterAnswer(driver, before);
+      const { view } = await driver.arena.view(driver.game, driver.seats.Alice);
+      assert.equal(view.you.otherZones.setAside.known['Faithful Hound'], 1);
+      await driver.step('turn');
+      const { view: later } = await driver.arena.view(driver.game, driver.seats.Alice);
+      assert.ok(later.you.hand.known['Faithful Hound'] > 0);
+    },
+  },
+  {
+    name: 'transport-riverboat',
+    about: 'Riverboat names and plays its setup card in a start-of-turn ability choice',
+    spec: {
+      kingdom: ['Riverboat', 'Caravan', 'Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Remodel'],
+    },
+    steps: ['until Alice Riverboat+Caravan: Riverboat, Caravan, Silver', 'play Riverboat', 'play Caravan', 'turn', 'act', 'end'],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      assert.equal(before.name, 'Alice');
+      const setup = before.view.notes.find((n) => n.source === 'Riverboat' && n.setup === 'set-aside');
+      assert.ok(setup?.card);
+      await originalAnswer(page, { type: 'RESOLVE_ABILITY', target: 'RIVERBOAT' });
+      const next = await afterAnswer(driver, before);
+      assert.ok(next.view.sinceLastDecision.some((e) => e.type === 'played' && e.card === setup.card));
+    },
+  },
+  {
+    name: 'transport-inheritance',
+    about: 'Inheritance sets aside an Action and the original client plays it through an Estate',
+    spec: {
+      kingdom: ['Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Workshop', 'Remodel', 'Chapel'],
+      landscapes: ['Inheritance'],
+    },
+    steps: [
+      async (driver) => driver.until((d) => d.name === 'Alice' && d.decision.options.some(
+        (o) => o.action === 'buy-landscape' && o.card === 'Inheritance'), ['Gold', 'Silver']),
+      'buy Inheritance',
+    ],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      await originalAnswer(page, { story: 'INHERITANCE', type: 'SET_ASIDE', target: 'Village' });
+      await afterAnswer(driver, before);
+      await driver.until((d) => d.name === 'Alice' && d.decision.phase === 'action'
+        && d.decision.options.some((o) => o.action === 'play' && o.card === 'Estate'), ['Silver']);
+      const estate = await driver.deciding();
+      assert.equal(estate.view.you.otherZones.setAside.known.Village, 1);
+      await originalAnswer(page, { story: 'GAME_ACTION_PHASE', type: 'PLAY', target: 'Estate' });
+      const next = await afterAnswer(driver, estate);
+      assert.equal(next.view.you.inPlay.known.Estate, 1);
+      assert.equal(next.view.you.hand.count, estate.view.you.hand.count);
+    },
+  },
 ];

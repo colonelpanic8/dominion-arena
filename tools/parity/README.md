@@ -41,7 +41,9 @@ For each scenario (`scenarios.mjs`), `run.mjs`:
    card studied, a tab's window opened, cards picked for a decision.
 5. Once both pages stop changing, it screenshots each and reads off them every visible
    picture (by file name: both clients use dominion.games' images) and every visible run
-   of text, with their boxes (`extract.mjs`).
+   of text, with their boxes (`extract.mjs`). A scenario with `answerOnOfficial` uses
+   strict transport admission and then submits an answer through the original client,
+   checking the resulting game before accepting the score.
 
 ## The score
 
@@ -89,9 +91,9 @@ Village)"). When their client looks wrong, fix the projection, not our client.
   stop at a question the transport maps (`GET /api/official/coverage`); scenarios stop at
   the turn player's Buy phase (`act`) or a move of their turn.
 - The transport refuses some state outright, so a scenario can't show it yet:
-  Inheritance's Estate token, more than one Trait on a pile, and Shelters chosen at the
-  table. When their client refuses a game, its console log
-  (`theirs-console.log`) says why.
+  more than one Trait on a pile, and Shelters chosen at the table. Inheritance uses the
+  face-up set-aside card and Estate's changed types. When their client refuses a game,
+  its console log (`theirs-console.log`) says why.
 - Their client has none of the first-edition cards removed in second editions
   (Adventurer, Chancellor, Feast, Spy, Thief, Woodcutter, Coppersmith, Great Hall,
   Saboteur, Scout, Secret Chamber, Tribute): a table using one is refused, and their

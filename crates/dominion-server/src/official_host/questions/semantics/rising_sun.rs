@@ -1,7 +1,9 @@
 //! Question bindings for this set's cards (see `semantics::SETS`).
 use super::allies::names;
 use super::{Binding, ChoiceShape, ProjectionError, WireCatalog, gap};
-use dominion_engine::{Card, Decision, DecisionKind, Event, Opt, Purpose, Trigger, Types, View};
+use dominion_engine::{
+    Card, Decision, DecisionKind, Event, Opt, Purpose, SetupRole, Trigger, Types, View,
+};
 use dominion_online::questions::LogArgument;
 
 pub(super) fn binding(
@@ -199,6 +201,16 @@ pub(super) fn ability_arguments(
         Ok(vec![names(c, card)?])
     };
     match (t.card, t.ability) {
+        (Card::Riverboat, 0) => Some(
+            view.notes()
+                .iter()
+                .find(|note| {
+                    note.source == Card::Riverboat && note.setup == Some(SetupRole::SetAside)
+                })
+                .and_then(|note| note.card)
+                .ok_or_else(missing)
+                .and_then(|card| Ok(vec![names(c, card)?])),
+        ),
         (Card::RapidExpansion, 0) => Some(set_aside()),
         (Card::RapidExpansion, 1) | (Card::Progress, 0) => Some(
             super::allies::last_gained(view, t.owner)
@@ -236,6 +248,7 @@ pub(super) fn mode(card: Card, mode: u8) -> Option<&'static str> {
 
 pub(super) fn ability(card: Card, ability: u8) -> Option<&'static str> {
     Some(match (card, ability) {
+        (Card::Riverboat, 0) => "RIVERBOAT",
         (Card::Samurai, 1) => "SAMURAI",
         (Card::Daimyo, 1) => "DAIMYO_REPLAY",
         (Card::RiverShrine, 0) => "RIVER_SHRINE",
@@ -312,6 +325,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         ],
         SeaTrade => &[("QuestionIds", "SEA_TRADE"), ("QuestionTypes", "TRASH")],
         RiceBroker => &[("QuestionIds", "AMULET_TRASH"), ("QuestionTypes", "TRASH")],
+        Riverboat => &[("AbilityNames", "RIVERBOAT"), ("ZoneNames", "TheBox")],
         Kitsune => &[
             ("QuestionIds", "KITSUNE"),
             ("QuestionTypes", "CHOOSE_MODE"),
@@ -382,7 +396,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
 }
 
 /// Cards the survey runs clean and `projection::late_sets` covers (every Prophecy also in
-/// effect). Riverboat waits for its set-aside card.
+/// effect).
 const ADMITTED: &[(Card, &[&str])] = &[
     (Card::Alley, &["shadow", "card-selection"]),
     (Card::Fishmonger, &["shadow"]),
@@ -421,6 +435,10 @@ const ADMITTED: &[(Card, &[&str])] = &[
     (Card::Daimyo, &["repeated-play", "duration-ability"]),
     (Card::Rice, &[]),
     (Card::RiceBroker, &["card-selection"]),
+    (
+        Card::Riverboat,
+        &["set-aside", "duration-ability", "duration-reminder"],
+    ),
     (Card::Amass, &["event", "pile-selection"]),
     (Card::Asceticism, &["event", "card-selection"]),
     (Card::Continue, &["event", "pile-selection"]),

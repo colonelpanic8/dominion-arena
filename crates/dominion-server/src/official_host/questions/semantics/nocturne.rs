@@ -394,8 +394,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
 pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
     use Card::*;
     Some(match card {
-        // Discarded among other cards it isn't on the table to point its ability at.
-        FaithfulHound => return None,
+        FaithfulHound => &["set-aside", "reaction-ability"],
         WillOWisp | Pasture | Pouch | CursedGold | LuckyCoin | MagicLamp | TheFieldsGift
         | TheForestsGift | TheMountainsGift | TheRiversGift | TheSeasGift | TheSwampsGift
         | BadOmens | Delusion | Envy | Famine | Greed | Misery | Plague | War | Deluded

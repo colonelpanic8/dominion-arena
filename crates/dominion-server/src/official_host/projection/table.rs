@@ -10,12 +10,6 @@ pub(super) fn validate(view: &View<'_>) -> Result<(), ProjectionError> {
     if let Some(note) = view.notes().iter().find(|n| !shown(view, n)) {
         return gap(format!("{} note", note.source.name()));
     }
-    if view
-        .players()
-        .any(|p| p.tokens().contains_key(&Token::Estate))
-    {
-        return gap("Inheritance's Estate token".into());
-    }
     for p in view.piles() {
         if p.traits().len() > 1 {
             return gap("more than one Trait on a pile".into());
@@ -47,6 +41,8 @@ fn shown(view: &View<'_>, note: &Note) -> bool {
             | Card::WarChest,
             None,
         ) => true,
+        // The face-up card and Estate's types carry Inheritance in the snapshot.
+        (Card::Inheritance, None) => true,
         (c, None) if c.kind() == Kind::Landmark => note.pile.is_none(),
         (c, None) if c.kind() == Kind::Trait => note.pile.is_some_and(|p| view.pile(p).removed()),
         _ => false,
@@ -216,11 +212,8 @@ pub(super) fn tokens(
                 Token::PlusCard => "PLUS_CARD",
                 Token::MinusCost => "MINUS_COST",
                 Token::Trashing => "TRASH",
-                Token::Estate => {
-                    return Err(ProjectionError::UnsupportedState(
-                        "Inheritance's Estate token".into(),
-                    ));
-                }
+                // The original protocol has no Estate token ordinal.
+                Token::Estate => continue,
             };
             tokens.push(model::Token {
                 kind: catalog.symbol("TokenNames", kind)?,

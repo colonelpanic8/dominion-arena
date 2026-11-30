@@ -506,10 +506,11 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
 pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
     use Card::*;
     Some(match card {
-        // Haunted Woods needs a hand ordering row; Inheritance needs its set-aside state.
-        HauntedWoods | Inheritance => return None,
+        // Haunted Woods needs a hand ordering row.
+        HauntedWoods => return None,
         // The two-Curse branch has no choice between different cards.
         Quest => &["event", "semantic-modes", "card-selection"],
+        Inheritance => &["event", "set-aside", "pile-selection"],
         Giant | LostCity | Magpie | Port | Ranger | Relic | TreasureTrove | DistantLands | Page
         | TreasureHunter | Warrior | Peasant => &["optional-ability"],
         Hero | Fugitive | Soldier => &["optional-ability", "card-selection", "pile-selection"],

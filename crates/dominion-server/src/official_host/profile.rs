@@ -439,6 +439,21 @@ pub(crate) fn assess_setup(
     if config.kingdom.contains(&Card::Settlers) {
         cards.push(Card::BustlingVillage);
     }
+    // Riverboat can play a card outside the Kingdom. Check the seeded pick as well.
+    if cards.contains(&Card::Riverboat)
+        && let Ok(game) = dominion_engine::Game::new(config.clone())
+    {
+        cards.extend(
+            game.spectate()
+                .notes()
+                .iter()
+                .filter(|n| {
+                    n.source == Card::Riverboat
+                        && n.setup == Some(dominion_engine::SetupRole::SetAside)
+                })
+                .filter_map(|n| n.card),
+        );
+    }
     for (i, card) in config.kingdom.iter().enumerate() {
         if config.kingdom[..i].contains(card) {
             add("duplicate-kingdom-pile");
