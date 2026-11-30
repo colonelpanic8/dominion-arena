@@ -105,6 +105,7 @@ pub struct Reducer {
     /// snapshot lists a pile bottom first, and its last named card is the top.
     pile_cards: BTreeMap<i32, Vec<i32>>,
     pub logs: Vec<view::LogEntry>,
+    fate_watch: fate_debug::FateWatch,
 }
 impl Reducer {
     pub fn new(catalog: Arc<Catalog>, player_id: i32) -> Self {
@@ -129,6 +130,7 @@ impl Reducer {
             open_id: None,
             pile_cards: BTreeMap::new(),
             logs: Vec::new(),
+            fate_watch: Default::default(),
         }
     }
     pub fn invalidate(&mut self) {
@@ -360,6 +362,7 @@ impl Reducer {
                 removed: vec![],
             })?;
         }
+        self.fate_debug_snapshot();
         for event in snapshot.events {
             self.apply_inner(event)?;
         }
@@ -378,6 +381,7 @@ impl Reducer {
         Ok(())
     }
     fn apply_inner(&mut self, event: model::Event) -> Result<()> {
+        self.fate_debug_event(&event);
         use model::Event::*;
         match event {
             CardMove(m) => self.move_cards(m)?,
@@ -1459,14 +1463,12 @@ impl Reducer {
             return Ok(None);
         };
         let mut discarded = vec![];
-        if let Some(zone) = named(discard)
-            && let Some(known) = self.zones.get(&zone.index).map(|k| &k.exact)
-        {
-            // In the order a snapshot gave, then whatever arrived since.
-            let listed = zone.cards.iter().filter(|id| known.contains_key(id));
-            let since = known.keys().filter(|id| !zone.cards.contains(id));
-            for id in listed.chain(since) {
-                discarded.push(self.catalog.card(known[id])?.name.clone());
+        if let Some(zone) = named(discard) {
+            // In the order they arrived: a snapshot's bottom first, then each one discarded.
+            for (_, name) in self.knowledge.ordered(zone.index) {
+                if let Some(name) = name {
+                    discarded.push(self.catalog.card(name)?.name.clone());
+                }
             }
         }
         Ok(Some(view::CardDeckView {
@@ -2173,6 +2175,7 @@ fn zone_label(kind: i32) -> &'static str {
     }
 }
 
+mod fate_debug;
 #[cfg(test)]
 mod tests;
 

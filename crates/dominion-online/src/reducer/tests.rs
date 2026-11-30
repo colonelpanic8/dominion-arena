@@ -1588,3 +1588,87 @@ fn a_supply_pile_known_to_hold_two_names_is_shadowed_unless_marked_mixed() {
     r.replace(snap).unwrap();
     assert!(r.table().unwrap().shadowed.is_empty());
 }
+
+#[test]
+fn discarded_boons_and_hexes_lie_in_the_order_they_were_discarded() {
+    let mut catalog = catalog();
+    let cards = &mut Arc::get_mut(&mut catalog).unwrap().cards;
+    for (key, name, kind) in [
+        ("BOON_DRAWPILE", "Boon Drawpile", "Boon"),
+        ("BOON_DISCARDPILE", "Boon Discardpile", "Boon"),
+        ("THE_FIELDS_GIFT", "The Field's Gift", "Boon"),
+        ("THE_SKYS_GIFT", "The Sky's Gift", "Boon"),
+        ("HEX_DRAWPILE", "Hex Drawpile", "Hex"),
+        ("HEX_DISCARDPILE", "Hex Discardpile", "Hex"),
+        ("DELUSION", "Delusion", "Hex"),
+        ("FEAR", "Fear", "Hex"),
+    ] {
+        cards.push(CardInfo {
+            key: key.into(),
+            name: name.into(),
+            cost: view::Cost::default(),
+            types: vec![kind.into()],
+            kingdom: false,
+        });
+    }
+    let o = |n: &str| catalog.ordinal(n).unwrap();
+    for (draw, discard, kind, first, second) in [
+        (
+            "Boon Drawpile",
+            "Boon Discardpile",
+            15,
+            "The Field's Gift",
+            "The Sky's Gift",
+        ),
+        ("Hex Drawpile", "Hex Discardpile", 16, "Delusion", "Fear"),
+    ] {
+        let mut snap = snapshot();
+        // The second card discarded has the lower identity.
+        for (id, name) in [(8, second), (9, first)] {
+            snap.state.cards.push(model::Card {
+                id,
+                card_name: o(name),
+                pile_name: o(name),
+            });
+        }
+        for (index, kind, pile, cards) in [
+            (40, 13, o(draw), vec![-1, -1]),
+            (41, kind, o(discard), vec![]),
+        ] {
+            snap.state.zones.push(model::Zone {
+                index,
+                kind,
+                owner: -1,
+                pile_name: pile,
+                cards,
+                created_by: -1,
+                attached_trait: 0,
+                is_visible: true,
+            });
+        }
+        let mut r = Reducer::new(catalog.clone(), 42);
+        r.replace(snap).unwrap();
+        let status = |draw_size, discard_size, top_card_id| {
+            model::Event::PilesStatus(model::PilesStatus {
+                draw_index: 40,
+                draw_size,
+                discard_index: 41,
+                discard_size,
+                top_card_id,
+            })
+        };
+        for (id, draw, discarded, previous_top) in [(9, 1, 0, -2), (8, 0, 1, 9)] {
+            r.apply(status(draw, discarded, previous_top)).unwrap();
+            r.apply(movement(40, 30, vec![id], vec![id])).unwrap();
+            r.apply(status(draw, discarded + 1, id)).unwrap();
+            r.apply(movement(30, 41, vec![id], vec![id])).unwrap();
+        }
+        let v = r.view().unwrap();
+        let deck = if kind == 15 { v.boons } else { v.hexes }.unwrap();
+        assert_eq!(
+            (deck.count, deck.discard),
+            (0, vec![first.into(), second.into()])
+        );
+        sound(&r);
+    }
+}
