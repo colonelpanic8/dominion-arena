@@ -1044,7 +1044,7 @@ fn note_badge(
     non_supply: &mut [PileEntry],
     landscapes: &mut [LandscapeEntry],
 ) -> bool {
-    let Some((on, b)) = note_tokens(n, names).or_else(|| note_card_badge(n)) else {
+    let Some((on, b)) = note_tokens(n, names).or_else(|| note_card_badge(n, names)) else {
         return false;
     };
     if let Some(p) = basic
@@ -1235,7 +1235,18 @@ pub fn setup_set_asides(view: &AgentView) -> impl Iterator<Item = (&str, &str)> 
 }
 
 /// A note shown as the card it names, and where it goes.
-fn note_card_badge(n: &dominion_protocol::NoteView) -> Option<(&str, Badge)> {
+fn note_card_badge<'a>(
+    n: &'a dominion_protocol::NoteView,
+    names: &Names<'_>,
+) -> Option<(&'a str, Badge)> {
+    if n.source == "Inheritance"
+        && let (Some(player), Some(card)) = (n.player, &n.card)
+    {
+        let mut b = badge("note", format!("{} · {card}", names.name(player)), None);
+        b.player = Some(player);
+        b.card = Some(card.clone());
+        return Some((&n.source, b));
+    }
     if n.player.is_some()
         || n.pile.as_ref() == Some(&n.source)
         || n.setup == Some(SetupRole::SetAside)
@@ -1327,8 +1338,9 @@ pub fn board(
             if let Some(vp) = l.vp.filter(|&vp| vp != 0) {
                 badges.push(badge("vp", format!("{vp} VP"), Some(vp)));
             }
-            // A Prophecy in effect has no Sun tokens left, and dominion.games draws none.
-            if let Some(s) = l.suns.filter(|&s| s > 0) {
+            if l.active.unwrap_or(l.suns == Some(0)) {
+                badges.push(badge("prophecy-active", "Prophecy active".into(), None));
+            } else if let Some(s) = l.suns.filter(|&s| s > 0) {
                 badges.push(badge("sun", format!("{s} Sun(s)"), Some(s as i32)));
             }
             LandscapeEntry {

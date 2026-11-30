@@ -95,6 +95,7 @@ fn badge_short(kind: &str) -> &str {
         "tokens" => "Tok",
         "journey" | "journey-down" => "J",
         "sun" => "☀",
+        "prophecy-active" => "Active",
         "trashing" => "Tr",
         "estate" => "Est",
         other => other,
@@ -176,7 +177,11 @@ pub fn BadgeView(badge: Badge) -> Element {
     if matches!(b.kind.as_str(), "trait" | "note" | "bane")
         && let Some(card) = b.card.clone()
     {
-        let label = (b.kind == "bane").then(|| "Bane".to_string());
+        let label = match (b.kind.as_str(), b.player) {
+            ("bane", _) => Some("Bane".into()),
+            ("note", Some(_)) => Some(b.text.clone()),
+            _ => None,
+        };
         return rsx! {
             span { class: "dt-badge dt-b-trait dt-b-{b.kind}", title: "{b.text}",
                 CardName { name: card, label }

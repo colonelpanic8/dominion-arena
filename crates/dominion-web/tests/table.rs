@@ -1214,6 +1214,72 @@ fn piles_of_different_cards_are_shadowed() {
 }
 
 #[test]
+fn prophecy_badge_changes_from_suns_to_active() {
+    let cards = card_db();
+    let mut c = config(&["Poet"], 2, 1);
+    c.landscapes = vec![Card::FlourishingTrade];
+    let table = Table::new("g", c, vec![]).unwrap();
+    let seat = PlayerId(0);
+    let mut view = table.view(seat);
+    let extras = table.extras(seat);
+
+    let initial = board(&view, None, &extras, &cards);
+    let prophecy = initial.landscapes.first().unwrap();
+    assert_eq!(prophecy.badges[0].kind, "sun");
+    assert!(prophecy.badges[0].count.unwrap() > 0);
+
+    for active in [Some(true), None] {
+        let prophecy = view.landscapes.first_mut().unwrap();
+        prophecy.suns = Some(0);
+        prophecy.active = active;
+        let b = board(&view, None, &extras, &cards);
+        let [badge] = &b.landscapes[0].badges[..] else {
+            panic!("expected one badge");
+        };
+        assert_eq!(badge.kind, "prophecy-active");
+        assert_eq!(badge.count, None);
+    }
+}
+
+#[test]
+fn inheritance_landscape_shows_each_players_set_aside_card() {
+    let cards = card_db();
+    let mut c = config(&["Village", "Moat"], 2, 1);
+    c.landscapes = vec![Card::Inheritance];
+    let table = Table::new("g", c, vec!["Alice".into(), "Bob".into()]).unwrap();
+    let seat = PlayerId(0);
+    let mut view = table.view(seat);
+    for (player, card) in [(0, "Village"), (1, "Moat")] {
+        view.notes.push(dominion_protocol::NoteView {
+            source: "Inheritance".into(),
+            player: Some(player),
+            pile: None,
+            card: Some(card.into()),
+            count: 0,
+            setup: None,
+        });
+    }
+    let b = board(&view, None, &table.extras(seat), &cards);
+    let inheritance = b
+        .landscapes
+        .iter()
+        .find(|l| l.card == "Inheritance")
+        .unwrap();
+    assert_eq!(
+        inheritance
+            .badges
+            .iter()
+            .map(|b| (b.player, b.card.as_deref(), b.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Some(0), Some("Village"), "Alice · Village"),
+            (Some(1), Some("Moat"), "Bob · Moat"),
+        ],
+    );
+    assert!(b.notes.iter().all(|n| n.source != "Inheritance"));
+}
+
+#[test]
 fn every_setup_set_aside_is_shown_to_seats_and_spectators() {
     let cards = card_db();
     let mut config = config(&["Riverboat", "Druid", "Young Witch", "Ferryman"], 2, 7);
