@@ -1050,7 +1050,10 @@ fn official_parts(text: &str, cards: &CardDb) -> Vec<Part> {
             let (start, last) = words[k - 1];
             let end = start + last.trim_end_matches(['.', ',', ')', ':', ';']).len();
             let name = &after[..end];
-            let card = cards.get(name).filter(|c| c.name == name)?;
+            // dominion.games capitalises some names its own way ("Sack Of Loot").
+            let card = cards.get(name).filter(|c| {
+                name.starts_with(char::is_uppercase) && c.name.eq_ignore_ascii_case(name)
+            })?;
             Some((card.name.clone(), n, digits + 1 + end))
         })
     };
