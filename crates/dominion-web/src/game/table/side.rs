@@ -8,8 +8,9 @@ use super::pieces::{CardName, TableCard, seat_class};
 use super::{TableCtx, players, sound};
 use crate::app::{Route, use_cards};
 use crate::card::CardSize;
-use crate::game::board::{Board, Stack};
+use crate::game::board::Board;
 use crate::game::logfmt::{LogLine, LogTurn, Span, initials, log_turns, tally_spans};
+use crate::game::score::{self, Source};
 use crate::game::{chat, menu, model, use_game};
 use crate::notes::{Note, Notes};
 use dioxus::prelude::*;
@@ -541,49 +542,6 @@ fn deck_order(card: &str, cards: &crate::cards::CardDb) -> (bool, u32, u32, u32,
     )
 }
 
-/// Where a player's points come from: the cards worth a fixed amount, VP tokens, and the
-/// rest put on the cards whose worth varies.
-fn vp_sources(
-    owned: &[Stack],
-    tokens: i32,
-    total: i32,
-    cards: &crate::cards::CardDb,
-) -> Vec<(String, u32, i32)> {
-    let mut out: Vec<(String, u32, i32)> = vec![];
-    let mut fixed = 0;
-    let mut varying: Vec<&Stack> = vec![];
-    for s in owned {
-        let Some(c) = cards.get(&s.card) else {
-            continue;
-        };
-        if c.vp != 0 {
-            let vp = c.vp * s.count as i32;
-            fixed += vp;
-            out.push((s.card.clone(), s.count, vp));
-        } else if c.types.iter().any(|t| t == "Victory") {
-            varying.push(s);
-        }
-    }
-    if tokens != 0 {
-        fixed += tokens;
-        out.push((String::new(), tokens.unsigned_abs(), tokens));
-    }
-    let rest = total - fixed;
-    match varying.as_slice() {
-        [one] => out.push((one.card.clone(), one.count, rest)),
-        _ => {
-            for s in varying {
-                out.push((s.card.clone(), s.count, 0));
-            }
-            if rest != 0 {
-                out.push(("Other".into(), 0, rest));
-            }
-        }
-    }
-    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    out
-}
-
 /// The end of the game: dominion.games' "The game has ended." notice, and after its Ok
 /// the score screen.
 #[component]
@@ -706,11 +664,10 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                         {
                             let entry = entries.iter().find(|e| e.seat == p.index);
                             let mut owned = entry.map(|e| e.owned.known.clone()).unwrap_or_default();
-                            let tokens = entry
-                                .and_then(|e| e.badges.iter().find(|b| b.kind == "vp"))
-                                .and_then(|b| b.count)
-                                .unwrap_or(0);
-                            let sources = vp_sources(&owned, tokens, p.vp, &cards);
+                            let sources = match entry {
+                                Some(e) => score::breakdown(e, p.vp, &cards).lines,
+                                None => vec![],
+                            };
                             owned.sort_by_key(|s| deck_order(&s.card, &cards));
                             rsx! {
                                 div { key: "f{p.index}", class: "dt-score-content",
@@ -720,20 +677,22 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                                         }
                                         div { class: "dt-score-fieldset-content",
                                             div { class: "dt-score-breakdown",
-                                                for (i, (card, n, vp)) in sources.iter().enumerate() {
+                                                for (i, line) in sources.iter().enumerate() {
                                                     div { key: "{i}", class: "dt-score-part",
                                                         div { class: "dt-score-card",
-                                                            if card.is_empty() {
-                                                                span { class: "dt-strip-n", "{n}" }
-                                                                span { class: "dt-strip-text", "VP tokens" }
-                                                            } else if card == "Other" {
-                                                                span { class: "dt-strip-text", "Other" }
-                                                            } else {
-                                                                TableCard { name: card.clone(), size: CardSize::Micro, count: Some(*n) }
+                                                            match &line.source {
+                                                                Source::Tokens => rsx! {
+                                                                    span { class: "dt-strip-n", "{line.count}" }
+                                                                    span { class: "dt-strip-text", "VP tokens" }
+                                                                },
+                                                                Source::Other => rsx! { span { class: "dt-strip-text", "Other" } },
+                                                                Source::Card(card) => rsx! {
+                                                                    TableCard { name: card.clone(), size: CardSize::Micro, count: (line.count > 0).then_some(line.count) }
+                                                                },
                                                             }
                                                         }
                                                         div { class: "dt-score-gold" }
-                                                        span { class: "dt-score-vp", "{vp}" }
+                                                        span { class: "dt-score-vp", "{line.vp}" }
                                                     }
                                                 }
                                             }

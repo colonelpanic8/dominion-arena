@@ -279,6 +279,53 @@ body:has(.dt-root) .topbar { display: none; }
   background: var(--dt-vp, none) center / contain no-repeat;
   text-shadow: 1px 1px 0 #000, -1px -1px 0 #000;
 }
+.dt-vp { cursor: pointer; }
+.dt-vp:hover, .dt-vp-open { filter: drop-shadow(0 0 calc(0.5 * var(--vh)) #f0cf7a) brightness(1.2); }
+/* The VP window: a line per source of a player's points, beside their bar. */
+.dt-vpw {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: calc(33 * var(--vh));
+  max-height: 80%;
+  background: rgba(12, 10, 8, 0.96);
+  border: calc(0.2 * var(--vh)) solid #eee;
+  border-left: calc(0.6 * var(--vh)) solid var(--pc);
+  font-size: calc(1.8 * var(--vh));
+  z-index: 13100;
+}
+.dt-vpw-head { display: flex; align-items: center; gap: calc(1 * var(--vh)); padding: calc(0.6 * var(--vh)) calc(1.2 * var(--vh)); border-bottom: 1px solid rgba(211, 185, 119, 0.45); }
+.dt-vpw-name { flex: 1; min-width: 0; font-size: calc(2.3 * var(--vh)); font-weight: 700; text-shadow: 2px 2px 0 #000, -1px -1px 0 #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-vpw-shield {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(3.6 * var(--vh));
+  height: calc(3.6 * var(--vh));
+  font: 700 calc(2.6 * var(--vh)) DomNum, var(--title);
+  color: #fff;
+  background: var(--dt-vp-plain, var(--dt-vp, none)) center / contain no-repeat;
+  text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+}
+.dt-vpw-total { width: calc(4.6 * var(--vh)); height: calc(4.6 * var(--vh)); font-size: calc(3.4 * var(--vh)); }
+.dt-vpw-neg { color: #ffb0a0; }
+.dt-vpw-lines { overflow-y: auto; padding: calc(0.6 * var(--vh)) calc(1.2 * var(--vh)); }
+.dt-vpw-line { display: flex; align-items: center; height: calc(4.4 * var(--vh)); }
+.dt-vpw-line .dt-score-gold { margin: 0 calc(1 * var(--vh)); }
+.dt-vpw-what { flex: none; display: flex; align-items: center; width: calc(17 * var(--vh)); }
+.dt-vpw-what > .dt-micro { width: 100%; }
+.dt-vpw-words { font-weight: 700; text-shadow: 1px 1px 0 #000; }
+.dt-vpw-note { margin: 0; padding: 0 calc(1.2 * var(--vh)) calc(0.8 * var(--vh)); color: #c9c1b0; font-size: calc(1.5 * var(--vh)); }
+.dt-vpw-foot { display: flex; align-items: center; justify-content: flex-end; gap: calc(0.8 * var(--vh)); padding: calc(0.6 * var(--vh)) calc(1.2 * var(--vh)); border-top: 1px solid rgba(211, 185, 119, 0.45); }
+/* Every player's VP: a row per source, a column per player. */
+.dt-composition.dt-scores { background: #1f1912; }
+.dt-scores-grid { display: grid; align-items: center; gap: calc(0.9 * var(--vh)) calc(1.6 * var(--vh)); }
+.dt-scores-player { display: flex; align-items: center; gap: calc(0.8 * var(--vh)); min-width: 0; padding: 0 calc(0.4 * var(--vh)) calc(0.6 * var(--vh)); border-bottom: calc(0.4 * var(--vh)) solid var(--pc); }
+.dt-scores-cell { display: flex; align-items: center; justify-content: flex-end; gap: calc(0.8 * var(--vh)); min-height: calc(3.6 * var(--vh)); padding-right: calc(0.4 * var(--vh)); }
+.dt-scores-n { font-family: var(--num); color: #c9c1b0; }
+.dt-scores .dt-vpw-note { padding: calc(1.2 * var(--vh)) 0 0; }
 /* dominion.games' player-info-counters: each item 0.2vh after the last. */
 .dt-bar-bottom { display: flex; align-items: center; gap: calc(0.2 * var(--vh)); height: 50%; overflow: hidden; padding-left: calc(0.3 * var(--vh)); }
 .dt-bar-cube img { height: calc(2.6 * var(--vh)); }
