@@ -31,6 +31,8 @@ pub(super) fn binding(
         (Kintsugi, P::Gain) => ("GAIN", "KINTSUGI_GAIN"),
         (Practice, P::Play) => ("PLAY", "PRACTICE"),
         (ReceiveTribute, P::Gain) => ("GAIN", receive_tribute_story(view, d)),
+        // Their catalog has no Rice Broker story; this prompt is identical.
+        (RiceBroker, P::Trash) => ("TRASH", "AMULET_TRASH"),
         (SeaTrade, P::Trash) => ("TRASH", "SEA_TRADE"),
         (Asceticism, P::Trash) => ("TRASH", "ASCETICISM"),
         (Kitsune, P::Mode) => ("CHOOSE_MODE", "KITSUNE"),
@@ -309,6 +311,7 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             ("QuestionTypes", "GAIN"),
         ],
         SeaTrade => &[("QuestionIds", "SEA_TRADE"), ("QuestionTypes", "TRASH")],
+        RiceBroker => &[("QuestionIds", "AMULET_TRASH"), ("QuestionTypes", "TRASH")],
         Kitsune => &[
             ("QuestionIds", "KITSUNE"),
             ("QuestionTypes", "CHOOSE_MODE"),
@@ -417,6 +420,7 @@ const ADMITTED: &[(Card, &[&str])] = &[
     (Card::Artist, &[]),
     (Card::Daimyo, &["repeated-play", "duration-ability"]),
     (Card::Rice, &[]),
+    (Card::RiceBroker, &["card-selection"]),
     (Card::Amass, &["event", "pile-selection"]),
     (Card::Asceticism, &["event", "card-selection"]),
     (Card::Continue, &["event", "pile-selection"]),

@@ -61,7 +61,7 @@ async function place(page, selector) {
   throw new Error(`show: nothing on our page matches ${selector} (tabs: ${tabs.join(' | ')})`);
 }
 
-async function card(page, side, name, nth, button, hand = false) {
+export async function card(page, side, name, nth, button, hand = false) {
   const box = await page.evaluate(
     ({ side, name, nth, hand }) => {
       let els;

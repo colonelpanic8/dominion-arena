@@ -4,6 +4,7 @@
 // only play cards whose questions the dominion.games transport maps
 // (`GET /api/official/coverage`); other cards are shown in an opening position.
 import { OFFICIAL_TRANSPORT } from './scenarios/official-transport.mjs';
+import { TRANSPORT_6 } from './scenarios/transport-6.mjs';
 import { CARDS } from './scenarios/cards.mjs';
 
 const bigHand = (d) => d.name === 'Alice' && d.view.you.hand.count >= 10;
@@ -1209,6 +1210,7 @@ export const SCENARIOS = [
     steps: ['turns 6 Poet, Rustic Village, Silver', downToOne('Alice', 'Estate'), 'act'],
   },
   ...OFFICIAL_TRANSPORT,
+  ...TRANSPORT_6,
   ...CARDS,
 ];
 

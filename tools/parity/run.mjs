@@ -89,6 +89,7 @@ async function runScenario(scenario) {
     catalog: opts.catalog,
     seed: Number(opts.seed),
     log: path.join(dir, 'server.log'),
+    strictTransport: !!scenario.answerOnOfficial,
   });
   const contexts = [];
   // A scenario may name its own viewport and players (in seat order).
@@ -150,6 +151,7 @@ async function runScenario(scenario) {
 
     const a = await capture(theirs.page, dir, 'theirs', vp);
     const b = await capture(ours.page, dir, 'ours', vp);
+    if (scenario.answerOnOfficial) await scenario.answerOnOfficial(theirs.page, driver);
     const anchors = compareCaptures(a.shown, b.shown);
     const pixels = ssim(a.png, b.png, [...a.shown.ignored, ...b.shown.ignored]);
     fs.writeFileSync(path.join(dir, 'diff.png'), heatmap(pixels));
