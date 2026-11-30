@@ -85,7 +85,7 @@ fn table_rules(
                         )
                     })
                 } else {
-                    !card.kingdom
+                    !card.kingdom_card()
                 } {
                     return Err(format!(
                         "REJECTED: {name} is not a {}",

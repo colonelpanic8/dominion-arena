@@ -412,7 +412,8 @@ fn build(
             kind
         } else if !pile.in_supply() {
             zone::NON_SUPPLY
-        } else if pile.kingdom() {
+        } else if pile.kingdom() || !pile.card().def().basic {
+            // Ruins, no Kingdom pile, is dealt with them.
             zone::SUPPLY
         } else if pile.card().is(Types::TREASURE) {
             zone::TREASURE

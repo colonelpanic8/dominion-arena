@@ -259,8 +259,9 @@ fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
             .iter()
             .all(|r| !r.is_empty() && r.len() <= 5)
     );
-    assert!(b.supply.kingdom.iter().flatten().all(|p| p.kingdom));
-    assert!(b.supply.basic.iter().all(|p| !p.kingdom));
+    let basic = |p: &PileEntry| Card::from_name(&p.name).is_some_and(|c| c.def().basic);
+    assert!(b.supply.kingdom.iter().flatten().all(|p| !basic(p)));
+    assert!(b.supply.basic.iter().all(basic));
     assert!(
         b.non_supply
             .iter()
@@ -1126,6 +1127,27 @@ fn way_buttons_answer_the_way_question_in_advance() {
 
 /// A dominion.games game marks its split and mixed piles with notes, the view having no
 /// structure for them: the pile's mini card prints the marker, as the engine's does.
+/// dominion.games deals Ruins, no Kingdom pile, with them, sorted by cost.
+#[test]
+fn ruins_are_drawn_in_the_kingdom_grid() {
+    let cards = card_db();
+    let table = Table::new("g", config(&["Marauder", "Village"], 2, 7), vec![]).unwrap();
+    let view = table.view(PlayerId(0));
+    let ruins = view.supply.iter().find(|p| p.card == "Ruins").unwrap();
+    assert!(!ruins.kingdom);
+    let b = board(&view, None, &Default::default(), &cards);
+    let kingdom: Vec<&str> = b
+        .supply
+        .kingdom
+        .iter()
+        .flatten()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(kingdom.len(), view.game.kingdom.len() + 1);
+    assert!(kingdom.contains(&"Ruins"), "{kingdom:?}");
+    assert!(b.supply.basic.iter().all(|p| p.name != "Ruins"));
+}
+
 #[test]
 fn a_noted_split_pile_prints_its_marker() {
     let cards = card_db();

@@ -372,6 +372,8 @@ pub struct PileView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
     pub types: Vec<String>,
+    /// A Kingdom pile: a Supply pile of a Kingdom card. Ruins is none, though it is drawn
+    /// with them: every Supply pile but the basic cards' is.
     #[serde(default, skip_serializing_if = "is_false")]
     pub kingdom: bool,
     #[serde(default, skip_serializing_if = "is_false")]

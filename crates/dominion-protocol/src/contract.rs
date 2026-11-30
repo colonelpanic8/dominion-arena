@@ -154,12 +154,21 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
             out.push(format!("uncertain cards are in {:?}", z.zone));
         }
     }
-    // A Kingdom pile is in the Supply. A face-down pile shows no card and is named for
-    // its own (the Black Market deck: "Black Market"). The Boons' and the Hexes' decks are
-    // `boons` and `hexes`, never piles.
+    // A Kingdom pile is in the Supply, and the Ruins are none, though the table draws
+    // every Supply pile but the basic cards' with them. A face-down pile shows no card
+    // and is named for its own (the Black Market deck: "Black Market"). The Boons' and
+    // the Hexes' decks are `boons` and `hexes`, never piles.
     for p in &view.non_supply {
         if p.kingdom {
             out.push(format!("{} is a Kingdom pile out of the Supply", p.card));
+        }
+    }
+    for p in view.supply.iter().filter(|p| p.kingdom) {
+        if p.types.iter().any(|t| t == "Ruins") {
+            out.push(format!(
+                "{} is a pile of Ruins called a Kingdom pile",
+                p.card
+            ));
         }
     }
     for p in view.supply.iter().chain(&view.non_supply) {
