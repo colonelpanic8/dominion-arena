@@ -47,6 +47,12 @@ struct Stock {
     cards: Vec<(i32, Option<i32>)>,
 }
 
+#[derive(Clone)]
+struct FinishedScore {
+    parts: Vec<view::api::ScorePart>,
+    vp_tokens: i32,
+}
+
 /// What was known of a position, for a snapshot of that position: nothing a zone showed
 /// is forgotten. None if any zone differs from what was known of it: a card could have
 /// left a hidden zone for it while another took its place, so no zone is trusted.
@@ -88,6 +94,7 @@ pub struct Reducer {
     pub revision: u64,
     pub running: bool,
     pub result: Option<view::GameResult>,
+    finished_scores: BTreeMap<u8, FinishedScore>,
     state: Option<model::GameState>,
     zones: BTreeMap<i32, KnowledgeZone>,
     knowledge: Observations,
@@ -114,6 +121,7 @@ impl Reducer {
             revision: 0,
             running: false,
             result: None,
+            finished_scores: BTreeMap::new(),
             state: None,
             zones: BTreeMap::new(),
             knowledge: Observations::default(),
@@ -152,6 +160,7 @@ impl Reducer {
         }
         let mut seen = BTreeSet::new();
         let mut players = Vec::new();
+        let mut scores = BTreeMap::new();
         for p in &result.players {
             if !expected.contains(&p.player_id) || !seen.insert(p.player_id) {
                 return Err(invalid("unknown or duplicate result player"));
@@ -176,8 +185,12 @@ impl Reducer {
                 .iter()
                 .position(|s| s.player_id == p.player_id)
                 .ok_or_else(|| invalid("result player not in snapshot"))?;
+            let seat = index as u8;
+            if let Some(score) = self.finished_score(seat, p) {
+                scores.insert(seat, score);
+            }
             players.push(view::ResultPlayer {
-                index: index as u8,
+                index: seat,
                 name: self.player_name(index as i32),
                 vp: p.score.total_points,
                 rank: p.rank as u32,
@@ -191,11 +204,51 @@ impl Reducer {
         players.sort_by_key(|p| p.index);
         self.invalidate();
         self.running = false;
+        self.finished_scores = scores;
         self.result = Some(view::GameResult {
             reason: Some("official server result".into()),
             players,
         });
         Ok(())
+    }
+
+    fn finished_score(&self, seat: u8, result: &model::PlayerResult) -> Option<FinishedScore> {
+        let (known, unknown) = self.known.owned.get(usize::from(seat))?;
+        let mut vp_tokens = 0i64;
+        let mut points = BTreeMap::<i32, i64>::new();
+        for part in &result.score.parts {
+            let card = self.catalog.card(part.card_name).ok()?;
+            if card.key == "BACK" {
+                // The official score screen uses the token frequency as its VP.
+                vp_tokens += i64::from(part.frequency);
+            } else {
+                *points.entry(part.card_name).or_default() += i64::from(part.points);
+            }
+        }
+        if points.values().sum::<i64>() + vp_tokens != i64::from(result.score.total_points) {
+            return None;
+        }
+        let parts = points
+            .into_iter()
+            .map(|(id, vp)| {
+                // The score row's frequency can count what a landscape scores from.
+                let count = result
+                    .card_names
+                    .iter()
+                    .find(|c| c.card_name == id)
+                    .map_or(0, |c| c.frequency as u32);
+                let possible = known.get(&id).copied().unwrap_or_default() as usize + unknown;
+                Some(view::api::ScorePart {
+                    card: self.catalog.card(id).ok()?.name.clone(),
+                    count: if count as usize <= possible { count } else { 0 },
+                    vp: i32::try_from(vp).ok()?,
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(FinishedScore {
+            parts,
+            vp_tokens: i32::try_from(vp_tokens).ok()?,
+        })
     }
     /// Whether a question is open.
     pub fn asking(&self) -> bool {
@@ -295,6 +348,7 @@ impl Reducer {
         self.game_id = Some(snapshot.game_id);
         self.running = true;
         self.result = None;
+        self.finished_scores.clear();
         self.logs.clear();
         self.zones.clear();
         self.knowledge = Observations::default();
@@ -911,8 +965,7 @@ impl Reducer {
         out
     }
     /// What a graphical table draws beside the view: each player's cards in play in the
-    /// order they came into play, as the official client lays them out, and the piles it
-    /// shadows.
+    /// order they came into play, their final score breakdowns, and the piles it shadows.
     pub fn table(&self) -> Result<view::api::TableExtras> {
         let state = self.state()?;
         let players = (0..state.players.len() as i32)
@@ -943,7 +996,10 @@ impl Reducer {
                     seat: owner as u8,
                     in_play,
                     discard_top: None,
-                    score: None,
+                    score: self
+                        .finished_scores
+                        .get(&(owner as u8))
+                        .map(|score| score.parts.clone()),
                     set_aside: self.set_aside_for(owner),
                 }
             })
@@ -1599,6 +1655,10 @@ impl Reducer {
     fn player(&self, index: u8) -> Result<view::PlayerView> {
         let state = self.state()?;
         let owner = i32::from(index);
+        let result = self
+            .result
+            .as_ref()
+            .and_then(|r| r.players.get(index as usize));
         let mut by_kind: BTreeMap<i32, view::ZoneView> = BTreeMap::new();
         let mut other_zones = BTreeMap::new();
         let mut total = 0;
@@ -1660,11 +1720,13 @@ impl Reducer {
         Ok(view::PlayerView {
             index,
             name: self.player_name(owner),
-            vp: state
-                .counters
-                .iter()
-                .find(|c| c.owner == owner && c.kind == 4 && c.is_visible)
-                .map(|c| c.value),
+            vp: result.map(|p| p.vp).or_else(|| {
+                state
+                    .counters
+                    .iter()
+                    .find(|c| c.owner == owner && c.kind == 4 && c.is_visible)
+                    .map(|c| c.value)
+            }),
             hand: by_kind.remove(&0).unwrap_or_default(),
             in_play: by_kind.remove(&8).unwrap_or_default(),
             deck: view::DeckView {
@@ -1711,7 +1773,10 @@ impl Reducer {
                 villagers: count(12).max(0) as u32,
                 favors: count(15).max(0) as u32,
                 debt: count(6).max(0) as u32,
-                vp_tokens: count(7),
+                vp_tokens: self
+                    .finished_scores
+                    .get(&index)
+                    .map_or_else(|| count(7), |score| score.vp_tokens),
                 pirate_ship: count(8).max(0) as u32,
                 minus_card: token(7).is_some_and(|t| t.is_flipped),
                 minus_coin: token(8).is_some_and(|t| t.is_flipped),

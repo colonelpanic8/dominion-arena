@@ -1,10 +1,10 @@
 //! Where a player's VP come from: a line per card that scores, per Landmark, State or
 //! the like, and one for VP tokens. The server's own reckoning where it gives one
-//! (`PlayerTable::score`); else worked out from the cards known to be owned, with what
-//! that leaves unexplained put on the cards whose worth varies. The VP window of the
+//! (`PlayerTable::score`); else estimated from visible game information, with any
+//! remainder assigned only when there is a single possible source. The VP window of the
 //! player bars and the score screen both draw it.
 
-use super::board::{PlayerEntry, Stack};
+use super::board::{LandscapeEntry, PlayerEntry};
 use crate::cards::CardDb;
 use dominion_protocol::api::ScorePart;
 
@@ -13,9 +13,11 @@ pub enum Source {
     /// Copies of a card, or with no copies something that scores by itself (a Landmark).
     Card(String),
     Tokens,
-    /// VP the cards known to be owned don't explain.
-    Other,
+    Unattributed,
 }
+
+pub const UNATTRIBUTED: &str = "Unattributed VP";
+pub const ESTIMATE: &str = "Estimated from visible game information.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
@@ -47,11 +49,16 @@ fn tokens(p: &PlayerEntry) -> i32 {
 }
 
 /// Where `p`'s `total` VP come from.
-pub fn breakdown(p: &PlayerEntry, total: i32, cards: &CardDb) -> Breakdown {
+pub fn breakdown(
+    p: &PlayerEntry,
+    total: i32,
+    cards: &CardDb,
+    landscapes: &[LandscapeEntry],
+) -> Breakdown {
     let tokens = tokens(p);
     match &p.score {
         Some(parts) => exact(parts, tokens),
-        None => estimate(&p.owned.known, tokens, total, cards),
+        None => estimate(p, tokens, total, cards, landscapes),
     }
 }
 
@@ -80,14 +87,20 @@ fn sort(lines: &mut [Line]) {
     lines.sort_by(|a, b| b.vp.cmp(&a.vp).then_with(|| a.source.cmp(&b.source)));
 }
 
-/// The cards worth a fixed amount, VP tokens, and the rest of `total` put on the one
-/// card whose worth varies, or left as a line of its own.
-pub fn estimate(owned: &[Stack], tokens: i32, total: i32, cards: &CardDb) -> Breakdown {
+fn estimate(
+    p: &PlayerEntry,
+    tokens: i32,
+    total: i32,
+    cards: &CardDb,
+    landscapes: &[LandscapeEntry],
+) -> Breakdown {
     let mut lines = vec![];
-    let mut fixed = 0;
-    let mut varying: Vec<&Stack> = vec![];
-    for s in owned {
+    let mut fixed = tokens;
+    let mut varying = vec![];
+    let mut complete = p.owned.unknown == 0;
+    for s in &p.owned.known {
         let Some(c) = cards.get(&s.card) else {
+            complete = false;
             continue;
         };
         if c.vp != 0 {
@@ -99,29 +112,39 @@ pub fn estimate(owned: &[Stack], tokens: i32, total: i32, cards: &CardDb) -> Bre
                 vp,
             });
         } else if c.types.iter().any(|t| t == "Victory") {
-            varying.push(s);
+            varying.push((&s.card, s.count));
         }
     }
-    fixed += tokens;
+    for l in landscapes
+        .iter()
+        .filter(|l| matches!(l.kind.as_str(), "landmark" | "ally"))
+    {
+        match cards.get(&l.card) {
+            // These landscapes score directly rather than giving VP tokens during play.
+            Some(card) if card.text.starts_with("When scoring,") => varying.push((&l.card, 0)),
+            Some(_) => {}
+            None => complete = false,
+        }
+    }
+    varying.extend(p.states.iter().filter_map(|state| {
+        matches!(state.as_str(), "Miserable" | "Twice Miserable").then_some((state, 0))
+    }));
     lines.extend(token_line(tokens));
     let rest = total - fixed;
-    let line = |s: &Stack, vp| Line {
-        source: Source::Card(s.card.clone()),
-        count: s.count,
-        vp,
-    };
-    match varying.as_slice() {
-        [one] => lines.push(line(one, rest)),
-        _ => {
-            lines.extend(varying.into_iter().map(|s| line(s, 0)));
-            if rest != 0 {
-                lines.push(Line {
-                    source: Source::Other,
-                    count: 0,
-                    vp: rest,
-                });
-            }
+    if let (true, [(card, count)]) = (complete, varying.as_slice()) {
+        if rest != 0 || *count != 0 {
+            lines.push(Line {
+                source: Source::Card((*card).clone()),
+                count: *count,
+                vp: rest,
+            });
         }
+    } else if rest != 0 {
+        lines.push(Line {
+            source: Source::Unattributed,
+            count: 0,
+            vp: rest,
+        });
     }
     sort(&mut lines);
     Breakdown {

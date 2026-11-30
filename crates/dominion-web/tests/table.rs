@@ -11,7 +11,9 @@ use dominion_protocol::lobby::{GameMeta, UserKind, UserRef};
 use dominion_protocol::{AgentDecision, AgentView, PileMarker, PlayerView, SetupRole, Tokens};
 use dominion_web::card::LiveTypes;
 use dominion_web::cards::CardDb;
-use dominion_web::game::board::{Board, PileAt, PileEntry, PlayerEntry, Zone, board};
+use dominion_web::game::board::{
+    Board, LandscapeEntry, PileAt, PileEntry, PlayerEntry, Zone, board,
+};
 use dominion_web::game::interaction::{Interaction, Place, Target, TreasureRun, interaction};
 use dominion_web::game::logfmt::{Span, log_lines, log_turns};
 use dominion_web::game::state::{GameState, Selection};
@@ -229,17 +231,73 @@ fn check_player(e: &PlayerEntry, p: &PlayerView) {
 
 /// The VP window's lines come to the VP on the bar: the server's, and the ones worked
 /// out here for a producer that sends none.
-fn check_score(p: &PlayerEntry, cards: &CardDb) {
+fn check_score(p: &PlayerEntry, cards: &CardDb, landscapes: &[LandscapeEntry]) {
     let total = p.vp.expect("the engine's views say every player's VP");
     let unsent = PlayerEntry {
         score: None,
         ..p.clone()
     };
     for (p, exact) in [(p, true), (&unsent, false)] {
-        let s = score::breakdown(p, total, cards);
+        let s = score::breakdown(p, total, cards, landscapes);
         assert_eq!(s.exact, exact);
         let sum: i32 = s.lines.iter().map(|l| l.vp).sum();
         assert_eq!(sum, total, "{}: {:?}", p.name, s.lines);
+    }
+}
+
+#[test]
+fn score_estimate_identifies_a_single_scoring_landmark() {
+    use score::Source;
+
+    let cards = card_db();
+    for (landmark, bonus) in [(Card::Tower, 2), (Card::Palace, 3)] {
+        let mut cfg = config(&["Village", "Gardens"], 2, 42);
+        cfg.landscapes = vec![landmark, Card::Battlefield];
+        let table = Table::new("score-estimate", cfg, vec![]).unwrap();
+        let mut view = table.view(PlayerId(0));
+        let village = view
+            .supply
+            .iter_mut()
+            .find(|p| p.card == "Village")
+            .unwrap();
+        village.count = 0;
+        village.top = None;
+        village.cost = None;
+        let you = view.you.as_mut().unwrap();
+        you.owned.known = BTreeMap::from([
+            ("Copper".into(), 7),
+            ("Estate".into(), 3),
+            ("Gold".into(), 1),
+            ("Silver".into(), 1),
+            ("Village".into(), 2),
+        ]);
+        you.owned.unknown = 0;
+        you.tokens.vp_tokens = 1;
+        let b = board(&view, None, &Default::default(), &cards);
+        let mut p = b.you.unwrap();
+        let total = 4 + bonus;
+        let source = Source::Card(landmark.name().into());
+
+        let breakdown = score::breakdown(&p, total, &cards, &b.landscapes);
+        let line = breakdown.line(&source).unwrap();
+        assert_eq!((line.count, line.vp), (0, bonus));
+        assert_eq!(breakdown.line(&Source::Tokens).unwrap().vp, 1);
+
+        p.owned.unknown = 1;
+        let breakdown = score::breakdown(&p, total, &cards, &b.landscapes);
+        assert!(breakdown.line(&source).is_none());
+        assert_eq!(breakdown.line(&Source::Unattributed).unwrap().vp, bonus);
+
+        p.owned.unknown = 0;
+        p.owned.known.push(dominion_web::game::board::Stack {
+            card: "Gardens".into(),
+            count: 1,
+            enchanted: false,
+        });
+        let breakdown = score::breakdown(&p, total + 1, &cards, &b.landscapes);
+        assert!(breakdown.line(&source).is_none());
+        assert!(breakdown.line(&Source::Card("Gardens".into())).is_none());
+        assert_eq!(breakdown.line(&Source::Unattributed).unwrap().vp, bonus + 1);
     }
 }
 
@@ -517,7 +575,8 @@ fn play_checked(table: &mut Table, rng: &mut StdRng, cards: &CardDb, stats: &mut
         stats.record(&d, &inter);
         let b = board(&view, Some(seat.0), &table.extras(seat), cards);
         check_board(&b, &view, Some(seat.0));
-        b.players().for_each(|p| check_score(p, cards));
+        b.players()
+            .for_each(|p| check_score(p, cards, &b.landscapes));
         check_spots(&b, &inter);
         if rng.random_bool(0.25) {
             let other = PlayerId(((seat.index() + 1) % table.names().len()) as u8);
