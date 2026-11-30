@@ -726,6 +726,9 @@ pub fn GameOver(board: Rc<Board>) -> Element {
             if at_table {
                 div { class: "lb-score-side",
                     crate::lobby::my_table::Players {}
+                    if let Some(t) = lobby.table() {
+                        crate::lobby::my_table::TableChat { table: t.id.clone() }
+                    }
                 }
             }
             div { class: "lb-score-buttons",

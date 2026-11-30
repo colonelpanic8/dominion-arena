@@ -145,7 +145,7 @@ fn NoTable() -> Element {
 
 /// The table's chat, where dominion.games has it: under the players.
 #[component]
-fn TableChat(table: String) -> Element {
+pub(crate) fn TableChat(table: String) -> Element {
     rsx! {
         for channel in [format!("table-{table}")] {
             Chat { key: "{channel}", channel, title: "Table Chat", class: "lb-table-chat" }
