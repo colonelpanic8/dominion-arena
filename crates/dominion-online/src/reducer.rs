@@ -1070,7 +1070,7 @@ impl Reducer {
                             .changed_types(top, zone.pile_name)
                             .unwrap_or(&top_info.types)
                             .clone(),
-                        kingdom: info.kingdom && zone.kind == 4,
+                        kingdom: info.kingdom_card() && zone.kind == 4,
                         // Face down: a pile of no one card, none of whose cards is shown.
                         hidden: !in_supply && nameless && self.zones[&zone.index].exact.is_empty(),
                         members: Vec::new(),

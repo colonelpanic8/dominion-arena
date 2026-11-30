@@ -1305,21 +1305,18 @@ pub fn board(
     };
 
     let mut basic: Vec<PileEntry> = vec![];
-    let mut others = vec![];
     let mut kingdom = vec![];
     for (i, p) in view.supply.iter().enumerate() {
         let shadowed = extras.shadowed.contains(&p.card);
         let e = pile_entry(PileAt::Supply(i), p, shadowed, &names, cards);
-        if p.kingdom {
-            kingdom.push(e);
-        } else if BASIC_ORDER.contains(&p.card.as_str()) {
+        // Ruins, no Kingdom pile, is drawn with them, as dominion.games deals it.
+        if BASIC_ORDER.contains(&p.card.as_str()) {
             basic.push(e);
         } else {
-            others.push(e);
+            kingdom.push(e);
         }
     }
     basic.sort_by_key(|e| BASIC_ORDER.iter().position(|&n| n == e.name));
-    basic.extend(others);
 
     let landscapes: Vec<LandscapeEntry> = view
         .landscapes

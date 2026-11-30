@@ -17,7 +17,16 @@ pub struct CardInfo {
     pub name: String,
     pub cost: Cost,
     pub types: Vec<String>,
+    /// The client's own flag, which landscapes and the Ruins pile have too.
     pub kingdom: bool,
+}
+
+impl CardInfo {
+    /// A Kingdom card by the rules: their client flags Ruins one too, as it deals the
+    /// Ruins pile in the kingdom zone.
+    pub fn kingdom_card(&self) -> bool {
+        self.kingdom && !self.types.iter().any(|t| t == "Ruins")
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

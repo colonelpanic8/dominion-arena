@@ -1659,6 +1659,47 @@ fn a_supply_pile_known_to_hold_two_names_is_shadowed_unless_marked_mixed() {
     assert!(r.table().unwrap().shadowed.is_empty());
 }
 
+/// Their client flags the Ruins pile a Kingdom card and deals it in the kingdom zone; it
+/// is no Kingdom pile.
+#[test]
+fn ruins_in_the_kingdom_zone_is_no_kingdom_pile() {
+    let mut snap = snapshot();
+    let id = snap.state.cards.len() as i32;
+    snap.state.cards.push(model::Card {
+        id,
+        card_name: 4,
+        pile_name: 4,
+    });
+    snap.state.zones.push(model::Zone {
+        index: 21,
+        kind: 4,
+        pile_name: 4,
+        owner: -1,
+        cards: vec![id],
+        created_by: -1,
+        attached_trait: 0,
+        is_visible: true,
+    });
+    let mut catalog = (*catalog()).clone();
+    catalog.cards.push(CardInfo {
+        key: "RUIN_PILE".into(),
+        name: "Ruins".into(),
+        cost: view::Cost {
+            coins: 0,
+            potions: 0,
+            debt: 0,
+        },
+        types: ["Action", "Ruins", "Randomizer"].map(String::from).into(),
+        kingdom: true,
+    });
+    let mut r = Reducer::new(Arc::new(catalog), 42);
+    r.replace(snap).unwrap();
+    let v = r.view().unwrap();
+    let kingdom = |card: &str| v.supply.iter().find(|p| p.card == card).unwrap().kingdom;
+    assert!(kingdom("Village") && !kingdom("Ruins"));
+    assert_eq!(v.game.kingdom, ["Village"]);
+}
+
 /// The real server's sequence: each discard pile is an unowned zone of its own kind
 /// named by no card, and a Boon kept until Clean-up waits in a hidden zone on its way.
 #[test]
