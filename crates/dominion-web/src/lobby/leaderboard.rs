@@ -243,30 +243,38 @@ fn ProfileCard(profile: Profile) -> Element {
         (UserKind::Bot, Some(owner), _) => format!("{owner}'s bot"),
         (UserKind::Bot, None, _) => "One of the server's agents".to_string(),
     };
+    let played_by = match (user.kind, &agent) {
+        (_, Some(a)) => PlayedBy::Agent(a.clone()),
+        (UserKind::Registered, _) => PlayedBy::Person,
+        (UserKind::Guest, _) => PlayedBy::Guest,
+        (UserKind::Bot, _) => PlayedBy::Bot {
+            owner: user.owner.clone(),
+        },
+    };
     rsx! {
-        Fieldset { title: user.name.clone(), class: "lb-profile", "data-profile": "{user.name}",
+        div { class: "lb-profile", "data-profile": "{user.name}",
             div { class: "lb-profile-who",
-                if user.kind != UserKind::Bot || user.avatar.is_some() {
-                    super::avatar::Avatar { user: user.clone(), size: "4vh" }
-                }
-                span { "{what}" }
-                if !official_names.is_empty() {
-                    span { class: "lb-profile-sub",
-                        "· on dominion.games as "
-                        for (i, n) in official_names.iter().enumerate() {
-                            span { key: "{n.name}",
-                                if i > 0 { ", " }
-                                Link {
-                                    class: "lb-seat-link lb-profile-as",
-                                    to: Route::OfficialPlayer { name: n.name.clone() },
-                                    title: "{games(n.games)} as {n.name}",
-                                    "{n.name}"
+                Face { user: Some(user.clone()), played_by: Some(played_by), size: "5vh" }
+                div { class: "lb-profile-lines",
+                    span { "{what}" }
+                    if !official_names.is_empty() {
+                        span { class: "lb-profile-sub",
+                            "On dominion.games as "
+                            for (i, n) in official_names.iter().enumerate() {
+                                span { key: "{n.name}",
+                                    if i > 0 { ", " }
+                                    Link {
+                                        class: "lb-seat-link lb-profile-as",
+                                        to: Route::OfficialPlayer { name: n.name.clone() },
+                                        title: "{games(n.games)} as {n.name}",
+                                        "{n.name}"
+                                    }
                                 }
                             }
                         }
+                    } else if official_games > 0 {
+                        span { class: "lb-profile-sub", "{games(official_games)} on dominion.games" }
                     }
-                } else if official_games > 0 {
-                    span { class: "lb-profile-sub", "· {games(official_games)} on dominion.games" }
                 }
                 Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
             }
@@ -299,6 +307,7 @@ pub fn UserPage(name: String) -> Element {
                         key: "{p.user.name}",
                         title: "Games",
                         user: Some(p.user.name.clone()),
+                        profile: Some(p.user.name.clone()),
                         top: rsx! { ProfileCard { profile: p.clone() } },
                     }
                 },

@@ -366,7 +366,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           without one and the official accounts' running games, with
                           Join / Open / Play / Watch
     leaderboard.rs        the Leaderboard tab and a player's page (`/user/:name`): their
-                          profile over their games, with the names they played under on
+                          profile in a tab beside their games (the left pane is one or
+                          the other), with the names they played under on
                           dominion.games; a dominion.games player's page
                           (`/dominion.games/:name`): who here played as that account, or
                           their record against us, over their games. A dominion.games

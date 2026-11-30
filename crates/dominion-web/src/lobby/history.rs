@@ -57,8 +57,11 @@ pub fn GameBrowser(
     #[props(default)] me: Option<String>,
     #[props(default)] user: Option<String>,
     #[props(default)] player: Option<String>,
+    // Shown over the games, or with `profile` in a tab of that name beside them.
+    #[props(default)] profile: Option<String>,
     #[props(default = VNode::empty())] top: Element,
 ) -> Element {
+    let mut on_games = use_signal(|| false);
     let mut venue = use_signal(|| None::<Venue>);
     let mut mine = use_signal(|| false);
     let mut rated = use_signal(|| false);
@@ -137,93 +140,110 @@ pub fn GameBrowser(
     rsx! {
         div { class: "lb-history",
             div { class: "lb-history-side",
-                {top}
-                Fieldset { class: "lb-history-games", title: title.clone(),
-                    div { class: "lb-history-filters", display: if player.is_some() { "none" },
-                        div { class: "lb-multibutton",
-                            for (v, label) in VENUES {
-                                Oval {
-                                    key: "{label}",
-                                    active: venue() == v,
-                                    "data-venue": "{label}",
-                                    onclick: move |_| venue.set(v),
-                                    "{label}"
-                                }
+                if profile.is_none() {
+                    {top.clone()}
+                }
+                Fieldset {
+                    class: "lb-history-games",
+                    title: if profile.is_none() { title.clone() } else { String::new() },
+                    after_title: rsx! {
+                        if let Some(name) = profile.clone() {
+                            PaneTabs {
+                                tabs: vec![name, title.clone()],
+                                on: usize::from(on_games()),
+                                onpick: move |i| on_games.set(i == 1),
                             }
                         }
-                    }
-                    div { class: "lb-history-filters",
-                        if user.is_none() && me.is_some() {
+                    },
+                    if profile.is_some() && !on_games() {
+                        {top}
+                    } else {
+                        div { class: "lb-history-filters", display: if player.is_some() { "none" },
                             div { class: "lb-multibutton",
-                                for (m, label) in [(true, "Mine"), (false, "Everyone")] {
+                                for (v, label) in VENUES {
                                     Oval {
                                         key: "{label}",
-                                        active: mine() == m,
-                                        onclick: move |_| mine.set(m),
+                                        active: venue() == v,
+                                        "data-venue": "{label}",
+                                        onclick: move |_| venue.set(v),
                                         "{label}"
                                     }
                                 }
                             }
                         }
-                        label { class: "lb-history-rated",
-                            super::Switch { on: rated(), onclick: move |_| rated.toggle() }
-                            "Rated"
-                        }
-                        label { class: "lb-history-rated", title: "Show voided games too",
-                            super::Switch { on: voided(), onclick: move |_| voided.toggle() }
-                            "Voided"
-                        }
-                        input {
-                            class: "lb-input lb-history-search",
-                            r#type: "search",
-                            placeholder: "Player, agent or card",
-                            "aria-label": "Find a player, agent or card",
-                            value: "{text}",
-                            oninput: move |e| text.set(e.value()),
-                        }
-                    }
-                    if let (Some(name), Some((_, against))) = (&user, vs()) {
-                        div { class: "lb-h2h-chip", "data-vs": "{against}",
-                            "{name} vs "
-                            b { "{against}" }
-                            button {
-                                class: "lb-h2h-clear",
-                                title: "Every game",
-                                "aria-label": "Show every game",
-                                onclick: move |_| {
-                                    vs.set(None);
-                                    picked.set(None);
-                                },
-                                "✕"
-                            }
-                        }
-                    }
-                    div { class: "lb-list lb-history-list",
-                        if let Some(e) = error {
-                            p { class: "lb-error", "{e}" }
-                        } else if games.is_empty() && first.read().is_some() {
-                            p { class: "lb-note", "No finished games match." }
-                        }
-                        for (heading, g, on) in items {
-                            div { key: "{g.id}", class: "lb-history-item",
-                                if let Some(h) = heading {
-                                    div { class: "lb-list-head lb-history-day", "{h}" }
-                                }
-                                Entry {
-                                    game: g.clone(),
-                                    on,
-                                    onpick: {
-                                        let id = g.id.clone();
-                                        move |_| {
-                                            picked.set(Some(id.clone()));
-                                            rivals.set(false);
+                        div { class: "lb-history-filters",
+                            if user.is_none() && me.is_some() {
+                                div { class: "lb-multibutton",
+                                    for (m, label) in [(true, "Mine"), (false, "Everyone")] {
+                                        Oval {
+                                            key: "{label}",
+                                            active: mine() == m,
+                                            onclick: move |_| mine.set(m),
+                                            "{label}"
                                         }
+                                    }
+                                }
+                            }
+                            label { class: "lb-history-rated",
+                                super::Switch { on: rated(), onclick: move |_| rated.toggle() }
+                                "Rated"
+                            }
+                            label { class: "lb-history-rated", title: "Show voided games too",
+                                super::Switch { on: voided(), onclick: move |_| voided.toggle() }
+                                "Voided"
+                            }
+                            input {
+                                class: "lb-input lb-history-search",
+                                r#type: "search",
+                                placeholder: "Player, agent or card",
+                                "aria-label": "Find a player, agent or card",
+                                value: "{text}",
+                                oninput: move |e| text.set(e.value()),
+                            }
+                        }
+                        if let (Some(name), Some((_, against))) = (&user, vs()) {
+                            div { class: "lb-h2h-chip", "data-vs": "{against}",
+                                "{name} vs "
+                                b { "{against}" }
+                                button {
+                                    class: "lb-h2h-clear",
+                                    title: "Every game",
+                                    "aria-label": "Show every game",
+                                    onclick: move |_| {
+                                        vs.set(None);
+                                        picked.set(None);
                                     },
+                                    "✕"
                                 }
                             }
                         }
-                        if next.is_some() {
-                            div { class: "lb-oval lb-history-more", onclick: load_more, "More games" }
+                        div { class: "lb-list lb-history-list",
+                            if let Some(e) = error {
+                                p { class: "lb-error", "{e}" }
+                            } else if games.is_empty() && first.read().is_some() {
+                                p { class: "lb-note", "No finished games match." }
+                            }
+                            for (heading, g, on) in items {
+                                div { key: "{g.id}", class: "lb-history-item",
+                                    if let Some(h) = heading {
+                                        div { class: "lb-list-head lb-history-day", "{h}" }
+                                    }
+                                    Entry {
+                                        game: g.clone(),
+                                        on,
+                                        onpick: {
+                                            let id = g.id.clone();
+                                            move |_| {
+                                                picked.set(Some(id.clone()));
+                                                rivals.set(false);
+                                            }
+                                        },
+                                    }
+                                }
+                            }
+                            if next.is_some() {
+                                div { class: "lb-oval lb-history-more", onclick: load_more, "More games" }
+                            }
                         }
                     }
                 }
@@ -232,19 +252,10 @@ pub fn GameBrowser(
                 Fieldset {
                     class: "lb-history-main",
                     after_title: rsx! {
-                        span { class: "lb-pane-tabs", role: "tablist",
-                            span {
-                                class: if rivals() { "lb-pane-tab" } else { "lb-pane-tab on" },
-                                role: "tab",
-                                onclick: move |_| rivals.set(false),
-                                "Game"
-                            }
-                            span {
-                                class: if rivals() { "lb-pane-tab on" } else { "lb-pane-tab" },
-                                role: "tab",
-                                onclick: move |_| rivals.set(true),
-                                "Head to head"
-                            }
+                        PaneTabs {
+                            tabs: vec!["Game".to_string(), "Head to head".to_string()],
+                            on: usize::from(rivals()),
+                            onpick: move |i| rivals.set(i == 1),
                         }
                     },
                     if rivals() {
@@ -285,6 +296,7 @@ pub fn GameBrowser(
                                 text.set(String::new());
                                 picked.set(None);
                                 rivals.set(false);
+                                on_games.set(true);
                             },
                         }
                     } else {
@@ -300,6 +312,25 @@ pub fn GameBrowser(
 
 /// Player `name`'s record against each opponent, most games together first; a pick
 /// narrows the games to those against them.
+/// Tabs in a fieldset's title, in place of its title.
+#[component]
+fn PaneTabs(tabs: Vec<String>, on: usize, onpick: EventHandler<usize>) -> Element {
+    rsx! {
+        span { class: "lb-pane-tabs", role: "tablist",
+            for (i, label) in tabs.into_iter().enumerate() {
+                span {
+                    key: "{i}",
+                    class: if i == on { "lb-pane-tab on" } else { "lb-pane-tab" },
+                    role: "tab",
+                    "aria-selected": "{i == on}",
+                    onclick: move |_| onpick.call(i),
+                    "{label}"
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Rivals(
     name: String,
