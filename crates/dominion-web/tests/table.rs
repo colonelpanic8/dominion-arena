@@ -918,6 +918,12 @@ fn official_log_entries_group_by_turn_with_their_gains() {
             "Ann buys and gains 1 Witch.",
         ),
         entry(5, "official-gain", Some(1), "Bo gains 1 Curse."),
+        entry(
+            5,
+            "official-buy-and-gain",
+            Some(0),
+            "Ann buys and gains 1 Sack Of Loot.",
+        ),
         entry(6, "turn-start", Some(1), "Bo starts turn 1"),
         entry(
             8,
@@ -943,12 +949,16 @@ fn official_log_entries_group_by_turn_with_their_gains() {
     assert_eq!(turns[1].head.as_ref().unwrap().turn, Some(1));
     assert_eq!(line(1, 0), "A plays 3 Coppers and a Silver.");
     assert_eq!(line(1, 1), "A buys and gains a Witch.");
+    assert_eq!(line(1, 3), "A buys and gains a Sack of Loot.");
     let items = |v: &[(&str, u32)]| -> Vec<(String, u32)> {
         v.iter().map(|(c, n)| (c.to_string(), *n)).collect()
     };
     assert_eq!(
         turns[1].gains,
-        [(0, items(&[("Witch", 1)])), (1, items(&[("Curse", 1)]))]
+        [
+            (0, items(&[("Witch", 1), ("Sack of Loot", 1)])),
+            (1, items(&[("Curse", 1)]))
+        ]
     );
     assert_eq!(turns[2].gains, [(1, items(&[("Silver", 2)]))]);
     assert!(turns[1].trashes.is_empty());
