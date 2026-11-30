@@ -87,6 +87,7 @@ pub(super) fn binding(
         (FamilyOfInventors, P::Other) => ("SELECT_ZONE", "FAMILY_OF_INVENTORS"),
         (MarketTowns, P::Play) => ("PLAY", "MARKET_TOWNS_FIRST"),
         (PeacefulCult, P::Trash) => ("TRASH", "PEACEFUL_CULT"),
+        (BandOfNomads, P::Either) => ("RESOLVE_ABILITY", "GAME_RESOLVE_ABILITY"),
         (WoodworkersGuild, P::Trash) => ("TRASH", "WOODWORKERS_GUILD_TRASH"),
         (WoodworkersGuild, P::Gain) => ("GAIN", "WOODWORKERS_GUILD_GAIN"),
         (CoastalHaven, P::SetAside) => ("SET_ASIDE", "COASTAL_HAVEN"),
@@ -387,6 +388,11 @@ pub(super) fn ability(card: Card, ability: u8) -> Option<&'static str> {
 pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
     use Card::*;
     match card {
+        BandOfNomads => &[
+            ("AbilityNames", "BAND_OF_NOMADS_CARD"),
+            ("AbilityNames", "BAND_OF_NOMADS_ACTION"),
+            ("AbilityNames", "BAND_OF_NOMADS_BUY"),
+        ],
         Bauble => &[
             ("QuestionIds", "BAUBLE"),
             ("QuestionTypes", "CHOOSE_MODE"),
@@ -837,6 +843,7 @@ const ADMITTED: &[(Card, &[&str])] = &[
         Card::Sorcerer,
         &["name-card", "off-turn-attack", "split-pile"],
     ),
+    (Card::Lich, &["card-selection", "split-pile"]),
     (
         Card::ArchitectsGuild,
         &["favors", "optional-ability", "pile-selection"],
@@ -858,6 +865,10 @@ const ADMITTED: &[(Card, &[&str])] = &[
     (
         Card::DesertGuides,
         &["favors", "optional-ability", "semantic-modes"],
+    ),
+    (
+        Card::FamilyOfInventors,
+        &["favors", "optional-ability", "pile-selection"],
     ),
     (Card::FellowshipOfScribes, ALLY),
     (
@@ -894,6 +905,7 @@ const ADMITTED: &[(Card, &[&str])] = &[
         &["favors", "optional-ability", "card-selection"],
     ),
     (Card::PlateauShepherds, &["favors"]),
+    (Card::BandOfNomads, ALLY),
     (Card::TrappersLodge, ALLY),
     (
         Card::WoodworkersGuild,

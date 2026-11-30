@@ -19,10 +19,11 @@ async function originalAnswer(page, { story, type, target }) {
       (!story || q.story.questionId === QuestionIds[story]) && q.type === QuestionTypes[type]
     );
   }, { story, type });
-  await question.evaluate((q, target) => {
+  const ordered = await question.evaluate((q, target) => {
     if (target === undefined) {
+      const order = q.getAnswer();
       q.answerDone();
-      return;
+      return order;
     }
     const index = q.content.elements.findIndex((element) => {
       if (q.content instanceof QuestionCardModeElements) return element === CardModes[target];
@@ -34,7 +35,11 @@ async function originalAnswer(page, { story, type, target }) {
     if (q.game.questionModel.openQuestions.length) q.answerDone();
   }, target);
   await question.dispose();
+  return ordered;
 }
+
+const LIAISONS = ['Bauble', 'Broker', 'Contract', 'Emissary', 'Guildmaster', 'Importer', 'Student', 'Sycophant', 'Underling'];
+const ALLIES_KINGDOM = [...LIAISONS.map((card) => card === 'Student' ? 'Wizards' : card), 'Village'];
 
 export const TRANSPORT_6 = [
   {
@@ -86,6 +91,29 @@ export const TRANSPORT_6 = [
       const { view } = await driver.arena.view(driver.game, driver.seats.Alice);
       assert.equal(view.you.owned.known.Gold, 1);
       assert.equal(view.you.hand.known.Militia ?? 0, (before.view.you.hand.known.Militia ?? 0) - 1);
+      assert.equal(next.decision.kind, 'turn');
+    },
+  },
+  {
+    name: 'transport-haunted-woods',
+    about: 'Haunted Woods orders the buyer’s hand onto their deck',
+    spec: {
+      kingdom: ['Haunted Woods', 'Village', 'Smithy', 'Market', 'Cellar', 'Militia', 'Moat', 'Laboratory', 'Workshop', 'Remodel'],
+    },
+    steps: [
+      'until Bob Haunted Woods: Haunted Woods, Silver', 'play Haunted Woods', 'turn',
+      async (driver) => {
+        if ((await driver.deciding()).decision.phase === 'action') await driver.step('end');
+      },
+      'buy Copper',
+    ],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      assert.equal(before.name, 'Alice');
+      assert.equal(before.decision.purpose, 'top-deck');
+      const order = await originalAnswer(page, { story: 'HAUNTED_WOODS', type: 'ORDER_CARDS' });
+      assert.equal(new Set(order).size, before.view.you.hand.count);
+      const next = await afterAnswer(driver, before);
       assert.equal(next.decision.kind, 'turn');
     },
   },
@@ -148,6 +176,58 @@ export const TRANSPORT_6 = [
     },
   },
   {
+    name: 'transport-band-of-nomads',
+    about: 'Underling grants a Favor that Band of Nomads spends on a Buy when gaining Silver',
+    spec: {
+      kingdom: ALLIES_KINGDOM,
+      landscapes: ['Band of Nomads'],
+    },
+    steps: ['until Alice Underling: Underling, Silver', 'act', 'buy Silver'],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      await originalAnswer(page, { type: 'RESOLVE_ABILITY', target: 'BAND_OF_NOMADS_BUY' });
+      const next = await afterAnswer(driver, before);
+      assert.equal(next.decision.kind, 'turn');
+      assert.equal(next.view.you.tokens.favors ?? 0, before.view.you.tokens.favors - 1);
+      assert.equal(next.view.turn.buys, before.view.turn.buys + 1);
+    },
+  },
+  {
+    name: 'transport-family-of-inventors',
+    about: 'Family of Inventors spends a Favor on a Supply zone',
+    spec: { kingdom: ALLIES_KINGDOM, landscapes: ['Family of Inventors'] },
+    steps: ['until Alice Underling: Underling, Silver', 'play Underling'],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      await originalAnswer(page, { type: 'RESOLVE_ABILITY', target: 'FAMILY_OF_INVENTORS' });
+      const pile = await afterAnswer(driver, before);
+      await card(page, 'theirs', 'Village', 0, 'left');
+      const next = await afterAnswer(driver, pile);
+      assert.ok(next.view.notes.some((n) => n.source === 'Family of Inventors' && n.pile === 'Village'));
+    },
+  },
+  {
+    name: 'transport-lich',
+    about: 'Lich from the rotating Wizards pile draws six and consumes a future turn',
+    spec: { kingdom: ALLIES_KINGDOM, landscapes: ['League of Bankers'] },
+    steps: [
+      'until Alice Student: Student, Gold, Silver',
+      'prefer rotate',
+      async (driver) => driver.until(
+        (d) => d.view.supply.some((p) => p.card === 'Wizards' && p.top === 'Lich'), ['Gold', 'Silver']),
+      'prefer',
+      'until Alice Lich: Lich, Gold, Silver',
+    ],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      await originalAnswer(page, { type: 'PLAY', target: 'Lich' });
+      await afterAnswer(driver, before);
+      const { view } = await driver.arena.view(driver.game, driver.seats.Alice);
+      assert.equal(view.you.inPlay.known.Lich, 1);
+      assert.equal(view.you.counters.skipTurns, 1);
+    },
+  },
+  {
     name: 'transport-riverboat',
     about: 'Riverboat names and plays its setup card in a start-of-turn ability choice',
     spec: {
@@ -190,4 +270,17 @@ export const TRANSPORT_6 = [
       assert.equal(next.view.you.hand.count, estate.view.you.hand.count);
     },
   },
+  ...LIAISONS.map((liaison) => ({
+    name: `transport-liaison-${liaison.toLowerCase()}`,
+    about: `the original client plays ${liaison} at a table with an Ally`,
+    spec: { kingdom: ALLIES_KINGDOM, landscapes: ['League of Bankers'] },
+    steps: [`until Alice ${liaison}: ${liaison}, Gold, Silver`],
+    async answerOnOfficial(page, driver) {
+      const before = await driver.deciding();
+      await originalAnswer(page, { type: 'PLAY', target: liaison });
+      await afterAnswer(driver, before);
+      const { view } = await driver.arena.view(driver.game, driver.seats.Alice);
+      assert.equal(view.you.inPlay.known[liaison], 1);
+    },
+  })),
 ];

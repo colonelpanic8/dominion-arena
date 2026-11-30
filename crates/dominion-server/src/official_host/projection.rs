@@ -370,16 +370,24 @@ fn build(
             })
             .map(|(i, _)| i)
             .collect();
-        if containing.len() != 1 || zones[containing[0]].wire.kind != 23 {
+        let sole = containing
+            .first()
+            .copied()
+            .filter(|_| containing.len() == 1);
+        // The original client makes its own ordering row from Haunted Woods' hand cards.
+        let order_from_hand = d.source == Some(Card::HauntedWoods)
+            && sole.is_some_and(|i| zones[i].wire.kind == zone::HAND);
+        if let Some(i) = sole.filter(|&i| zones[i].wire.kind == zone::REVEAL) {
+            let mut bottom_first = candidates.iter().rev().copied();
+            for slot in &mut zones[i].slots {
+                if slot.is_some_and(|id| candidate_set.contains(&id)) {
+                    *slot = bottom_first.next();
+                }
+            }
+        } else if !order_from_hand {
             return Err(ProjectionError::UnsupportedState(
                 "ordered selection requires one reveal row".into(),
             ));
-        }
-        let mut bottom_first = candidates.iter().rev().copied();
-        for slot in &mut zones[containing[0]].slots {
-            if slot.is_some_and(|id| candidate_set.contains(&id)) {
-                *slot = bottom_first.next();
-            }
         }
     }
     // The Black Market deck is named after its Kingdom card; their client has a card of

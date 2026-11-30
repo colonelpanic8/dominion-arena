@@ -506,8 +506,12 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
 pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
     use Card::*;
     Some(match card {
-        // Haunted Woods needs a hand ordering row.
-        HauntedWoods => return None,
+        HauntedWoods => &[
+            "off-turn-attack",
+            "ordered-cards",
+            "duration-reminder",
+            "duration-ability",
+        ],
         // The two-Curse branch has no choice between different cards.
         Quest => &["event", "semantic-modes", "card-selection"],
         Inheritance => &["event", "set-aside", "pile-selection"],

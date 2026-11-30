@@ -541,6 +541,14 @@ pub(super) fn split_ability(
                 ("SLEIGH_TOPDECK_REACTION", Mode(1)),
             ],
         ),
+        (Card::BandOfNomads, 0) => (
+            Purpose::Either,
+            &[
+                ("BAND_OF_NOMADS_CARD", Mode(0)),
+                ("BAND_OF_NOMADS_ACTION", Mode(1)),
+                ("BAND_OF_NOMADS_BUY", Mode(2)),
+            ],
+        ),
         _ => return None,
     })
 }
