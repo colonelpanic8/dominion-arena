@@ -65,6 +65,12 @@ const STACKED_WINDOWS: [&str; 25] = [
 /// Number decisions with more values than this get a slider instead of a button each.
 const MAX_NUMBER_BUTTONS: usize = 6;
 
+fn hound_discard(t: &Target) -> bool {
+    t.action == "trigger"
+        && t.card.as_deref() == Some("Faithful Hound")
+        && (t.label.contains("set it aside") || t.label.starts_with("set [Faithful Hound] aside"))
+}
+
 fn plural(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -710,7 +716,11 @@ pub fn Buttons(
                 let card = t.card.clone().unwrap_or_default();
                 let r = Rect::new(g.side_right - side_w, g.side_top + k as f64 * (side_h + g.vh), side_w, side_h);
                 let n = t.options.len();
-                let detail = wording::ability_detail(&card, &t.label).map(str::to_string);
+                let detail = if hound_discard(t) {
+                    None
+                } else {
+                    wording::ability_detail(&card, &t.label).map(str::to_string)
+                };
                 let art = assets
                     .card(&card)
                     .and_then(|f| f.art.as_deref())
@@ -911,7 +921,11 @@ pub fn DecisionWindow(
     };
     // Naming a card, dominion.games shows its input box alone, even for cards on no pile.
     let tray: Vec<usize> = (0..u.spots.len())
-        .filter(|&i| u.spots[i] == Spot::Tray && !u.inter.name_any)
+        .filter(|&i| {
+            !u.inter.name_any
+                && (u.spots[i] == Spot::Tray
+                    || (u.spots[i] == Spot::Ability && hound_discard(&u.inter.targets[i])))
+        })
         .collect();
     let show_order = u.inter.ordered && sel.picks().len() > 1;
     if tray.is_empty() && !u.inter.name_any && !show_order && !looking.is_empty() {
@@ -1011,6 +1025,10 @@ pub fn DecisionWindow(
     } = window_slots(&u, &tray);
     let ordering = u.inter.ordered;
     let hand_order = hand_deck_order(&u.decision);
+    let hound_reacts = tray.iter().any(|&i| hound_discard(&u.inter.targets[i]));
+    let heading = hand_order
+        .then_some("Deck order")
+        .or(hound_reacts.then_some("Reacting card"));
     let wide: Vec<bool> = slots
         .iter()
         .map(|slot| {
@@ -1046,7 +1064,7 @@ pub fn DecisionWindow(
         &cards_box,
         slots.len(),
         &wide,
-        if hand_order {
+        if heading.is_some() {
             0.12
         } else if from_trash {
             0.15
@@ -1079,13 +1097,13 @@ pub fn DecisionWindow(
     rsx! {
         div {
             class: "dt-window dt-tray",
-            class: if hand_order { "dt-decision-panel" },
+            class: if heading.is_some() { "dt-decision-panel" },
             style: "{win.style()}",
             "data-tray": "1",
             "data-anchor": anchor,
             onclick: move |e| e.stop_propagation(),
-            if hand_order {
-                h2 { class: "dt-decision-heading", "Deck order" }
+            if let Some(title) = heading {
+                h2 { class: "dt-decision-heading", "{title}" }
             } else if from_trash {
                 div { class: "dt-window-title", "Trash" }
             }
@@ -1114,7 +1132,7 @@ pub fn DecisionWindow(
                     };
                     let ways = u.ways_of(Some(i));
                     let label = match (&t.card, &t.zone) {
-                        _ if from_trash => None,
+                        _ if from_trash || hound_discard(t) => None,
                         (Some(c), Some(z))
                             if &t.label == c
                                 && !matches!(z.as_str(), "deck" | "hand" | "looking")
@@ -1295,6 +1313,25 @@ mod tests {
             pile: None,
             takes_way: false,
         }
+    }
+
+    #[test]
+    fn previews_the_hound_discard_reaction_in_both_game_sources() {
+        let mut target = Target {
+            place: Place::Ability,
+            action: "trigger".into(),
+            zone: None,
+            ..looked_at("Faithful Hound", vec![0])
+        };
+        for label in [
+            "Faithful Hound: set it aside, to put it into your hand at end of turn (optional)",
+            "set [Faithful Hound] aside",
+        ] {
+            target.label = label.into();
+            assert!(hound_discard(&target));
+        }
+        target.label = "return [Faithful Hound] to your hand".into();
+        assert!(!hound_discard(&target));
     }
 
     #[test]

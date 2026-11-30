@@ -60,8 +60,8 @@ const PLAYERS = ['Alice', 'Bob', 'Carol', 'Dave', 'Erin', 'Frank'];
 const WATCHER = 'Wendy';
 
 // The log and chat beside the table: their client is told no history when it joins a
-// game in progress. Also their Force end turn button, offered because Bob's seat has no
-// client connected. Their game buttons (End Buys, Autoplay Treasures, ...) and the tabs of
+// game in progress. Force end turn depends on the client's display preference and has no
+// Arena equivalent. Their game buttons (End Buys, Autoplay Treasures, ...) and the tabs of
 // mats and the trash are painted on a canvas, so ours are left to the pixels too.
 const IGNORE = {
   theirs: { ignore: ['.game-tabs', '.chat-container', 'metagame-buttons', '.end-turn-button'], pixelsOnly: [] },
