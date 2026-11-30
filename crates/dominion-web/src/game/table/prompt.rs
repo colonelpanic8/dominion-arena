@@ -65,10 +65,17 @@ const STACKED_WINDOWS: [&str; 25] = [
 /// Number decisions with more values than this get a slider instead of a button each.
 const MAX_NUMBER_BUTTONS: usize = 6;
 
-fn hound_discard(t: &Target) -> bool {
-    t.action == "trigger"
-        && t.card.as_deref() == Some("Faithful Hound")
-        && (t.label.contains("set it aside") || t.label.starts_with("set [Faithful Hound] aside"))
+fn discard_reaction_preview(t: &Target) -> bool {
+    if t.action != "trigger" {
+        return false;
+    }
+    match t.card.as_deref() {
+        Some("Tunnel") => true,
+        Some("Faithful Hound") => {
+            t.label.contains("set it aside") || t.label.starts_with("set [Faithful Hound] aside")
+        }
+        _ => false,
+    }
 }
 
 fn plural(n: u32, one: &str, many: &str) -> String {
@@ -716,7 +723,8 @@ pub fn Buttons(
                 let card = t.card.clone().unwrap_or_default();
                 let r = Rect::new(g.side_right - side_w, g.side_top + k as f64 * (side_h + g.vh), side_w, side_h);
                 let n = t.options.len();
-                let detail = if hound_discard(t) {
+                let preview = discard_reaction_preview(t);
+                let detail = if preview {
                     None
                 } else {
                     wording::ability_detail(&card, &t.label).map(str::to_string)
@@ -732,6 +740,7 @@ pub fn Buttons(
                         style: "{r.style()}",
                         "data-target": "{i}",
                         "data-options": "{n}",
+                        "aria-label": preview.then_some(t.label.clone()),
                         title: "{t.label}",
                         onclick: move |e| { e.stop_propagation(); ctx.act(i); },
                         if let Some(src) = art {
@@ -924,7 +933,8 @@ pub fn DecisionWindow(
         .filter(|&i| {
             !u.inter.name_any
                 && (u.spots[i] == Spot::Tray
-                    || (u.spots[i] == Spot::Ability && hound_discard(&u.inter.targets[i])))
+                    || (u.spots[i] == Spot::Ability
+                        && discard_reaction_preview(&u.inter.targets[i])))
         })
         .collect();
     let show_order = u.inter.ordered && sel.picks().len() > 1;
@@ -1119,7 +1129,7 @@ pub fn DecisionWindow(
                     };
                     let ways = u.ways_of(Some(i));
                     let label = match (&t.card, &t.zone) {
-                        _ if from_trash || hound_discard(t) => None,
+                        _ if from_trash || discard_reaction_preview(t) => None,
                         (Some(c), Some(z))
                             if &t.label == c
                                 && !matches!(z.as_str(), "deck" | "hand" | "looking")
@@ -1315,10 +1325,24 @@ mod tests {
             "set [Faithful Hound] aside",
         ] {
             target.label = label.into();
-            assert!(hound_discard(&target));
+            assert!(discard_reaction_preview(&target));
         }
         target.label = "return [Faithful Hound] to your hand".into();
-        assert!(!hound_discard(&target));
+        assert!(!discard_reaction_preview(&target));
+    }
+
+    #[test]
+    fn previews_tunnel_only_when_its_reaction_is_offered() {
+        let mut target = Target {
+            place: Place::Ability,
+            action: "trigger".into(),
+            label: "Tunnel: reveal it to gain a Gold (optional)".into(),
+            zone: None,
+            ..looked_at("Tunnel", vec![0])
+        };
+        assert!(discard_reaction_preview(&target));
+        target.action = "select".into();
+        assert!(!discard_reaction_preview(&target));
     }
 
     #[test]
