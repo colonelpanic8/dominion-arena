@@ -1009,15 +1009,31 @@ fn PopupView(popup: Popup, g: Rc<layout::Geometry>, board: Rc<Board>) -> Element
         None => {}
     }
     let ctx = use_table();
+    let cards = crate::app::use_cards();
     let p = &popup;
     let n = p.stacks.len() + usize::from(p.unknown > 0);
-    let win = g.tab_window(n);
+    let wide: Vec<bool> = p
+        .stacks
+        .iter()
+        .map(|s| cards.get(&s.card).is_some_and(crate::card::is_landscape))
+        .chain((p.unknown > 0).then_some(false))
+        .collect();
+    let units: f64 = wide.iter().map(|&w| if w { 2.0 } else { 1.0 }).sum();
+    let win = g.tab_window(units);
     let (row, tops) = if p.played {
         g.play_window_row(&win, n)
     } else {
-        let row = g.window_row(&win, n, &vec![false; n], 0.15);
+        let row = g.window_row(&win, n, &wide, 0.15);
         let tops = vec![row.y; n];
         (row, tops)
+    };
+    let at = |i: usize| {
+        let (w, h) = if wide[i] && !p.played {
+            (row.w * 2.0, row.w * 2.0 * layout::WIDE)
+        } else {
+            (row.w, row.h)
+        };
+        layout::Rect::new(row.xs[i] - win.x, tops[i] - win.y + (row.h - h) / 2.0, w, h)
     };
     rsx! {
         div {
@@ -1043,7 +1059,7 @@ fn PopupView(popup: Popup, g: Rc<layout::Geometry>, board: Rc<Board>) -> Element
                     name: s.card.clone(),
                     size: crate::card::CardSize::Full,
                     count: (s.count > 1).then_some(s.count),
-                    at: layout::Rect::new(row.xs[i] - win.x, tops[i] - win.y, row.w, row.h),
+                    at: at(i),
                 }
             }
             if p.unknown > 0 {
@@ -1052,7 +1068,7 @@ fn PopupView(popup: Popup, g: Rc<layout::Geometry>, board: Rc<Board>) -> Element
                     size: crate::card::CardSize::Full,
                     back: true,
                     count: (p.unknown > 1).then_some(p.unknown),
-                    at: layout::Rect::new(row.xs[n - 1] - win.x, tops[n - 1] - win.y, row.w, row.h),
+                    at: at(n - 1),
                 }
             }
             if p.stacks.is_empty() && p.unknown == 0 {
