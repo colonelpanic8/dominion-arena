@@ -1457,6 +1457,60 @@ fn deck_composition_preserves_deductions_and_uncertainty() {
 }
 
 #[test]
+fn cards_set_aside_for_archive_have_its_tab_for_every_viewer() {
+    let cards = card_db();
+    let mut checked = 0;
+    for seed in 0..6 {
+        let mut table = Table::new("g", config(&["Archive"], 2, seed), vec![]).unwrap();
+        let mut rng = StdRng::seed_from_u64(seed);
+        while let Some(seat) = table.deciding() {
+            let view = table.view(seat);
+            let other = PlayerId(1 - seat.0);
+            let watch = (table.watch_view(0).unwrap(), table.watch_extras().unwrap());
+            for (v, extras) in [
+                (view.clone(), table.extras(seat)),
+                (table.view(other), table.extras(other)),
+                watch,
+            ] {
+                let b = board(&v, Some(seat.0), &extras, &cards);
+                for p in b.you.iter().chain(&b.opponents) {
+                    let aside = p.zones.iter().find(|z| z.key == "setAside");
+                    let effects = v.lasting.iter().filter(|l| l.owner == p.seat).count();
+                    let Some(aside) = aside.filter(|_| effects > 0) else {
+                        assert!(p.set_aside_for.is_empty());
+                        continue;
+                    };
+                    // Archive is the only card here that sets cards aside.
+                    let [archive] = &p.set_aside_for[..] else {
+                        panic!("seed {seed}: {:?}", p.set_aside_for)
+                    };
+                    assert_eq!(archive.card, "Archive");
+                    assert!(archive.effects as usize <= effects);
+                    let rest = p.set_aside_rest();
+                    let rest_n = rest.as_ref().map_or(0, |z| z.count);
+                    assert_eq!(archive.zone.count + rest_n, aside.zone.count);
+                    if aside.zone.unknown == 0 {
+                        assert_eq!(archive.zone.unknown, 0, "seed {seed}");
+                    }
+                    // Only while an Archive asks which card to take are some cards set
+                    // aside that no effect holds yet.
+                    let asking = view
+                        .decision
+                        .as_ref()
+                        .is_some_and(|d| d.source.as_deref() == Some("Archive"));
+                    assert!(asking || rest.is_none(), "seed {seed}: {rest:?}");
+                    checked += 1;
+                }
+            }
+            let sel = steer(&view, &cards, &["Archive"], &mut rng);
+            let d = view.decision.as_ref().unwrap();
+            table.answer(seat, &sel.answer(d).unwrap()).unwrap();
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
 fn deck_composition_keeps_private_set_aside_cards_unknown() {
     let cards = card_db();
     let t = Table::new("composition", config(&[], 2, 7), vec![]).unwrap();

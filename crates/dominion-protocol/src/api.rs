@@ -379,6 +379,10 @@ pub struct PlayerTable {
     /// VP tokens of the view, they add up to its `vp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<Vec<ScorePart>>,
+    /// Their set-aside cards that a card's effect holds, one entry per effect, as
+    /// dominion.games gives each card's set-aside cards a tab ("Set Aside (Archive)").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<SetAsideFor>,
 }
 
 /// One source of a player's VP: `count` copies of a card they own, worth `vp` together,
@@ -390,6 +394,18 @@ pub struct ScorePart {
     #[serde(default)]
     pub count: u32,
     pub vp: i32,
+}
+
+/// Cards set aside for one effect of a card (an Archive, a Haven, ...).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAsideFor {
+    /// The card whose effect holds them.
+    pub card: String,
+    pub count: u32,
+    /// Those the viewer may see, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub known: crate::view::CardCount,
 }
 
 /// A card in play.

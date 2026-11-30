@@ -845,6 +845,61 @@ impl Reducer {
         self.revision += 1;
         Ok((index, values))
     }
+    /// The cards `owner` has set aside for each card's effect: each list of a card status
+    /// of theirs whose cards lie in their set-aside zones (or are hidden), at most as
+    /// many in all as those zones hold.
+    fn set_aside_for(&self, owner: i32) -> Vec<view::api::SetAsideFor> {
+        let Ok(state) = self.state() else {
+            return vec![];
+        };
+        let holder = |id: i32| {
+            (state.zones.iter()).find(|z| {
+                self.zones
+                    .get(&z.index)
+                    .is_some_and(|k| k.exact.contains_key(&id))
+            })
+        };
+        let aside = |z: &model::Zone| z.owner == owner && zone_key(z.kind) == "setAside";
+        let mut room: u32 = (state.zones.iter())
+            .filter(|z| aside(z))
+            .filter_map(|z| self.zones.get(&z.index))
+            .map(|k| k.count)
+            .sum();
+        let mut out = vec![];
+        for s in &state.card_statuses {
+            if holder(s.card).is_none_or(|z| z.owner != owner) {
+                continue;
+            }
+            let Some(card) = self.card_name(s.card) else {
+                continue;
+            };
+            for list in &s.set_aside_card_lists {
+                let mut entry = view::api::SetAsideFor {
+                    card: card.clone(),
+                    ..Default::default()
+                };
+                for &id in list {
+                    let named = match (id >= 0).then(|| holder(id)).flatten() {
+                        Some(z) if !aside(z) => continue,
+                        Some(_) => self.card_name(id),
+                        None => None,
+                    };
+                    if room == 0 {
+                        break;
+                    }
+                    room -= 1;
+                    entry.count += 1;
+                    if let Some(n) = named {
+                        *entry.known.entry(n).or_default() += 1;
+                    }
+                }
+                if entry.count > 0 {
+                    out.push(entry);
+                }
+            }
+        }
+        out
+    }
     /// What a graphical table draws beside the view: each player's cards in play in the
     /// order they came into play, as the official client lays them out, and the piles it
     /// shadows.
@@ -879,6 +934,7 @@ impl Reducer {
                     in_play,
                     discard_top: None,
                     score: None,
+                    set_aside: self.set_aside_for(owner),
                 }
             })
             .collect();

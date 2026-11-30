@@ -192,7 +192,9 @@ pub fn Tab(
     count: u32,
     at: Rect,
     popup: Popup,
-    #[props(default)] art: Option<String>,
+    /// A CSS image behind the label.
+    #[props(default)]
+    art: Option<String>,
     #[props(default)] anchor: Option<String>,
     #[props(default)] z: i32,
     /// The count before the title, as on dominion.games' trash; a mat's follows it.
@@ -226,7 +228,7 @@ pub fn Tab(
                 ctx.open(p_click.clone());
             },
             if let Some(a) = art {
-                div { class: "dt-tab-art", style: "background-image:var(--dt-{a});" }
+                div { class: "dt-tab-art", style: "background-image:{a};" }
             }
             span { class: "dt-tab-label", style: "font-size:{label_px:.1}px;", "{label}" }
             span { class: "dt-tab-n", class: if count_first { "dt-tab-n-first" }, "{count}" }
@@ -259,7 +261,7 @@ fn TrashTab(board: Rc<Board>, g: Rc<Geometry>) -> Element {
             count: b.trash.count,
             at,
             popup,
-            art: "trash-mat".to_string(),
+            art: "var(--dt-trash-mat)".to_string(),
             anchor: "trash".to_string(),
             count_first: true,
         }
