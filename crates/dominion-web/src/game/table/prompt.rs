@@ -484,7 +484,7 @@ pub fn Buttons(
             if max == 0 {
                 "Discard nothing"
             } else {
-                "Discard selected cards"
+                "Confirm Discarding"
             }
         } else {
             none.unwrap_or_else(|| wording::done(d))

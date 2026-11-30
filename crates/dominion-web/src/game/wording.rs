@@ -29,11 +29,8 @@ fn cards_word(n: u32) -> String {
 
 pub(crate) fn torturer_prompt(count: u32) -> String {
     match count {
-        0 => "Discard nothing, or gain a Curse to your hand.".into(),
-        _ => format!(
-            "Choose {} to discard, or gain a Curse to your hand.",
-            cards_word(count)
-        ),
+        0 => "You may gain a Curse".into(),
+        _ => format!("You may discard {}", cards_word(count)),
     }
 }
 
