@@ -131,12 +131,19 @@ impl Observations {
         to: i32,
         cards: &[(i32, i32, Option<i32>)],
     ) -> Result<()> {
+        // The cards move together: those the viewer sees take their places first, so an
+        // unseen one never takes the only place a seen one could have come from.
+        let mut order: Vec<usize> = (0..cards.len()).collect();
+        order.sort_by_key(|&i| cards[i].2.is_none());
         let mut selected = vec![];
-        for &(before, after, name) in cards {
+        let mut placed = vec![0; cards.len()];
+        for i in order {
+            let (before, after, name) = cards[i];
             let id = if before >= 0 { before } else { after };
             let (slot, followed) = self.select(from, id, name, &selected)?;
             let among = self.candidates(from, id, &selected);
             selected.push(slot);
+            placed[i] = slot;
             if let Some(name) = name {
                 self.mind
                     .see(slot, name, from, (!followed).then_some(among.as_slice()));
@@ -150,12 +157,12 @@ impl Observations {
             }
             self.observed.retain(|_, s| *s != slot);
             self.members.get_mut(&from).unwrap().retain(|s| *s != slot);
-            self.members.entry(to).or_default().push(slot);
             self.locations[slot] = to;
             if after >= 0 && name.is_some() {
                 self.observed.insert(after, slot);
             }
         }
+        self.members.entry(to).or_default().extend(placed);
         self.finish();
         Ok(())
     }
@@ -367,6 +374,29 @@ mod tests {
         t.declare(&[HAND, DECK, DISCARD], COPPER, 3);
         t.declare(&[HAND, DECK, DISCARD], SILVER, 4);
         assert_eq!(t.summary(1, owner), known);
+    }
+
+    /// dominion.games discards a hand at once showing only some of its cards: an unseen
+    /// card listed before a seen one may not take the only place the seen one fits.
+    #[test]
+    fn a_seen_card_moved_with_unseen_ones_keeps_its_place() {
+        let mut t = Observations::default();
+        for zone in [HAND, DISCARD] {
+            t.create_zone(zone);
+        }
+        t.insert(HAND, -1, Some(COPPER));
+        t.insert(HAND, -1, Some(SILVER));
+        t.move_cards(HAND, DISCARD, &[(-1, -1, None), (-1, 9, Some(COPPER))])
+            .unwrap();
+        let known = t.summary(1, owner);
+        assert_eq!(
+            known.zone(DISCARD).known,
+            BTreeMap::from([(COPPER, 1), (SILVER, 1)])
+        );
+        assert_eq!(
+            t.ordered(DISCARD),
+            vec![(None, Some(SILVER)), (Some(9), Some(COPPER))]
+        );
     }
 
     #[test]
