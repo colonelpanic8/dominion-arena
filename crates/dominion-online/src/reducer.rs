@@ -1003,7 +1003,10 @@ impl Reducer {
                                 top.map_or(zone.pile_name, |(_, n)| n),
                             )?),
                         },
-                        types: top_info.types.clone(),
+                        types: top
+                            .and_then(|(id, _)| self.types.get(&id))
+                            .unwrap_or(&top_info.types)
+                            .clone(),
                         kingdom: info.kingdom && zone.kind == 4,
                         // Face down: a pile of no one card, none of whose cards is shown.
                         hidden: !in_supply && nameless && self.zones[&zone.index].exact.is_empty(),

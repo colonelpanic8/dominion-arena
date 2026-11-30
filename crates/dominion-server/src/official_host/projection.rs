@@ -665,6 +665,25 @@ fn build(
             });
         }
     }
+    // Whatever changes a card's types (Enlightenment, Charlatan, Capitalism, Inheritance):
+    // every update is a whole snapshot, so this says what holds now.
+    let mut card_type_changes = vec![];
+    for (&card, &id) in &identities {
+        let (Some(name), Some(types)) = (view.card(card), view.types(card)) else {
+            continue;
+        };
+        let added = types.difference(name.types());
+        if added.is_empty() {
+            continue;
+        }
+        card_type_changes.push(model::CardTypeChange {
+            id,
+            added: added
+                .names()
+                .map(|t| catalog.symbol("Types", &t.to_uppercase()))
+                .collect::<Result<_, _>>()?,
+        });
+    }
     let mut links: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     for lasting in view.lasting() {
         let Some(source) = lasting.source.and_then(|s| identities.get(&s).copied()) else {
@@ -779,7 +798,7 @@ fn build(
                 renames: vec![],
                 behaviour_changes: vec![],
                 image_changes,
-                card_type_changes: vec![],
+                card_type_changes,
             },
             associations,
             card_statuses: vec![],

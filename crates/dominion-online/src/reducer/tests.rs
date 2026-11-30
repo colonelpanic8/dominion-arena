@@ -889,6 +889,32 @@ fn adventures_tokens_and_piles_go_by_their_names() {
     );
 }
 
+#[test]
+fn a_piles_types_are_its_top_cards_with_their_changes() {
+    let types = |r: &Reducer| r.view().unwrap().supply[0].types.clone();
+    let change = |added, removed| {
+        model::Event::ChangeCardTypes(model::ChangeCardTypes {
+            cards: vec![7],
+            added,
+            removed,
+        })
+    };
+    let mut r = reducer();
+    assert_eq!(types(&r), ["Action"]);
+    r.apply(change(vec![1], vec![])).unwrap();
+    assert_eq!(types(&r), ["Action", "Treasure"]);
+    r.apply(change(vec![], vec![1])).unwrap();
+    assert_eq!(types(&r), ["Action"]);
+
+    let mut snapshot = snapshot();
+    snapshot.state.temporary_effects.card_type_changes = vec![model::CardTypeChange {
+        id: 7,
+        added: vec![1],
+    }];
+    r.replace(snapshot).unwrap();
+    assert_eq!(types(&r), ["Action", "Treasure"]);
+}
+
 mod campaign;
 
 fn inspect(r: &mut Reducer, zone: i32, cards: Vec<i32>) {
