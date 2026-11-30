@@ -128,6 +128,24 @@ impl Live {
     }
 }
 
+/// What the attempt archived in `dir` has been shown and has said so far, as its
+/// transcript.
+pub(crate) fn read(dir: &Path) -> Result<Vec<TranscriptInput>, String> {
+    let file = dir.join("interactions.jsonl");
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut normalizer = Normalizer::new("read".into());
+    let mut out = vec![];
+    for record in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        let kind = record["kind"].as_str().unwrap_or("");
+        let time = record["time"].as_u64().unwrap_or(0);
+        out.extend(normalizer.record(kind, &record["data"], time));
+    }
+    Ok(out)
+}
+
 struct Normalizer {
     attempt: String,
     offset: u64,
@@ -699,6 +717,19 @@ impl Normalizer {
                         }
                     }
                     self.view = view.clone();
+                }
+            }
+            "aside" => {
+                let n = self.offset + 1;
+                let turn = (data["turn"].as_u64()).map_or(String::new(), |t| format!("Turn {t}: "));
+                for (kind, name, text) in [
+                    (Kind::Asked, "asked", data["question"].as_str()),
+                    (Kind::Answered, "answered", data["answer"].as_str()),
+                ] {
+                    if let Some(text) = text {
+                        let text = format!("{turn}{text}");
+                        self.emit(&mut out, time, kind, format!("{name}-{n}"), false, &text);
+                    }
                 }
             }
             "seat_finished" => {

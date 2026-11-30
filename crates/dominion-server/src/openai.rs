@@ -603,6 +603,45 @@ pub(crate) async fn analyze(
     Ok(text)
 }
 
+/// Puts `prompt` to a copy of the conversation `body` asks the model to go on with: the
+/// player's last request, with one thing more said. Everything before it is as the
+/// player sent it, tools included, so the prompt cache serves it; a call to a tool is
+/// refused.
+pub(crate) async fn aside(
+    spec: &AgentSpec,
+    body: &Value,
+    prompt: &str,
+    archive: &mut Archive,
+) -> Result<String, String> {
+    let mut session = Session::new(spec)?;
+    let mut body = body.clone();
+    let no_conversation = "the player has no conversation yet";
+    (body["input"].as_array_mut().ok_or(no_conversation)?).push(user_message(prompt));
+    for _ in 0..3 {
+        let (items, usage) = session.respond(&body).await?;
+        archive.record("direct_usage", usage)?;
+        let refused: Vec<Value> = (items.iter())
+            .filter(|i| i["type"] == "function_call")
+            .map(|i| {
+                json!({"type": "function_call_output", "call_id": i["call_id"],
+                "output": crate::runner::aside::NO_TOOLS})
+            })
+            .collect();
+        if refused.is_empty() {
+            let text: Vec<&str> = (items.iter())
+                .filter(|i| i["type"] == "message")
+                .flat_map(|i| i["content"].as_array().into_iter().flatten())
+                .filter_map(|b| b["text"].as_str())
+                .collect();
+            return Ok(text.join("\n"));
+        }
+        let input = body["input"].as_array_mut().expect("checked");
+        input.extend(items);
+        input.extend(refused);
+    }
+    Err("it kept calling tools instead of answering".into())
+}
+
 pub use crate::runner::provider::play;
 
 pub(crate) async fn play_player(
@@ -668,6 +707,9 @@ async fn converse(
             "direct_request",
             json!({"model": spec.model, "items": input.len(), "service_tier": body.get("service_tier")}),
         )?;
+        let body = std::sync::Arc::new(body);
+        seat.asides
+            .keep(crate::runner::aside::Fork::OpenAi(body.clone()));
         let (items, usage) = session.respond(&body).await?;
         let size = usage["input_tokens"].as_u64().unwrap_or(0);
         let cached = (usage["input_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0);

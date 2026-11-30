@@ -149,6 +149,22 @@ impl PlaySeat for Session {
         }
     }
 
+    fn asides(&self) -> Result<Vec<dominion_protocol::api::Aside>, String> {
+        let view = self.client.current().view()?;
+        match (&self.managed, view) {
+            (Some((hosted, _)), Some(view)) => hosted.asides(&view),
+            _ => Err("REFUSED: this seat takes no questions on the side".into()),
+        }
+    }
+
+    fn answer_aside(&self, id: u32, text: &str, suggest: Option<&str>) -> Result<(), String> {
+        let view = self.client.current().view()?;
+        match (&self.managed, view) {
+            (Some((hosted, _)), Some(view)) => hosted.answer_aside(&view, id, text, suggest),
+            _ => Err("REFUSED: this seat takes no questions on the side".into()),
+        }
+    }
+
     fn cards(&self, names: &[String]) -> Result<Vec<GlossaryEntry>, String> {
         glossary(&self.client.current().reducer, names)
     }
@@ -217,6 +233,12 @@ impl Session {
     )]
     async fn note(&self, Parameters(p): Parameters<play::NoteParams>) -> CallToolResult {
         self.play().note(&p.from, &p.text)
+    }
+    #[tool(
+        description = "For a harness, not the seat's model: the questions people asked the seat's model on the side. With id and text, first keeps the answer to one (suggest: what it offers to tell the model). Then waits up to timeout_s for a question with no answer and returns them all in structured {asides}. Token is ignored."
+    )]
+    async fn aside(&self, Parameters(p): Parameters<play::AsideParams>) -> CallToolResult {
+        self.play().aside(&p).await
     }
     #[tool(description = "Official card text and current costs for named cards.")]
     async fn cards(&self, Parameters(p): Parameters<CardsParams>) -> CallToolResult {

@@ -46,6 +46,10 @@ impl AnalysisModel {
         }
     }
 
+    pub fn spec(&self) -> &AgentSpec {
+        &self.spec
+    }
+
     pub fn for_model(&self, spec: &AgentSpec) -> Self {
         Self::new(spec, &self.sandbox)
     }
@@ -98,6 +102,8 @@ pub(crate) struct Seat<'a> {
     pub client: Arc<Client>,
     /// What the harness tells the player on its next reply.
     pub notices: super::clock_guard::Notices,
+    /// Where a player leaves its conversation for questions asked of it on the side.
+    pub asides: super::aside::Asides,
 }
 
 pub(crate) struct PlayerOpening {
@@ -232,6 +238,16 @@ pub(crate) async fn play_with_plan(
                 return Err(error);
             }
         };
+    // Questions on the side are answered beside the player for as long as it plays.
+    let asides = super::aside::Asides::default();
+    let mut beside = tokio::task::JoinSet::new();
+    beside.spawn(super::aside::answer(
+        asides.clone(),
+        client.clone(),
+        job.clone(),
+        AnalysisModel::new(spec, sandbox),
+        archive.dir.clone(),
+    ));
     let run = async {
         let mut provider = match spec.program {
             Program::OpenAi => PlayerProvider::OpenAi,
@@ -257,6 +273,7 @@ pub(crate) async fn play_with_plan(
             job,
             client: client.clone(),
             notices,
+            asides: asides.clone(),
         };
         let legacy = AnalysisPlan::from_legacy_profile(spec);
         let plan = plan
@@ -268,7 +285,11 @@ pub(crate) async fn play_with_plan(
         _ = stop.cancelled() => Err("seat runner cancelled".into()),
         result = run => result,
     };
+    beside.shutdown().await;
     harness::record_final_result(&client, archive, job).await?;
+    if archive.has_result() {
+        asides.publish(archive)?;
+    }
     let result = match result {
         Ok(answer) => {
             harness::debrief(&client, archive, job, answer).await;

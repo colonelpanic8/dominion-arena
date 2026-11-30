@@ -6,6 +6,7 @@
 use super::{LogParams, Presentation, StepParams, TurnsParams};
 use crate::hub::{PlayObservation, Seat};
 use dominion_agent::{AgentDecision, Answer, GlossaryEntry};
+use dominion_protocol::api::Aside;
 use rmcp::model::{CallToolResult, ContentBlock};
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -14,6 +15,9 @@ use std::time::Duration;
 /// How long `wait` waits by default: under the 60 seconds MCP clients commonly allow a
 /// tool call (Claude Code, Codex), so a wait with no timeout of its own returns first.
 pub const DEFAULT_WAIT_S: u64 = 45;
+
+/// How often `aside` looks for a new question while it waits.
+const ASIDE_POLL: Duration = Duration::from_millis(500);
 
 /// Its errors are whole messages: where the contract gives one a code (`NO_GAME`,
 /// `REJECTED`, `REFUSED`) the backend puts it first.
@@ -45,6 +49,17 @@ pub(crate) trait PlaySeat {
     /// holds the seat.
     fn note(&self, _from: &str, _text: &str) -> Result<(), String> {
         Err("REFUSED: this seat keeps no notes".into())
+    }
+
+    /// What the seat's model was asked on the side, answered or not, for whatever runs
+    /// it: asking says it answers them.
+    fn asides(&self) -> Result<Vec<Aside>, String> {
+        Err("REFUSED: this seat takes no questions on the side".into())
+    }
+
+    /// Keeps the answer to question `id`, and what it offers to tell the seat's player.
+    fn answer_aside(&self, _id: u32, _text: &str, _suggest: Option<&str>) -> Result<(), String> {
+        Err("REFUSED: this seat takes no questions on the side".into())
     }
 
     /// What a seat without a game is told to do: "call new_game ...".
@@ -438,6 +453,31 @@ impl<S: PlaySeat> Play<'_, S> {
         match self.seat.note(from, text) {
             Ok(()) => CallToolResult::success(vec![ContentBlock::text("Noted.")]),
             Err(e) => failure(e),
+        }
+    }
+
+    /// Keeps the answer `p` carries, if any, then waits for a question on the side that
+    /// has none, or for `timeout_s`. Shows the seat nothing.
+    pub async fn aside(&self, p: &super::AsideParams) -> CallToolResult {
+        if let (Some(id), Some(text)) = (p.id, &p.text)
+            && let Err(e) = self.seat.answer_aside(id, text, p.suggest.as_deref())
+        {
+            return failure(e);
+        }
+        let timeout =
+            Duration::from_secs(p.timeout_s.unwrap_or(DEFAULT_WAIT_S)).min(crate::mcp::MAX_WAIT);
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let asides = match self.seat.asides() {
+                Ok(asides) => asides,
+                Err(e) => return failure(e),
+            };
+            let open = asides.iter().filter(|a| a.answer.is_none()).count();
+            if open > 0 || tokio::time::Instant::now() >= deadline {
+                let text = format!("ASIDES {} asked, {open} to answer", asides.len());
+                return structured(serde_json::json!({"asides": asides}), text);
+            }
+            tokio::time::sleep(ASIDE_POLL).await;
         }
     }
 

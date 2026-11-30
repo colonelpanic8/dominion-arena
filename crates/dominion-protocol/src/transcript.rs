@@ -28,6 +28,11 @@ pub enum TranscriptKind {
     Standing,
     /// What the model said holds its deck back and what it would do about it.
     Read,
+    /// What someone asked the model on the side while it played. Published once the
+    /// game is over.
+    Asked,
+    /// What was answered for the model on the side, beside its game.
+    Answered,
 }
 
 impl TranscriptKind {

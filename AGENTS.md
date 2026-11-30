@@ -116,7 +116,11 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
   src/model_control.rs    a seat a person and a model share (`ModelControl`): who holds it,
                           the model attached to a person's seat, when it owes its holder a
                           note (`Moment`, `wants_advice`) and the notes, the runner's
-                          analysts' among them (`helper_note`). Each backend keeps the seat
+                          analysts' among them (`helper_note`), and what its model is
+                          asked on the side while it plays (`Aside`: kept here, answered
+                          by whatever runs the model through the `aside` tool, the model
+                          at the table told nothing; an answer's `suggestion` reaches
+                          it only as a `Prompt` a person sends). Each backend keeps the seat
                           (`SharedSeat`: Arena's `hub/model.rs` in a game's `Meta`, an
                           official account's `online/hosted/model.rs` in
                           `shared-seat.json`); what is done with one (`direct`, `write`,
@@ -137,6 +141,12 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           offline, under the state directory's lock
   src/runner.rs           `dominion agents`: offers the agents, keeps a `claude -p` /
                           `codex exec` or T3 Code conversation playing each job's seat
+  src/runner/aside.rs     questions asked of a seat's model on the side, answered beside
+                          its game: put to a copy of a direct API player's last request
+                          (`Fork`, the same prefix, so the prompt cache serves it; a
+                          tool call is refused), or for a native harness to a fresh
+                          conversation given the player's record (`record`, from its
+                          archive). Published to the transcript once the game is over
   src/runner/clock_guard.rs  each timed seat's clock guard: the least answer, logged as
                           the harness's, to a decision still open at the bank's margin
   src/catalog.rs          the models the runner offers: read from each provider's catalog
@@ -242,7 +252,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           (`switch`, pure: its model, the viewer,
                           and nobody where the source can stop its agent, `Standby`),
                           the notes for whoever holds it or what its model was told,
-                          the line to it, an agent to advise the viewer at a seat
+                          the line to it (which, while its model plays and answers
+                          them, also asks it on the side: `Asides`), an agent to
+                          advise the viewer at a seat
                           with none or to play it. It is the column's Seat tab
                           and a tab of the plain page's `Aside`; `HeldNotice`. Whoever
                           holds a seat plays it on the table from that seat's view, the

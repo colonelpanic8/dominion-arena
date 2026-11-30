@@ -19,6 +19,8 @@
 .seat-ask > .game-chat-input { flex: 1; width: auto; min-width: 0; }
 /* What the holder asked, set off from what the model wrote back. */
 .model-note[data-asked] { margin-inline-start: 1.2em; padding-inline-start: .5em; border-inline-start: 2px solid var(--good); }
+/* What an answer on the side offers to tell the model at the table. */
+.model-note.model-suggest { padding-inline-start: .5em; border-inline-start: 2px solid var(--gold); }
 .model-notes { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 3em; max-height: 14em; user-select: text; }
 .model-note { padding: .08em 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .model-note + .model-note { margin-top: .4em; }

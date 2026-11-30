@@ -1,10 +1,11 @@
 //! A seat a person and a model share: which of them holds it, what the person tells the
-//! model, and what the model writes for the person holding it. A model's own seat taken
-//! over and a person's seat with a model attached are the same thing from either side,
-//! and so are Arena's seats and an official account's: each backend keeps the seat
-//! (`SharedSeat`), and what is done with it is written here once.
+//! model, what the model writes for the person holding it, and what is asked of the model
+//! on the side while it plays (`Aside`: answered beside the game by whatever runs it). A
+//! model's own seat taken over and a person's seat with a model attached are the same
+//! thing from either side, and so are Arena's seats and an official account's: each
+//! backend keeps the seat (`SharedSeat`), and what is done with it is written here once.
 use crate::hub::HubError;
-use dominion_protocol::api::{AdviseMode, ModelAction, ModelNote, ModelSeat};
+use dominion_protocol::api::{AdviseMode, Aside, ModelAction, ModelNote, ModelSeat};
 use dominion_protocol::lobby::LaunchOptions;
 use dominion_protocol::view::AgentView;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,10 @@ use serde::{Deserialize, Serialize};
 const MAX_NOTES: usize = 40;
 const MAX_NOTE_CHARS: usize = 4000;
 const MAX_FROM_CHARS: usize = 60;
+/// The most questions on the side kept for a seat, and the most waiting for an answer.
+const MAX_ASIDES: usize = 40;
+const MAX_OPEN_ASIDES: usize = 3;
+const MAX_SUGGESTION_CHARS: usize = 600;
 
 /// What someone may do with the model at a seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +85,14 @@ pub struct ModelControl {
     pub advised_turn: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<ModelNote>,
+    /// Whatever runs the seat's model has asked for the questions put to it on the side.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listening: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asides: Vec<Aside>,
+    /// How many questions the seat has been asked on the side: the last one's id.
+    #[serde(default)]
+    pub asked_aside: u32,
 }
 
 /// A seat a person and a model share, as its backend keeps it: Arena's hub in a game's
@@ -109,6 +122,9 @@ pub(crate) fn direct(
     {
         control.question(&seat.moment(), text, crate::hub::now_ms());
     }
+    if let ModelAction::Ask { text } = action {
+        control.ask(&seat.moment(), text, crate::hub::now_ms());
+    }
     if !matches!(action, ModelAction::Answer { .. }) {
         seat.keep(control)?;
     }
@@ -132,6 +148,29 @@ pub(crate) fn write(
         Some(from) => control.helper_note(&now, from, text, at)?,
         None => control.note(&now, text, at)?,
     }
+    seat.keep(control)
+}
+
+/// What `seat`'s model was asked on the side, for whatever runs it: asking for them says
+/// it answers them.
+pub(crate) fn asides(seat: &mut impl SharedSeat) -> Result<Vec<Aside>, HubError> {
+    let mut control = seat.control();
+    if !control.listening {
+        control.listening = true;
+        seat.keep(control.clone())?;
+    }
+    Ok(control.asides)
+}
+
+/// Keeps the answer to question `id` put to `seat`'s model on the side.
+pub(crate) fn answer_aside(
+    seat: &mut impl SharedSeat,
+    id: u32,
+    text: &str,
+    suggestion: Option<&str>,
+) -> Result<(), HubError> {
+    let mut control = seat.control();
+    control.answer_aside(id, text, suggestion)?;
     seat.keep(control)
 }
 
@@ -188,6 +227,25 @@ impl ModelControl {
                 }
                 self.prompts.push(text.into());
                 self.asked = self.controller.is_some();
+            }
+            ModelAction::Ask { text } => {
+                let text = text.trim();
+                if text.is_empty() || text.chars().count() > 2000 {
+                    return Err(HubError::BadRequest(
+                        "Enter a question of 1–2000 characters".into(),
+                    ));
+                }
+                if !self.listening {
+                    return Err(HubError::Conflict(
+                        "This seat's model takes no questions on the side".into(),
+                    ));
+                }
+                let open = self.asides.iter().filter(|a| a.answer.is_none()).count();
+                if open >= MAX_OPEN_ASIDES {
+                    return Err(HubError::Conflict(
+                        "It is still answering what you asked: wait for it".into(),
+                    ));
+                }
             }
             _ if standing == Standing::Prompt => {
                 return Err(HubError::Forbidden(
@@ -251,6 +309,8 @@ impl ModelControl {
             advise: self.advise,
             requested: holding && self.requested,
             notes: if holding { self.notes.clone() } else { vec![] },
+            aside: self.listening,
+            asides: self.asides.clone(),
         }
     }
 
@@ -366,6 +426,47 @@ impl ModelControl {
             text: text.trim().into(),
             at,
         });
+    }
+
+    /// Keeps a question put to the seat's model on the side at `now`, for whatever runs
+    /// the model to answer.
+    fn ask(&mut self, now: &Moment, text: &str, at: u64) {
+        self.asked_aside += 1;
+        self.asides.push(Aside {
+            id: self.asked_aside,
+            question: text.trim().into(),
+            answer: None,
+            suggestion: None,
+            turn: now.turn,
+            at,
+        });
+        let extra = self.asides.len().saturating_sub(MAX_ASIDES);
+        self.asides.drain(..extra);
+    }
+
+    /// Keeps the answer to question `id`, and what it offers to tell the seat's player.
+    pub fn answer_aside(
+        &mut self,
+        id: u32,
+        text: &str,
+        suggestion: Option<&str>,
+    ) -> Result<(), HubError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(HubError::BadRequest("an answer needs text".into()));
+        }
+        let open = (self.asides.iter_mut()).find(|a| a.id == id && a.answer.is_none());
+        let Some(aside) = open else {
+            return Err(HubError::Conflict(format!(
+                "no question {id} waits for an answer"
+            )));
+        };
+        aside.answer = Some(text.chars().take(MAX_NOTE_CHARS).collect());
+        aside.suggestion = suggestion
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(MAX_SUGGESTION_CHARS).collect());
+        Ok(())
     }
 
     fn keep(&mut self, mut note: ModelNote) {

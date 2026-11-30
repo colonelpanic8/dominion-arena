@@ -44,6 +44,21 @@ pub struct NoteParams {
     pub text: String,
 }
 
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AsideParams {
+    pub token: Option<String>,
+    /// The question answered, with `text`.
+    pub id: Option<u32>,
+    /// The answer to question `id`.
+    pub text: Option<String>,
+    /// What the answer offers to tell the model playing the seat; a person decides
+    /// whether it is sent.
+    pub suggest: Option<String>,
+    /// Seconds to wait for a question with no answer (default 45, capped at 600).
+    pub timeout_s: Option<u64>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepParams {

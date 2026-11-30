@@ -6,6 +6,7 @@ pub use clock_guard::ClockGuardSettings;
 use dominion_protocol::lobby::AgentSetup;
 pub use dominion_protocol::lobby::RunnerStrategy;
 pub(crate) mod analyst;
+pub(crate) mod aside;
 pub(crate) mod clock_guard;
 pub(crate) mod provider;
 pub(crate) mod strategy;

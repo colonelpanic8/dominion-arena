@@ -12,6 +12,7 @@ use crate::openai::{
     read_file, token, user_message,
 };
 use crate::runner::AgentSpec;
+use crate::runner::aside::Fork;
 use crate::runner::provider::{PlayerOpening, Seat};
 use crate::usage::Tally;
 use serde_json::{Value, json};
@@ -303,6 +304,53 @@ pub(crate) async fn analyze(
     Ok(text)
 }
 
+/// Puts `prompt` to a copy of the conversation `body` asks the model to go on with: the
+/// player's last request, with one thing more said. Everything before it is as the
+/// player sent it, tools included, so the prompt cache serves it; a call to a tool is
+/// refused.
+pub(crate) async fn aside(
+    spec: &AgentSpec,
+    body: &Value,
+    prompt: &str,
+    archive: &mut Archive,
+) -> Result<String, String> {
+    let session = Session::new(spec)?;
+    let mut body = body.clone();
+    let said = json!({"type": "text", "text": prompt});
+    let messages = body["messages"]
+        .as_array_mut()
+        .ok_or("the player has no conversation yet")?;
+    let last = (messages.last_mut())
+        .filter(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_array_mut());
+    match last {
+        Some(content) => content.push(said),
+        None => messages.push(json!({"role": "user", "content": [said]})),
+    }
+    for _ in 0..3 {
+        let reply = session.respond(&body).await?;
+        archive.record("direct_usage", reply.usage.clone())?;
+        let refused: Vec<Value> = (reply.content.iter())
+            .filter(|b| b["type"] == "tool_use")
+            .map(|b| {
+                json!({"type": "tool_result", "tool_use_id": b["id"],
+                "content": crate::runner::aside::NO_TOOLS, "is_error": true})
+            })
+            .collect();
+        if refused.is_empty() {
+            let text: Vec<&str> = (reply.content.iter())
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect();
+            return Ok(text.join("\n"));
+        }
+        let messages = body["messages"].as_array_mut().expect("checked");
+        messages.push(json!({"role": "assistant", "content": reply.content}));
+        messages.push(json!({"role": "user", "content": refused}));
+    }
+    Err("it kept calling tools instead of answering".into())
+}
+
 pub use crate::runner::provider::play;
 
 pub(crate) async fn play_player(
@@ -371,6 +419,8 @@ async fn converse(
             "direct_request",
             json!({"model": model, "items": messages.len()}),
         )?;
+        let body = std::sync::Arc::new(body);
+        seat.asides.keep(Fork::Anthropic(body.clone()));
         let reply = session.respond(&body).await?;
         let count = |field: &str| reply.usage[field].as_u64().unwrap_or(0);
         tally.request(

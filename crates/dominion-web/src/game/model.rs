@@ -14,7 +14,9 @@ use crate::lobby::agent_picker::AgentPicker;
 use crate::lobby::use_lobby;
 use crate::{api, platform};
 use dioxus::prelude::*;
-use dominion_protocol::api::{AdviseMode, ModelAction, ModelNote, ModelRequest, ModelSeat};
+use dominion_protocol::api::{
+    AdviseMode, Aside as Asked, ModelAction, ModelNote, ModelRequest, ModelSeat,
+};
 use dominion_protocol::lobby::AgentSelection;
 use dominion_protocol::view::Answer;
 
@@ -439,6 +441,67 @@ fn Sent(prompts: Vec<String>, empty: String) -> Element {
     }
 }
 
+/// What was asked of a seat's model on the side while it plays and what was answered,
+/// the last line last and in view. What an answer offers to tell the model at the table
+/// has the way to send it (`tell`), until it is among what the model was `told`.
+#[component]
+fn Asides(
+    asides: Vec<Asked>,
+    told: Vec<String>,
+    model: String,
+    busy: bool,
+    tell: Callback<String>,
+) -> Element {
+    let count = asides.iter().filter(|a| a.answer.is_some()).count() + asides.len();
+    use_effect(use_reactive!(|count| {
+        let _ = count;
+        document::eval(
+            "requestAnimationFrame(() => { const e = document.getElementById('seat-asides'); const last = e && e.lastElementChild; if (last) e.scrollTop = last.offsetTop - e.offsetTop; });",
+        );
+    }));
+    rsx! {
+        ol { id: "seat-asides", class: "model-notes", "data-asides": "{asides.len()}",
+            if asides.is_empty() {
+                li { class: "model-note-none",
+                    "Nothing asked yet. Ask {model} about its game: it is answered on the side, and {model} plays on without being told."
+                }
+            }
+            for a in asides.iter() {
+                li { key: "q{a.id}", class: "model-note", "data-asked": "1",
+                    span { class: "model-note-when",
+                        "Asked · "
+                        if let Some(turn) = a.turn { "Turn {turn} " }
+                    }
+                    "{a.question}"
+                }
+                if let Some(answer) = &a.answer {
+                    li { class: "model-note", "data-answer": "{a.id}", "{answer}" }
+                } else {
+                    li { class: "model-note-none", "data-writing": "1", "Answering on the side…" }
+                }
+                if let Some(suggestion) = &a.suggestion {
+                    li { class: "model-note model-suggest", "data-suggestion": "{a.id}",
+                        span { class: "model-note-when", "To tell {model} · " }
+                        "{suggestion} "
+                        if told.contains(suggestion) {
+                            span { class: "model-note-when", "Told" }
+                        } else {
+                            button { class: "link", "data-action": "tell-suggestion", disabled: busy,
+                                title: "It reaches {model} with its next decision",
+                                onclick: {
+                                    let text = suggestion.clone();
+                                    move |_| tell.call(text.clone())
+                                },
+                                "Tell it"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The seats shared with models, or that may be: each named in its player's colour, the
 /// viewer's own marked, with who plays it. Under them, for the one picked: who answers
 /// its decisions (the switch), what its model wrote for whoever holds it or what it was
@@ -472,7 +535,12 @@ pub fn SeatPane() -> Element {
     let model = (segments.iter().find(|g| g.at == At::Model))
         .map_or_else(|| "the model".to_string(), |g| g.label.clone());
     let whose = if current.own { "your" } else { "this" };
+    // Its model plays the seat and answers questions on the side.
+    let aside = now == At::Model && current.aside;
     let say = match (now, current.attach, &stopped) {
+        (At::Model, ..) if aside => Some(format!(
+            "{model} is playing {whose} seat. What you ask is answered on the side while it plays on; what you tell it reaches it with its next decision."
+        )),
         (At::Model, ..) => Some(format!(
             "{model} is playing {whose} seat. What you write reaches it with its next decision."
         )),
@@ -500,10 +568,14 @@ pub fn SeatPane() -> Element {
         Some(Pick::Take) => "Play the seat yourself on the table".to_string(),
         None => String::new(),
     };
-    let mut ask = move || {
+    let mut send = move |aside: bool| {
         let text = draft.peek().trim().to_string();
         if !text.is_empty() && !*models.busy.peek() {
-            act.call((seat, ModelAction::Prompt { text }));
+            let action = match aside {
+                true => ModelAction::Ask { text },
+                false => ModelAction::Prompt { text },
+            };
+            act.call((seat, action));
             draft.set(String::new());
         }
     };
@@ -623,6 +695,18 @@ pub fn SeatPane() -> Element {
                         }
                     }
                 }
+            } else if aside {
+                Asides {
+                    asides: current.asides.clone(),
+                    told: current.prompts.clone(),
+                    model: model.clone(),
+                    busy,
+                    tell: move |text| act.call((seat, ModelAction::Prompt { text })),
+                }
+                if !current.prompts.is_empty() {
+                    span { class: "seat-label", "Told at the table" }
+                    Sent { prompts: current.prompts.clone(), empty: "" }
+                }
             } else if !current.attach {
                 Sent { prompts: current.prompts.clone(), empty: "Nothing sent yet." }
             } else {
@@ -634,18 +718,26 @@ pub fn SeatPane() -> Element {
                     input {
                         class: "game-chat-input",
                         "data-action": "prompt-model",
-                        placeholder: if current.holding { format!("Ask {model} about the game…") } else { format!("Tell {model} what to consider…") },
+                        placeholder: if current.holding { format!("Ask {model} about the game…") } else if aside { format!("Ask {model} about its game, or tell it something…") } else { format!("Tell {model} what to consider…") },
                         maxlength: "2000",
                         value: "{draft}",
                         oninput: move |e| draft.set(e.value()),
                         onkeydown: move |e| {
                             if e.key() == Key::Enter {
-                                ask();
+                                send(aside);
                             }
                         },
                     }
+                    if aside {
+                        button { class: "primary", "data-action": "ask-aside", disabled: busy || draft.read().trim().is_empty(),
+                            title: "Answered on the side: {model} plays on and isn't told",
+                            onclick: move |_| send(true),
+                            "Ask"
+                        }
+                    }
                     button { "data-action": "send-prompt", disabled: busy || draft.read().trim().is_empty(),
-                        onclick: move |_| ask(),
+                        title: if current.holding { "" } else { "It reaches the model with its next decision" },
+                        onclick: move |_| send(false),
                         if current.holding { "Ask" } else { "Tell" }
                     }
                 }
@@ -813,6 +905,8 @@ mod tests {
             advise: AdviseMode::Off,
             requested: false,
             notes: vec![],
+            aside: false,
+            asides: vec![],
         }
     }
 
