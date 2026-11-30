@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { Arena } from './arena.mjs';
 import { Driver } from './drive.mjs';
 import { SCENARIOS } from './scenarios.mjs';
+import { COVERAGE_6 } from './scenarios/coverage-6.mjs';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 const cacheHome = process.env.XDG_CACHE_HOME ?? path.join(process.env.HOME, '.cache');
@@ -27,7 +28,8 @@ const { values: opts } = parseArgs({
   },
 });
 
-const scenarios = opts.only ? SCENARIOS.filter((s) => opts.only.split(',').includes(s.name)) : SCENARIOS;
+const all = [...SCENARIOS, ...COVERAGE_6];
+const scenarios = opts.only ? all.filter((s) => opts.only.split(',').includes(s.name)) : all;
 // Entry types that count as a card being used.
 const USED = ['played', 'bought', 'bought-landscape', 'used-way'];
 const PLAYERS = ['Alice', 'Bob', 'Carol', 'Dave', 'Erin', 'Frank'];
@@ -98,3 +100,4 @@ await Promise.all(
   }),
 );
 if (opts.json) fs.writeFileSync(opts.json, JSON.stringify(results, null, 1));
+if (results.some((r) => r.error && COVERAGE_6.some((s) => s.name === r.name))) process.exitCode = 1;
