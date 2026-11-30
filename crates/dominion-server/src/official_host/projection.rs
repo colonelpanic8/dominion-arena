@@ -845,7 +845,10 @@ fn build(
                 decision_id,
                 question_index,
                 &identities,
-                &landscape_ids,
+                questions::QuestionZones {
+                    landscapes: &landscape_ids,
+                    piles: &pile_zones,
+                },
                 catalog,
             )
         })

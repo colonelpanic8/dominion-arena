@@ -1,7 +1,7 @@
 use super::{catalog::WireCatalog, projection::ProjectionError};
 use crate::hub::FollowUp;
 use dominion_engine::{
-    Card, CardId, Decision, DecisionKind, Move, Opt, Phase, Purpose, Response, View,
+    Card, CardId, Decision, DecisionKind, Move, Opt, Phase, PileId, Purpose, Response, View,
 };
 use dominion_online::questions::{
     Ability, Question, QuestionDescription, QuestionElements, QuestionKind, Story,
@@ -932,13 +932,18 @@ fn with_decline(mut question: Question, button: i32) -> Question {
     question
 }
 
+pub(super) struct QuestionZones<'a> {
+    pub(super) landscapes: &'a BTreeMap<Card, i32>,
+    pub(super) piles: &'a BTreeMap<PileId, i32>,
+}
+
 pub(super) fn prepare(
     view: &View<'_>,
     d: &Decision,
     decision_id: &str,
     question_index: i32,
     ids: &BTreeMap<CardId, i32>,
-    landscapes: &BTreeMap<Card, i32>,
+    zones: QuestionZones<'_>,
     c: &WireCatalog,
 ) -> Result<PreparedQuestion, ProjectionError> {
     if question_index <= 0 {
@@ -952,6 +957,7 @@ pub(super) fn prepare(
             "question card is not disclosed",
         ))
     };
+    let landscapes = zones.landscapes;
     let association = view
         .pending_source()
         .and_then(|card| ids.get(&card).copied())
@@ -1158,9 +1164,12 @@ pub(super) fn prepare(
                                     .filter(|l| l.card == t.card && l.owner == t.owner)
                                     .find_map(|l| ids.get(&l.source?).copied())
                             })
-                            // A State is no card on the table to point at.
+                            // These abilities have their own button label if the source
+                            // is a State or the gained/discarded card is under other cards.
                             .or_else(|| {
-                                (t.card.kind() == dominion_engine::Kind::State).then_some(-1)
+                                (t.card.kind() == dominion_engine::Kind::State
+                                    || t.card == Card::Farmhands)
+                                    .then_some(-1)
                             })
                             .ok_or_else(|| semantics::gap(d, "ability association unavailable"))?;
                         for (n, symbol) in symbols.iter().enumerate() {
@@ -1263,6 +1272,31 @@ pub(super) fn prepare(
                             min: *min,
                             max: *max,
                             reverse: *ordered,
+                        },
+                    )
+                }
+                DecisionKind::Pile { piles, optional } if kind == "SELECT_ZONE" => {
+                    let indices = piles
+                        .iter()
+                        .map(|pile| {
+                            zones
+                                .piles
+                                .get(pile)
+                                .copied()
+                                .ok_or(ProjectionError::Inconsistent("question pile has no zone"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    (
+                        choice(
+                            desc,
+                            QuestionElements::Zones(indices),
+                            usize::from(!optional),
+                            1,
+                            decline_for(c, d, usize::from(!optional))?,
+                        )?,
+                        AnswerPlan::Piles {
+                            targets: piles.clone(),
+                            optional: *optional,
                         },
                     )
                 }

@@ -280,7 +280,7 @@ fn admission_checks_configuration_and_metadata_not_only_pending_question() {
             &catalog,
             false
         )
-        .is_err()
+        .is_ok()
     );
     assert!(
         profile::check_supported(
@@ -560,7 +560,10 @@ fn unsupported_decisions_are_refused_instead_of_scraping_labels_or_modes() {
                 "d",
                 1,
                 &identities,
-                &BTreeMap::new(),
+                questions::QuestionZones {
+                    landscapes: &BTreeMap::new(),
+                    piles: &BTreeMap::new(),
+                },
                 &catalog
             ),
             Err(ProjectionError::Compatibility(_))

@@ -30,6 +30,7 @@ pub(super) fn binding(
         (Doctor, P::Name) => ("WISH", "DOCTOR_PLAY"),
         (Doctor, P::TopDeck) if ordered => ("ORDER_CARDS", "DOCTOR_TOPDECK"),
         (Doctor, P::Either) => ("CHOOSE_MODE", "DOCTOR_MODE"),
+        (Farmhands, P::SetAside) => ("SET_ASIDE", "FARMHANDS"),
         (Ferryman, P::Discard) => ("DISCARD", "FERRYMAN"),
         (Followers, P::Discard) => ("DISCARD", "FOLLOWERS"),
         (Footpad, P::Discard) => ("DISCARD", "FOOTPAD"),
@@ -204,7 +205,8 @@ pub(super) fn ability(card: Card, ability: u8) -> Option<&'static str> {
         (Herald, 0) => "RESOLVE_HERALD_OVERPAY",
         (Masterpiece, 0) => "RESOLVE_MASTERPIECE_OVERPAY",
         (Stonemason, 0) => "RESOLVE_STONEMASON_OVERPAY",
-        (Farmhands, 2) => "DELAY_PLAY",
+        (Farmhands, 1) => "FARMHANDS_SET_ASIDE",
+        (Farmhands, 2) => "FARMHANDS_PLAY",
         (Footpad, 0) => "DRAW_INSTRUCTIONS",
         (MerchantGuild, 0) => "MERCHANT_GUILD",
         (HorseTraders, 0) => "HORSE_TRADERS_REACTION",
@@ -292,7 +294,12 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             AbilityNames.RESOLVE_DOCTOR_OVERPAY,
         ],
         Farrier => symbols![QuestionIds.FARRIER_OVERPAY, QuestionTypes.OVERPAY],
-        Farmhands => symbols![AbilityNames.DELAY_PLAY],
+        Farmhands => symbols![
+            AbilityNames.FARMHANDS_SET_ASIDE,
+            AbilityNames.FARMHANDS_PLAY,
+            QuestionIds.FARMHANDS,
+            QuestionTypes.SET_ASIDE,
+        ],
         Ferryman => symbols![QuestionIds.FERRYMAN, QuestionTypes.DISCARD],
         Followers => symbols![QuestionIds.FOLLOWERS, QuestionTypes.DISCARD],
         Footpad => symbols![
@@ -399,8 +406,12 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
 pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
     use Card::*;
     Some(match card {
-        // Its on-gain "set aside a card to play next turn" has no ability name to offer.
-        Farmhands => return None,
+        Farmhands => &[
+            "set-aside",
+            "card-selection",
+            "optional-ability",
+            "duration-ability",
+        ],
         Carnival | Fairgrounds | FarmingVillage | FortuneTeller | Harvest | HuntingParty
         | Menagerie | Soothsayer | BagOfGold | Diadem | Demesne | Housecarl => &[],
         Advisor => &["looking", "card-selection"],

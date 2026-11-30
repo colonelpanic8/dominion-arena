@@ -407,9 +407,6 @@ pub(crate) fn assess_setup(
     if !(2..=6).contains(&config.players) {
         add("player-count");
     }
-    if meta.rated {
-        add("rated-game");
-    }
     if meta.timed {
         add("timed-game");
     }

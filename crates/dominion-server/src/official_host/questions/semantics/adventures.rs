@@ -506,9 +506,10 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
 pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
     use Card::*;
     Some(match card {
-        // Haunted Woods: the projection can't order a hand onto the deck yet. Inheritance:
-        // its note isn't projected. Quest: no story says "discard two Curses".
-        HauntedWoods | Inheritance | Quest => return None,
+        // Haunted Woods needs a hand ordering row; Inheritance needs its set-aside state.
+        HauntedWoods | Inheritance => return None,
+        // The two-Curse branch has no choice between different cards.
+        Quest => &["event", "semantic-modes", "card-selection"],
         Giant | LostCity | Magpie | Port | Ranger | Relic | TreasureTrove | DistantLands | Page
         | TreasureHunter | Warrior | Peasant => &["optional-ability"],
         Hero | Fugitive | Soldier => &["optional-ability", "card-selection", "pile-selection"],

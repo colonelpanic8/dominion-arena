@@ -701,13 +701,6 @@ async fn disabled_route_and_unsupported_profiles_refuse_before_upgrade() {
         (
             GameConfig::new(2, KINGDOM.to_vec(), 1),
             Meta {
-                rated: true,
-                ..Meta::default()
-            },
-        ),
-        (
-            GameConfig::new(2, KINGDOM.to_vec(), 1),
-            Meta {
                 timed: true,
                 ..Meta::default()
             },

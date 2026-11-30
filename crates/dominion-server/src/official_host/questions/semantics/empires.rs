@@ -440,6 +440,7 @@ pub(super) fn requirements(card: Card) -> Option<&'static [&'static str]> {
         Donate => &["event", "debt", "card-selection", "duration-ability"],
         Ritual => &["event", "card-selection", "vp-tokens"],
         SaltTheEarth => &["event", "pile-selection", "vp-tokens"],
+        Tax => &["event", "pile-selection", "debt"],
         Triumph | Wedding => &["event", "debt", "vp-tokens"],
         BanditFort | Fountain | Keep | Museum | Obelisk | Orchard | Palace | Tower
         | TriumphalArch | Wall | WolfDen => &["landscape"],
