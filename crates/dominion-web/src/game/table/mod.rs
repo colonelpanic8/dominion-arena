@@ -393,7 +393,7 @@ impl TableCtx {
 
     /// Takes back this seat's last answer, stopping an Autoplay Treasures run.
     pub fn undo(&self) {
-        if !self.game.state.peek().can_undo || self.game.state.peek().answering {
+        if !self.game.state.peek().may_undo() || self.game.state.peek().answering {
             return;
         }
         let mut run = self.run;
@@ -1003,7 +1003,6 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                 names,
                 game_id,
                 board: b.clone(),
-                busy: answering,
                 muted,
                 about,
                 tools,

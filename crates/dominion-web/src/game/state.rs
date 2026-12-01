@@ -219,6 +219,22 @@ impl GameState {
         self.log = log;
     }
 
+    /// Whether the page may take back its seat's last answer: the seat is its own, or
+    /// one it holds, and the server says there is an answer to take back.
+    pub fn may_undo(&self) -> bool {
+        self.can_undo
+            && (self.view.as_ref().is_some_and(|v| !v.spectating)
+                || matches!(self.hold, Hold::Taken { .. }))
+    }
+
+    /// Whether the page plays a seat whose answers the game's rule lets it take back.
+    pub fn plays_undoable(&self) -> bool {
+        self.undo.rule != dominion_protocol::lobby::UndoRule::Off
+            && self.view.as_ref().is_some_and(|v| {
+                v.game.running && (!v.spectating || matches!(self.hold, Hold::Taken { .. }))
+            })
+    }
+
     /// Whether a change event means the view must be fetched again.
     pub fn is_news(&self, change: Change) -> bool {
         self.view.is_none() || change.version != self.version

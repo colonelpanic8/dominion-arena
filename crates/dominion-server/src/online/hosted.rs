@@ -22,11 +22,11 @@ use dominion_protocol::api::{
     OnlineAccountInfo, OnlineAttach, OnlineManagement, OnlineMatching, OnlineMode,
     OnlineObservation, OnlineOpponent, OnlineOutcome, OnlineRating, OnlineRatingPeriod,
     OnlineRatingPoint, OnlineRatingType, OnlineResign, OnlineResult, OnlineResultOpponent,
-    OnlineStart, SeatView,
+    OnlineStart, SeatView, UndoRequest, UndoState,
 };
 use dominion_protocol::lobby::{GameMeta, OfficialAccount, OfficialGame, SeatLevel, UserKind};
 pub(crate) use model::Shared;
-use model::{OfficialModel, model_action, model_seats};
+use model::{OfficialModel, cancel_undo, model_action, model_seats, undo};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -378,6 +378,7 @@ impl Hosted {
             .route("/matchmaking", axum::routing::delete(cancel_matchmaking))
             .route("/reconnect", post(reconnect))
             .route("/resign", post(resign))
+            .route("/undo", post(undo).delete(cancel_undo))
             .route("/chat", post(say))
             .route("/transcript", post(publish_transcript))
             .with_state(Web {
@@ -521,6 +522,35 @@ async fn no_cache(request: Request, next: Next) -> Response {
     );
     r
 }
+/// The table's undo setting, the account's request waiting on the others and whether its
+/// last was refused, for `view`.
+fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState {
+    use dominion_protocol::lobby::UndoRule;
+    let rule = match update.undo.setting {
+        Some(0) => UndoRule::Off,
+        Some(1) => UndoRule::Ask,
+        _ => UndoRule::Free,
+    };
+    let others = || view.opponents.iter().map(|p| p.index).collect::<Vec<_>>();
+    let request = (update.undo.asked)
+        .filter(|_| rule == UndoRule::Ask)
+        .zip(view.seat)
+        .map(|(decision, by)| UndoRequest {
+            by,
+            answers: update.reducer.decisions_from(decision),
+            waiting: others(),
+        });
+    // dominion.games doesn't say who refused: in a game of two, the other player.
+    let refused_by = match others().as_slice() {
+        [other] if update.undo.refused => Some(*other),
+        _ => None,
+    };
+    UndoState {
+        rule,
+        request,
+        refused_by,
+    }
+}
 /// What anyone may watch: the account's view without its decision.
 fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObservation {
     let now = crate::hub::now_ms();
@@ -528,14 +558,15 @@ fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObserva
     let game = update.reducer.view().ok().map(|mut view| {
         let deciding = view.decision.take().and(view.seat);
         view.spectating = true;
+        let undo = undo_state(&update, &view);
         SeatView {
             view,
             version: update.reducer.revision,
             deciding,
             table: update.reducer.table().unwrap_or_default(),
             undos: update.reducer.epoch,
-            can_undo: false,
-            undo: Default::default(),
+            can_undo: update.undo_target().is_some(),
+            undo,
             meta: GameMeta {
                 rated: update.mode == OnlineMode::Rated,
                 watchable: true,

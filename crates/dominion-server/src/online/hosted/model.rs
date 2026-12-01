@@ -340,3 +340,32 @@ pub(super) async fn model_action(
     }
     axum::Json(model_status(&web, &who)).into_response()
 }
+
+/// Whoever holds the account's seat asks dominion.games to take back its last answer.
+pub(super) async fn undo(State(web): State<Web>, headers: HeaderMap) -> Response {
+    holder_undo(&web, &headers, false).await
+}
+
+/// Whoever holds the account's seat withdraws its undo request.
+pub(super) async fn cancel_undo(State(web): State<Web>, headers: HeaderMap) -> Response {
+    holder_undo(&web, &headers, true).await
+}
+
+async fn holder_undo(web: &Web, headers: &HeaderMap, cancel: bool) -> Response {
+    let who = match model_user(web, headers) {
+        Ok(user) => user,
+        Err(e) => return e.into_response(),
+    };
+    let _guard = web.hosted.control.lock().await;
+    if !model_status(web, &who).iter().any(|s| s.holding) {
+        return refused("Hold the seat to take back its answers");
+    }
+    let done = match cancel {
+        false => web.hosted.client.undo().await,
+        true => web.hosted.client.cancel_undo().await,
+    };
+    match done {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => refused(e),
+    }
+}

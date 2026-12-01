@@ -113,8 +113,32 @@ fn use_running(owned: Option<String>) -> Running {
     }
 }
 
-/// What the owner of the account may do with its running game besides look.
-fn use_powers(running: Running) -> Powers {
+/// Takes back the last answer of the account's seat held here, or with `true` withdraws
+/// that request: dominion.games' answer comes with the game's next view.
+fn use_undo(account: Signal<Option<String>>, mut state: Signal<GameState>) -> Callback<bool> {
+    use_callback(move |cancel: bool| {
+        if state.peek().answering {
+            return;
+        }
+        state.write().answering = true;
+        spawn(async move {
+            let account = account.peek().clone();
+            let result = match cancel {
+                false => api::online_undo(account.as_deref()).await,
+                true => api::online_cancel_undo(account.as_deref()).await,
+            };
+            let mut st = state.write();
+            st.answering = false;
+            if let Err(e) = result {
+                st.error = Some(e.to_string());
+            }
+        });
+    })
+}
+
+/// What the owner of the account may do with its running game besides look, and whoever
+/// holds its seat: `undo`.
+fn use_powers(running: Running, undo: Callback<bool>) -> Powers {
     let management = running.management;
     let stop = use_callback(move |()| running.act.call(Upkeep::Pause));
     let start = use_callback(move |()| {
@@ -125,6 +149,8 @@ fn use_powers(running: Running) -> Powers {
     });
     Powers {
         resign: use_callback(move |()| running.act.call(Upkeep::Resign)),
+        undo: use_callback(move |()| undo.call(false)),
+        cancel_undo: use_callback(move |()| undo.call(true)),
         may_resign: use_memo(move || {
             (management.read().as_ref()).is_some_and(|m| m.running && m.game.is_some())
         }),
@@ -252,8 +278,9 @@ pub fn OnlinePage(account: Option<String>) -> Element {
     let shown = account.clone().or(primary());
     let owner = (shown.as_ref()).filter(|s| owned.iter().any(|a| &&a.id == s));
     let running = use_running(owner.cloned());
-    let powers = use_powers(running);
     let mut state = use_signal(GameState::default);
+    let undo = use_undo(id, state);
+    let powers = use_powers(running, undo);
     let game = use_signal(String::new);
     let summary = use_signal(|| None::<GameSummary>);
     use_context_provider(|| summary);

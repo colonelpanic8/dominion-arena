@@ -287,7 +287,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           the notes as they stood at a point of the log;
                           `use_notes` keeps a game's in `GameCtx::notes`, which the log's
                           marks and `AgentNotes` read
-  src/game/undo.rs        the undo request waiting: withdraw yours, allow or refuse another's
+  src/game/undo.rs        the Game tab's Undo row (`GameState::may_undo`: a seat of the page's
+                          own or one it holds); the undo request waiting: withdraw yours,
+                          allow or refuse another's
   src/game/replay.rs      `/game/<id>/replay`: a finished game on the table at any answer, stepped
                           or played through, as everyone or one seat saw it, its controls
                           under every tab of the column; the Agents tab has the agents'
@@ -325,9 +327,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           piles, play row, your hand and piles; status bar, buttons, decision
                           window; the right-hand column (`side::Column`: a strip of tabs
                           and the one picked at the column's whole height: the log with
-                          the "more" panel, Undo and Decks under it, the chat, the
+                          the "more" panel and Decks under it, the chat, the
                           shared seats, the agents' transcript, the Game tab with what
-                          the game is, the view, the sound and the ways out; a tab does
+                          the game is, the view, the sound, Undo and the ways out; a tab does
                           one thing, and a new control goes in the tab whose thing it
                           is), game end and score screen. Someone
                           watching sees the first player's area with hands face up; deck

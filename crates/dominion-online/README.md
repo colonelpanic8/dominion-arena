@@ -209,7 +209,14 @@ only after confirmation, including the snapshot roster check. A completed result
 authorizes leaving only its own table, never a subsequently assigned table. It
 never joins or takes over an unrelated human table. Spectators can be present at public
 matches, but the adapter uses only its own playing seat's legal view. Opponent
-undo requests are declined automatically. When the server offers to resign an
+undo requests are declined automatically. The account's own undo
+(`POST /api/online/{id}/undo`, `DELETE` to withdraw, for whoever holds its seat) asks
+the server, as the official client does, to go back to the decision of its last
+answer that was its own choice: not autoplayed, not one answered for it because it had
+one answer, not from setup, and in a rated game no further back than the start of its
+turn before this one. Granted (a bot game grants at once), the server sends the game
+afresh from that decision; a refusal (`UndoRequestDenied`, or `NO_SUCH_UNDO`, which is
+only logged) ends the request, and the connection stays. When the server offers to resign an
 opponent who left (its `TimeoutOffer`), the adapter takes it at once with a
 `TimeoutRequest`, in any game. Reconnect invalidates old decisions;
 process restart leaves the agent paused until explicitly resumed from the page.
@@ -344,8 +351,8 @@ Duration timing is described only as precisely as the server state allows.
 
 Questions support Choice, Number, Complex AND/OR, Delayed and Name, including
 position-versus-name ordinals, decline/default answers and top-first ordered
-answers. Cleanup reordering and controlled turns are supported. Undo requests in
-bot games, unsolicited player replacements and changes outside the
+answers. Cleanup reordering and controlled turns are supported. Another player's undo
+request in a bot game, unsolicited player replacements and changes outside the
 bot-only runtime policy stop gameplay for operator inspection. All of their wire
 payloads are decoded. Tournament and account workflows are library codecs, not
 MCP gameplay tools. Startup and reconnect must produce a supported snapshot before

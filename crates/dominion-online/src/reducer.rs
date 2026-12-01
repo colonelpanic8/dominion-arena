@@ -109,7 +109,26 @@ pub struct Reducer {
     /// snapshot lists a pile bottom first, and its last named card is the top.
     pile_cards: BTreeMap<i32, Vec<i32>>,
     pub logs: Vec<view::LogEntry>,
+    /// The log's decisions and turn starts by sequence number: what an undo names.
+    marks: Vec<(usize, Mark)>,
+    /// The decisions of this game answered for the account because they had one answer:
+    /// no undo goes back to one, as it would only be answered again.
+    forced: BTreeSet<i32>,
 }
+
+/// A log entry an undo request is worked out from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    /// A decision as dominion.games numbers it, and the seat that made it.
+    Decision {
+        index: i32,
+        seat: i32,
+        autoplayed: bool,
+    },
+    /// The start of a turn of a seat's own (not one between turns).
+    TurnStart { seat: i32 },
+}
+
 impl Reducer {
     pub fn new(catalog: Arc<Catalog>, player_id: i32) -> Self {
         Self {
@@ -134,6 +153,8 @@ impl Reducer {
             open_id: None,
             pile_cards: BTreeMap::new(),
             logs: Vec::new(),
+            marks: Vec::new(),
+            forced: BTreeSet::new(),
         }
     }
     pub fn invalidate(&mut self) {
@@ -250,6 +271,10 @@ impl Reducer {
             vp_tokens: i32::try_from(vp_tokens).ok()?,
         })
     }
+    /// The open question's index.
+    pub fn question_index(&self) -> Option<i32> {
+        self.question.as_ref().map(|q| q.index)
+    }
     /// Whether a question is open.
     pub fn asking(&self) -> bool {
         self.question.is_some()
@@ -345,11 +370,15 @@ impl Reducer {
         let before = (self.game_id == Some(snapshot.game_id))
             .then(|| Some((self.position()?, self.knowledge.clone())))
             .flatten();
+        if self.game_id != Some(snapshot.game_id) {
+            self.forced.clear();
+        }
         self.game_id = Some(snapshot.game_id);
         self.running = true;
         self.result = None;
         self.finished_scores.clear();
         self.logs.clear();
+        self.marks.clear();
         self.zones.clear();
         self.knowledge = Observations::default();
         self.known = Default::default();
@@ -1915,15 +1944,111 @@ impl Reducer {
         let start =
             usize::try_from(change.start_index).map_err(|_| invalid("negative log index"))?;
         self.logs.retain(|e| e.seq < start);
+        self.marks.retain(|(seq, _)| *seq < start);
         let mut unread = vec![];
         for (offset, entry) in change.entries.iter().enumerate() {
             match self.log_entry(start + offset, entry) {
                 Some(line) => self.logs.push(line),
                 None => unread.push(start + offset),
             }
+            if let Some(mark) = self.mark(entry) {
+                self.marks.push((start + offset, mark));
+            }
             self.learn(entry);
         }
         Ok(unread)
+    }
+    fn mark(&self, entry: &model::LogEntry) -> Option<Mark> {
+        match entry {
+            model::LogEntry::Decision {
+                decision_index,
+                player,
+                autoplayed,
+                ..
+            } => Some(Mark::Decision {
+                index: *decision_index,
+                seat: *player,
+                autoplayed: *autoplayed,
+            }),
+            model::LogEntry::Named {
+                name, arguments, ..
+            } => {
+                let key = self
+                    .catalog
+                    .enums
+                    .get("LogEntryNames")?
+                    .get(*name as usize)?;
+                match (key.as_str(), arguments.as_slice()) {
+                    ("NEW_TURN", [LogArgument::Turn { owner, kind, .. }]) if *kind != 1 => {
+                        Some(Mark::TurnStart { seat: *owner })
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+    /// The decision an undo of the account's last answer goes back to, as the official
+    /// client asks for it: the latest of its own in play that wasn't played automatically
+    /// or answered for it (`forced`). In a
+    /// `rated` game no further back than the first decision after the start of its turn
+    /// before this one (its latest turn while another player's runs).
+    pub fn undo_target(&self, rated: bool) -> Option<i32> {
+        if !self.running {
+            return None;
+        }
+        let seat = i32::from(self.seat()?);
+        let floor = if rated { self.undo_floor(seat) } else { 0 };
+        // Setup's decisions come before the first turn: there is nothing to take back.
+        let first_turn = (self.marks.iter())
+            .find(|(_, m)| matches!(m, Mark::TurnStart { .. }))
+            .map(|(seq, _)| *seq)?;
+        let played = (self.marks.iter()).filter(|(seq, _)| *seq > first_turn);
+        played.rev().find_map(|(_, mark)| match *mark {
+            Mark::Decision {
+                index,
+                seat: by,
+                autoplayed,
+            } if by == seat && !autoplayed && index >= floor && !self.forced.contains(&index) => {
+                Some(Some(index))
+            }
+            Mark::Decision { index, .. } if index < floor => Some(None),
+            _ => None,
+        })?
+    }
+    fn undo_floor(&self, seat: i32) -> i32 {
+        let starts: Vec<usize> = (self.marks.iter())
+            .filter(|(_, m)| *m == Mark::TurnStart { seat })
+            .map(|(seq, _)| *seq)
+            .collect();
+        let mine = self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.turn.owner_id == seat && s.turn.turn_type != 1);
+        let Some(&start) = starts
+            .len()
+            .checked_sub(if mine { 2 } else { 1 })
+            .and_then(|i| starts.get(i))
+        else {
+            return 0;
+        };
+        (self.marks.iter())
+            .find_map(|(seq, m)| match m {
+                Mark::Decision { index, .. } if *seq > start => Some(*index),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+    /// Marks the decision of question `index` as answered for the account, having one
+    /// answer.
+    pub fn forced(&mut self, index: i32) {
+        self.forced.insert(index);
+    }
+    /// How many decisions, every seat's, going back to decision `index` takes back.
+    pub fn decisions_from(&self, index: i32) -> u32 {
+        let n = (self.marks.iter())
+            .filter(|(_, m)| matches!(m, Mark::Decision { index: i, .. } if *i >= index))
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
     }
     /// Before the first turn every card a player has is one they are said to start with.
     fn learn(&mut self, entry: &model::LogEntry) {
