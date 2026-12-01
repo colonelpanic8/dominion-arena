@@ -53,8 +53,16 @@ pub async fn settings() -> Result<WebSettings> {
     imp::get("/api/settings", None).await
 }
 
-pub async fn games() -> Result<Vec<GameSummary>> {
-    imp::get("/api/games", None).await
+/// The games still running.
+pub async fn running_games() -> Result<Vec<GameSummary>> {
+    let games: Vec<GameSummary> = imp::get("/api/games?running=true", None).await?;
+    Ok(games.into_iter().filter(|g| g.running).collect())
+}
+
+/// Game `id`'s summary, if the server has the game.
+pub async fn game_summary(id: &str) -> Result<Option<GameSummary>> {
+    let games: Vec<GameSummary> = imp::get(&format!("/api/games?id={id}"), None).await?;
+    Ok(games.into_iter().find(|g| g.game_id == id))
 }
 
 pub async fn create_game(req: &NewGame) -> Result<Created> {

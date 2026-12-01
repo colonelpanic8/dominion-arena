@@ -864,8 +864,21 @@ async fn set_banned_cards(
     Ok(axum::Json(web_settings(&api, Some(&ident))))
 }
 
-async fn list(State(api): State<Api>) -> impl IntoResponse {
-    axum::Json(api.hub.list())
+#[derive(Deserialize, Default)]
+struct GamesQuery {
+    /// Only this game.
+    id: Option<String>,
+    /// Only the games still running.
+    #[serde(default)]
+    running: bool,
+}
+
+async fn list(
+    State(api): State<Api>,
+    q: Queried<GamesQuery>,
+) -> Json<Vec<dominion_protocol::api::GameSummary>> {
+    let q = query(q)?;
+    Ok(axum::Json(api.hub.list_of(q.id.as_deref(), q.running)))
 }
 
 async fn create(

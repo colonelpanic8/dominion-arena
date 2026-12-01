@@ -533,9 +533,7 @@ pub fn LobbyWatcher() -> Element {
         if started.is_some() {
             let game = id.clone();
             spawn(async move {
-                if let Ok(games) = api::games().await
-                    && let Some(g) = games.into_iter().find(|g| g.game_id == game)
-                {
+                if let Ok(Some(g)) = api::game_summary(&game).await {
                     store::set_last_kingdom(&tables::kingdom_code(&g));
                 }
             });

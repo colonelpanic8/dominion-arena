@@ -319,7 +319,7 @@ pub fn TablesTab() -> Element {
     let nav = navigator();
     let mut games = use_signal(|| None::<Result<Vec<GameSummary>, String>>);
     let load = move || async move {
-        let listed = api::games().await.map_err(|e| e.to_string());
+        let listed = api::running_games().await.map_err(|e| e.to_string());
         if *games.peek() != Some(listed.clone()) {
             games.set(Some(listed));
         }
