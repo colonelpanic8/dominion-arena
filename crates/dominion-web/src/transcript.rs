@@ -5,6 +5,7 @@ use crate::api;
 use crate::app::Route;
 use crate::notes::{Note, NoteKind, Standing, Turns};
 use dioxus::prelude::*;
+use dominion_protocol::card_words::expand_card_name_forms;
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
 use dominion_protocol::transcript::{
     TranscriptEntry, TranscriptKind as Kind, TranscriptPage as Page,
@@ -789,6 +790,7 @@ fn Body(kind: Kind, text: String, expand: bool) -> Element {
         Kind::Result | Kind::Call if !short(&text) => rsx! {
             details { open, summary { "{first}" span { class:"trace-lines", " · {lines} lines" } } pre { "{text}" } }
         },
+        Kind::Action => rsx! { pre { {expand_card_name_forms(&text).into_owned()} } },
         _ => rsx! { pre { "{text}" } },
     }
 }
@@ -817,6 +819,26 @@ fn Switch(label: String, on: Signal<bool>) -> Element {
 mod tests {
     use super::*;
     use dominion_protocol::transcript::TranscriptInput;
+
+    #[test]
+    fn saved_action_labels_render_card_name_forms() {
+        for (kind, expected) in [
+            (Kind::Action, "Tunnel: gain a Gold"),
+            (Kind::Message, "Tunnel: gain [^nGold]"),
+        ] {
+            let mut dom = VirtualDom::new_with_props(
+                Body,
+                BodyProps {
+                    kind,
+                    text: "Tunnel: gain [^nGold]".into(),
+                    expand: false,
+                },
+            );
+            assert!(dom.rebuild_to_vec().edits.iter().any(|edit| {
+                matches!(edit, dioxus::dioxus_core::Mutation::CreateTextNode { value, .. } if value == expected)
+            }));
+        }
+    }
 
     fn entry(
         sequence: u64,
