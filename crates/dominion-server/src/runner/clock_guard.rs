@@ -39,8 +39,8 @@ pub struct ClockGuardSettings {
     /// Whether the runner answers for a seat about to run out of time (default true).
     #[serde(default = "enabled")]
     pub enabled: bool,
-    /// Seconds of bank left, after the decision's free time, at which it answers
-    /// (default 6): enough for the answer to reach the game before the bank is spent.
+    /// Seconds of total clock time left (bank plus the decision's free time) at which it
+    /// answers (default 6): enough for the answer to reach the game before the clock is spent.
     #[serde(default = "margin_seconds")]
     pub margin_seconds: u32,
 }
@@ -92,9 +92,9 @@ enum Next {
     Answer(Box<AgentDecision>, u64),
 }
 
-/// The seat's bank as of `now_ms`, once the decision's free time is spent, while its own
+/// The seat's total clock time left as of `now_ms` (`bank + free - age`), while its own
 /// clock runs; `None` when its clock isn't running or isn't known.
-fn bank_left(reply: &Value, now_ms: u64) -> Option<u64> {
+fn time_left(reply: &Value, now_ms: u64) -> Option<u64> {
     let view = game_state(reply);
     let seat = view["seat"].as_u64()?;
     let (clock, info) = (&reply["clock"], &reply["clockInfo"]);
@@ -105,7 +105,7 @@ fn bank_left(reply: &Value, now_ms: u64) -> Option<u64> {
     let bank = clock["left"].get(seat)?.as_u64()?;
     let free = clock["free"].get(seat).and_then(Value::as_u64).unwrap_or(0);
     let age = now_ms.saturating_sub(info["asOfMs"].as_u64().unwrap_or(now_ms));
-    Some(bank.saturating_sub(age.saturating_sub(free)))
+    Some(bank.saturating_add(free).saturating_sub(age))
 }
 
 fn next(reply: &Value, game: &str, now_ms: u64, margin_ms: u64) -> Next {
@@ -119,7 +119,7 @@ fn next(reply: &Value, game: &str, now_ms: u64, margin_ms: u64) -> Next {
     let Some(decision) = view.get("decision").filter(|d| !d.is_null()) else {
         return Next::Wait;
     };
-    let Some(left) = bank_left(reply, now_ms) else {
+    let Some(left) = time_left(reply, now_ms) else {
         return Next::Sleep(POLL);
     };
     if left > margin_ms {
@@ -301,7 +301,7 @@ pub(crate) async fn run(
                 .and_then(|s| json["clock"]["left"].get(s))
                 .and_then(Value::as_u64);
             // A paused clock may start at any point during the next request.
-            let remaining = bank_left(&json, now).or(own_bank);
+            let remaining = time_left(&json, now).or(own_bank);
             bank_until = remaining.map(|ms| Instant::now() + Duration::from_millis(ms));
             match next(&json, &job.game_id, now, margin) {
                 Next::Done => return,
@@ -373,14 +373,14 @@ async fn answer(
             false => labels.join(", "),
         };
         eprintln!(
-            "dominion agents: clock guard answered {} in {} for {} with {chosen}: {:.1} s of bank left",
+            "dominion agents: clock guard answered {} in {} for {} with {chosen}: {:.1} s of clock left",
             d.id,
             job.game_id,
             job.agent,
             left as f64 / 1000.0
         );
         notices.push(format!(
-            "HARNESS CLOCK GUARD: your clock was about to run out ({:.1} s of bank left) with decision {} open, so the harness answered it for you with the least it allows ({chosen}). Decide faster: answer each decision promptly.",
+            "HARNESS CLOCK GUARD: your clock was about to run out ({:.1} s left) with decision {} open, so the harness answered it for you with the least it allows ({chosen}). Decide faster: answer each decision promptly.",
             left as f64 / 1000.0,
             d.id
         ));
@@ -429,10 +429,10 @@ mod tests {
             next(&view(30_000, 0, 1000), "g", 1000, margin),
             Next::Sleep(POLL)
         );
-        // Free time is spent first: 7 s of bank and 5 s free, 4 s on: one second to go.
+        // Free time is spent first: 7 s of bank and 5 s free, 4 s on: 8 s left (2 s to margin).
         assert_eq!(
             next(&view(7_000, 5_000, 1000), "g", 5_000, margin),
-            Next::Sleep(Duration::from_millis(1_000))
+            Next::Sleep(Duration::from_millis(2_000))
         );
         let Next::Answer(d, left) = next(&view(7_000, 5_000, 1000), "g", 7_000, margin) else {
             panic!("the bank is at the margin")
@@ -442,6 +442,49 @@ mod tests {
         assert_eq!(crate::steps::idle_answer(&d).indices, Some(vec![1]));
         assert_eq!(fallbacks(&d), vec![vec![1], vec![], vec![0]]);
         assert_eq!(labels(&d, &[1]), vec!["End Buy phase".to_string()]);
+    }
+
+    #[test]
+    fn low_bank_with_fresh_free_time_waits_until_total_time_reaches_margin() {
+        let margin = 6_000;
+        // Bank is already below the 6 s margin, but a fresh decision has 5 s of free time
+        // (~10.915 s real time remaining): sleep until total time reaches the margin.
+        let fresh = view(5_915, 5_000, 1_000);
+        assert_eq!(
+            next(&fresh, "g", 1_000, margin),
+            Next::Sleep(Duration::from_millis(4_915))
+        );
+        assert_eq!(
+            next(&fresh, "g", 5_000, margin),
+            Next::Sleep(Duration::from_millis(915))
+        );
+        let Next::Answer(d, left) = next(&fresh, "g", 5_915, margin) else {
+            panic!("total time left has reached the margin")
+        };
+        assert_eq!((d.id.as_str(), left), ("d1", 6_000));
+
+        // Even with 3 s bank + 5 s free (8 s total), the guard waits 2 s before answering.
+        let lower_bank = view(3_000, 5_000, 1_000);
+        assert_eq!(
+            next(&lower_bank, "g", 1_000, margin),
+            Next::Sleep(Duration::from_millis(2_000))
+        );
+        let Next::Answer(_, left) = next(&lower_bank, "g", 3_000, margin) else {
+            panic!("total time left has reached the margin")
+        };
+        assert_eq!(left, 6_000);
+
+        // Once free time is exhausted, low bank answers immediately.
+        let Next::Answer(_, left) = next(&view(5_915, 0, 1_000), "g", 1_000, margin) else {
+            panic!("exhausted free time with low bank should answer immediately")
+        };
+        assert_eq!(left, 5_915);
+
+        // If bank + free is already at or below the margin, answer immediately.
+        let Next::Answer(_, left) = next(&view(0, 5_000, 1_000), "g", 1_000, margin) else {
+            panic!("total time below margin should answer immediately")
+        };
+        assert_eq!(left, 5_000);
     }
 
     #[test]
