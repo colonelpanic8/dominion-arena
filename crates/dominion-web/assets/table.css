@@ -645,8 +645,8 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   font-size: calc(1.6 * var(--vh));
 }
 .dt-side-loading { right: 0; top: 0; width: 23vw; height: 100vh; }
-.dt-side-tabs { flex: none; display: flex; font-size: calc(1.7 * var(--vh)); border-bottom: calc(0.2 * var(--vh)) solid #aaa; background: rgba(255, 255, 255, 0.05); }
-.dt-side-tabs button { flex: 1 1 0; min-width: 0; height: 2.7em; padding: 0 0.2em; display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; border: 0; border-left: 1px solid rgba(255, 255, 255, 0.1); border-radius: 0; background: none; color: #cfc8b3; font: 700 1em/1 var(--ui); cursor: pointer; }
+.dt-side-tabs { flex: none; display: flex; flex-wrap: wrap; font-size: calc(1.7 * var(--vh)); border-bottom: calc(0.2 * var(--vh)) solid #aaa; background: rgba(255, 255, 255, 0.05); }
+.dt-side-tabs button { flex: 1 0 min-content; max-width: 100%; height: 2.7em; padding: 0 0.2em; display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; border: 0; border-left: 1px solid rgba(255, 255, 255, 0.1); border-radius: 0; background: none; color: #cfc8b3; font: 700 1em/1 var(--ui); cursor: pointer; }
 .dt-side-tabs button:first-child { border-left: 0; }
 .dt-side-tabs button:hover { color: #fff; }
 .dt-side-tabs button.on { color: #fff; background: linear-gradient(rgba(236, 137, 41, 0.34), rgba(236, 137, 41, 0.08)); box-shadow: inset 0 calc(0.35 * var(--vh)) 0 #ec8929; }
