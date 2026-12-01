@@ -319,6 +319,17 @@ pub(super) fn available_time(reply: &Value, now_ms: u64) -> Option<(u64, u64)> {
     Some((bank, available))
 }
 
+/// Default wall-clock limit for an analyst evaluation when its profile does not set
+/// `response_seconds`. Matches `Harness::reply`'s default (300 s) so high-effort
+/// reasoning models (such as `gemini-4-neon-high`) are not cut off mid-thought.
+const DEFAULT_ANALYSIS_SECONDS: u32 = 300;
+
+fn analysis_timeout(spec: &crate::runner::AgentSpec) -> Duration {
+    Duration::from_secs(u64::from(
+        spec.response_seconds.unwrap_or(DEFAULT_ANALYSIS_SECONDS),
+    ))
+}
+
 struct Analysis {
     full: String,
     note: Option<String>,
@@ -330,13 +341,10 @@ async fn analyze(
     board: Value,
     brief: &str,
 ) -> Result<Analysis, String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-    let answer = tokio::time::timeout_at(
-        deadline,
-        model.analyze(dir, brief, &board.to_string(), deadline),
-    )
-    .await
-    .map_err(|_| "analysis deadline elapsed".to_string())??;
+    let deadline = tokio::time::Instant::now() + analysis_timeout(model.spec());
+    let answer = model
+        .analyze(dir, brief, &board.to_string(), deadline)
+        .await?;
     if answer.trim().is_empty() {
         return Err("empty analyst reply".into());
     }
@@ -372,6 +380,21 @@ fn strategy_note(answer: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn analysis_timeout_defaults_to_five_minutes_and_respects_profile_override() {
+        let mut spec: crate::runner::AgentSpec = serde_json::from_value(json!({
+            "name": "Neon High",
+            "program": "antigravity",
+            "model": "gemini-4-neon-high"
+        }))
+        .unwrap();
+        assert_eq!(analysis_timeout(&spec), Duration::from_secs(300));
+        spec.response_seconds = Some(420);
+        assert_eq!(analysis_timeout(&spec), Duration::from_secs(420));
+        spec.response_seconds = Some(90);
+        assert_eq!(analysis_timeout(&spec), Duration::from_secs(90));
+    }
 
     #[test]
     fn a_long_analysis_delivers_its_conclusion() {

@@ -837,14 +837,15 @@ its first decision to its first move.
 Set `background = true` to request another assessment starting on turn five,
 then every four turns or as piles approach exhaustion. One analysis runs at a
 time. Notes are delivered on relevant decisions and expire when the position
-changes. Each background request has a two-minute deadline and uses provider
-capacity. Existing per-profile `opening_analyst` settings are a fallback for
-explicit Clock-aware launches when the runner has no global analyst configured.
+changes. Each analyst request has a five-minute deadline by default (or the
+analyst profile's `response_seconds`) and uses provider capacity. Existing
+per-profile `opening_analyst` settings are a fallback for explicit Clock-aware
+launches when the runner has no global analyst configured.
 
 Every seat the runner plays on a timed game, whatever its program or strategy, has a
 **clock guard**: a session of its own beside the player, across its attempts and the
 gaps between them, that answers one of the seat's decisions only when it is still open
-with the seat's bank (after the decision's free time) down to the margin. It answers
+with the seat's remaining clock time (bank plus the decision's free time) down to the margin. It answers
 with the least the decision allows, the rule an idle solo seat follows: end the phase,
 else decline, else choose nothing, else the first options. That keeps the seat in the
 game without playing for it. Decision ids settle a race with the player: the later

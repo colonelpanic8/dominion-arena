@@ -71,27 +71,35 @@ impl AnalysisModel {
         spec.response_seconds = Some(
             spec.response_seconds
                 .unwrap_or(u32::MAX)
-                .min(seconds as u32),
+                .min(u32::try_from(seconds).unwrap_or(u32::MAX)),
         );
         let mut brief = brief.to_owned();
         harness::append_live_guidance(&mut brief, self.sandbox.playbook.as_deref())?;
         log.record("analysis_request", json!({"program":spec.program,"model":spec.model,"instructions":brief,"position":position}))?;
-        let result = match spec.program {
-            Program::OpenAi => crate::openai::analyze(&spec, &brief, position, &mut log).await,
-            Program::Anthropic => {
-                crate::anthropic::analyze(&spec, &brief, position, &mut log).await
+        let run = async {
+            match spec.program {
+                Program::OpenAi => crate::openai::analyze(&spec, &brief, position, &mut log).await,
+                Program::Anthropic => {
+                    crate::anthropic::analyze(&spec, &brief, position, &mut log).await
+                }
+                Program::T3Code => Err("T3 Code does not offer isolated analysis".into()),
+                Program::Claude | Program::Codex | Program::Antigravity => {
+                    let mut sandbox = self.sandbox.clone();
+                    sandbox.playbook = None;
+                    let mut session = Harness::new(&spec, &sandbox, dir)?;
+                    session.set_brief(&spec, brief)?;
+                    session.reply(&spec, position, &mut log).await
+                }
             }
-            Program::T3Code => Err("T3 Code does not offer isolated analysis".into()),
-            Program::Claude | Program::Codex | Program::Antigravity => {
-                let mut sandbox = self.sandbox.clone();
-                sandbox.playbook = None;
-                let mut session = Harness::new(&spec, &sandbox, dir)?;
-                session.set_brief(&spec, brief)?;
-                session.reply(&spec, position, &mut log).await
-            }
-        }?;
-        log.record("analysis_response", json!({"text":result}))?;
-        Ok(result)
+        };
+        let result = tokio::time::timeout_at(deadline, run)
+            .await
+            .unwrap_or_else(|_| Err("analysis deadline elapsed".to_string()));
+        match &result {
+            Ok(text) => log.record("analysis_response", json!({"text": text}))?,
+            Err(error) => log.record("analysis_error", json!({"error": error}))?,
+        }
+        result
     }
 }
 
@@ -303,4 +311,39 @@ pub(crate) async fn play_with_plan(
     }
     archive.finish_publish().await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_analysis_records_analysis_error_in_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "name": "T3",
+            "program": "t3code"
+        }))
+        .unwrap();
+        let model = AnalysisModel::new(&spec, &Sandbox::default());
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let err = model
+            .analyze(dir.path(), "brief", "{}", deadline)
+            .await
+            .unwrap_err();
+        assert!(err.contains("isolated analysis"), "{err}");
+        let lines: Vec<serde_json::Value> =
+            std::fs::read_to_string(dir.path().join("interactions.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+        assert!(lines.iter().any(|e| e["kind"] == "analysis_request"));
+        assert!(lines.iter().any(|e| {
+            e["kind"] == "analysis_error"
+                && e["data"]["error"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("isolated analysis"))
+        }));
+    }
 }
