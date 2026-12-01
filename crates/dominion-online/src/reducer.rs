@@ -1079,9 +1079,7 @@ impl Reducer {
                 }
                 if matches!(zone.kind, 7 | 34) {
                     let tokens = |kind| {
-                        let on_it = |c: &&model::Counter| {
-                            c.zone == zone.index && c.kind == kind && c.is_visible
-                        };
+                        let on_it = |c: &&model::Counter| c.zone == zone.index && c.kind == kind;
                         let n: i32 = state.counters.iter().filter(on_it).map(|c| c.value).sum();
                         (n != 0).then_some(n)
                     };
@@ -1167,32 +1165,29 @@ impl Reducer {
                             embargo: state
                                 .counters
                                 .iter()
-                                .filter(|c| c.zone == zone.index && c.kind == 9 && c.is_visible)
+                                .filter(|c| c.zone == zone.index && c.kind == 9)
                                 .map(|c| c.value.max(0) as u32)
                                 .sum(),
                             blockade: state
                                 .counters
                                 .iter()
-                                .filter(|c| {
-                                    c.zone == zone.index
-                                        && c.kind == BLOCKADE_TOKENS
-                                        && c.is_visible
-                                })
+                                .filter(|c| c.zone == zone.index && c.kind == BLOCKADE_TOKENS)
                                 .map(|c| c.value.max(0) as u32)
                                 .sum(),
-                            trade_route: state.counters.iter().any(|c| {
-                                c.zone == zone.index && c.kind == 10 && c.is_visible && c.value > 0
-                            }),
+                            trade_route: state
+                                .counters
+                                .iter()
+                                .any(|c| c.zone == zone.index && c.kind == 10 && c.value > 0),
                             vp: state
                                 .counters
                                 .iter()
-                                .filter(|c| c.zone == zone.index && c.kind == 7 && c.is_visible)
+                                .filter(|c| c.zone == zone.index && c.kind == 7)
                                 .map(|c| c.value)
                                 .sum(),
                             debt: state
                                 .counters
                                 .iter()
-                                .filter(|c| c.zone == zone.index && c.kind == 6 && c.is_visible)
+                                .filter(|c| c.zone == zone.index && c.kind == 6)
                                 .map(|c| c.value)
                                 .sum(),
                             players: state
@@ -1223,17 +1218,7 @@ impl Reducer {
             .ok()
             .filter(|i| (*i as usize) < state.players.len());
         let counter = |kind| {
-            state
-                .counters
-                .iter()
-                .find(|c| {
-                    c.kind == kind
-                        && c.owner == state.turn.owner_id
-                        && c.zone < 0
-                        && c.card < 0
-                        && c.is_visible
-                })
-                .and_then(|c| u32::try_from(c.value).ok())
+            player_counter(state, state.turn.owner_id, kind).and_then(|v| u32::try_from(v).ok())
         };
         let turn = view::TurnView {
             number: u32::try_from(state.turn.turn_number).ok(),
@@ -1407,7 +1392,6 @@ impl Reducer {
         let mut notes = Vec::new();
         for c in &state.counters {
             if c.kind == SINISTER_PLOT
-                && c.is_visible
                 && let Ok(seat) = u8::try_from(c.owner)
                 && let Some(p) = state.players.get(usize::from(seat))
                 && p.bought_projects.iter().any(|&project| {
@@ -1532,7 +1516,7 @@ impl Reducer {
     /// Nobody's Favor tokens on a Supply pile, in a game with Family of Inventors, which
     /// puts them there: the Ally's name and the pile's.
     fn inventors_favors(&self, c: &model::Counter) -> Option<(String, String)> {
-        if c.kind != FAVORS || c.owner >= 0 || !c.is_visible || c.value == 0 {
+        if c.kind != FAVORS || c.owner >= 0 || c.value == 0 {
             return None;
         }
         let pile = self.zone(c.zone).ok()?;
@@ -1562,7 +1546,7 @@ impl Reducer {
                 (false, false) => false,
             };
             let shown = shown || self.inventors_favors(c).is_some();
-            if c.owner != owner || !c.is_visible || shown || c.value == 0 {
+            if c.owner != owner || shown || c.value == 0 {
                 continue;
             }
             let mut name = self
@@ -1730,16 +1714,7 @@ impl Reducer {
             })
             .collect();
         let deck = by_kind.remove(&1).unwrap_or_default();
-        let count = |kind| {
-            state
-                .counters
-                .iter()
-                .find(|c| {
-                    c.kind == kind && c.owner == owner && c.zone < 0 && c.card < 0 && c.is_visible
-                })
-                .map(|c| c.value)
-                .unwrap_or_default()
-        };
+        let count = |kind| player_counter(state, owner, kind).unwrap_or_default();
         let token = |kind| {
             state
                 .tokens
@@ -2359,12 +2334,22 @@ fn title(name: &str) -> String {
         Some(first) => first.to_uppercase().collect::<String>() + &c.as_str().to_lowercase(),
     }
 }
-/// A zone's name in a view, one of `dominion_protocol::contract`'s: cards being revealed
-/// or looked at are `looking`, and those the official client keeps out of sight for a
-/// question are set aside.
+
+/// `owner`'s counter of `kind` as the official client finds it (`Player.getCounter`): the
+/// first they own, regardless of `zone`, `card`, or `is_visible`. Only `CounterNames.POINTS`
+/// checks `is_visible` in the official client (`PlayerInfoView.redrawVP`).
+fn player_counter(state: &model::GameState, owner: i32, kind: i32) -> Option<i32> {
+    (state.counters.iter())
+        .find(|c| c.owner == owner && c.kind == kind)
+        .map(|c| c.value)
+}
+
 /// The official client's `CounterNames.BLOCKADE_TOKENS`.
 const BLOCKADE_TOKENS: i32 = 14;
 
+/// A zone's name in a view, one of `dominion_protocol::contract`'s: cards being revealed
+/// or looked at are `looking`, and those the official client keeps out of sight for a
+/// question are set aside.
 fn zone_key(kind: i32) -> &'static str {
     match kind {
         4..=7 | 13 | DRUID_BOONS | MOUSE_CARD | 32 | 34 => "pile",
