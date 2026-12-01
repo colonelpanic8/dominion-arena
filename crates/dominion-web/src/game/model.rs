@@ -461,11 +461,6 @@ fn Asides(
     }));
     rsx! {
         ol { id: "seat-asides", class: "model-notes", "data-asides": "{asides.len()}",
-            if asides.is_empty() {
-                li { class: "model-note-none",
-                    "Nothing asked yet. Ask {model} about its game: it is answered on the side, and {model} plays on without being told."
-                }
-            }
             for a in asides.iter() {
                 li { key: "q{a.id}", class: "model-note", "data-asked": "1",
                     span { class: "model-note-when",
@@ -538,9 +533,7 @@ pub fn SeatPane() -> Element {
     // Its model plays the seat and answers questions on the side.
     let aside = now == At::Model && current.aside;
     let say = match (now, current.attach, &stopped) {
-        (At::Model, ..) if aside => Some(format!(
-            "{model} is playing {whose} seat. What you ask is answered on the side while it plays on; what you tell it reaches it with its next decision."
-        )),
+        (At::Model, ..) if aside => None,
         (At::Model, ..) => Some(format!(
             "{model} is playing {whose} seat. What you write reaches it with its next decision."
         )),
