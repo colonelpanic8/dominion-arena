@@ -94,6 +94,8 @@ enum Command {
     },
     /// Play a deck out alone, in a game whose other seats sit idle.
     Solo(SoloArgs),
+    /// The dominion-bench benchmarks: kingdom evaluations and decision replays.
+    Bench(dominion_server::bench::BenchArgs),
 }
 
 #[derive(Subcommand)]
@@ -755,6 +757,7 @@ async fn main() -> ExitCode {
         },
         Command::Games { socket, command } => games(socket, command, &config).await,
         Command::Solo(args) => solo(args, &config),
+        Command::Bench(args) => dominion_server::bench::run(args, &config).await,
         Command::SandboxForward { .. } => unreachable!("handled before the settings load"),
         Command::T3Login => match &config.t3code {
             None => Err("add [t3code] to the settings file".into()),

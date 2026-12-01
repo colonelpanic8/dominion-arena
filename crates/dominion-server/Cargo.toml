@@ -32,6 +32,8 @@ argon2 = "0.5"
 sha2 = "0.10"
 rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+regex = "1"
+tempfile = "3.27.0"
 
 [lints]
 workspace = true
@@ -41,5 +43,4 @@ dominion-web = { path = "../dominion-web" }
 tokio = { version = "1.54.1", features = ["test-util"] }
 socket2 = "0.6"
 tokio-tungstenite = "0.28"
-tempfile = "3.27.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }

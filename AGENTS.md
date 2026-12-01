@@ -164,6 +164,22 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
   src/t3.rs               T3 MCP client bridge: per-seat conversations, game tool calls,
                           OAuth sign-in
   src/solo.rs             `dominion solo`: a game kept in a file, its other seats idle
+  src/bench/              `dominion bench`: dominion-bench's benchmarks (README
+                          "Benchmarks"), asking models through the harnesses and direct
+                          agents above (`backend.rs`); a CLI answer whose shape is set
+                          (`Harness::output_schema`) or that reads only the playbook
+                          (`allow_playbook_tools`) goes through the same sandbox
+    kingdom.rs eval.rs    kingdom-analysis cases checked, their blind briefs (the cards'
+                          text and what they bring in, from `Card::related` and
+                          `uses_pile`), sandboxes and evaluations across playbook revisions
+    playbook.rs           a playbook at a git revision or its working tree; the path a
+                          read named, with `.agents/skills` and `.claude/skills` read as
+                          `skills` (what git keeps)
+    decision/             decision points captured from a runner archive in every
+                          runner's form (`capture.rs`), as `decision-bench@1` (`ir.rs`);
+                          counterfactual patches (`transform.rs`: a read made again at its
+                          lines, a direct agent's by its own `read_file`); grading and
+                          reports (`grade.rs`)
   src/steps.rs            named steps (`play A, B; treasures; buy C; next`) for solo and the
                           MCP `steps` tool
   src/setup_cards.rs      what a finished game was set up with besides its Kingdom piles
