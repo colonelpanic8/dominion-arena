@@ -3,9 +3,9 @@
 use dominion_agent::Answer;
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{
-    Arranged, Beyond, Credentials, History, HistoryQuery, MatchRequest, NewInvite, NewTable,
-    Opponents, PlayedBy, QueueState, SeatEdit, SeatKind, Source, TableSpec, UndoRule, UserKind,
-    Venue,
+    Arranged, Beyond, ChatKind, Credentials, History, HistoryQuery, MatchRequest, NewInvite,
+    NewTable, Opponents, PlayedBy, QueueState, SeatEdit, SeatKind, Source, TableSpec, UndoRule,
+    UserKind, Venue,
 };
 use dominion_server::arena::{Arena, Error, Ident, Settings, SkillAnchor};
 use dominion_server::hub::{Hub, Seat, Timing};
@@ -938,6 +938,12 @@ fn an_automatch_undo_waits_for_the_opponent_to_allow_it() {
     assert_eq!(refused.undo.request, None);
     assert_eq!(refused.undo.refused_by, Some(other.seat.0));
     assert_eq!(refused.undos, 0);
+    let said = arena.chat_log(&format!("game-{game}"), 0).messages;
+    let last = said.last().unwrap();
+    assert_eq!(last.kind, ChatKind::System);
+    let v = view(&seat).view;
+    let (asker, refuser) = (v.you.unwrap().name, v.opponents[0].name.clone());
+    assert_eq!(last.text, format!("{refuser} refused {asker}'s undo."));
 
     assert!(!arena.hub.undo(&seat, None).unwrap());
     assert_eq!(view(&seat).undo.refused_by, None);
@@ -966,6 +972,19 @@ fn an_automatch_undo_waits_for_the_opponent_to_allow_it() {
         answer_first(&arena, &game);
         assert_eq!(view(&seat).undo.request, None);
     }
+    let _ = arena.hub.cancel_undo(&seat);
+
+    // A refusal lasts until anyone answers.
+    let seat = answer_first(&arena, &game);
+    let other = Seat {
+        seat: PlayerId(1 - seat.seat.0),
+        ..seat.clone()
+    };
+    assert!(!arena.hub.undo(&seat, None).unwrap());
+    assert!(!arena.hub.answer_undo(&other, false).unwrap());
+    assert!(view(&seat).undo.refused_by.is_some());
+    answer_first(&arena, &game);
+    assert_eq!(view(&seat).undo.refused_by, None);
 }
 
 #[test]
