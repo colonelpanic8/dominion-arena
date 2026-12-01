@@ -194,7 +194,9 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           producer only shows up here
   src/online/             dominion.games played through `dominion-online`: `runtime.rs`
                           keeps an account's connection, `hosted.rs` serves it from
-                          `dominion serve` (watching as a `SeatView`, management),
+                          `dominion serve` (watching as a `SeatView`, management;
+                          `hosted/feed.rs`: a watcher's `events`, the log's changed
+                          end only after the first),
                           `mcp.rs` its MCP session, `recordings.rs` each game the
                           client was fed (`dominion_online::record::Input`) and its
                           replay at any step

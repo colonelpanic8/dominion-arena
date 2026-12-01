@@ -393,6 +393,52 @@ fn a_whole_view_takes_the_place_of_a_rewritten_log_another_game_or_restarted_cou
     );
 }
 
+#[test]
+fn a_change_giving_the_end_of_the_log_goes_on_only_from_the_view_it_names() {
+    use dominion_protocol::api::LogTail;
+    let table = Table::new("g", config(&["Village"], 1), vec![]).unwrap();
+    let whole = |version, undos, texts: &[&str]| whole_view(&table, version, undos, texts);
+    // A view with only `texts` as its log, their seqs from `from` on.
+    let tail = |version, since, from: usize, texts: &[&str]| {
+        let mut sv = whole(version, 1, texts);
+        for (i, e) in sv.view.since_last_decision.iter_mut().enumerate() {
+            e.seq = from + i;
+        }
+        (sv, LogTail { since, from })
+    };
+    let mut st = GameState::default();
+    let (sv, t) = tail(4, 3, 2, &["c"]);
+    assert!(!st.follows(&sv, t));
+    st.apply_whole(whole(3, 1, &["a plays a Copper", "a plays a Copper"]));
+    // dominion.games merged the two lines into one, then went on.
+    for (version, from, given, log) in [
+        (4, 0, &["a plays 2 Coppers"][..], &["a plays 2 Coppers"][..]),
+        (5, 1, &["b"], &["a plays 2 Coppers", "b"]),
+        (5, 2, &[], &["a plays 2 Coppers", "b"]),
+        (7, 1, &[], &["a plays 2 Coppers"]),
+    ] {
+        let (sv, t) = tail(version, st.version, from, given);
+        assert!(st.follows(&sv, t), "version {version}");
+        st.apply_tail(sv, t);
+        assert_eq!(st.version, version);
+        assert_eq!(texts(&st), log);
+        assert_eq!(
+            st.view.as_ref().map(|v| v.game.id.as_deref()),
+            Some(Some("g"))
+        );
+    }
+    // A change missed, other counters, another game: none goes on from what is held.
+    let (sv, t) = tail(9, 8, 1, &["c"]);
+    assert!(!st.follows(&sv, t));
+    let (mut sv, t) = tail(8, 7, 1, &["c"]);
+    assert!(st.follows(&sv, t));
+    sv.undos = 2;
+    assert!(!st.follows(&sv, t));
+    sv.undos = 1;
+    sv.view.game.id = Some("h".into());
+    assert!(!st.follows(&sv, t));
+}
+
 /// One seat's client: loads with `logFrom=0`, refetches from its cursor (or from 0 after
 /// an undo), and takes the response to each of its answers.
 struct Client {

@@ -203,14 +203,28 @@ fn use_owned() -> Vec<OfficialAccount> {
         .collect()
 }
 
-fn apply(mut state: Signal<GameState>, mut game: Signal<String>, update: OnlineObservation) {
+/// Takes in what the server says of the account. False, taking in nothing, when it gives
+/// only part of a log that what is held doesn't go on to: the whole must be fetched.
+fn apply(
+    mut state: Signal<GameState>,
+    mut game: Signal<String>,
+    update: OnlineObservation,
+) -> bool {
+    if let (Some(sv), Some(tail)) = (&update.game, update.log_tail)
+        && !state.peek().follows(sv, tail)
+    {
+        return false;
+    }
     table::before_change();
     let mut st = state.write();
     match update.game {
         Some(sv) => {
             game.set(sv.view.game.id.clone().unwrap_or_default());
             st.server_ahead = crate::game::server_ahead(sv.meta.now, st.server_ahead);
-            st.apply_whole(sv);
+            match update.log_tail {
+                Some(tail) => st.apply_tail(sv, tail),
+                None => st.apply_whole(sv),
+            }
         }
         None => *st = GameState::default(),
     }
@@ -218,6 +232,7 @@ fn apply(mut state: Signal<GameState>, mut game: Signal<String>, update: OnlineO
     st.error = update
         .error
         .or_else(|| (!update.connected).then(|| "Official connection is disconnected".into()));
+    true
 }
 
 /// An official account's game on the table, for anyone to watch: `account` none is the
