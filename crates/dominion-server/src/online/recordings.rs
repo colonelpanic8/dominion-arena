@@ -6,7 +6,7 @@
 //! never the client.
 
 use dominion_online::{
-    catalog::{Catalog, VERSION},
+    catalog::{Catalog, LIVE_VERSION as VERSION},
     model,
     record::Input,
     reducer::Reducer,
@@ -372,7 +372,7 @@ impl Replays {
             .ok_or_else(missing)?;
         let bytes = fs::read(&path).map_err(|_| missing())?;
         let catalog = Arc::new(
-            Catalog::from_bundle(&bytes)
+            Catalog::from_bundle_for(client, &bytes)
                 .map_err(|e| Refused::Failed(format!("reading {}: {e}", path.display())))?,
         );
         catalogs.insert(client.into(), catalog.clone());

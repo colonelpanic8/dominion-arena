@@ -105,7 +105,7 @@ impl Host {
         }
         let path = match &config.official_server_catalog_file {
             Some(path) => path.clone(),
-            None => crate::online::cache_file(config)?,
+            None => crate::online::cache_file(config, dominion_online::catalog::VERSION)?,
         };
         let bytes = std::fs::read(&path).map_err(|e| format!(
             "official_server_catalog_file {}: {e}; run dominion online sync or set the file path",

@@ -10,6 +10,9 @@ use crate::{Error, Result};
 pub const VERSION: &str = "2.3.7";
 pub const BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.3.7.min.js";
 pub const BODY_SHA256: &str = "53f5163219f75d782e971d9dd96337a016c1f4d2c23a51476f50700ec6a816dc";
+pub const LIVE_VERSION: &str = "2.3.8";
+pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.3.8.min.js";
+const LIVE_BODY_SHA256: &str = "e05c44d51d6c147f7e8fcbc12d6b2a17ebc4c80baf002a2751d1c889fb516151";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CardInfo {
@@ -45,10 +48,19 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn from_bundle(bytes: &[u8]) -> Result<Self> {
+        Self::from_bundle_for(VERSION, bytes)
+    }
+
+    pub fn from_bundle_for(version: &str, bytes: &[u8]) -> Result<Self> {
+        let expected = match version {
+            VERSION => BODY_SHA256,
+            LIVE_VERSION => LIVE_BODY_SHA256,
+            _ => return Err(Error::Unsupported(format!("client version {version}"))),
+        };
         let hash = format!("{:x}", Sha256::digest(bytes));
-        if hash != BODY_SHA256 {
+        if hash != expected {
             return Err(Error::Unsupported(format!(
-                "client bundle hash {hash}; expected {VERSION} / {BODY_SHA256}"
+                "client bundle hash {hash}; expected {version} / {expected}"
             )));
         }
         let source = std::str::from_utf8(bytes)
