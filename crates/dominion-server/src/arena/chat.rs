@@ -94,6 +94,12 @@ impl Arena {
         Ok(())
     }
 
+    /// The server says `line` in game `game`'s chat.
+    pub(super) fn announce(&self, game: &str, line: &str) {
+        lock(&self.state).say(&format!("game-{game}"), "", ChatKind::System, line);
+        self.hub.chat_said(game);
+    }
+
     /// The name `ident` speaks under.
     pub fn name_of(&self, ident: &Ident) -> Result<String> {
         Ok(self.user(&ident.user)?.name)

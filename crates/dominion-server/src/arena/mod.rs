@@ -393,7 +393,8 @@ impl Arena {
             draining: Default::default(),
             start_checks: Mutex::default(),
         });
-        let (on_end, users, ratings) = (
+        let (on_end, users, ratings, announce) = (
+            Arc::downgrade(&arena),
             Arc::downgrade(&arena),
             Arc::downgrade(&arena),
             Arc::downgrade(&arena),
@@ -411,6 +412,11 @@ impl Arena {
             move |owners| match ratings.upgrade() {
                 Some(arena) => arena.seat_ratings(owners),
                 None => vec![],
+            },
+            move |game, line| {
+                if let Some(arena) = announce.upgrade() {
+                    arena.announce(game, line);
+                }
             },
         );
         arena.restore_model_hosts().map_err(failed)?;

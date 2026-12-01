@@ -366,7 +366,7 @@ struct Request {
 #[derive(Default)]
 struct Undoing {
     request: Option<Request>,
-    /// Per seat: who refused its last request, until it acts again.
+    /// Per seat: who refused its last request, until it asks again or anyone answers.
     refused: Vec<Option<PlayerId>>,
 }
 
@@ -767,6 +767,7 @@ impl Index {
 type OnEnd = Box<dyn Fn(Ended) + Send + Sync>;
 type Users = Box<dyn Fn(&[Option<String>]) -> Vec<Option<UserRef>> + Send + Sync>;
 type Ratings = Box<dyn Fn(&[Option<String>]) -> Vec<Option<RatingInfo>> + Send + Sync>;
+type Announce = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 /// How many games read from `expired/` are kept loaded.
 const ARCHIVE_CACHE: usize = 16;
@@ -792,6 +793,8 @@ pub struct Hub {
     users: OnceLock<Users>,
     /// Account ids to their ratings, called with no lock held.
     ratings: OnceLock<Ratings>,
+    /// Says a line in a game's chat (its id, the line), called with no lock held.
+    announce: OnceLock<Announce>,
     /// What new games' event streams are written in.
     encoding: Mutex<Encoding>,
     /// Whether new games are recorded (where games are saved).
@@ -810,6 +813,7 @@ impl Default for Hub {
             on_end: OnceLock::new(),
             users: OnceLock::new(),
             ratings: OnceLock::new(),
+            announce: OnceLock::new(),
             encoding: Mutex::default(),
             record: AtomicBool::new(true),
         }
@@ -1474,16 +1478,19 @@ impl Hub {
     }
 
     /// `on_end` is called whenever a game ends, `users` to name the accounts playing a
-    /// game's seats and `ratings` for their ratings. None may be set twice.
+    /// game's seats, `ratings` for their ratings and `announce` to say a line in a
+    /// game's chat. None may be set twice.
     pub fn set_hooks(
         &self,
         on_end: impl Fn(Ended) + Send + Sync + 'static,
         users: impl Fn(&[Option<String>]) -> Vec<Option<UserRef>> + Send + Sync + 'static,
         ratings: impl Fn(&[Option<String>]) -> Vec<Option<RatingInfo>> + Send + Sync + 'static,
+        announce: impl Fn(&str, &str) + Send + Sync + 'static,
     ) {
         let _ = self.on_end.set(Box::new(on_end));
         let _ = self.users.set(Box::new(users));
         let _ = self.ratings.set(Box::new(ratings));
+        let _ = self.announce.set(Box::new(announce));
     }
 
     fn ratings(&self, owners: &[Option<String>]) -> Vec<Option<RatingInfo>> {
@@ -2757,12 +2764,13 @@ impl Hub {
                 .is_none_or(|r| r.by == seat)
     }
 
-    /// After `seat` answered: its own request is withdrawn, and one the game no longer
-    /// allows is dropped.
+    /// After `seat` answered: its own request is withdrawn, one the game no longer
+    /// allows is dropped, and the refusals are old news.
     fn answered(&self, game: &Hosted, table: &Table, seat: PlayerId) {
         let allowed = self.may_undo(game, table);
         let mut undo = lock(&game.undo);
         undo.acted(seat);
+        undo.refused.fill(None);
         if !allowed {
             undo.request = None;
         }
@@ -2867,7 +2875,17 @@ impl Hub {
                     *r = Some(seat.seat);
                 }
                 drop(undo);
+                let names = table.names();
+                let line = format!(
+                    "{} refused {}'s undo.",
+                    names[seat.seat.index()],
+                    names[request.by.index()]
+                );
+                drop(table);
                 game.version.send_modify(|v| *v += 1);
+                if let Some(announce) = self.announce.get() {
+                    announce(&seat.game, &line);
+                }
                 return Ok(false);
             }
             if !allowed {

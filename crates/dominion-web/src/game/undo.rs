@@ -1,5 +1,5 @@
 //! The undo waiting to be allowed: the shown seat's own (withdraw it), one waiting for
-//! the shown seat (allow or refuse it), or someone else's, and a refusal of the seat's.
+//! the shown seat (allow or refuse it), or someone else's. A refusal is said in the chat.
 
 use super::plain::player_name;
 use super::use_game;
@@ -73,15 +73,6 @@ pub fn UndoNotice(#[props(default)] style: String) -> Element {
                 div { class: "waiting-notice undo-notice", role: "status", style, "data-undo": "other",
                     p { class: "waiting-title", "{asker} asked to take back {what}; waiting for {waiting}." }
                 }
-            }
-        };
-    }
-    if let Some(by) = undo.refused_by {
-        let refuser = name(by);
-        drop(st);
-        return rsx! {
-            div { class: "waiting-notice undo-notice", role: "status", style, "data-undo": "refused",
-                p { class: "waiting-title", "{refuser} refused your undo." }
             }
         };
     }

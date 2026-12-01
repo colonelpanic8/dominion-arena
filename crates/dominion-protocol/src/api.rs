@@ -318,7 +318,8 @@ pub struct UndoState {
     pub rule: UndoRule,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<UndoRequest>,
-    /// The seat that refused the viewer's last request, until the viewer acts again.
+    /// The seat that refused the viewer's last request, until the viewer asks again or
+    /// anyone answers. The refusal is also said in the game's chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_by: Option<u8>,
 }
