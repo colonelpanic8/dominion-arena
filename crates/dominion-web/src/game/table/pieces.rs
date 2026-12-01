@@ -693,7 +693,7 @@ pub fn StudyLayer() -> Element {
         .filter(|c| c.name != name)
         .map(|c| c.name.clone())
         .collect();
-    let placed = super::layout::study_members(members.len(), x - 0.04 * vh, vh);
+    let placed = super::layout::study_members(members.len(), x, vh);
     rsx! {
         div {
             class: "dt-study",
