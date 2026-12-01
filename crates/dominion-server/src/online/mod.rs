@@ -9,7 +9,7 @@ pub use hosted::{Hosted, router};
 
 use crate::{config::Config, store::Store};
 use dominion_online::{
-    catalog::{BODY_URL, Catalog, VERSION},
+    catalog::{BODY_URL, Catalog, LIVE_BODY_URL, LIVE_VERSION as VERSION, VERSION as HOST_VERSION},
     transport::{Endpoint, Message, ServerState, Transport, command},
 };
 use rmcp::ServiceExt;
@@ -40,17 +40,29 @@ pub struct Account {
     pub min_opponent_level: Option<f64>,
 }
 
-pub fn cache_file(config: &Config) -> Result<PathBuf, String> {
+pub fn cache_file(config: &Config, version: &str) -> Result<PathBuf, String> {
     Ok(config
         .online_cache_dir()
         .ok_or("set online_cache_dir or HOME")?
-        .join(format!("body-{VERSION}.js")))
+        .join(format!("body-{version}.js")))
 }
 
 pub async fn sync(config: &Config) -> Result<(), String> {
-    let path = cache_file(config)?;
-    let bytes = tokio::task::spawn_blocking(|| {
-        ureq::get(BODY_URL)
+    sync_bundle(cache_file(config, VERSION)?, VERSION, LIVE_BODY_URL).await?;
+    if config.official_server_enabled.unwrap_or(false)
+        && config.official_server_catalog_file.is_none()
+    {
+        let path = cache_file(config, HOST_VERSION)?;
+        if !path.exists() {
+            sync_bundle(path, HOST_VERSION, BODY_URL).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn sync_bundle(path: PathBuf, version: &str, url: &'static str) -> Result<(), String> {
+    let bytes = tokio::task::spawn_blocking(move || {
+        ureq::get(url)
             .call()
             .map_err(|e| e.to_string())?
             .body_mut()
@@ -61,11 +73,11 @@ pub async fn sync(config: &Config) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())??;
-    Catalog::from_bundle(&bytes).map_err(|e| e.to_string())?;
+    Catalog::from_bundle_for(version, &bytes).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     eprintln!(
-        "dominion: verified official client {VERSION} catalog at {}",
+        "dominion: verified official client {version} catalog at {}",
         path.display()
     );
     Ok(())
@@ -84,12 +96,19 @@ pub struct OnlineCards {
 /// the cache, if there is one.
 pub fn online_cards(config: &Config, host: Option<&crate::official_host::Host>) -> OnlineCards {
     let read = || -> Option<Catalog> {
-        let path = match &config.official_server_catalog_file {
-            Some(path) => path.clone(),
-            None => cache_file(config).ok()?,
+        let (path, version) = match &config.official_server_catalog_file {
+            Some(path) => (path.clone(), HOST_VERSION),
+            None => {
+                let live = cache_file(config, VERSION).ok()?;
+                if live.exists() {
+                    (live, VERSION)
+                } else {
+                    (cache_file(config, HOST_VERSION).ok()?, HOST_VERSION)
+                }
+            }
         };
         let bytes = std::fs::read(&path).ok()?;
-        Catalog::from_bundle(&bytes)
+        Catalog::from_bundle_for(version, &bytes)
             .inspect_err(|e| eprintln!("dominion: no card texts from {}: {e}", path.display()))
             .ok()
     };
@@ -117,10 +136,10 @@ pub fn online_cards(config: &Config, host: Option<&crate::official_host::Host>) 
 }
 
 fn catalog(config: &Config) -> Result<Arc<Catalog>, String> {
-    let path = cache_file(config)?;
+    let path = cache_file(config, VERSION)?;
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("{}: {e}; run dominion online sync", path.display()))?;
-    Catalog::from_bundle(&bytes)
+    Catalog::from_bundle_for(VERSION, &bytes)
         .map(Arc::new)
         .map_err(|e| e.to_string())
 }

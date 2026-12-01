@@ -1,7 +1,7 @@
 use super::recordings::{self, Recorder};
 use crate::store::Store;
 use dominion_online::{
-    catalog::{Catalog, VERSION},
+    catalog::{Catalog, LIVE_VERSION as VERSION},
     record::Input,
     reducer::Reducer,
     transport::{

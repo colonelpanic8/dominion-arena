@@ -211,6 +211,7 @@ pub enum Message {
 pub struct Decoder {
     next_counter: i32,
     probe: bool,
+    live: bool,
     poisoned: bool,
 }
 impl Decoder {
@@ -253,7 +254,11 @@ impl Decoder {
                 r.finish()?;
                 break;
             }
-            out.push(parse_message(&mut r)?);
+            let message = parse_message(&mut r)?;
+            if self.live && matches!(message, Message::Login(_)) {
+                let _league_division = r.string()?;
+            }
+            out.push(message);
         }
         Ok(out)
     }
@@ -411,7 +416,9 @@ impl Transport {
             .headers_mut()
             .insert("Origin", HeaderValue::from_static("https://dominion.games"));
         let (socket, _) = connect_async(request).await.map_err(connection_error)?;
-        Ok(Self::from_socket(socket, probe))
+        let mut transport = Self::from_socket(socket, probe);
+        transport.decoder.live = true;
+        Ok(transport)
     }
     /// Connect to an already authorized endpoint without adding an official-site Origin.
     pub async fn connect_request(
@@ -801,29 +808,40 @@ mod tests {
         assert!(failure.error().to_string().contains("left untouched"));
     }
     #[test]
-    fn login_token_is_redacted_from_debug() {
-        let mut w = Writer::new();
-        w.int(0);
-        w.int(2);
-        w.int(42);
-        w.string("fixture-user");
-        w.boolean(false);
-        w.int(0);
-        w.int(0);
-        w.string("private-fixture-token");
-        w.int(0);
-        for _ in 0..4 {
+    fn login_leaves_the_next_message_aligned_in_both_versions() {
+        for live in [false, true] {
+            let mut w = Writer::new();
             w.int(0);
+            w.int(2);
+            w.int(42);
+            w.string("fixture-user");
+            w.boolean(false);
+            w.int(0);
+            w.int(0);
+            w.string("private-fixture-token");
+            w.int(0);
+            for _ in 0..4 {
+                w.int(0);
+            }
+            w.int(0);
+            w.int(0);
+            w.int(0);
+            if live {
+                w.string("Gold");
+            }
+            w.int(1);
+            w.int(36);
+            let mut decoder = Decoder {
+                live,
+                ..Decoder::new()
+            };
+            let messages = decoder.decode(&w.finish()).unwrap();
+            assert!(!format!("{messages:?}").contains("private-fixture-token"));
+            let [Message::Login(login), Message::Pong] = messages.as_slice() else {
+                panic!("login and pong expected")
+            };
+            assert_eq!(login.session_id(), "private-fixture-token");
         }
-        w.int(0);
-        w.int(0);
-        w.int(0);
-        let messages = Decoder::new().decode(&w.finish()).unwrap();
-        assert!(!format!("{messages:?}").contains("private-fixture-token"));
-        let Message::Login(login) = &messages[0] else {
-            panic!("login expected")
-        };
-        assert_eq!(login.session_id(), "private-fixture-token");
     }
     #[test]
     fn private_table_does_not_enable_spectators_or_ratings() {
