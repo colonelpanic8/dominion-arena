@@ -1412,7 +1412,7 @@ fn only_a_bought_landscape_has_a_cost() {
 }
 
 #[test]
-fn sinister_plot_projects_only_visible_counters_for_its_owners() {
+fn sinister_plot_projects_counters_for_its_owners_regardless_of_visibility() {
     let mut catalog = catalog();
     let cards = &mut Arc::get_mut(&mut catalog).unwrap().cards;
     let plot = cards.len() as i32;
@@ -1429,7 +1429,6 @@ fn sinister_plot_projects_only_visible_counters_for_its_owners() {
     });
     let mut snap = snapshot();
     snap.state.players[0].bought_projects.push(plot);
-    snap.state.players[1].bought_projects.push(plot);
     snap.state.counters = vec![
         model::Counter {
             index: 0,
@@ -1438,7 +1437,7 @@ fn sinister_plot_projects_only_visible_counters_for_its_owners() {
             value: 2,
             zone: -1,
             card: -1,
-            is_visible: true,
+            is_visible: false,
         },
         model::Counter {
             index: 1,
@@ -1447,7 +1446,7 @@ fn sinister_plot_projects_only_visible_counters_for_its_owners() {
             value: 4,
             zone: -1,
             card: -1,
-            is_visible: false,
+            is_visible: true,
         },
     ];
     let mut r = Reducer::new(catalog, 42);
@@ -1844,4 +1843,124 @@ fn an_undo_goes_back_to_the_accounts_last_answer_that_was_its_own_choice() {
     log(&mut r, 3, vec![]);
     assert_eq!(r.undo_target(true), Some(10));
     assert_eq!(r.decisions_from(11), 0);
+}
+
+#[test]
+fn player_counters_count_wherever_the_official_client_finds_them() {
+    let counter = |index, kind, owner, value, zone, card, is_visible| model::Counter {
+        index,
+        kind,
+        owner,
+        value,
+        zone,
+        card,
+        is_visible,
+    };
+    let mut s = snapshot();
+    s.state.counters = vec![
+        // Debt marked invisible / attached to a card (as Imperial Envoy / Craftsman can be).
+        counter(0, 6, 0, 0, -1, -1, false),
+        counter(1, 6, 1, 0, -1, 4, false),
+        // Coffers, Villagers, Favors with is_visible = false.
+        counter(2, 5, 0, 3, -1, -1, false),
+        counter(3, 12, 0, 1, -1, -1, false),
+        counter(4, 15, 1, 2, -1, -1, false),
+        // POINTS (4) is the one counter whose is_visible the official client checks.
+        counter(5, 4, 0, 10, -1, -1, false),
+        counter(6, 4, 1, 12, -1, -1, true),
+    ];
+    let mut r = Reducer::new(catalog(), 42);
+    r.replace(s).unwrap();
+    for (index, new_value) in [(0, 2), (1, 3)] {
+        r.apply(model::Event::CounterChange(model::CounterChange {
+            index,
+            new_value,
+        }))
+        .unwrap();
+    }
+    let v = r.view().unwrap();
+    assert_eq!(v.turn.debt, Some(2));
+    let you = v.you.unwrap();
+    assert_eq!(you.vp, None);
+    assert_eq!(you.tokens.debt, 2);
+    assert_eq!(you.tokens.coffers, 3);
+    assert_eq!(you.tokens.villagers, 1);
+    assert!(you.counters.is_empty());
+    assert_eq!(v.opponents[0].vp, Some(12));
+    assert_eq!(v.opponents[0].tokens.debt, 3);
+    assert_eq!(v.opponents[0].tokens.favors, 2);
+}
+
+#[test]
+fn pile_landscape_and_fallback_counters_ignore_is_visible() {
+    let mut catalog = (*catalog()).clone();
+    let prophecy = catalog.cards.len() as i32;
+    catalog.cards.push(CardInfo {
+        key: "APPROACHING_ARMY".into(),
+        name: "Approaching Army".into(),
+        cost: view::Cost {
+            coins: 0,
+            potions: 0,
+            debt: 0,
+        },
+        types: vec!["Prophecy".into()],
+        kingdom: false,
+    });
+    catalog.enums.insert(
+        "CounterNames".into(),
+        (0..=18).map(|i| format!("Counter {i}")).collect(),
+    );
+    let mut s = snapshot();
+    let card_id = s.state.cards.len() as i32;
+    s.state.cards.push(model::Card {
+        id: card_id,
+        card_name: prophecy,
+        pile_name: prophecy,
+    });
+    s.state.card_names.push(prophecy);
+    s.state.pile_names.push(prophecy);
+    s.state.card_counts.push(1);
+    s.state.zones.push(model::Zone {
+        index: 40,
+        kind: 7,
+        pile_name: 0,
+        owner: -1,
+        cards: vec![card_id],
+        created_by: -1,
+        attached_trait: 0,
+        is_visible: true,
+    });
+    let counter = |index, kind, owner, value, zone| model::Counter {
+        index,
+        kind,
+        owner,
+        value,
+        zone,
+        card: -1,
+        is_visible: false,
+    };
+    s.state.counters = vec![
+        // Supply pile (zone 20): Debt, VP, Embargo, Blockade, Trade Route.
+        counter(0, 6, -1, 2, 20),
+        counter(1, 7, -1, 3, 20),
+        counter(2, 9, -1, 1, 20),
+        counter(3, BLOCKADE_TOKENS, -1, 1, 20),
+        counter(4, 10, -1, 1, 20),
+        // Landscape (zone 40): Sun tokens.
+        counter(5, 18, -1, 4, 40),
+        // Fallback player counter: REMAINING_HAND_PLAYS (17).
+        counter(6, 17, 0, 2, -1),
+    ];
+    let mut r = Reducer::new(Arc::new(catalog), 42);
+    r.replace(s).unwrap();
+    let v = r.view().unwrap();
+    let tokens = &v.supply[0].tokens;
+    assert_eq!(tokens.debt, 2);
+    assert_eq!(tokens.vp, 3);
+    assert_eq!(tokens.embargo, 1);
+    assert_eq!(tokens.blockade, 1);
+    assert!(tokens.trade_route);
+    assert_eq!(v.landscapes[0].suns, Some(4));
+    assert_eq!(v.landscapes[0].active, Some(false));
+    assert_eq!(v.you.unwrap().counters.get("counter 17"), Some(&2));
 }
