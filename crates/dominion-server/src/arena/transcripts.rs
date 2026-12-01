@@ -14,6 +14,12 @@ fn check(input: &TranscriptInput) -> Result<()> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
         || input.block.is_empty()
         || input.block.len() > 256
+        || (input.kind == dominion_protocol::transcript::TranscriptKind::Evaluation)
+            != input.evaluation.is_some()
+        || input
+            .evaluation
+            .as_ref()
+            .is_some_and(|e| e.analyst.trim().is_empty() || e.analyst.len() > 256)
         || input.text.len() > 8192
         || input.offset > i64::MAX as u64
     {
@@ -28,7 +34,7 @@ pub fn is_official(game: &str) -> bool {
 }
 
 impl Arena {
-    pub fn append_transcript(&self, seat: &Seat, input: &TranscriptInput) -> Result<()> {
+    pub fn append_transcript(&self, seat: &Seat, mut input: TranscriptInput) -> Result<()> {
         let meta = self.hub.meta(&seat.game)?;
         let owner = meta
             .owners
@@ -43,9 +49,12 @@ impl Arena {
                 "only a server agent can publish its transcript".into(),
             ));
         }
-        check(input)?;
+        check(&input)?;
+        if let Some(e) = &mut input.evaluation {
+            e.log_end = Some(self.hub.transcript_log_end(&seat.game)?);
+        }
         self.db
-            .append_transcript(&seat.game, seat.seat.0, &user.name, input)?;
+            .append_transcript(&seat.game, seat.seat.0, &user.name, &input)?;
         self.hub.transcript_changed(&seat.game)?;
         Ok(())
     }

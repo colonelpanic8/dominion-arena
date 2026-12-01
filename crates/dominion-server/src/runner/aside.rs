@@ -267,7 +267,12 @@ fn record(entries: &[TranscriptInput]) -> String {
         Kind::Plan => Some("PLAN"),
         Kind::Read => Some("READ"),
         Kind::Standing => Some("STANDING"),
-        Kind::System | Kind::Call | Kind::Status | Kind::Asked | Kind::Answered => None,
+        Kind::System
+        | Kind::Call
+        | Kind::Status
+        | Kind::Asked
+        | Kind::Answered
+        | Kind::Evaluation => None,
     };
     let lines: Vec<String> = (blocks.iter())
         .filter_map(|(kind, _, text)| Some((word(*kind)?, kind, text.trim())))
@@ -459,6 +464,7 @@ mod tests {
     #[test]
     fn a_record_keeps_the_first_thing_shown_and_the_latest() {
         let entry = |kind, block: &str, text: &str, append| TranscriptInput {
+            evaluation: None,
             attempt: "a".into(),
             offset: 0,
             time: 0,

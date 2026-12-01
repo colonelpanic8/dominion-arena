@@ -85,11 +85,14 @@ pub(super) async fn run(
     seat: &super::provider::Seat<'_>,
     plan: Option<&super::provider::AnalysisPlan>,
     archive: &mut Archive,
+    beside: &mut tokio::task::JoinSet<()>,
 ) -> Result<Result<String, String>, String> {
     use super::{analyst, provider::AnalysisModel};
     use crate::harness::JOINED_OVER;
     let (spec, sandbox, job, client) = (seat.spec, seat.sandbox, seat.job, seat.client.as_ref());
-    let advice = analyst::Advice::with_notices(seat.notices.clone()).kept_by(seat.client.clone());
+    let advice = analyst::Advice::with_notices(seat.notices.clone())
+        .kept_by(seat.client.clone())
+        .report_to(archive, plan);
     let model = AnalysisModel::new(spec, sandbox);
     let (tool, args) = job.options.strategy.initial_tool(job);
     let joined = call(client, archive, "dominion", tool, args).await?;
@@ -97,8 +100,7 @@ pub(super) async fn run(
         return Err(joined.text);
     }
     // The analyst works beside the player for as long as it plays.
-    let mut analysis = tokio::task::JoinSet::new();
-    let analyzing = analyst::start(&mut analysis, &advice, plan, &model, job, &joined, archive);
+    let analyzing = analyst::start(beside, &advice, plan, &model, job, &joined, archive);
     let Opening {
         mut view,
         clock_aware: clocked,
@@ -140,7 +142,7 @@ pub(super) async fn run(
     {
         message.push_str(&format!("\n\n{facts}"));
     }
-    let played = provider
+    provider
         .play_player(
             seat,
             archive,
@@ -151,9 +153,7 @@ pub(super) async fn run(
                 advice,
             },
         )
-        .await;
-    analysis.abort_all();
-    played
+        .await
 }
 
 /// What a clock-aware player is told of its opening clock.

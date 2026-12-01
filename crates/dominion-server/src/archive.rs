@@ -50,6 +50,10 @@ impl Archive {
         Ok(())
     }
 
+    pub(crate) fn transcript(&self) -> Option<crate::transcript::TranscriptWriter> {
+        self.live.as_ref().map(|live| live.writer.clone())
+    }
+
     pub async fn finish_publish(&mut self) {
         if let Some(live) = self.live.take()
             && let Err(error) = live.finish().await
@@ -81,7 +85,7 @@ impl Archive {
             .sync_data()
             .map_err(|e| format!("saving interaction archive: {e}"))?;
         if let Some(live) = &mut self.live {
-            live.record(kind, &line["data"], time)?;
+            live.writer.record(kind, &line["data"], time)?;
         }
         if let Some(state) = finished {
             self.record("result", state)?;

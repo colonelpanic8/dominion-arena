@@ -1166,7 +1166,7 @@ async fn publish_transcript(
     let seat = api.seat(&id, &headers, None, None)?;
     let input: dominion_protocol::transcript::TranscriptInput = body(&req)?;
     let arena = api.arena.clone();
-    blocking(move || arena.append_transcript(&seat, &input)).await?;
+    blocking(move || arena.append_transcript(&seat, input)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

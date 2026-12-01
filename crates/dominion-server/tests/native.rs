@@ -1067,6 +1067,7 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     let created = h.arena.create_game(Some(&h.who), &request()).unwrap();
     let jobs = dispatched(&mut h.jobs);
     let input = TranscriptInput {
+        evaluation: None,
         attempt: "attempt-1".into(),
         offset: 1,
         time: 10,

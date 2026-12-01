@@ -218,6 +218,7 @@ pub fn Column(
     let current = Some(tab()).filter(|t| tabs.contains(t)).unwrap_or(Tab::Log);
     let (feed, show) = model::use_agents(current == Tab::Agents);
     let notes = model::use_unread_notes(current == Tab::Seat);
+    let evaluations = model::use_unread_evaluations(current == Tab::Agents);
     let said = chat::use_unread(current == Tab::Chat);
     // Who answers the seat shown, or the first shared one, says so on its tab.
     let seat_at = (seats.iter().find(|s| Some(s.seat) == shown))
@@ -239,6 +240,9 @@ pub fn Column(
                             span { class: "dot dot-{at.key()}", "aria-hidden": "true" }
                         }
                         if t == Tab::Seat { "{model::tab_name(seats.len())}" } else { "{t.name()}" }
+                        if t == Tab::Agents && evaluations > 0 {
+                            span { class: "dt-unread", title: "Unread analyst evaluations", "{evaluations}" }
+                        }
                         if t == Tab::Chat && said > 0 {
                             span { class: "dt-unread", "data-unread": "{said}", "{said}" }
                         }

@@ -279,7 +279,7 @@ pub(crate) async fn play_with_plan(
         let plan = plan
             .or(legacy.as_ref())
             .filter(|_| !job.options.strategy.is_classic());
-        super::strategy::run(&mut provider, &seat, plan, archive).await
+        super::strategy::run(&mut provider, &seat, plan, archive, &mut beside).await
     };
     let result = tokio::select! { biased;
         _ = stop.cancelled() => Err("seat runner cancelled".into()),

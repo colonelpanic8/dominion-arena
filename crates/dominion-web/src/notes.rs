@@ -6,7 +6,9 @@
 use crate::api;
 use dioxus::prelude::*;
 use dominion_protocol::LogEntry;
-use dominion_protocol::transcript::{TranscriptEntry, TranscriptKind as Kind, TranscriptPage};
+use dominion_protocol::transcript::{
+    EvaluationStatus, TranscriptEntry, TranscriptKind as Kind, TranscriptPage,
+};
 use futures_util::StreamExt;
 use std::collections::BTreeMap;
 
@@ -171,9 +173,55 @@ struct Seat {
     waiting: Vec<Note>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnalystReport {
+    pub seat: u8,
+    pub player: String,
+    pub analyst: Option<String>,
+    pub attempt: String,
+    pub turn: Option<u64>,
+    pub text: String,
+    pub duration_ms: Option<u64>,
+    time: u64,
+    arrived: usize,
+    initial: EvaluationStatus,
+    changed: Option<(usize, EvaluationStatus)>,
+}
+
+impl AnalystReport {
+    pub fn delivery(&self) -> EvaluationStatus {
+        self.changed.map_or(self.initial, |(_, delivery)| delivery)
+    }
+}
+
+/// A compact note embedded in a player tool result from an older runner.
+fn legacy_report(text: &str) -> Option<(Option<u64>, &str)> {
+    let mut text = text
+        .split_once("Initial view and card reference:\n")
+        .map_or(text, |(_, view)| view);
+    while text.starts_with("Created At: ") || text.starts_with("Completed At: ") {
+        text = text.split_once('\n')?.1;
+    }
+    let (turn, rest) = if let Some(body) = text.strip_prefix("Opening analyst (initial kingdom): ")
+    {
+        (None, body)
+    } else {
+        let (turn, body) = text
+            .strip_prefix("Strategy analyst (turn ")?
+            .split_once("): ")?;
+        (Some(turn.parse().ok()?), body)
+    };
+    let body = rest
+        .split_once("\n\n")
+        .map_or(rest, |(before, _)| before)
+        .trim();
+    (!body.is_empty()).then_some((turn, body))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Notes {
     pub notes: Vec<Note>,
+    pub evaluations: Vec<AnalystReport>,
     pub next: u64,
     seats: BTreeMap<u8, Seat>,
 }
@@ -214,6 +262,69 @@ impl Notes {
         } = entry;
         let seat = self.seats.entry(at).or_default();
         match a.kind {
+            Kind::Evaluation => {
+                let Some(e) = a.evaluation else { return };
+                let end = e.log_end.unwrap_or(usize::MAX);
+                let existing = self
+                    .evaluations
+                    .iter_mut()
+                    .find(|n| n.seat == at && n.attempt == a.attempt && n.turn == e.turn);
+                if a.append {
+                    if let Some(n) = existing {
+                        n.text.push_str(&a.text);
+                        if !a.text.is_empty() {
+                            n.arrived = n.arrived.max(end);
+                        }
+                        if n.delivery() != e.delivery {
+                            n.changed = Some((end, e.delivery));
+                        }
+                    }
+                } else {
+                    let report = AnalystReport {
+                        seat: at,
+                        player: agent,
+                        analyst: Some(e.analyst),
+                        attempt: a.attempt,
+                        turn: e.turn,
+                        text: a.text,
+                        duration_ms: existing
+                            .as_ref()
+                            .filter(|n| n.initial == EvaluationStatus::Writing)
+                            .map(|n| a.time.saturating_sub(n.time)),
+                        time: a.time,
+                        arrived: end,
+                        initial: e.delivery,
+                        changed: None,
+                    };
+                    if let Some(n) = existing {
+                        *n = report;
+                    } else {
+                        self.evaluations.push(report);
+                    }
+                }
+            }
+            Kind::Result | Kind::Observation => {
+                if let Some((turn, body)) = legacy_report(&a.text)
+                    && !self
+                        .evaluations
+                        .iter()
+                        .any(|n| n.seat == at && n.attempt == a.attempt && n.turn == turn)
+                {
+                    self.evaluations.push(AnalystReport {
+                        seat: at,
+                        player: agent,
+                        analyst: None,
+                        attempt: a.attempt,
+                        turn,
+                        text: body.to_string(),
+                        duration_ms: None,
+                        time: a.time,
+                        arrived: seat.seen.map_or(0, |s| s + 1),
+                        initial: EvaluationStatus::Delivered,
+                        changed: None,
+                    });
+                }
+            }
             Kind::Message => match seat.messages.iter_mut().find(|(b, _)| *b == a.block) {
                 Some((_, text)) if a.append => text.push_str(&a.text),
                 Some((_, text)) => *text = a.text,
@@ -269,7 +380,10 @@ impl Notes {
 
     /// The seats with notes, each with its agent's name.
     pub fn agents(&self) -> BTreeMap<u8, String> {
-        self.all().map(|n| (n.seat, n.agent.clone())).collect()
+        self.all()
+            .map(|n| (n.seat, n.agent.clone()))
+            .chain(self.evaluations.iter().map(|n| (n.seat, n.player.clone())))
+            .collect()
     }
 
     /// Every note: those placed, then each seat's still waiting for its log line.
@@ -309,6 +423,12 @@ impl Notes {
     pub fn before(&self, end: usize) -> Notes {
         let mut notes = self.clone();
         notes.notes.retain(|n| n.seq < end);
+        notes
+            .evaluations
+            .retain(|n| n.arrived <= end && n.initial != EvaluationStatus::Writing);
+        for n in &mut notes.evaluations {
+            n.changed = n.changed.filter(|(at, _)| *at <= end);
+        }
         for seat in notes.seats.values_mut() {
             seat.waiting.retain(|n| n.seq <= end);
         }
@@ -460,6 +580,7 @@ mod tests {
                     seat,
                     agent: format!("Agent {seat}"),
                     activity: TranscriptInput {
+                        evaluation: None,
                         attempt: "attempt".into(),
                         offset: sequence,
                         time: sequence,
@@ -482,6 +603,76 @@ mod tests {
         (notes.notes.iter())
             .map(|n| (n.seat, n.kind, n.text.as_str(), n.seq, n.prose))
             .collect()
+    }
+
+    #[test]
+    fn analyst_reports_arrive_and_change_delivery_at_distinct_replay_positions() {
+        use dominion_protocol::transcript::Evaluation;
+        let mut page = page(&[
+            (1, Kind::Evaluation, "analyst/turn-5", "", false),
+            (
+                1,
+                Kind::Evaluation,
+                "analyst/turn-5",
+                "Long report.\n\n",
+                false,
+            ),
+            (
+                1,
+                Kind::Evaluation,
+                "analyst/turn-5",
+                "Compact advice.",
+                true,
+            ),
+            (1, Kind::Evaluation, "analyst/turn-5", "", true),
+            (
+                1,
+                Kind::Result,
+                "tool",
+                "Created At: now\nCompleted At: now\nStrategy analyst (turn 5): Compact advice.\n\nDECISION",
+                false,
+            ),
+            (
+                0,
+                Kind::Result,
+                "tool",
+                "Opening analyst (initial kingdom): Old opening.\n\nDECISION",
+                false,
+            ),
+        ]);
+        for (e, (delivery, end)) in page.entries.iter_mut().zip([
+            (EvaluationStatus::Writing, 5),
+            (EvaluationStatus::NotSent, 9),
+            (EvaluationStatus::NotSent, 10),
+            (EvaluationStatus::Delivered, 13),
+        ]) {
+            e.activity.evaluation = Some(Evaluation {
+                analyst: "Research".into(),
+                turn: Some(5),
+                delivery,
+                log_end: Some(end),
+            });
+        }
+        let mut notes = Notes::default();
+        notes.merge(page.clone());
+        notes.merge(page);
+        assert_eq!(notes.evaluations.len(), 2);
+        assert_eq!(notes.agents().len(), 2);
+        let report = &notes.evaluations[0];
+        assert_eq!(report.text, "Long report.\n\nCompact advice.");
+        assert_eq!(report.analyst.as_deref(), Some("Research"));
+        assert_eq!(report.duration_ms, Some(1));
+        assert_eq!(notes.before(9).evaluations.len(), 1);
+        assert_eq!(
+            notes.before(10).evaluations[0].delivery(),
+            EvaluationStatus::NotSent
+        );
+        assert_eq!(
+            notes.before(13).evaluations[0].delivery(),
+            EvaluationStatus::Delivered
+        );
+        assert_eq!(notes.evaluations[1].text, "Old opening.");
+        assert!(notes.notes.is_empty());
     }
 
     #[test]

@@ -33,12 +33,15 @@ pub enum TranscriptKind {
     Asked,
     /// What was answered for the model on the side, beside its game.
     Answered,
+    /// A public-board analyst’s completed evaluation, with subsequent delivery updates.
+    Evaluation,
 }
 
 impl TranscriptKind {
     /// What a game's notes are worked out from: what a model said of its moves, and
     /// the moves and log lines that place it in the game.
-    pub const FOR_NOTES: [TranscriptKind; 7] = [
+    pub const FOR_NOTES: [TranscriptKind; 8] = [
+        TranscriptKind::Evaluation,
         TranscriptKind::Why,
         TranscriptKind::Plan,
         TranscriptKind::Standing,
@@ -47,6 +50,29 @@ impl TranscriptKind {
         TranscriptKind::Action,
         TranscriptKind::Game,
     ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvaluationStatus {
+    Writing,
+    NoReply,
+    Delivered,
+    Stale,
+    NotSent,
+    NoChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evaluation {
+    pub analyst: String,
+    /// The public position studied. None for the opening kingdom.
+    pub turn: Option<u64>,
+    pub delivery: EvaluationStatus,
+    /// End of the public log when this entry reached the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_end: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +86,8 @@ pub struct TranscriptInput {
     pub block: String,
     pub append: bool,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<Evaluation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

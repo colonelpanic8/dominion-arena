@@ -760,6 +760,35 @@ pub fn use_unread_notes(looking: bool) -> usize {
     notes.unwrap_or(0).saturating_sub(seen().unwrap_or(0))
 }
 
+/// Completed evaluations since the Agents tab was last open at this live table.
+pub fn use_unread_evaluations(looking: bool) -> usize {
+    let game = use_game();
+    let mut seen = use_signal(|| (None::<String>, 0));
+    let id = game.offers.read().transcript.clone();
+    let Some(_) = id else { return 0 };
+    let count = game
+        .notes
+        .read()
+        .evaluations
+        .iter()
+        .filter(|r| !r.text.is_empty())
+        .count();
+    let (last_game, last_count) = seen();
+    let read = if last_game == id {
+        last_count.min(count)
+    } else {
+        0
+    };
+    if looking {
+        if last_game != id || last_count != count {
+            seen.set((id, count));
+        }
+        0
+    } else {
+        count - read
+    }
+}
+
 /// The agents' transcript for the pane that shows it: loaded once it is first in view
 /// (`looking`), and followed from then on.
 pub fn use_agents(looking: bool) -> (crate::transcript::Feed, crate::transcript::Show) {
@@ -827,6 +856,7 @@ pub fn Aside() -> Element {
     let on_agents = current == Some("agents");
     let (feed, show) = use_agents(on_agents);
     let unread = use_unread_notes(on_seat);
+    let evaluations = use_unread_evaluations(on_agents);
     if tabs.len() <= 1 && !on_seat && !on_agents {
         return rsx! {
             if chat {
@@ -846,6 +876,9 @@ pub fn Aside() -> Element {
                             "aria-selected": "{current == Some(key)}",
                             onclick: move |e| { e.stop_propagation(); tab.set(key); },
                             "{name}"
+                            if key == "agents" && evaluations > 0 {
+                                span { class: "model-unread", title: "Unread analyst evaluations", "{evaluations}" }
+                            }
                             if key == "seat" && unread > 0 {
                                 span { class: "model-unread", "data-unread": "{unread}", "{unread}" }
                             }
