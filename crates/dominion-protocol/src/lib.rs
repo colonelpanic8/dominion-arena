@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod assets;
+pub mod card_words;
 pub mod contract;
 pub mod events;
 pub mod lobby;

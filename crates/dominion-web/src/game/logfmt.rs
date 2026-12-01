@@ -5,6 +5,7 @@
 
 use super::entry::{self, Counter, CounterAt, Entry, GainTo, Marker, Moved, Place, seat_name};
 use crate::cards::CardDb;
+pub use dominion_protocol::card_words::{plural, with_article};
 use dominion_protocol::{AgentView, LogEntry};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,34 +100,6 @@ pub fn initials(names: &[String]) -> Vec<String> {
             n.clone()
         })
         .collect()
-}
-
-/// A card's plural, as English makes it.
-pub fn plural(name: &str) -> String {
-    let lower = name.to_lowercase();
-    if lower.ends_with('s') {
-        name.to_string()
-    } else if lower.ends_with('y')
-        && !matches!(
-            lower.chars().rev().nth(1),
-            Some('a' | 'e' | 'i' | 'o' | 'u')
-        )
-    {
-        format!("{}ies", &name[..name.len() - 1])
-    } else if lower.ends_with("ch") || lower.ends_with("sh") || lower.ends_with('x') {
-        format!("{name}es")
-    } else {
-        format!("{name}s")
-    }
-}
-
-/// "a Copper", "an Estate".
-pub fn with_article(name: &str) -> String {
-    let vowel = name
-        .chars()
-        .next()
-        .is_some_and(|c| "AEIOUaeiou".contains(c));
-    format!("{} {name}", if vowel { "an" } else { "a" })
 }
 
 /// A list of cards with how many of each, in the order first seen.

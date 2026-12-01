@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 use dominion_protocol::Cost;
+use dominion_protocol::card_words::expand_card_name_forms;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -259,7 +260,7 @@ impl Catalog {
     pub fn label(&self, table: &str, ordinal: i32) -> Option<String> {
         let i = usize::try_from(ordinal).ok()?;
         if let Some(Some(label)) = self.labels.get(table).and_then(|v| v.get(i)) {
-            return Some(label.clone());
+            return Some(expand_card_name_forms(label).into_owned());
         }
         self.enums
             .get(table)?
@@ -638,6 +639,16 @@ mod tests {
         assert_eq!(
             log("PLAY_TREASURES_FOR").as_deref(),
             Some("Argument0 plays Argument1. (+$Argument2)")
+        );
+        let tunnel = catalog.enums["AbilityNames"]
+            .iter()
+            .position(|key| key == "TUNNEL_REVEAL")
+            .unwrap();
+        assert_eq!(
+            catalog
+                .label("AbilityDescriptions", tunnel as i32)
+                .as_deref(),
+            Some("gain a Gold")
         );
         assert_eq!(catalog.texts.len(), 871);
         assert_eq!(catalog.productions.len(), 74);
