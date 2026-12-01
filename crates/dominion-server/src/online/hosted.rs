@@ -70,7 +70,7 @@ pub struct Hosted {
 /// A finished seat may still be uploading the tail of its own transcript.
 struct ClosingTranscript {
     job: crate::house::Job,
-    log_end: usize,
+    log_end: Option<usize>,
     expires: std::time::Instant,
 }
 
@@ -919,6 +919,12 @@ async fn rating(State(web): State<Web>, Query(query): Query<RatingQuery>) -> Res
             .into_response(),
     }
 }
+fn transcript_log_end(update: &Update, game: &str) -> Option<usize> {
+    let id = update.reducer.game_id?;
+    (format!("dominion.games:{id}") == game)
+        .then(|| update.reducer.logs.last().map_or(0, |entry| entry.seq + 1))
+}
+
 /// Keeps the account's job in step with its connection: a searching job becomes the
 /// matched game's, a finished game's ends, and a game's job outlives a dropped connection
 /// or a restart (`resume`), so the seat that plays it goes on with its clock.
@@ -938,8 +944,8 @@ fn follow(web: &Web, update: &Update, resume: &mut Option<crate::house::Job>) {
             let mut closing = crate::hub::lock(&web.hosted.closing_transcripts);
             closing.retain(|c| c.expires > now);
             closing.push(ClosingTranscript {
+                log_end: transcript_log_end(update, &job.game_id),
                 job,
-                log_end: update.reducer.logs.last().map_or(0, |e| e.seq + 1),
                 expires: now + Duration::from_secs(300),
             });
             drop(closing);
@@ -1375,7 +1381,7 @@ async fn publish_transcript(
                 .unwrap_or(StatusCode::FORBIDDEN)
                 .into_response();
         };
-        (c.job.clone(), Some(c.log_end))
+        (c.job.clone(), c.log_end)
     };
     let mut input: dominion_protocol::transcript::TranscriptInput =
         match serde_json::from_slice(&body) {
@@ -1383,12 +1389,8 @@ async fn publish_transcript(
             Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         };
     if let Some(e) = &mut input.evaluation {
-        e.log_end = closed_log.or_else(|| {
-            let update = web.hosted.client.current();
-            let id = update.reducer.game_id?;
-            (format!("dominion.games:{id}") == job.game_id)
-                .then(|| update.reducer.logs.last().map_or(0, |entry| entry.seq + 1))
-        });
+        e.log_end =
+            closed_log.or_else(|| transcript_log_end(&web.hosted.client.current(), &job.game_id));
     }
     let arena = web.access.arena.clone();
     match tokio::task::spawn_blocking(move || arena.append_official_transcript(&job, &input)).await

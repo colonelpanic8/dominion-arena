@@ -94,7 +94,9 @@ impl Advice {
     }
 
     pub(super) fn report_to(mut self, archive: &Archive, plan: Option<&AnalysisPlan>) -> Self {
-        self.reporter = archive.transcript().zip(plan.map(|p| p.model.name.clone()));
+        self.reporter = archive
+            .transcript()
+            .zip(plan.map(|p| p.model.model.as_ref().unwrap_or(&p.model.name).clone()));
         self
     }
 
