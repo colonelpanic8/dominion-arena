@@ -3,11 +3,11 @@
     "dominion-playbook": {
       "flake": false,
       "locked": {
-        "lastModified": 1796084841,
-        "narHash": "sha256-xe4ZkB4JT6PrEkMFZAUBU/Y+JWlSSeePYPAqXyYFal8=",
+        "lastModified": 1796100444,
+        "narHash": "sha256-DWCuU2Xrkw02jicFRABFsn0VkLkPpQIREY3G0ShNq5g=",
         "owner": "colonelpanic8",
         "repo": "dominion-playbook",
-        "rev": "721b9b4833563bbad801a899c4983eca8b002b8a",
+        "rev": "8791cd9e9b750721d55575f3f5cae5e230579e11",
         "type": "github"
       },
       "original": {

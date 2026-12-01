@@ -20,6 +20,16 @@ pub(super) fn setup(view: &AgentView) -> Value {
     for pile in &mut extra {
         pile.top = None;
     }
+    for pile in supply.iter_mut().chain(&mut extra) {
+        if pile.members.is_empty()
+            && let Some(card) = Card::from_name(&pile.card)
+        {
+            let members = card.pile_members();
+            if members.len() > 1 {
+                pile.members = members.into_iter().map(|c| c.name().to_string()).collect();
+            }
+        }
+    }
     for pile in supply.iter().chain(&extra) {
         names.insert(&pile.card);
         names.extend(pile.top.as_deref());
@@ -28,6 +38,8 @@ pub(super) fn setup(view: &AgentView) -> Value {
             names.extend(structure.cards.iter().map(|group| group.card.as_str()));
         }
     }
+    names.extend(view.landscapes.iter().map(|l| l.card.as_str()));
+    names.extend(view.artifacts.iter().map(|a| a.card.as_str()));
     let notes: Vec<_> = view.notes.iter().filter(|n| n.setup.is_some()).collect();
     for n in &notes {
         names.insert(&n.source);
@@ -47,6 +59,25 @@ pub(super) fn setup(view: &AgentView) -> Value {
         .map(|c| c.name())
         .collect();
     names.extend(starting.iter().copied());
+    // Official views can omit unowned artifacts, setup trash cards, states or companion
+    // piles at turn 1; expand every public setup relation from card data.
+    let mut pending: Vec<Card> = names.iter().filter_map(|n| Card::from_name(n)).collect();
+    while let Some(card) = pending.pop() {
+        let rel = card.related();
+        for related in rel
+            .heirloom
+            .into_iter()
+            .chain(rel.artifacts.iter().copied())
+            .chain(rel.trash.iter().copied())
+            .chain(rel.states.iter().copied())
+            .chain(rel.piles.iter().copied())
+            .chain(rel.piles.iter().flat_map(|pile| pile.pile_members()))
+        {
+            if names.insert(related.name()) {
+                pending.push(related);
+            }
+        }
+    }
     let definitions: Vec<_> = names
         .into_iter()
         .filter_map(dominion_agent::glossary)
@@ -176,5 +207,103 @@ mod tests {
         assert!(facts.contains("at most 1 to trash") && facts.contains("at least 11 cards"));
         view.you.as_mut().unwrap().deck.unknown = 1;
         assert!(opening_facts(&view).is_none());
+    }
+
+    #[test]
+    fn official_split_piles_and_companions_include_all_public_definitions() {
+        let mut config = GameConfig::new(
+            2,
+            vec![
+                Card::Augurs,
+                Card::Clashes,
+                Card::Townsfolk,
+                Card::Encampment,
+                Card::FlagBearer,
+                Card::Necromancer,
+                Card::Fool,
+                Card::BlackMarket,
+                Card::Pickaxe,
+                Card::KingsCourt,
+            ],
+            7,
+        );
+        config
+            .setup_choices
+            .insert(Card::BlackMarket, vec![Card::Chapel]);
+        let mut view = Table::new("g", config, vec!["A".into(), "B".into()])
+            .unwrap()
+            .view(PlayerId(0));
+        // The official opening names the piles and their tops, but can omit setup details.
+        view.artifacts.clear();
+        view.notes.clear();
+        for pile in view.supply.iter_mut().chain(&mut view.non_supply) {
+            pile.members.clear();
+            pile.structure = None;
+        }
+        view.non_supply
+            .iter_mut()
+            .find(|p| p.card == "Black Market")
+            .unwrap()
+            .top = Some("Chapel".into());
+        let public = setup(&view);
+        let defs: BTreeSet<&str> = public["definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|g| g["name"].as_str())
+            .collect();
+        for name in [
+            // Rotating / split piles without `members` or `structure`
+            "Herb Gatherer",
+            "Acolyte",
+            "Sorceress",
+            "Sibyl",
+            "Battle Plan",
+            "Archer",
+            "Warlord",
+            "Territory",
+            "Town Crier",
+            "Blacksmith",
+            "Miller",
+            "Elder",
+            "Encampment",
+            "Plunder",
+            // Hidden Loot pile's public members
+            "Loot",
+            "Amphora",
+            "Staff",
+            // Public setup companions omitted by official Turn 1 views
+            "Flag",
+            "Zombie Apprentice",
+            "Zombie Mason",
+            "Zombie Spy",
+            "Lucky Coin",
+            "Lost in the Woods",
+        ] {
+            assert!(defs.contains(name), "missing definition for {name}");
+        }
+        // Hidden Black Market top must not leak into definitions or members.
+        assert!(!defs.contains("Chapel"));
+        let augurs = public["supply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["card"] == "Augurs")
+            .unwrap();
+        let members: Vec<&str> = augurs["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(members, ["Acolyte", "Herb Gatherer", "Sibyl", "Sorceress"]);
+        let bm = public["nonSupply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["card"] == "Black Market")
+            .unwrap();
+        assert!(bm.get("top").is_none());
+        assert!(bm.get("members").is_none());
     }
 }
