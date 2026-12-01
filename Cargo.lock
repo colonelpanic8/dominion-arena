@@ -1356,6 +1356,7 @@ dependencies = [
  "dominion-web",
  "futures-util",
  "rand 0.9.5",
+ "regex",
  "reqwest 0.13.5",
  "rmcp",
  "rusqlite",

@@ -571,6 +571,25 @@ pub(crate) async fn card_ratings(
     Ok(text)
 }
 
+/// One response to `body`, a Responses API request without its sign-in, stream and
+/// storage settings: its output items. Its usage is recorded in `archive`.
+pub(crate) async fn respond(
+    spec: &AgentSpec,
+    mut body: Value,
+    archive: &mut Archive,
+) -> Result<Vec<Value>, String> {
+    let mut session = Session::new(spec)?;
+    body["store"] = json!(false);
+    body["stream"] = json!(true);
+    body["prompt_cache_key"] = json!(session.id);
+    if spec.fast_mode {
+        body["service_tier"] = json!("priority");
+    }
+    let (items, usage) = session.respond(&body).await?;
+    archive.record("direct_usage", usage)?;
+    Ok(items)
+}
+
 pub(crate) async fn analyze(
     spec: &AgentSpec,
     brief: &str,

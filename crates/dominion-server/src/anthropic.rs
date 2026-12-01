@@ -257,9 +257,14 @@ fn parse_stream(text: &str) -> Result<Reply, StreamError> {
 /// The direct OpenAI agent's tools, as Messages API tools.
 fn tools(playbook: bool) -> Vec<Value> {
     crate::openai::tools(playbook)
-        .into_iter()
-        .map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}))
+        .iter()
+        .map(messages_tool)
         .collect()
+}
+
+/// A Responses API function tool as a Messages API tool.
+pub(crate) fn messages_tool(t: &Value) -> Value {
+    json!({"name": t["name"], "description": t["description"], "input_schema": t["parameters"]})
 }
 
 /// Once the conversation passes `limit` input tokens, clears all but the newest `keep`
@@ -351,6 +356,22 @@ pub(crate) async fn aside(
     Err("it kept calling tools instead of answering".into())
 }
 
+/// One response to `body`, a Messages API request without its stream setting: its
+/// content blocks and usage. The usage is also recorded in `archive`.
+pub(crate) async fn respond(
+    spec: &AgentSpec,
+    mut body: Value,
+    archive: &mut Archive,
+) -> Result<(Vec<Value>, Value), String> {
+    let session = Session::new(spec)?;
+    body["stream"] = json!(true);
+    if body.get("max_tokens").is_none() {
+        body["max_tokens"] = json!(MAX_TOKENS);
+    }
+    let reply = session.respond(&body).await?;
+    archive.record("direct_usage", reply.usage.clone())?;
+    Ok((reply.content, reply.usage))
+}
 pub use crate::runner::provider::play;
 
 pub(crate) async fn play_player(

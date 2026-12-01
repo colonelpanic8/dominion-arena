@@ -374,7 +374,6 @@ impl Harness {
         message: &str,
         archive: &mut Archive,
     ) -> Result<String, String> {
-        self.responses += 1;
         let brief = &self.brief;
         let player = spec.instructions.clone().unwrap_or_default();
         let prompt = if player.trim().is_empty() {
@@ -385,6 +384,54 @@ impl Harness {
                 player.trim()
             )
         };
+        self.ask(spec, prompt, archive).await
+    }
+
+    /// Has the CLI answer with JSON matching `schema` (a JSON Schema): Claude and
+    /// Antigravity return the object, Codex its message.
+    pub fn output_schema(&mut self, spec: &AgentSpec, schema: &Value) -> Result<(), String> {
+        let text = serde_json::to_string(schema).map_err(|e| e.to_string())?;
+        write(&self.work.join("schema.json"), text.as_bytes())?;
+        match spec.program {
+            Program::Claude => (self.launch.args).extend(["--json-schema".into(), text]),
+            Program::Antigravity => {
+                (self.launch.args).extend(["--json-schema".into(), "/work/schema.json".into()])
+            }
+            // Before the prompt's `-`.
+            Program::Codex => {
+                let at = self.launch.args.len().saturating_sub(1);
+                (self.launch.args).splice(
+                    at..at,
+                    ["--output-schema".into(), "/work/schema.json".into()],
+                );
+            }
+            Program::T3Code | Program::OpenAi | Program::Anthropic => {
+                unreachable!("only CLI agents have a native harness")
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets a seat started in the playbook use its playbook tools without the game's
+    /// (`enable_mcp` allows both): Claude asks for each tool it may use. Antigravity's
+    /// and Codex's are allowed by their settings.
+    pub fn allow_playbook_tools(&mut self, spec: &AgentSpec) {
+        if self.playbook && spec.program == Program::Claude {
+            (self.launch.args).push("--allowedTools".into());
+            (self.launch.args).extend(claude::PLAYBOOK_TOOLS.map(String::from));
+        }
+    }
+
+    /// Sends `prompt` as it is: [`Self::reply`] puts the brief and player instructions
+    /// before a message.
+    pub async fn ask(
+        &mut self,
+        spec: &AgentSpec,
+        prompt: String,
+        archive: &mut Archive,
+    ) -> Result<String, String> {
+        self.responses += 1;
+        let brief = &self.brief;
         let stem = format!("response-{:06}", self.responses);
         let stdout = archive.dir.join(format!("{stem}.stdout.jsonl"));
         let stderr = archive.dir.join(format!("{stem}.stderr"));
@@ -557,13 +604,15 @@ fn private_file(path: &Path) -> Result<File, String> {
 }
 
 /// A tool a seat may use: the game's, and in the playbook Claude's or Antigravity's tools
-/// for reading it and running its lookups.
+/// for reading it and running its lookups. Claude's `StructuredOutput` only returns an
+/// answer asked for with `--json-schema` (`Harness::output_schema`).
 fn allowed_tool(name: &str, playbook: bool) -> bool {
     name.strip_prefix("mcp__dominion__")
         .or_else(|| name.strip_prefix("mcp_dominion_"))
         .is_some_and(|tool| super::bridge::TOOLS.contains(&tool))
         || name == "call_mcp_tool"
         || name == "finish"
+        || name == "StructuredOutput"
         || (playbook
             && (claude::PLAYBOOK_TOOLS.contains(&name)
                 || antigravity::PLAYBOOK_TOOLS.contains(&name)))
