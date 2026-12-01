@@ -607,11 +607,10 @@ pub fn inset(on: Rect, landscape_host: bool, landscape_card: bool, i: usize, n: 
     Rect::new(x, on.y + y, w, h)
 }
 
-/// The other cards of a studied card's pile, in the `room` left of it on a screen `vh`
-/// tall: in as few rows as lets them sit side by side, shrunk to fit the height, and
-/// overlapping only where even that leaves too little width.
-pub fn study_members(n: usize, room: f64, vh: f64) -> Vec<Rect> {
+/// The other cards of a studied card's pile, in rows aligned beside its left edge.
+pub fn study_members(n: usize, study_x: f64, vh: f64) -> Vec<Rect> {
     let gap = 0.02 * vh;
+    let room = study_x - 2.0 * gap;
     let size = |rows: usize| (0.25 * vh).min((0.96 * vh - gap * (rows - 1) as f64) / rows as f64);
     let mut rows = 1;
     while rows < n {
@@ -633,7 +632,10 @@ pub fn study_members(n: usize, room: f64, vh: f64) -> Vec<Rect> {
     (0..n)
         .map(|i| {
             let (row, col) = (i / cols, i % cols);
-            Rect::new(gap + col as f64 * step, top + row as f64 * (h + gap), w, h)
+            let row_len = cols.min(n - row * cols);
+            let row_w = w + (row_len - 1) as f64 * step;
+            let left = gap + (room - row_w).max(0.0);
+            Rect::new(left + col as f64 * step, top + row as f64 * (h + gap), w, h)
         })
         .collect()
 }
@@ -663,16 +665,30 @@ mod tests {
     }
 
     #[test]
+    fn the_other_half_of_a_split_pile_sits_beside_the_studied_card() {
+        for (vw, vh) in [(1920.0, 1080.0), (2560.0, 1080.0)] {
+            let study_x = (vw - 0.675 * vh / FULL) / 2.0;
+            let cards = study_members(1, study_x, vh);
+            assert_eq!(cards.len(), 1);
+            assert!((study_x - cards[0].right() - 0.02 * vh).abs() < 0.01);
+        }
+    }
+
+    #[test]
     fn a_pile_of_fifteen_studied_sits_in_rows_side_by_side() {
         for (vw, vh) in [(1920.0, 1080.0), (2560.0, 1440.0), (3000.0, 1200.0)] {
             let w = 0.675 * vh / FULL;
-            let room = vw / 2.0 - w / 2.0 - 0.04 * vh;
-            let cards = study_members(15, room, vh);
+            let study_x = (vw - w) / 2.0;
+            let right = study_x - 0.02 * vh;
+            let cards = study_members(15, study_x, vh);
             assert!(
                 cards
                     .iter()
-                    .all(|c| c.x >= 0.0 && c.right() <= room + 0.02 * vh)
+                    .all(|c| c.x >= 0.0 && c.right() <= right + 0.01)
             );
+            for row in cards.chunk_by(|a, b| a.y == b.y) {
+                assert!((row.last().unwrap().right() - right).abs() < 0.01);
+            }
             assert!(cards.iter().all(|c| c.y >= 0.0 && c.bottom() <= vh));
             for (i, a) in cards.iter().enumerate() {
                 for b in &cards[i + 1..] {
