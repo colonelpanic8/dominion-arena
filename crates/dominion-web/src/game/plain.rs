@@ -50,7 +50,7 @@ pub fn PlainGame() -> Element {
     let deciding = (*ctx.deciding.read()).map(|d| player_name(&view, d));
     let error = st.error.clone();
     let answering = st.answering;
-    let can_undo = st.can_undo;
+    let can_undo = st.may_undo();
     let undo_title = super::undo_title(st.undo.rule);
     let log = st.log.clone();
     let game_meta = st.meta.clone();

@@ -795,6 +795,14 @@ pub async fn online_resign(
     };
     imp::post(&online_path(account, "resign"), None, &resign).await
 }
+/// Asks dominion.games to take back the last answer of the account's seat, held here.
+pub async fn online_undo(account: Option<&str>) -> Result<()> {
+    imp::send_empty("POST", &online_path(account, "undo"), None, None::<&()>).await
+}
+/// Withdraws the undo request of the account's seat.
+pub async fn online_cancel_undo(account: Option<&str>) -> Result<()> {
+    imp::send_empty("DELETE", &online_path(account, "undo"), None, None::<&()>).await
+}
 pub async fn online_manage_action(
     account: Option<&str>,
     action: &str,

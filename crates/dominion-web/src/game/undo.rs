@@ -88,6 +88,35 @@ pub fn UndoNotice(#[props(default)] style: String) -> Element {
     rsx! {}
 }
 
+/// The Game tab's row for taking back the seat's last answer, where the page plays a
+/// seat whose answers may be taken back.
+#[component]
+pub fn UndoRow(onundo: EventHandler<()>) -> Element {
+    let ctx = use_game();
+    let st = ctx.state.read();
+    if !st.plays_undoable() {
+        return rsx! {};
+    }
+    let can = st.may_undo() && !st.answering;
+    let title = if st.may_undo() {
+        undo_title(st.undo.rule)
+    } else {
+        "No answer of yours to take back now"
+    };
+    rsx! {
+        div { class: "game-opt", "data-undo-row": "1",
+            span { class: "game-opt-name", "Undo" }
+            button {
+                "data-action": "undo",
+                title,
+                disabled: !can,
+                onclick: move |e| { e.stop_propagation(); onundo.call(()); },
+                "Take back last answer"
+            }
+        }
+    }
+}
+
 /// The Undo button's tooltip under `rule`.
 pub fn undo_title(rule: UndoRule) -> &'static str {
     match rule {

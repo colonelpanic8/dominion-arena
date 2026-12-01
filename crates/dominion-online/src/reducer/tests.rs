@@ -1782,3 +1782,66 @@ fn discarded_boons_and_hexes_lie_in_the_order_they_were_discarded() {
         sound(&r);
     }
 }
+
+#[test]
+fn an_undo_goes_back_to_the_accounts_last_answer_that_was_its_own_choice() {
+    let mut r = reducer();
+    Arc::make_mut(&mut r.catalog).enums.extend([
+        ("LogEntryNames".to_string(), vec!["NEW_TURN".to_string()]),
+        (
+            "ExtraTurnTypes".to_string(),
+            vec!["REGULAR".into(), "BETWEEN".into()],
+        ),
+    ]);
+    let turn = |owner| model::LogEntry::Named {
+        name: 0,
+        depth: 0,
+        arguments: vec![LogArgument::Turn {
+            owner,
+            number: 1,
+            kind: 0,
+            controller: owner,
+        }],
+    };
+    let decision = |index, player, autoplayed| model::LogEntry::Decision {
+        decision_index: index,
+        player,
+        decision: vec![0],
+        autoplayed,
+    };
+    // Seat 0 is the account's, and the turn running is its own.
+    let log = |r: &mut Reducer, start, entries| {
+        r.log(&model::LogChange {
+            start_index: start,
+            entries,
+        })
+        .unwrap();
+    };
+    log(&mut r, 0, vec![decision(9, 0, false)]);
+    assert_eq!(r.undo_target(false), None, "a decision of setup");
+    log(
+        &mut r,
+        1,
+        vec![
+            turn(0),
+            decision(10, 0, false),
+            decision(11, 0, true),
+            turn(1),
+            decision(12, 1, false),
+            turn(0),
+            decision(13, 0, false),
+        ],
+    );
+    assert_eq!(r.undo_target(false), Some(13));
+    r.forced(13);
+    assert_eq!(r.undo_target(false), Some(10));
+    assert_eq!(r.decisions_from(10), 4);
+    // A rated game goes back no further than the turn before the account's current one.
+    log(&mut r, 8, vec![turn(1), turn(0)]);
+    assert_eq!(r.undo_target(false), Some(10));
+    assert_eq!(r.undo_target(true), None);
+    // A rewound log takes its decisions with it.
+    log(&mut r, 3, vec![]);
+    assert_eq!(r.undo_target(true), Some(10));
+    assert_eq!(r.decisions_from(11), 0);
+}

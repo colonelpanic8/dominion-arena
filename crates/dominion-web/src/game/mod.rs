@@ -134,6 +134,9 @@ pub fn use_card_types(game: GameCtx) {
 #[derive(Clone, Copy)]
 pub struct Powers {
     pub resign: Callback<()>,
+    /// Takes back the held seat's last answer, and withdraws that request.
+    pub undo: Callback<()>,
+    pub cancel_undo: Callback<()>,
     pub may_resign: Memo<bool>,
     pub standby: Memo<Option<Standby>>,
 }
@@ -142,13 +145,15 @@ pub struct Powers {
 pub fn use_no_powers() -> Powers {
     Powers {
         resign: use_callback(|()| {}),
+        undo: use_callback(|()| {}),
+        cancel_undo: use_callback(|()| {}),
         may_resign: use_memo(|| false),
         standby: use_memo(|| None),
     }
 }
 
-/// Provides a game shown without a seat here: nothing is answered or undone, and it is
-/// resigned only as `powers` allow.
+/// Provides a game shown without a seat here: only a seat held here is answered, and it
+/// is undone and resigned only as `powers` allow.
 pub fn use_watched_game(
     game: Signal<String>,
     state: Signal<GameState>,
@@ -174,9 +179,9 @@ pub fn use_watched_game(
         submit: answer,
         submit_way: Callback::new(move |(a, _): (Answer, String)| answer.call(a)),
         submit_torturer_discard: None,
-        undo: Callback::new(|_| {}),
+        undo: powers.undo,
         answer_undo: Callback::new(|_| {}),
-        cancel_undo: Callback::new(|_| {}),
+        cancel_undo: powers.cancel_undo,
         resign: powers.resign,
         resigning,
         may_resign: powers.may_resign,
@@ -608,7 +613,7 @@ pub fn waiting_for(g: &GameSummary, held: &[HeldSeat]) -> Option<(u8, String)> {
 }
 
 pub use replay::ReplayPage;
-pub use undo::{UndoNotice, undo_title};
+pub use undo::{UndoNotice, UndoRow, undo_title};
 
 /// Says the game is waiting for a seat nobody has joined, with what to give its agent
 /// when this browser handed the seat out.

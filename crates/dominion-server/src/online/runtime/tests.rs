@@ -113,6 +113,7 @@ fn runtime() -> (TempDir, Runtime) {
             bots: Vec::new(),
             chat: Default::default(),
             paired: false,
+            undo: Default::default(),
         },
         recorder: Recorder::new(recordings::dir(directory.path())),
         store,

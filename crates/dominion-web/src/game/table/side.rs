@@ -176,11 +176,11 @@ impl Tab {
     }
 }
 
-/// The column. The log is there from the start, with Undo and Decks under it; the
+/// The column. The log is there from the start, with Decks under it; the
 /// chat, the seats shared with models and the agents' transcript (in a game looked
 /// back at, what they had said by then) have a tab each where the game has them; the
 /// Game tab holds `about` (which game it is, whose view, what its source adds), the
-/// sound and the ways out. `tools` (a replay's controls) stay under whichever tab
+/// sound, Undo and the ways out. `tools` (a replay's controls) stay under whichever tab
 /// shows. `tab` is the one picked, kept by the table: the column goes while a view
 /// loads.
 #[component]
@@ -191,7 +191,6 @@ pub fn Column(
     names: Vec<String>,
     game_id: Option<String>,
     board: Rc<Board>,
-    busy: bool,
     muted: Signal<bool>,
     about: Element,
     tools: Element,
@@ -200,8 +199,6 @@ pub fn Column(
     let ctx = use_context::<TableCtx>();
     let offers = game.offers.read().clone();
     let st = game.state.read();
-    let can_undo = st.can_undo;
-    let undo_title = crate::game::undo_title(st.undo.rule);
     let shown = st.view.as_ref().and_then(|v| v.seat);
     drop(st);
     let seats = game.models.listed();
@@ -257,15 +254,6 @@ pub fn Column(
                 Log { entries, names, game_id, board: board.clone(), shown: current == Tab::Log }
                 More { board: board.clone() }
                 div { class: "dt-side-tools dt-controls",
-                    if can_undo {
-                        button {
-                            "data-action": "undo",
-                            title: undo_title,
-                            disabled: busy,
-                            onclick: move |_| ctx.undo(),
-                            "Undo"
-                        }
-                    }
                     button {
                         "data-action": "all-decks",
                         title: "Every player's deck composition",
@@ -285,6 +273,7 @@ pub fn Column(
                     div { class: "dt-side-pane dt-side-game dt-controls",
                         {about}
                         sound::MuteRow { muted }
+                        crate::game::UndoRow { onundo: move |()| ctx.undo() }
                         span { class: "dt-side-fill" }
                         div { class: "game-leave", menu::Leave {} }
                     }
