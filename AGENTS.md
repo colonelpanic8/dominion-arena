@@ -271,7 +271,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           agent, in the colour of how it now judges its game, with its
                           assessment (and its assessments charted across the turns, each
                           in its colour), plan and last move's why, every one with its
-                          turn and the earlier ones folded under it; in a game looked
+                          turn and the earlier ones folded under it; its analyst’s full evaluations
+                          and the player advice’s delivery (transcript/analyst.rs); in a game looked
                           back at (`Offers::looking_back`: a replay), what they had said
                           at the point shown
   src/notes.rs            what agents said with their moves (`step`'s `why`, `plan`,

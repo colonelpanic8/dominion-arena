@@ -445,7 +445,9 @@ impl Db {
                 .collect::<std::result::Result<_, _>>()
                 .map_err(|e| Error::Storage(e.to_string()))?;
             format!(
-                " AND json_extract(activity,'$.kind') IN ({})",
+                " AND (json_extract(activity,'$.kind') IN ({}) OR
+                 (json_extract(activity,'$.kind') IN ('result','observation') AND
+                  (instr(activity,'Opening analyst (initial kingdom): ') > 0 OR instr(activity,'Strategy analyst (turn ') > 0)))",
                 kinds.join(",")
             )
         } else {
@@ -1088,6 +1090,7 @@ mod transcript_tests {
         let db = Db::open(Some(dir.path())).unwrap();
         for offset in 1..=220 {
             let entry = TranscriptInput {
+                evaluation: None,
                 attempt: "attempt".into(),
                 offset,
                 time: offset,
@@ -1124,6 +1127,7 @@ mod transcript_tests {
         ];
         for (offset, kind) in (1..).zip(kinds) {
             let entry = TranscriptInput {
+                evaluation: None,
                 attempt: "attempt".into(),
                 offset,
                 time: offset,

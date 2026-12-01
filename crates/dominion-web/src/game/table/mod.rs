@@ -594,7 +594,7 @@ window.__dtKeys = (e) => {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (typing && e.key !== 'Escape') return;
-  if (e.key === 'Enter' && t?.closest?.('button, a[href]')) return;
+  if (e.key === 'Enter' && t?.closest?.('button, a[href], summary')) return;
   if (!['Enter', 'Escape', 'e', 'E', 't', 'T'].includes(e.key)) return;
   if (!document.querySelector('.dt-root')) return;
   e.preventDefault();

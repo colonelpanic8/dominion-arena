@@ -1,20 +1,28 @@
 //! Normalized model output and game activity, uploaded independently of the archive.
 
 use crate::house::Job;
-use dominion_protocol::transcript::{TranscriptInput, TranscriptKind as Kind};
+use dominion_protocol::transcript::{Evaluation, TranscriptInput, TranscriptKind as Kind};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 pub struct Live {
+    pub(crate) writer: TranscriptWriter,
+    task: Option<JoinHandle<Result<(), String>>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct TranscriptWriter(Arc<Mutex<Writer>>);
+
+struct Writer {
     normalizer: Normalizer,
     file: File,
     send: Option<mpsc::UnboundedSender<TranscriptInput>>,
-    task: Option<JoinHandle<Result<(), String>>>,
 }
 
 impl Drop for Live {
@@ -47,6 +55,7 @@ impl Live {
             .into();
         let token = job.token.clone();
         let (send, mut receive) = mpsc::unbounded_channel::<TranscriptInput>();
+        let writer = TranscriptWriter::open(dir, send)?;
         let task = tokio::spawn(async move {
             while let Some(input) = receive.recv().await {
                 loop {
@@ -72,6 +81,36 @@ impl Live {
             }
             Ok(())
         });
+        Ok(Self {
+            writer,
+            task: Some(task),
+        })
+    }
+
+    pub async fn finish(mut self) -> Result<(), String> {
+        crate::hub::lock(&self.writer.0).send.take();
+        let mut task = self
+            .task
+            .take()
+            .ok_or("transcript uploader already closed")?;
+        match tokio::time::timeout(Duration::from_secs(10), &mut task).await {
+            Ok(result) => result.map_err(|e| e.to_string())?,
+            Err(_) => {
+                task.abort();
+                Err(
+                    "transcript upload did not finish; its complete local transcript is saved"
+                        .into(),
+                )
+            }
+        }
+    }
+}
+
+impl TranscriptWriter {
+    pub(crate) fn open(
+        dir: &Path,
+        send: mpsc::UnboundedSender<TranscriptInput>,
+    ) -> Result<Self, String> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -87,16 +126,58 @@ impl Live {
             .and_then(|s| s.to_str())
             .ok_or("archive has no attempt name")?
             .to_string();
-        Ok(Self {
+        Ok(Self(Arc::new(Mutex::new(Writer {
             normalizer: Normalizer::new(attempt),
             file,
             send: Some(send),
-            task: Some(task),
-        })
+        }))))
     }
 
-    pub fn record(&mut self, kind: &str, data: &Value, time: u64) -> Result<(), String> {
-        for input in self.normalizer.record(kind, data, time) {
+    pub(crate) fn record(&self, kind: &str, data: &Value, time: u64) -> Result<(), String> {
+        let mut writer = crate::hub::lock(&self.0);
+        let entries = writer.normalizer.record(kind, data, time);
+        writer.write(entries)
+    }
+
+    /// The same block receives its full text once, then empty appends when its delivery changes.
+    pub(crate) fn evaluation(
+        &self,
+        evaluation: Evaluation,
+        text: Option<&str>,
+    ) -> Result<(), String> {
+        let mut writer = crate::hub::lock(&self.0);
+        let n = &mut writer.normalizer;
+        let block = evaluation
+            .turn
+            .map_or_else(|| "opening".into(), |turn| format!("turn-{turn}"));
+        let block = format!("analyst/{block}");
+        let time = crate::hub::now_ms();
+        let mut entries = vec![];
+        if let Some(text) = text.filter(|s| !s.is_empty()) {
+            n.emit(&mut entries, time, Kind::Evaluation, block, false, text);
+        } else {
+            n.offset += 1;
+            entries.push(TranscriptInput {
+                attempt: n.attempt.clone(),
+                offset: n.offset,
+                time,
+                kind: Kind::Evaluation,
+                block,
+                append: text.is_none(),
+                text: String::new(),
+                evaluation: None,
+            });
+        }
+        for entry in &mut entries {
+            entry.evaluation = Some(evaluation.clone());
+        }
+        writer.write(entries)
+    }
+}
+
+impl Writer {
+    fn write(&mut self, entries: Vec<TranscriptInput>) -> Result<(), String> {
+        for input in entries {
             serde_json::to_writer(&mut self.file, &input).map_err(|e| e.to_string())?;
             self.file
                 .write_all(b"\n")
@@ -107,24 +188,6 @@ impl Live {
             }
         }
         Ok(())
-    }
-
-    pub async fn finish(mut self) -> Result<(), String> {
-        self.send.take();
-        let mut task = self
-            .task
-            .take()
-            .ok_or("transcript uploader already closed")?;
-        match tokio::time::timeout(Duration::from_secs(10), &mut task).await {
-            Ok(result) => result.map_err(|e| e.to_string())?,
-            Err(_) => {
-                task.abort();
-                Err(
-                    "transcript upload did not finish; its complete local transcript is saved"
-                        .into(),
-                )
-            }
-        }
     }
 }
 
@@ -249,6 +312,7 @@ impl Normalizer {
             }
             self.offset += 1;
             out.push(TranscriptInput {
+                evaluation: None,
                 attempt: self.attempt.clone(),
                 offset: self.offset,
                 time,

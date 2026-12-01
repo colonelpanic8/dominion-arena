@@ -1,5 +1,6 @@
-use super::{Advice, Note, analyze};
+use super::{Advice, Note, Review, analyze};
 use crate::runner::provider::AnalysisModel;
+use dominion_protocol::transcript::EvaluationStatus;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -101,7 +102,7 @@ fn recent_buys(log: &Value) -> Vec<PublicBuy> {
     buys
 }
 
-const STRATEGY_BRIEF: &str = "Reassess the strategy for position.seat using this public position. Give the player a strategic update if the position changes the plan. Current turn coins exclude unplayed Treasures. Attribute recent public buys to their seats. The list can be partial. Buying a card does not prove it is in play. VP can be unknown. You cannot see hands or available moves. Return STRATEGY NOTE: followed by at most 60 words of conditional strategic advice. Return only NO CHANGE if no update is worth the player's attention.";
+const STRATEGY_BRIEF: &str = "Reassess the strategy for position.seat using this public position. Give the player a strategic update if the position changes the plan. Current turn coins exclude unplayed Treasures. Attribute recent public buys to their seats. The list can be partial. Buying a card does not prove it is in play. VP can be unknown. You cannot see hands or available moves. Briefly explain the position, the main alternative and what would change the plan for spectators. Finish with STRATEGY NOTE: followed by at most 60 words of conditional strategic advice. Return only NO CHANGE if no update is worth the player's attention.";
 
 pub(super) async fn run(
     mut updates: watch::Receiver<Option<Position>>,
@@ -127,20 +128,40 @@ pub(super) async fn run(
             dir.file_name().unwrap_or_default().to_string_lossy(),
             position.turn
         ));
+        let review = Review::start(advice, Some(&position));
         match analyze(model, &logdir, prompt, STRATEGY_BRIEF).await {
-            Ok(note) if note.trim_end_matches(['.', '!']).trim() != "NO CHANGE" => {
-                let current = updates.borrow().clone();
-                if current.as_ref().is_some_and(|p| position.still_relevant(p)) {
-                    last_note = Some(note.clone());
+            Ok(answer) => {
+                let delivery = if answer
+                    .note
+                    .as_deref()
+                    .is_some_and(|n| n.trim_end_matches(['.', '!']).trim() == "NO CHANGE")
+                {
+                    EvaluationStatus::NoChange
+                } else if updates
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| position.still_relevant(p))
+                {
+                    EvaluationStatus::NotSent
+                } else {
+                    EvaluationStatus::Stale
+                };
+                review.finish(delivery, &answer.full);
+                if delivery == EvaluationStatus::NotSent
+                    && let Some(text) = answer.note
+                {
+                    last_note = Some(text.clone());
                     advice.publish(Note {
                         game: game.into(),
-                        text: note,
+                        text,
                         position: Some(position.clone()),
                     });
                 }
             }
-            Err(e) => eprintln!("dominion agents: strategy update for {game}: {e}"),
-            _ => {}
+            Err(e) => {
+                drop(review);
+                eprintln!("dominion agents: strategy update for {game}: {e}");
+            }
         }
         previous = Some(position);
     }

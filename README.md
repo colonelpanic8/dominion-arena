@@ -757,6 +757,12 @@ table shows them from there:
   `read`) and why it made its last move, every one saying the turn it is from, with
   the earlier ones folded under it. A point of the chart opens its assessment. A
   move's notes show as soon as it is made.
+- When a Clock-aware analyst studies the game, the seat’s **Analyst** section shows
+  its latest full evaluation and lets you expand earlier ones. Each report identifies
+  the opening or turn studied and whether the player received the short advice. A
+  position change can keep advice out of the player’s next decision while spectators
+  can still read the report. In replay each report appears at the recorded log
+  position. Older transcripts can show the advice recorded in a player’s prompt.
 
 The notes follow the transcript's visibility. A seat no runner plays (a person's, a
 bot's through its API key, T3 Code's conversations) has its notes accepted and dropped.

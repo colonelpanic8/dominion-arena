@@ -11,6 +11,7 @@ use crate::{
 };
 use background::Position;
 pub(super) use board::opening_facts;
+use dominion_protocol::transcript::{Evaluation, EvaluationStatus};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -23,6 +24,38 @@ struct Note {
     game: String,
     text: String,
     position: Option<Position>,
+}
+
+/// Completes a visible request even if its seat stops while the analyst is writing.
+struct Review<'a> {
+    advice: &'a Advice,
+    position: Option<&'a Position>,
+    finished: bool,
+}
+
+impl<'a> Review<'a> {
+    fn start(advice: &'a Advice, position: Option<&'a Position>) -> Self {
+        advice.report(position, EvaluationStatus::Writing, Some(""));
+        Self {
+            advice,
+            position,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self, delivery: EvaluationStatus, full: &str) {
+        self.advice.report(self.position, delivery, Some(full));
+        self.finished = true;
+    }
+}
+
+impl Drop for Review<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.advice
+                .report(self.position, EvaluationStatus::NoReply, Some(""));
+        }
+    }
 }
 
 impl Note {
@@ -42,6 +75,7 @@ pub(crate) struct Advice {
     notices: crate::runner::clock_guard::Notices,
     /// The seat's session: each note is kept with the seat's own, for whoever holds it.
     seat: Option<Arc<Client>>,
+    reporter: Option<(crate::transcript::TranscriptWriter, String)>,
 }
 
 impl Advice {
@@ -57,6 +91,25 @@ impl Advice {
     pub(crate) fn kept_by(mut self, client: Arc<Client>) -> Self {
         self.seat = Some(client);
         self
+    }
+
+    pub(super) fn report_to(mut self, archive: &Archive, plan: Option<&AnalysisPlan>) -> Self {
+        self.reporter = archive.transcript().zip(plan.map(|p| p.model.name.clone()));
+        self
+    }
+
+    fn report(&self, position: Option<&Position>, delivery: EvaluationStatus, text: Option<&str>) {
+        if let Some((writer, analyst)) = &self.reporter {
+            let evaluation = Evaluation {
+                analyst: analyst.clone(),
+                turn: position.map(|p| p.turn),
+                delivery,
+                log_end: None,
+            };
+            if let Err(error) = writer.evaluation(evaluation, text) {
+                eprintln!("dominion agents: recording an analyst evaluation: {error}");
+            }
+        }
     }
 
     fn publish(&self, note: Note) {
@@ -131,6 +184,7 @@ impl Advice {
             return;
         }
         if note.position.is_none() && view["turn"]["number"].as_u64().is_some_and(|turn| turn > 5) {
+            self.report(note.position.as_ref(), EvaluationStatus::Stale, None);
             *slot = None;
             return;
         }
@@ -139,6 +193,7 @@ impl Advice {
             .as_ref()
             .is_some_and(|p| !position.as_ref().is_some_and(|v| p.still_relevant(v)))
         {
+            self.report(note.position.as_ref(), EvaluationStatus::Stale, None);
             *slot = None;
             return;
         }
@@ -156,6 +211,7 @@ impl Advice {
             |p| format!("{} (turn {})", note.from(), p.turn),
         );
         reply.text = format!("{label}: {}\n\n{}", note.text, reply.text);
+        self.report(note.position.as_ref(), EvaluationStatus::Delivered, None);
         *slot = None;
     }
 }
@@ -225,9 +281,15 @@ pub(super) fn start(
         });
     }
     tasks.spawn(async move {
-        let brief = "Give the player an opening and game plan from this public setup. Return a single actionable STRATEGY NOTE: under 100 words.";
-        match analyze(&analyst,&dir,board,brief).await {
-            Ok(text) => advice.publish(Note {game, text, position:None}),
+        let brief = "Give the player an opening and game plan from this public setup. Explain your evaluation of the kingdom, the main alternative and what would change your plan in a short paragraph for spectators. Finish with STRATEGY NOTE: and an actionable opening for the player in under 100 words.";
+        let review = Review::start(&advice, None);
+        match analyze(&analyst, &dir, board, brief).await {
+            Ok(answer) => {
+                review.finish(EvaluationStatus::NotSent, &answer.full);
+                if let Some(text) = answer.note {
+                    advice.publish(Note { game, text, position: None });
+                }
+            }
             Err(error) => eprintln!("dominion agents: opening analyst for {game}: {error}"),
         }
         let _ = done.send(());
@@ -255,12 +317,17 @@ pub(super) fn available_time(reply: &Value, now_ms: u64) -> Option<(u64, u64)> {
     Some((bank, available))
 }
 
+struct Analysis {
+    full: String,
+    note: Option<String>,
+}
+
 async fn analyze(
     model: &AnalysisModel,
     dir: &Path,
     board: Value,
     brief: &str,
-) -> Result<String, String> {
+) -> Result<Analysis, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     let answer = tokio::time::timeout_at(
         deadline,
@@ -268,7 +335,11 @@ async fn analyze(
     )
     .await
     .map_err(|_| "analysis deadline elapsed".to_string())??;
-    strategy_note(&answer)
+    if answer.trim().is_empty() {
+        return Err("empty analyst reply".into());
+    }
+    let note = strategy_note(&answer).ok();
+    Ok(Analysis { full: answer, note })
 }
 
 fn strategy_note(answer: &str) -> Result<String, String> {
@@ -312,6 +383,64 @@ mod tests {
             "Buy Chapel."
         );
         assert!(strategy_note("STRATEGY NOTE: ").is_err());
+    }
+
+    #[test]
+    fn the_spectator_receives_the_full_evaluation_before_the_player_receives_its_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let writer = crate::transcript::TranscriptWriter::open(dir.path(), tx).unwrap();
+        let advice = Advice {
+            reporter: Some((writer, "Research".into())),
+            ..Advice::default()
+        };
+        let full = format!(
+            "{}\n\nSTRATEGY NOTE: Open Silver.",
+            "Village or Silver? ".repeat(500)
+        );
+        let review = Review::start(&advice, None);
+        let writing = rx.try_recv().unwrap();
+        assert_eq!(
+            writing.evaluation.unwrap().delivery,
+            EvaluationStatus::Writing
+        );
+        review.finish(EvaluationStatus::NotSent, &full);
+        advice.publish(Note {
+            game: "g".into(),
+            text: strategy_note(&full).unwrap(),
+            position: None,
+        });
+        let first = rx.try_recv().unwrap();
+        let more = rx.try_recv().unwrap();
+        assert!(!first.append && more.append);
+        assert_eq!(first.text + &more.text, full);
+        assert_eq!(
+            first.evaluation.unwrap().delivery,
+            EvaluationStatus::NotSent
+        );
+        assert!(rx.try_recv().is_err());
+
+        let mut reply = Reply {
+            ok: true,
+            model_prompts: vec![],
+            text: "DECISION".into(),
+            json: Some(json!({"view":{"game":{"id":"g","running":true},"decision":{"id":"d1"}}})),
+        };
+        advice.deliver(&mut reply);
+        assert!(
+            reply
+                .text
+                .starts_with("Opening analyst (initial kingdom): Open Silver.")
+        );
+        assert!(!reply.text.contains("Village or Silver?"));
+        let delivered = rx.try_recv().unwrap();
+        assert_eq!(delivered.block, more.block);
+        assert_eq!(delivered.offset, more.offset + 1);
+        assert!(delivered.append && delivered.text.is_empty());
+        assert_eq!(
+            delivered.evaluation.unwrap().delivery,
+            EvaluationStatus::Delivered
+        );
     }
 
     #[test]

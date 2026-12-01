@@ -1,6 +1,8 @@
 //! A separate, resumable timeline of agent output and Dominion actions: beside a game's chat
 //! (`AgentsPane`), over it in full, or on a page of its own.
 
+mod analyst;
+
 use crate::api;
 use crate::app::Route;
 use crate::notes::{Note, NoteKind, Standing, Turns};
@@ -8,7 +10,7 @@ use dioxus::prelude::*;
 use dominion_protocol::card_words::expand_card_name_forms;
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
 use dominion_protocol::transcript::{
-    TranscriptEntry, TranscriptKind as Kind, TranscriptPage as Page,
+    Evaluation, TranscriptEntry, TranscriptKind as Kind, TranscriptPage as Page,
 };
 use futures_util::StreamExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -24,6 +26,7 @@ pub struct Block {
     pub agent: String,
     pub kind: Kind,
     pub text: String,
+    evaluation: Option<Evaluation>,
     /// A tool call's result block's key, whether or not it has arrived.
     result: Option<String>,
 }
@@ -60,6 +63,12 @@ impl Timeline {
                 if a.kind == Kind::Game {
                     continue;
                 }
+                if a.evaluation.is_some() {
+                    self.blocks[i].evaluation = a.evaluation;
+                    if !a.append {
+                        self.blocks[i].time = a.time;
+                    }
+                }
                 if a.append {
                     self.blocks[i].text.push_str(&a.text);
                 } else {
@@ -75,6 +84,7 @@ impl Timeline {
                     agent,
                     kind: a.kind,
                     text: a.text,
+                    evaluation: a.evaluation,
                     result,
                 });
             }
@@ -161,6 +171,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::Read => "Read",
         Kind::Asked => "Asked on the side",
         Kind::Answered => "Answered on the side",
+        Kind::Evaluation => "Analyst evaluation",
     }
 }
 
@@ -428,7 +439,11 @@ fn Entries(feed: Feed, show: Show) -> Element {
                         } else {
                             header {
                                 span {class:"trace-kind", if result.is_some() { "Tool call and result" } else { "{label(block.kind)}" }}
-                                span {class:"trace-agent", span { class:"seat-dot" } "P{block.seat+1} · {block.agent}"}
+                                span {class:"trace-agent", span { class:"seat-dot" }
+                                    if let Some(e) = &block.evaluation { "P{block.seat+1} · {e.analyst} · {analyst::title(e.turn)}" } else { "P{block.seat+1} · {block.agent}" }}
+                            }
+                            if let Some(e) = &block.evaluation {
+                                span { class: "trace-lines", "{analyst::status(e.delivery, block.seat)}" }
                             }
                             if block.kind == Kind::Call {
                                 div { class:"trace-call-body",
@@ -770,6 +785,7 @@ pub fn AgentNotes() -> Element {
                     for kind in [NoteKind::Plan, NoteKind::Why] {
                         Said { key: "{kind.label()}", kind, seat, entries: entries(seat, kind), picked }
                     }
+                    {analyst::evaluations(&notes.evaluations, seat)}
                 }
             }
         }
@@ -854,6 +870,7 @@ mod tests {
             seat,
             agent: format!("Agent {seat}"),
             activity: TranscriptInput {
+                evaluation: None,
                 attempt: "attempt".into(),
                 offset: sequence,
                 time,

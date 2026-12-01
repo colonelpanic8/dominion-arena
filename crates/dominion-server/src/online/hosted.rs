@@ -51,6 +51,7 @@ pub struct Hosted {
     pub owner: String,
     pub(super) control: Arc<tokio::sync::Mutex<()>>,
     model: Arc<std::sync::Mutex<OfficialModel>>,
+    closing_transcripts: Arc<std::sync::Mutex<Vec<ClosingTranscript>>>,
     ratings: Arc<std::sync::Mutex<HashMap<OnlineRatingType, OnlineRating>>>,
     levels: Arc<tokio::sync::watch::Sender<Levels>>,
     /// Where its games are recorded.
@@ -64,6 +65,13 @@ pub struct Hosted {
     job_file: Option<PathBuf>,
     /// Where its seat's control is kept: who holds it, and what its model wrote.
     model_file: Option<PathBuf>,
+}
+
+/// A finished seat may still be uploading the tail of its own transcript.
+struct ClosingTranscript {
+    job: crate::house::Job,
+    log_end: usize,
+    expires: std::time::Instant,
 }
 
 /// The dominion.games levels of a game's players by seat, asked of the official server as
@@ -155,6 +163,7 @@ impl Hosted {
             account,
             owner,
             control: Arc::new(tokio::sync::Mutex::new(())),
+            closing_transcripts: Default::default(),
             model: Arc::default(),
             ratings: Arc::default(),
             levels: Arc::new(tokio::sync::watch::Sender::new(Levels::default())),
@@ -429,12 +438,11 @@ async fn authorize(State(access): State<Access>, request: Request, next: Next) -
     let watching = request.method() == axum::http::Method::GET
         && path.starts_with("/api/online/")
         && (path.ends_with("/view") || path.ends_with("/events") || path.ends_with("/rating"));
-    // Only this account's job token opens this account's MCP endpoint, or publishes its
-    // transcript.
-    let runner = (path.starts_with("/mcp/online")
-        || (request.method() == axum::http::Method::POST
-            && path.starts_with("/api/online/")
-            && path.ends_with("/transcript")))
+    // Transcript uploads authenticate at the handler, including a finished seat’s final flush.
+    let transcript = request.method() == axum::http::Method::POST
+        && path.starts_with("/api/online/")
+        && path.ends_with("/transcript");
+    let runner = path.starts_with("/mcp/online")
         && crate::http::bearer(request.headers()).is_some_and(|token| {
             access
                 .arena
@@ -443,6 +451,7 @@ async fn authorize(State(access): State<Access>, request: Request, next: Next) -
         });
     let model = path.starts_with("/api/online/") && path.ends_with("/model");
     if !model
+        && !transcript
         && !watching
         && !runner
         && let Err(status) = access.allowed(request.headers())
@@ -922,7 +931,18 @@ fn follow(web: &Web, update: &Update, resume: &mut Option<crate::house::Job>) {
         return;
     }
     if !update.reducer.running {
-        if !update.searching && web.job().is_some_and(|j| !j.game_id.is_empty()) {
+        if !update.searching
+            && let Some(job) = web.job().filter(|j| !j.game_id.is_empty())
+        {
+            let now = std::time::Instant::now();
+            let mut closing = crate::hub::lock(&web.hosted.closing_transcripts);
+            closing.retain(|c| c.expires > now);
+            closing.push(ClosingTranscript {
+                job,
+                log_end: update.reducer.logs.last().map_or(0, |e| e.seq + 1),
+                expires: now + Duration::from_secs(300),
+            });
+            drop(closing);
             web.set_job(None);
         }
         return;
@@ -1334,16 +1354,42 @@ async fn publish_transcript(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let Some(job) = web.job().filter(|job| {
-        !job.token.is_empty() && crate::http::bearer(&headers) == Some(job.token.as_str())
-    }) else {
-        return StatusCode::FORBIDDEN.into_response();
+    let Some(token) = crate::http::bearer(&headers).filter(|t| !t.is_empty()) else {
+        return StatusCode::UNAUTHORIZED.into_response();
     };
-    let input: dominion_protocol::transcript::TranscriptInput = match serde_json::from_slice(&body)
-    {
-        Ok(input) => input,
-        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    let current = web
+        .job()
+        .filter(|j| j.token == token && !j.game_id.is_empty());
+    let (job, closed_log) = if let Some(job) = current {
+        (job, None)
+    } else {
+        let closing = crate::hub::lock(&web.hosted.closing_transcripts);
+        let Some(c) = closing
+            .iter()
+            .find(|c| c.job.token == token && c.expires > std::time::Instant::now())
+        else {
+            return web
+                .access
+                .allowed(&headers)
+                .err()
+                .unwrap_or(StatusCode::FORBIDDEN)
+                .into_response();
+        };
+        (c.job.clone(), Some(c.log_end))
     };
+    let mut input: dominion_protocol::transcript::TranscriptInput =
+        match serde_json::from_slice(&body) {
+            Ok(input) => input,
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        };
+    if let Some(e) = &mut input.evaluation {
+        e.log_end = closed_log.or_else(|| {
+            let update = web.hosted.client.current();
+            let id = update.reducer.game_id?;
+            (format!("dominion.games:{id}") == job.game_id)
+                .then(|| update.reducer.logs.last().map_or(0, |entry| entry.seq + 1))
+        });
+    }
     let arena = web.access.arena.clone();
     match tokio::task::spawn_blocking(move || arena.append_official_transcript(&job, &input)).await
     {

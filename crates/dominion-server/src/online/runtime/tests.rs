@@ -1343,6 +1343,56 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
         .unwrap()
         .unwrap()
         .unwrap();
+    // A finished game's final evaluation may arrive after its seat is retired.
+    let (mut changed, _) = arena.subscribe();
+    let mut over = client.current();
+    over.reducer.running = false;
+    publish.send_replace(over);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while arena.official_job(crate::online::LEGACY_ID).is_some() {
+            changed.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let evaluation = serde_json::json!({
+        "attempt":"late", "offset":1, "time":2, "kind":"evaluation", "block":"analyst/turn-5",
+        "append":false, "text":"The gain has already changed the race.",
+        "evaluation":{"analyst":"Research","turn":5,"delivery":"stale"}
+    });
+    let kept = dominion_protocol::lobby::official_game_id(&assigned.game_id);
+    for _ in 0..2 {
+        http.post(format!("{manager}/transcript"))
+            .bearer_auth(&assigned.token)
+            .json(&evaluation)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let page = arena.transcript(&kept, 0, true).unwrap();
+    let reports: Vec<_> = page
+        .entries
+        .iter()
+        .filter_map(|e| e.activity.evaluation.as_ref())
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].log_end.is_some());
+    for endpoint in [format!("{manager}/manage"), format!("{base}/mcp/online")] {
+        assert_eq!(
+            http.get(endpoint)
+                .bearer_auth(&assigned.token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), shutdown_stream.next())
+        .await
+        .unwrap();
     stop.cancel();
     assert!(
         tokio::time::timeout(Duration::from_secs(2), shutdown_stream.next())

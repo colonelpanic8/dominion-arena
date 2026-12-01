@@ -152,3 +152,59 @@ dialog.transcript-full .transcript-heading > button { padding: .5em 1.6em; font-
 .standing-turns { position: relative; height: 1.35em; }
 .standing-turns span { position: absolute; top: .35em; padding-left: .25em; }
 .standing-turns .standing-now { right: 0; padding: 0; }
+
+/* An analyst's evaluations of a seat's game, under what the seat's model said: the newest
+   in full, the earlier ones a line each on a rail, opened in place. */
+.analyst { margin-top: .75em; padding-top: .6em; border-top: 1px solid rgba(255, 255, 255, .18); }
+.analyst-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1em .6em; }
+.analyst-head b, .analyst-earlier-head { font: 600 .72em var(--num); letter-spacing: .12em; text-transform: uppercase; color: var(--gold-deep); }
+.analyst-by { font-size: .9em; color: var(--text-muted); overflow-wrap: anywhere; }
+
+/* A line of the analyst's state: writing now, or nothing new to say. */
+.analyst-line { display: flex; align-items: baseline; gap: .5em; margin: .4em 0 0; font-size: .9em; color: var(--text-muted); }
+.analyst-line .dot-model { animation: analyst-pulse 1.6s ease-in-out infinite; }
+
+.analyst-entry { margin-top: .5em; }
+.analyst-entry > header, .analyst-earlier summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1em .55em; }
+.analyst-kind { font-weight: 700; color: var(--gold-pale); }
+[data-kind="opening"] .analyst-kind { font: .88em var(--title); letter-spacing: .08em; text-transform: uppercase; }
+.analyst-when { font-size: .9em; color: var(--text-muted); }
+
+/* Whether the player got it: a filled mark and green words, or a hollow mark and why not. */
+.analyst-status { display: flex; align-items: baseline; gap: .5em; margin: .2em 0 0; font-size: .9em; color: var(--text-soft); }
+.analyst-mark { flex: none; box-sizing: border-box; width: .62em; height: .62em; border: .11em solid var(--text-faint); border-radius: 50%; background: #000; }
+[data-kind="opening"] > .analyst-mark, [data-kind="opening"] > * > .analyst-mark, [data-kind="opening"] > * > * > .analyst-mark { border-radius: 0; transform: rotate(45deg); }
+[data-status="given"] .analyst-mark { border-color: var(--good); background: var(--good); }
+[data-status="given"] .analyst-status b, [data-status="given"] .analyst-says { color: var(--good); }
+.analyst-status b { font-weight: 700; white-space: normal; }
+
+/* The writing itself: the analyst's sheet, set apart from the model's own words. */
+.analyst-text { margin-top: .4em; padding: .55em .7em; border: 1px solid rgba(255, 255, 255, .12); border-radius: 2px; background: rgba(0, 0, 0, .34); color: var(--text); user-select: text; }
+.analyst-text p { margin: 0; line-height: 1.42; text-wrap: pretty; overflow-wrap: anywhere; }
+.analyst-text p + p { margin-top: .6em; }
+.analyst-text b { font-weight: 700; color: #fff; }
+[data-status="withheld"] .analyst-text { color: var(--text-soft); }
+.analyst-entry > footer { margin-top: .3em; }
+
+/* Earlier ones, newest first, on a rail: a diamond for the opening, a disc for a turn. */
+.analyst-earlier-head { display: block; margin: .9em 0 .3em; color: var(--text-muted); }
+.analyst-earlier { list-style: none; margin: 0 0 0 .3em; padding: 0; border-left: 1px solid rgba(255, 255, 255, .18); }
+.analyst-earlier > li { position: relative; padding: .22em 0 .22em .95em; }
+.analyst-earlier .analyst-mark { position: absolute; left: calc(-.31em - .5px); top: .62em; }
+.analyst-earlier summary { cursor: pointer; list-style: none; border-radius: .3em; }
+.analyst-earlier summary::-webkit-details-marker { display: none; }
+.analyst-earlier summary:hover .analyst-kind { color: #fff; }
+.analyst-earlier summary::after { content: "›"; margin-left: auto; padding: 0 .3em; color: var(--text-muted); transition: transform .15s; }
+.analyst-earlier details[open] > summary::after { transform: rotate(90deg); }
+.analyst-says { font-size: .9em; color: var(--text-muted); }
+.analyst-peek { order: 9; flex: 1 1 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .9em; color: var(--text-faint); }
+.analyst-earlier details[open] .analyst-peek { display: none; }
+.analyst-earlier details > .analyst-by { display: block; margin: .3em 0 .35em; }
+.analyst-earlier [data-status="noreply"], .analyst-earlier [data-status="nochange"] { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1em .55em; }
+.analyst-earlier [data-status="noreply"] .analyst-kind, .analyst-earlier [data-status="nochange"] .analyst-kind { font-weight: 400; color: var(--text-muted); }
+[data-status="noreply"] > .analyst-mark, [data-status="nochange"] > .analyst-mark { width: .5em; height: 0; left: calc(-.25em - .5px); top: .95em; border-width: .11em 0 0; border-radius: 0; transform: none; }
+@media (pointer: coarse) { .analyst-earlier summary { min-height: 44px; align-content: center; } }
+
+@keyframes analyst-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .analyst-line .dot-model { animation: none; } }
+.dt-root .agent-notes:has(.analyst):has(~ .transcript-pane) { max-height: 72%; }

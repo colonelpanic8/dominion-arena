@@ -2450,6 +2450,10 @@ impl Hub {
         Ok(self.read(id)?.transcript.subscribe())
     }
 
+    pub(crate) fn transcript_log_end(&self, id: &str) -> Result<usize, HubError> {
+        Ok(lock(&self.read(id)?.table).game().log().len())
+    }
+
     pub(crate) fn transcript_changed(&self, id: &str) -> Result<(), HubError> {
         self.game(id)?.transcript.send_modify(|n| *n += 1);
         Ok(())
