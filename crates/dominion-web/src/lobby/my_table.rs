@@ -41,11 +41,10 @@ fn use_table_game(ctx: LobbyCtx) -> Signal<Option<GameSummary>> {
                 return;
             };
             loop {
-                if let Ok(list) = api::games().await {
-                    let found = list.into_iter().find(|g| g.game_id == id);
-                    if *summary.peek() != found {
-                        summary.set(found);
-                    }
+                if let Ok(found) = api::game_summary(&id).await
+                    && *summary.peek() != found
+                {
+                    summary.set(found);
                 }
                 platform::sleep(2000).await;
             }

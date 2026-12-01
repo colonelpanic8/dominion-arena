@@ -580,8 +580,7 @@ fn use_summary(game: Signal<String>) -> Signal<Option<GameSummary>> {
     use_future(move || async move {
         loop {
             let id = game.peek().clone();
-            if let Ok(list) = api::games().await {
-                let g = list.into_iter().find(|g| g.game_id == id);
+            if let Ok(g) = api::game_summary(&id).await {
                 let done = g
                     .as_ref()
                     .is_none_or(|g| !g.running || g.joined.iter().all(|&j| j));

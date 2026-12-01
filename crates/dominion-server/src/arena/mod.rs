@@ -23,7 +23,7 @@ mod records;
 mod rerate;
 mod tables;
 pub(crate) mod transcripts;
-pub use transcripts::is_official;
+pub use transcripts::{is_official, uploaded};
 
 use crate::hub::{Hub, HubError, Timing, lock, now_ms};
 use crate::limits::Limiter;

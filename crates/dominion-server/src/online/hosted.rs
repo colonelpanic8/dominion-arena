@@ -1,3 +1,4 @@
+mod feed;
 mod model;
 use super::recordings::{Refused, Replays};
 use super::{Client, mcp, runtime::Update};
@@ -553,6 +554,7 @@ fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObserva
         error: update.error,
         game,
         chat: update.chat.lines,
+        log_tail: None,
     }
 }
 #[derive(Clone)]
@@ -568,14 +570,21 @@ async fn snapshot(State(web): State<Web>) -> axum::Json<OnlineObservation> {
     let levels = web.hosted.levels(&update);
     axum::Json(observation(update, levels))
 }
+#[derive(serde::Deserialize)]
+struct FeedQuery {
+    /// `tail`: after the first change, each gives the log only where it has changed.
+    log: Option<String>,
+}
 async fn events(
     State(web): State<Web>,
+    Query(q): Query<FeedQuery>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let updates = web.hosted.client.updates.clone();
     let levels = web.hosted.levels.subscribe();
+    let sent = (q.log.as_deref() == Some("tail")).then(feed::Sent::default);
     let stream = futures_util::stream::unfold(
-        (updates, levels, true, web),
-        |(mut updates, mut levels, first, web)| async move {
+        (updates, levels, true, web, sent),
+        |(mut updates, mut levels, first, web, mut sent)| async move {
             if web.stop.is_cancelled() {
                 return None;
             }
@@ -588,11 +597,15 @@ async fn events(
             }
             let update = updates.borrow_and_update().clone();
             let shown = levels.borrow_and_update().of(update.reducer.game_id);
+            let mut change = observation(update, shown);
+            if let Some(sent) = &mut sent {
+                sent.cut(&mut change);
+            }
             let event = Event::default()
                 .event("change")
-                .json_data(observation(update, shown))
+                .json_data(change)
                 .expect("serializable observation");
-            Some((Ok(event), (updates, levels, false, web)))
+            Some((Ok(event), (updates, levels, false, web, sent)))
         },
     );
     Sse::new(stream).keep_alive(KeepAlive::new())
@@ -1383,17 +1396,16 @@ async fn publish_transcript(
         };
         (c.job.clone(), c.log_end)
     };
-    let mut input: dominion_protocol::transcript::TranscriptInput =
-        match serde_json::from_slice(&body) {
-            Ok(input) => input,
-            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        };
-    if let Some(e) = &mut input.evaluation {
+    let mut inputs = match crate::arena::uploaded(&body) {
+        Ok(inputs) => inputs,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    for e in inputs.iter_mut().filter_map(|i| i.evaluation.as_mut()) {
         e.log_end =
             closed_log.or_else(|| transcript_log_end(&web.hosted.client.current(), &job.game_id));
     }
     let arena = web.access.arena.clone();
-    match tokio::task::spawn_blocking(move || arena.append_official_transcript(&job, &input)).await
+    match tokio::task::spawn_blocking(move || arena.append_official_transcript(&job, &inputs)).await
     {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(e)) => crate::http::Error::from(e).into_response(),

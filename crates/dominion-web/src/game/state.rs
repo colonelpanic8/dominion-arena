@@ -5,7 +5,7 @@
 
 use crate::api::ApiError;
 use crate::cards::CardDb;
-use dominion_protocol::api::{Change, SeatView};
+use dominion_protocol::api::{Change, LogTail, SeatView};
 use dominion_protocol::lobby::{ChatMessage, GameMeta};
 use dominion_protocol::{AgentDecision, AgentView, Answer, DecisionGroup, LogEntry};
 
@@ -200,6 +200,23 @@ impl GameState {
             };
         }
         self.apply(sv);
+    }
+
+    /// Whether `sv`, a view relayed from dominion.games with its log given only from
+    /// `tail` on, goes on from the game held.
+    pub fn follows(&self, sv: &SeatView, tail: LogTail) -> bool {
+        (self.view.as_ref()).is_some_and(|v| v.game.id == sv.view.game.id)
+            && sv.undos == self.undos
+            && tail.since == self.version
+            && sv.version >= self.version
+    }
+
+    /// Takes in such a view, which [`GameState::follows`] the game held.
+    pub fn apply_tail(&mut self, mut sv: SeatView, tail: LogTail) {
+        let mut log = std::mem::take(&mut self.log);
+        tail.join(&mut log, std::mem::take(&mut sv.view.since_last_decision));
+        self.apply(sv);
+        self.log = log;
     }
 
     /// Whether a change event means the view must be fetched again.

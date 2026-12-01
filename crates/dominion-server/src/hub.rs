@@ -1892,14 +1892,29 @@ impl Hub {
     }
 
     pub fn list(&self) -> Vec<GameSummary> {
-        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
+        self.list_of(None, false)
+    }
+
+    /// The games' summaries: only game `id`'s if given, only those still running if
+    /// `running`.
+    pub fn list_of(&self, id: Option<&str>, running: bool) -> Vec<GameSummary> {
+        let games: Vec<Arc<Hosted>> = {
+            let index = lock(&self.index);
+            match id {
+                Some(id) => index.games.get(id).cloned().into_iter().collect(),
+                None => index.games.values().cloned().collect(),
+            }
+        };
         let listed: Vec<(GameSummary, Vec<Option<String>>)> = games
             .iter()
-            .map(|g| {
+            .filter_map(|g| {
                 let t = lock(&g.table);
+                if running && t.is_over() {
+                    return None;
+                }
                 let meta = lock(&g.meta);
                 let joined = g.joined.iter().map(|j| j.load(Ordering::Relaxed)).collect();
-                (result_summary(&t, &meta, joined), meta.owners.clone())
+                Some((result_summary(&t, &meta, joined), meta.owners.clone()))
             })
             .collect();
         listed

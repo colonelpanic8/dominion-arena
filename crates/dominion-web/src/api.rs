@@ -53,8 +53,16 @@ pub async fn settings() -> Result<WebSettings> {
     imp::get("/api/settings", None).await
 }
 
-pub async fn games() -> Result<Vec<GameSummary>> {
-    imp::get("/api/games", None).await
+/// The games still running.
+pub async fn running_games() -> Result<Vec<GameSummary>> {
+    let games: Vec<GameSummary> = imp::get("/api/games?running=true", None).await?;
+    Ok(games.into_iter().filter(|g| g.running).collect())
+}
+
+/// Game `id`'s summary, if the server has the game.
+pub async fn game_summary(id: &str) -> Result<Option<GameSummary>> {
+    let games: Vec<GameSummary> = imp::get(&format!("/api/games?id={id}"), None).await?;
+    Ok(games.into_iter().find(|g| g.game_id == id))
 }
 
 pub async fn create_game(req: &NewGame) -> Result<Created> {
@@ -119,6 +127,7 @@ async fn follow<T: serde::de::DeserializeOwned>(url: &str, mut on_change: impl F
                 delay = 500;
                 on_change(change)
             }
+            true
         })
         .await
         .is_err()
@@ -582,13 +591,18 @@ mod imp {
     }
 
     /// Reads one connection's events, giving each `change` event's data to `on_change`;
-    /// returns when it drops.
-    pub async fn follow(url: &str, on_change: &mut dyn FnMut(&str)) -> std::result::Result<(), ()> {
+    /// returns when it drops, or once `on_change` says to stop.
+    pub async fn follow(
+        url: &str,
+        on_change: &mut dyn FnMut(&str) -> bool,
+    ) -> std::result::Result<(), ()> {
         let mut source = EventSource::new(url).map_err(|_| ())?;
         let mut changes = source.subscribe("change").map_err(|_| ())?;
         while let Some(Ok((_, event))) = changes.next().await {
-            if let Some(data) = event.data().as_string() {
-                on_change(&data);
+            if let Some(data) = event.data().as_string()
+                && !on_change(&data)
+            {
+                break;
             }
         }
         source.close();
@@ -647,7 +661,7 @@ mod imp {
 
     pub async fn follow(
         _url: &str,
-        _on_change: &mut dyn FnMut(&str),
+        _on_change: &mut dyn FnMut(&str) -> bool,
     ) -> std::result::Result<(), ()> {
         std::future::pending().await
     }
@@ -715,14 +729,16 @@ pub async fn online_view(
 ) -> Result<dominion_protocol::api::OnlineObservation> {
     imp::get(&online_path(account, "view"), None).await
 }
+/// Follows an official account's game over one connection, until it drops or
+/// `on_change` can't go on from what it holds (false). After the first, each change gives
+/// the log only where it has changed (`OnlineObservation::log_tail`).
 pub async fn follow_online(
     account: Option<&str>,
-    on_change: &mut dyn FnMut(dominion_protocol::api::OnlineObservation),
+    on_change: &mut dyn FnMut(dominion_protocol::api::OnlineObservation) -> bool,
 ) {
-    let _ = imp::follow(&online_path(account, "events"), &mut |data| {
-        if let Ok(view) = serde_json::from_str(data) {
-            on_change(view)
-        }
+    let url = format!("{}?log=tail", online_path(account, "events"));
+    let _ = imp::follow(&url, &mut |data| {
+        serde_json::from_str(data).is_ok_and(&mut *on_change)
     })
     .await;
 }

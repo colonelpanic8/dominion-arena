@@ -2,7 +2,7 @@
 //! creation and listing share the MCP tools' snake_case types; the rest are camelCase.
 
 use crate::lobby::{GameMeta, SeatAgent, Source, UndoRule, UserRef};
-use crate::view::{AgentView, Answer};
+use crate::view::{AgentView, Answer, LogEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -531,6 +531,43 @@ pub struct OnlineObservation {
     /// What has been said at the account's table on dominion.games, its last lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<crate::lobby::ChatMessage>,
+    /// In a `change` of `/api/online/events?log=tail` after the connection's first: the
+    /// game's log is given only from here on. None: the whole log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_tail: Option<LogTail>,
+}
+
+/// The part of a game's log a change gives, for whoever holds the game as the change
+/// before it on the same connection left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTail {
+    /// The `version` of the game the change before it gave.
+    pub since: u64,
+    /// The entries held under this seq stand; the change's replace the others.
+    pub from: usize,
+}
+
+impl LogTail {
+    /// What a change after one of version `since` that gave the log `sent` says of
+    /// `log`, and the entries it gives.
+    pub fn cut(sent: &[LogEntry], since: u64, log: &[LogEntry]) -> (Self, Vec<LogEntry>) {
+        let same = sent.iter().zip(log).take_while(|(a, b)| a == b).count();
+        let from = [sent.get(same), log.get(same)]
+            .into_iter()
+            .flatten()
+            .map(|e| e.seq)
+            .min()
+            .or_else(|| log.last().map(|e| e.seq + 1))
+            .unwrap_or(0);
+        (LogTail { since, from }, log[same..].to_vec())
+    }
+
+    /// Makes `held` the whole log, given the entries the change came with.
+    pub fn join(&self, held: &mut Vec<LogEntry>, entries: Vec<LogEntry>) {
+        held.truncate(held.partition_point(|e| e.seq < self.from));
+        held.extend(entries);
+    }
 }
 
 /// An official account `dominion serve` keeps connected (`GET /api/online/accounts`).

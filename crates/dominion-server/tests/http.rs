@@ -259,6 +259,37 @@ async fn whole_games_are_played_over_http() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_games_list_narrows_to_one_game_or_those_running() {
+    let server = start().await;
+    let open = server.create(json!({ "players": 2, "seed": 3 })).await;
+    let over = play_out(
+        &server,
+        json!({ "players": 2, "seed": 5, "turn_limit": 4 }),
+        1,
+    )
+    .await;
+    let over = over.view.game.id.unwrap();
+    let ids = |query: &'static str| {
+        let server = &server;
+        async move {
+            let games: Vec<GameSummary> =
+                server.get(&format!("/api/games{query}"), None).await.json();
+            games.into_iter().map(|g| g.game_id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(ids("").await, [open.game_id.clone(), over.clone()]);
+    assert_eq!(
+        ids("?running=true").await,
+        std::slice::from_ref(&open.game_id)
+    );
+    let one: Vec<GameSummary> = (server.get(&format!("/api/games?id={over}"), None).await).json();
+    assert_eq!(one.len(), 1);
+    assert!(one[0].game_id == over && !one[0].running);
+    assert!(ids("?id=g999").await.is_empty());
+    assert!(ids("?id=g999&running=true").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finished_games_replay_to_every_answer() {
     let server = start().await;
     let req = json!({ "players": 2, "seed": 7, "turn_limit": 8, "watchable": true });

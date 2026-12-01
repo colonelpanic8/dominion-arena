@@ -11,6 +11,50 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+/// How long an entry waits for those after it, to go up with them in one request.
+const LINGER: Duration = Duration::from_millis(250);
+/// The text an upload gathers before it goes without waiting longer.
+const BATCH_TEXT: usize = 24 * 1024;
+/// The most text an entry holds, which the server holds each to.
+const ENTRY_TEXT: usize = 8192;
+
+/// Adds `next` to the entries going up together, as part of the last one where it only
+/// goes on with that one's text. The text it added.
+fn queue(batch: &mut Vec<TranscriptInput>, next: TranscriptInput) -> usize {
+    let size = next.text.len();
+    match batch.last_mut() {
+        Some(last)
+            if next.append
+                && next.kind == last.kind
+                && next.block == last.block
+                && next.attempt == last.attempt
+                && next.evaluation.is_none()
+                && last.evaluation.is_none()
+                && last.text.len() + size <= ENTRY_TEXT =>
+        {
+            last.text.push_str(&next.text)
+        }
+        _ => batch.push(next),
+    }
+    size
+}
+
+/// The request bodies `batch` goes up in: one, unless it is more than the server takes.
+/// A single entry goes as itself, which a server from before batches reads too.
+fn bodies(batch: &[TranscriptInput]) -> Result<Vec<Vec<u8>>, String> {
+    if let [one] = batch {
+        return Ok(vec![serde_json::to_vec(one).map_err(|e| e.to_string())?]);
+    }
+    let body = serde_json::to_vec(batch).map_err(|e| e.to_string())?;
+    if body.len() <= crate::http::MAX_BODY {
+        return Ok(vec![body]);
+    }
+    let (first, rest) = batch.split_at(batch.len() / 2);
+    let mut out = bodies(first)?;
+    out.extend(bodies(rest)?);
+    Ok(out)
+}
+
 pub struct Live {
     pub(crate) writer: TranscriptWriter,
     task: Option<JoinHandle<Result<(), String>>>,
@@ -57,25 +101,35 @@ impl Live {
         let (send, mut receive) = mpsc::unbounded_channel::<TranscriptInput>();
         let writer = TranscriptWriter::open(dir, send)?;
         let task = tokio::spawn(async move {
-            while let Some(input) = receive.recv().await {
-                loop {
-                    let (client, url, token) = (client.clone(), url.clone(), token.clone());
-                    let body = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
-                    let result = tokio::task::spawn_blocking(move || {
-                        client
-                            .post(&url)
-                            .header("Authorization", &format!("Bearer {token}"))
-                            .header("Content-Type", "application/json")
-                            .send(body.as_slice())
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    match result {
-                        Ok(reply) if reply.status().is_success() => break,
-                        Ok(reply) if reply.status().is_client_error() => {
-                            return Err(format!("transcript upload: HTTP {}", reply.status()));
+            while let Some(first) = receive.recv().await {
+                let mut batch = vec![];
+                let mut size = queue(&mut batch, first);
+                let sent = tokio::time::Instant::now() + LINGER;
+                while size < BATCH_TEXT
+                    && let Ok(Some(next)) = tokio::time::timeout_at(sent, receive.recv()).await
+                {
+                    size += queue(&mut batch, next);
+                }
+                for body in bodies(&batch)? {
+                    loop {
+                        let (client, url, token) = (client.clone(), url.clone(), token.clone());
+                        let body = body.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            client
+                                .post(&url)
+                                .header("Authorization", &format!("Bearer {token}"))
+                                .header("Content-Type", "application/json")
+                                .send(body.as_slice())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        match result {
+                            Ok(reply) if reply.status().is_success() => break,
+                            Ok(reply) if reply.status().is_client_error() => {
+                                return Err(format!("transcript upload: HTTP {}", reply.status()));
+                            }
+                            _ => tokio::time::sleep(Duration::from_secs(1)).await,
                         }
-                        _ => tokio::time::sleep(Duration::from_secs(1)).await,
                     }
                 }
             }
@@ -306,7 +360,7 @@ impl Normalizer {
         mut text: &str,
     ) {
         while !text.is_empty() {
-            let mut end = text.len().min(8192);
+            let mut end = text.len().min(ENTRY_TEXT);
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
@@ -828,6 +882,83 @@ impl Normalizer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn delta(offset: u64, kind: Kind, block: &str, append: bool, text: &str) -> TranscriptInput {
+        TranscriptInput {
+            evaluation: None,
+            attempt: "attempt".into(),
+            offset,
+            time: offset,
+            kind,
+            block: block.into(),
+            append,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn entries_going_up_together_join_where_one_only_goes_on_with_the_last() {
+        let mut batch = vec![];
+        let big = "x".repeat(ENTRY_TEXT);
+        let mut status = delta(8, Kind::Evaluation, "analyst/opening", true, "");
+        status.evaluation = Some(Evaluation {
+            analyst: "Analyst".into(),
+            turn: None,
+            delivery: dominion_protocol::transcript::EvaluationStatus::Delivered,
+            log_end: None,
+        });
+        let text: usize = [
+            delta(1, Kind::Reasoning, "r1", false, "Buy"),
+            delta(2, Kind::Reasoning, "r1", true, " a"),
+            delta(3, Kind::Reasoning, "r1", true, " Gold"),
+            // Another block, a replacement, another kind: each its own entry.
+            delta(4, Kind::Message, "m1", true, "ok"),
+            delta(5, Kind::Message, "m1", false, "OK"),
+            delta(6, Kind::Reasoning, "m1", true, "?"),
+            // No entry is made longer than the server takes.
+            delta(7, Kind::Reasoning, "m1", true, &big),
+            status.clone(),
+            status.clone(),
+        ]
+        .into_iter()
+        .map(|next| queue(&mut batch, next))
+        .sum();
+        assert_eq!(text, 15 + big.len());
+        let got: Vec<(u64, bool, &str)> = (batch.iter())
+            .map(|e| (e.offset, e.append, e.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, false, "Buy a Gold"),
+                (4, true, "ok"),
+                (5, false, "OK"),
+                (6, true, "?"),
+                (7, true, big.as_str()),
+                (8, true, ""),
+                (8, true, ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_upload_is_split_to_fit_the_servers_limit_and_one_entry_goes_as_itself() {
+        let one = [delta(1, Kind::Reasoning, "r1", false, "Buy")];
+        let body = bodies(&one).unwrap();
+        assert_eq!(body.len(), 1);
+        assert_eq!(crate::arena::uploaded(&body[0]).unwrap(), one);
+        // Text that doubles when written as JSON.
+        let batch: Vec<TranscriptInput> = (1..=9)
+            .map(|n| delta(n, Kind::Result, &format!("r{n}"), false, &"\n".repeat(8000)))
+            .collect();
+        let bodies = bodies(&batch).unwrap();
+        assert!(bodies.len() > 1);
+        assert!(bodies.iter().all(|b| b.len() <= crate::http::MAX_BODY));
+        let read: Vec<TranscriptInput> = (bodies.iter())
+            .flat_map(|b| crate::arena::uploaded(b).unwrap())
+            .collect();
+        assert_eq!(read, batch);
+    }
 
     #[test]
     fn streamed_blocks_keep_identity_and_actions_follow_model_output() {
