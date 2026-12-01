@@ -118,6 +118,9 @@ pub struct AgentSpec {
     pub history_turns: Option<usize>,
     /// Provider's native credential/config directory (default its standard location).
     pub auth_dir: Option<PathBuf>,
+    /// Optional per-agent dominion-playbook checkout, overriding the runner's `playbook_dir`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook_dir: Option<PathBuf>,
     /// antigravity: where seats keep their conversations, a folder each, so what counts
     /// Antigravity's usage from them counts the seats' (default
     /// `<auth_dir>/antigravity-cli/conversations/dominion-arena`).
@@ -252,6 +255,7 @@ pub fn default_agents() -> Vec<AgentSpec> {
         context_tokens: None,
         context_results: None,
         auth_dir: None,
+        playbook_dir: None,
         conversations_dir: None,
         provider_instance: None,
         options: BTreeMap::new(),
@@ -540,11 +544,14 @@ async fn keep_playing(
         server,
         t3code,
         analysis,
-        sandbox,
+        mut sandbox,
         clock_guard,
         dir,
         ..
     } = settings;
+    if let Some(dir) = spec.playbook_dir.clone() {
+        sandbox.playbook = Some(dir);
+    }
     let notices = clock_guard::Notices::default();
     let guarding = stop.child_token();
     let _guarding = guarding.clone().drop_guard();
