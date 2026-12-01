@@ -39,7 +39,7 @@ use tower_http::services::{ServeDir, ServeFile};
 /// A year: asset files never change under their path.
 const ASSETS_CACHE: &str = "public, max-age=31536000, immutable";
 /// No request body is longer.
-const MAX_BODY: usize = 64 * 1024;
+pub(crate) const MAX_BODY: usize = 64 * 1024;
 /// Sixty days, as long as a session lasts unused.
 const COOKIE_AGE: u32 = 60 * 86_400;
 
@@ -1177,9 +1177,14 @@ async fn publish_transcript(
     req: Bytes,
 ) -> Result<StatusCode> {
     let seat = api.seat(&id, &headers, None, None)?;
-    let input: dominion_protocol::transcript::TranscriptInput = body(&req)?;
+    let inputs = crate::arena::uploaded(&req).map_err(|e| {
+        Error::new(
+            StatusCode::BAD_REQUEST,
+            format!("invalid request body: {e}"),
+        )
+    })?;
     let arena = api.arena.clone();
-    blocking(move || arena.append_transcript(&seat, input)).await?;
+    blocking(move || arena.append_transcript(&seat, inputs)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

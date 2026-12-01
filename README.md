@@ -769,7 +769,10 @@ bot's through its API key, T3 Code's conversations) has its notes accepted and d
 
 The server stores transcript events in SQLite and notifies viewers over SSE. Cursor
 pagination and stable attempt/offset identifiers make reconnects and upload retries
-safe. CLI output is captured while the process is running. Each attempt also keeps
+safe. The runner uploads what a seat's model says a quarter of a second at a time, the
+pieces of one streamed block as one entry, so the server commits once for each such
+upload (the upload's body is one entry, or an array of them). CLI output is captured
+while the process is running. Each attempt also keeps
 `transcript.jsonl` beside its full local archive. Uploads retry while the runner is
 active; an unfinished upload at shutdown is reported in the archive, which retains
 the complete local transcript. Runs archived before live publishing was added are

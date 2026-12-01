@@ -1101,6 +1101,22 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
             .unwrap();
         assert_eq!(reply.status(), reqwest::StatusCode::NO_CONTENT);
     }
+    // Several entries go up as an array, an entry sent before among them.
+    let more = TranscriptInput {
+        offset: 2,
+        append: true,
+        text: " to buy".into(),
+        ..input.clone()
+    };
+    let reply = http
+        .post(&url)
+        .bearer_auth(&jobs[0].token)
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_string(&[&input, &more]).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), reqwest::StatusCode::NO_CONTENT);
     let change = tokio::time::timeout(std::time::Duration::from_secs(2), updates.next())
         .await
         .unwrap()
@@ -1111,8 +1127,8 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     let reply = http.get(&url).bearer_auth(&viewer).send().await.unwrap();
     assert_eq!(reply.status(), reqwest::StatusCode::OK);
     let page: TranscriptPage = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
-    assert_eq!(page.entries.len(), 1);
-    assert_eq!(page.entries[0].activity, input);
+    let activity: Vec<&TranscriptInput> = page.entries.iter().map(|e| &e.activity).collect();
+    assert_eq!(activity, [&input, &more]);
     let empty = h
         .arena
         .transcript(&created.game_id, page.next, false)
@@ -1153,7 +1169,9 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
         "name": "AstraDominion", "token": "job-token",
     }))
     .unwrap();
-    h.arena.append_official_transcript(&job, &input).unwrap();
+    h.arena
+        .append_official_transcript(&job, std::slice::from_ref(&input))
+        .unwrap();
     let url = format!(
         "{base}/api/games/{}/transcript",
         dominion_protocol::lobby::official_game_id("77")

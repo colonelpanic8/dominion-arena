@@ -28,13 +28,22 @@ fn check(input: &TranscriptInput) -> Result<()> {
     Ok(())
 }
 
+/// The entries of an upload's body: one entry, or an array of them in order.
+pub fn uploaded(body: &[u8]) -> serde_json::Result<Vec<TranscriptInput>> {
+    if body.trim_ascii_start().starts_with(b"[") {
+        serde_json::from_slice(body)
+    } else {
+        serde_json::from_slice(body).map(|one| vec![one])
+    }
+}
+
 /// Whether `game` is a dominion.games game's id here ([`official_game_id`]).
 pub fn is_official(game: &str) -> bool {
     game.starts_with(OFFICIAL_GAME_PREFIX)
 }
 
 impl Arena {
-    pub fn append_transcript(&self, seat: &Seat, mut input: TranscriptInput) -> Result<()> {
+    pub fn append_transcript(&self, seat: &Seat, mut inputs: Vec<TranscriptInput>) -> Result<()> {
         let meta = self.hub.meta(&seat.game)?;
         let owner = meta
             .owners
@@ -49,26 +58,28 @@ impl Arena {
                 "only a server agent can publish its transcript".into(),
             ));
         }
-        check(&input)?;
-        if let Some(e) = &mut input.evaluation {
-            e.log_end = Some(self.hub.transcript_log_end(&seat.game)?);
+        for input in &mut inputs {
+            check(input)?;
+            if let Some(e) = &mut input.evaluation {
+                e.log_end = Some(self.hub.transcript_log_end(&seat.game)?);
+            }
         }
         self.db
-            .append_transcript(&seat.game, seat.seat.0, &user.name, &input)?;
+            .append_transcript(&seat.game, seat.seat.0, &user.name, &inputs)?;
         self.hub.transcript_changed(&seat.game)?;
         Ok(())
     }
 
     /// Adds to the transcript of the agent `job` sends to play on dominion.games. Everyone
     /// may read it, whether the game is rated or not.
-    pub fn append_official_transcript(&self, job: &Job, input: &TranscriptInput) -> Result<()> {
+    pub fn append_official_transcript(&self, job: &Job, inputs: &[TranscriptInput]) -> Result<()> {
         if job.game_id.is_empty() {
             return Err(Error::Forbidden("the agent has no game yet".into()));
         }
-        check(input)?;
+        inputs.iter().try_for_each(check)?;
         let game = official_game_id(&job.game_id);
         self.db
-            .append_transcript(&game, job.seat, &job.agent, input)?;
+            .append_transcript(&game, job.seat, &job.agent, inputs)?;
         self.official_transcripts.send_modify(|n| *n += 1);
         Ok(())
     }

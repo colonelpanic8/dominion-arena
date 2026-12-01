@@ -1383,17 +1383,16 @@ async fn publish_transcript(
         };
         (c.job.clone(), c.log_end)
     };
-    let mut input: dominion_protocol::transcript::TranscriptInput =
-        match serde_json::from_slice(&body) {
-            Ok(input) => input,
-            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        };
-    if let Some(e) = &mut input.evaluation {
+    let mut inputs = match crate::arena::uploaded(&body) {
+        Ok(inputs) => inputs,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    for e in inputs.iter_mut().filter_map(|i| i.evaluation.as_mut()) {
         e.log_end =
             closed_log.or_else(|| transcript_log_end(&web.hosted.client.current(), &job.game_id));
     }
     let arena = web.access.arena.clone();
-    match tokio::task::spawn_blocking(move || arena.append_official_transcript(&job, &input)).await
+    match tokio::task::spawn_blocking(move || arena.append_official_transcript(&job, &inputs)).await
     {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(e)) => crate::http::Error::from(e).into_response(),

@@ -417,15 +417,33 @@ impl Db {
         })
     }
 
+    /// Adds `activity` to `game`'s transcript in order, all of it or none; an entry
+    /// already there (a retry) is left as it is.
     pub fn append_transcript(
         &self,
         game: &str,
         seat: u8,
         agent: &str,
-        activity: &dominion_protocol::transcript::TranscriptInput,
+        activity: &[dominion_protocol::transcript::TranscriptInput],
     ) -> Result<()> {
-        let text = serde_json::to_string(activity).map_err(|e| Error::Storage(e.to_string()))?;
-        lock(&self.conn).execute("INSERT OR IGNORE INTO agent_transcript (game,seat,agent,attempt,offset,activity) VALUES (?1,?2,?3,?4,?5,?6)", params![game,seat,agent,activity.attempt,activity.offset,text])?;
+        let mut conn = lock(&self.conn);
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO agent_transcript (game,seat,agent,attempt,offset,activity) VALUES (?1,?2,?3,?4,?5,?6)")?;
+            for entry in activity {
+                let text =
+                    serde_json::to_string(entry).map_err(|e| Error::Storage(e.to_string()))?;
+                insert.execute(params![
+                    game,
+                    seat,
+                    agent,
+                    entry.attempt,
+                    entry.offset,
+                    text
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1099,8 +1117,9 @@ mod transcript_tests {
                 append: true,
                 text: "x".into(),
             };
-            db.append_transcript("g1", 0, "Agent", &entry).unwrap();
-            db.append_transcript("g1", 0, "Agent", &entry).unwrap();
+            let batch = [entry.clone(), entry];
+            db.append_transcript("g1", 0, "Agent", &batch[..1]).unwrap();
+            db.append_transcript("g1", 0, "Agent", &batch).unwrap();
         }
         drop(db);
         let db = Db::open(Some(dir.path())).unwrap();
@@ -1136,7 +1155,7 @@ mod transcript_tests {
                 append: false,
                 text: "x".into(),
             };
-            db.append_transcript("g1", 0, "Agent", &entry).unwrap();
+            db.append_transcript("g1", 0, "Agent", &[entry]).unwrap();
         }
         let page = db.transcript("g1", 0, true).unwrap();
         let kept: Vec<_> = page.entries.iter().map(|e| e.activity.kind).collect();
