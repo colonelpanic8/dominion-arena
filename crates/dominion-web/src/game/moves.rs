@@ -101,6 +101,14 @@ impl Held {
         }
     }
 
+    fn of_cards(cards: &[String]) -> Held {
+        let mut h = Held::default();
+        for c in cards {
+            h.add(Some(c));
+        }
+        h
+    }
+
     fn add(&mut self, c: Option<&str>) {
         match c {
             Some(c) => *self.known.entry(c.to_string()).or_default() += 1,
@@ -207,6 +215,8 @@ enum Step {
     Look(u8, u32),
     /// A card revealed: from the hand, or taken off the deck.
     Reveal(u8, String),
+    /// A player's whole hand revealed.
+    RevealHand(u8, Vec<String>),
     Moved(u8, Moved),
     /// Clean-up: what isn't kept in play and the hand go to the discard pile. When
     /// tentative (the new board is in the middle of Clean-up), only if cards in play
@@ -240,6 +250,7 @@ fn step(e: &LogEntry, names: &[String]) -> Option<Step> {
         Entry::Shuffled => Step::Shuffle(p),
         Entry::Looked(n) => Step::Look(p, n),
         Entry::Revealed(c) => Step::Reveal(p, c),
+        Entry::RevealedHand(cards) => Step::RevealHand(p, cards),
         Entry::Moved(m) => Step::Moved(p, m),
         _ => return None,
     })
@@ -303,6 +314,10 @@ struct Sim<'a> {
     shuffling: bool,
     /// Whose turn the step being run is in.
     turn: Option<u8>,
+    /// The hand revealed right after the draw being run, which names what it draws.
+    revealed_hand: Option<Held>,
+    /// How many cards of each player's and name the steps still to come reveal.
+    revealed_ahead: BTreeMap<(u8, String), u32>,
     old: &'a Board,
     new: &'a Board,
     moves: Vec<Done>,
@@ -341,6 +356,7 @@ impl Sim<'_> {
     fn look_ahead(&mut self, rest: &[Step]) {
         let mut pending: BTreeMap<Loc, i64> = BTreeMap::new();
         let mut leaving: BTreeMap<(u8, String), u32> = BTreeMap::new();
+        let mut revealed: BTreeMap<(u8, String), u32> = BTreeMap::new();
         self.cleanup_ahead.clear();
         let mut add = |l: Loc, n: i64| *pending.entry(l).or_default() += n;
         for (i, s) in rest.iter().enumerate() {
@@ -369,6 +385,7 @@ impl Sim<'_> {
                     add(Loc::Deck(*p), -i64::from(*n));
                     add(looking(*p), i64::from(*n));
                 }
+                Step::Reveal(p, c) => *revealed.entry((*p, c.clone())).or_default() += 1,
                 Step::Call(p, _) => {
                     add(Loc::Mat(*p, "tavern".into()), -1);
                     add(Loc::InPlay(*p), 1);
@@ -401,6 +418,7 @@ impl Sim<'_> {
         }
         self.pending = pending;
         self.leaving_play = leaving;
+        self.revealed_ahead = revealed;
     }
 
     /// What a player's Clean-up keeps in play: what the new board has there, less what
@@ -516,6 +534,48 @@ impl Sim<'_> {
             turn: self.turn,
         });
         true
+    }
+
+    /// Draws a card into a hand revealed right after it: one of the revealed cards the
+    /// hand isn't known to hold yet, best one the deck must lose; face down when the seat
+    /// can't see the hand.
+    fn draw_revealed(&mut self, p: u8, shown: &Held) -> bool {
+        let (deck, hand) = (Loc::Deck(p), Loc::Hand(p));
+        let (held, src, goal) = (self.held(&hand), self.held(&deck), self.goal(&deck));
+        let missing: Vec<&String> = shown
+            .known
+            .iter()
+            .filter(|&(c, &k)| k > held.of(c))
+            .map(|(c, _)| c)
+            .collect();
+        let ahead = |c: &str| {
+            self.revealed_ahead
+                .get(&(p, c.to_string()))
+                .copied()
+                .unwrap_or(0)
+        };
+        let losing = missing
+            .iter()
+            .find(|c| src.of(c) > goal.of(c) + ahead(c))
+            .map(|c| c.to_string());
+        let named = losing.or_else(|| {
+            missing
+                .iter()
+                .find(|c| held.unknown == 0 && self.has(&deck, Some(c)))
+                .map(|c| c.to_string())
+        });
+        let drawn = match named {
+            Some(c) => self.apply(Some(&c), &deck, &hand),
+            None if held.unknown > 0 && src.unknown > 0 => self.apply(None, &deck, &hand),
+            None => self.apply_unnamed(&deck, &hand),
+        };
+        if drawn
+            && !self.public(&hand)
+            && let Some(m) = self.moves.last_mut()
+        {
+            m.face = None;
+        }
+        drawn
     }
 
     fn knows(&self, l: &Loc, c: Option<&str>) -> bool {
@@ -760,13 +820,21 @@ impl Sim<'_> {
                 let look = looking(*p);
                 let ahead = i64::from(self.held(&look).count())
                     + self.pending.get(&look).copied().unwrap_or(0);
-                if ahead < i64::from(self.goal(&look).count()) {
-                    self.apply(Some(c), &Loc::Deck(*p), &look);
+                let deck = Loc::Deck(*p);
+                if ahead < i64::from(self.goal(&look).count())
+                    || (self.surplus(&deck) && self.has(&deck, Some(c)))
+                {
+                    self.apply(Some(c), &deck, &look);
                 }
             }
             Step::Draw(p, n) => {
+                let (deck, hand) = (Loc::Deck(*p), Loc::Hand(*p));
                 for _ in 0..*n {
-                    if !self.apply_unnamed(&Loc::Deck(*p), &Loc::Hand(*p)) {
+                    let drawn = match self.revealed_hand.clone() {
+                        Some(shown) => self.draw_revealed(*p, &shown),
+                        None => self.apply_unnamed(&deck, &hand),
+                    };
+                    if !drawn {
                         break;
                     }
                 }
@@ -801,6 +869,13 @@ impl Sim<'_> {
                 }
                 for _ in 0..m.hidden {
                     self.move_one(*p, None, from.as_ref(), &to);
+                }
+            }
+            Step::RevealHand(p, cards) => {
+                let shown = Held::of_cards(cards);
+                let hand = Loc::Hand(*p);
+                if shown.agrees(&self.held(&hand)) {
+                    self.zones.insert(hand, shown);
                 }
             }
             Step::TurnStart(_) => {}
@@ -969,6 +1044,8 @@ pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
         keep: None,
         shuffling: false,
         turn: first_turn,
+        revealed_hand: None,
+        revealed_ahead: BTreeMap::new(),
         loose: false,
         naming: false,
     };
@@ -994,6 +1071,12 @@ pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
         if let Step::TurnStart(p) = s {
             sim.turn = *p;
         }
+        sim.revealed_hand = match (s, steps.get(i + 1)) {
+            (Step::Draw(p, _), Some(Step::RevealHand(q, cards))) if p == q => {
+                Some(Held::of_cards(cards))
+            }
+            _ => None,
+        };
         sim.naming = matches!(
             s,
             Step::Play(..)

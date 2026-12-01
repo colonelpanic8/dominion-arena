@@ -756,3 +756,35 @@ fn piles_are_where_the_view_says() {
     let s = find(&BASE, 0, no_steer, |s| !s.log.is_empty());
     assert!(matches!(s.pile("Copper"), Loc::Pile(PileAt::Supply(_))));
 }
+
+#[test]
+fn hunting_party_reveals_off_the_deck_whatever_the_hand_holds() {
+    let mut kingdom = BASE;
+    kingdom[1] = "Hunting Party";
+    let steer = |v: &AgentView| {
+        choose(v, "play", Some("Hunting Party"))
+            .or_else(|| choose(v, "buy", Some("Hunting Party")))
+            .or_else(|| choose(v, "play", Some("Silver")))
+            .or_else(|| choose(v, "play", Some("Copper")))
+    };
+    for seat in 0..2 {
+        let s = find(&kingdom, seat, steer, |s| {
+            let k = s.kinds();
+            k.first() == Some(&("played", Some(1 - seat), Some("Hunting Party")))
+                && k.iter().filter(|e| e.0 == "played").count() == 1
+                && k.iter().any(|e| e.0 == "discarded")
+        });
+        let p = 1 - seat;
+        let moves = s.moves();
+        let looked = Loc::Mat(p, "looking".into());
+        for e in &s.log {
+            let card = e.card.as_deref();
+            match e.kind.as_str() {
+                "revealed" => assert!(moves.contains(&mv(card, Loc::Deck(p), looked.clone()))),
+                "discarded" => assert!(moves.contains(&mv(card, looked.clone(), Loc::Discard(p)))),
+                "moved" => assert!(moves.contains(&mv(card, looked.clone(), Loc::Hand(p)))),
+                _ => {}
+            }
+        }
+    }
+}
