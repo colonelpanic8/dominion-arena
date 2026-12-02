@@ -685,6 +685,7 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &[hosted],
+        &[],
         arena.clone(),
         vec!["127.0.0.1".into()],
         None,
@@ -1465,6 +1466,7 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &hosted,
+        &[],
         arena.clone(),
         vec!["127.0.0.1".into()],
         None,
@@ -2242,6 +2244,7 @@ async fn ratings_are_public_and_asked_of_the_server_once_a_minute() {
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &[hosted],
+        &[],
         arena,
         vec!["127.0.0.1".into()],
         None,
@@ -2323,6 +2326,7 @@ async fn watchers_and_the_lobby_see_the_players_levels_once_asked() {
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &[hosted],
+        &[],
         arena.clone(),
         vec!["127.0.0.1".into()],
         None,
@@ -3022,6 +3026,7 @@ async fn exercise_hosted_pair(host_loses_connection: bool) {
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &hosted,
+        &[],
         arena.clone(),
         vec!["127.0.0.1".into()],
         None,
@@ -3263,6 +3268,7 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &[hosted],
+        &[],
         arena.clone(),
         vec!["127.0.0.1".into()],
         None,

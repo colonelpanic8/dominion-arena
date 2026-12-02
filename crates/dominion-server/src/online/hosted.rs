@@ -102,6 +102,7 @@ impl Levels {
 /// `/api/online/...` and `/mcp/online`. `GET /api/online/accounts` lists them.
 pub fn router(
     hosted: &[Hosted],
+    recordings: &[PathBuf],
     arena: Arc<Arena>,
     hosts: Vec<String>,
     idle: Option<Duration>,
@@ -114,7 +115,12 @@ pub fn router(
     let list: Vec<Hosted> = hosted.to_vec();
     let board = Board::new(hosted, primary);
     let peers: Arc<[Hosted]> = hosted.into();
-    let dirs: Vec<PathBuf> = hosted.iter().filter_map(|h| h.recordings.clone()).collect();
+    let mut dirs: Vec<PathBuf> = hosted.iter().filter_map(|h| h.recordings.clone()).collect();
+    for dir in recordings {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
     let replays = match hosted.first() {
         Some(first) if !dirs.is_empty() => {
             let catalog = first.client.current().reducer.catalog.clone();
