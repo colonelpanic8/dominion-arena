@@ -482,22 +482,14 @@ fn draw(
         );
         (rect, line, s)
     });
-    let pile_types = (size == CardSize::Mini).then_some(()).and_then(|_| {
+    // Printed types only: dominion.games leaves what a card gains in play (Enlightenment's
+    // Action) off its pile's strip.
+    let pile_types = pile.filter(|_| size == CardSize::Mini).and_then(|markers| {
         let rect = shape.pile_types()?;
-        let mut parts: Vec<&str> = pile
-            .unwrap_or_default()
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for &kind in added_types {
-            if !parts.contains(&kind) {
-                parts.push(kind);
-            }
-        }
-        if parts.is_empty() {
+        if markers.is_empty() {
             return None;
         }
-        let line = title_text(&parts.join("/"), assets);
+        let line = title_text(&markers.join("/"), assets);
         let s = fit_line(
             &line,
             Font::Title,
