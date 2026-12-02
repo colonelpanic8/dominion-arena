@@ -911,8 +911,11 @@ were taken out (`clears`).
 
 A seat on a ChatGPT login, this one or a `codex` CLI seat, also writes its token usage
 to a usage-only Codex rollout under that login's `sessions/dominion-arena/`, so
-anything that counts Codex usage from those rollouts (T3 Code's usage page) counts it
-too. `codex resume` lists only its dated folders, so these never show up there.
+T3 Code's Usage page includes it under Codex on the runner's environment. Direct
+OpenAI rollouts use the tier the API reports and include any token counts it returns
+for failed or incomplete responses. Native Codex rollouts use the configured tier
+when the CLI omits it. `codex resume` lists only its dated folders, so these never
+show up there.
 
 ```toml
 [[agents]]

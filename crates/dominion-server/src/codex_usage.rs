@@ -13,6 +13,7 @@ pub struct UsageLog {
     file: Option<File>,
     session: String,
     requests: u64,
+    service_tier: String,
 }
 
 impl UsageLog {
@@ -32,11 +33,13 @@ impl UsageLog {
             file,
             session,
             requests: 0,
+            service_tier: "default".into(),
         }
     }
 
-    /// One model request's usage, as the Responses API or `codex exec` reports it.
-    pub fn record(&mut self, usage: &Value) {
+    /// Usage reported by the Responses API or `codex exec`, with the CLI's configured
+    /// tier as a fallback when its usage event omits it.
+    pub fn record(&mut self, usage: &Value, fallback_tier: &str) {
         let Some(file) = &mut self.file else {
             return;
         };
@@ -53,8 +56,23 @@ impl UsageLog {
             return;
         }
         self.requests += 1;
+        let timestamp = crate::openai::rfc3339(SystemTime::now());
+        let tier = usage["service_tier"].as_str().unwrap_or(fallback_tier);
+        let mut lines = String::new();
+        if tier != self.service_tier {
+            self.service_tier = tier.into();
+            let settings = json!({
+                "timestamp": timestamp,
+                "type": "event_msg",
+                "payload": {
+                    "type": "thread_settings_applied",
+                    "thread_settings": { "service_tier": tier },
+                },
+            });
+            lines.push_str(&format!("{settings}\n"));
+        }
         let line = json!({
-            "timestamp": crate::openai::rfc3339(SystemTime::now()),
+            "timestamp": timestamp,
             "type": "token_usage_record",
             "payload": {
                 "response_id": format!("{}:{}", self.session, self.requests),
@@ -67,7 +85,8 @@ impl UsageLog {
                 },
             },
         });
-        if let Err(e) = writeln!(file, "{line}") {
+        lines.push_str(&format!("{line}\n"));
+        if let Err(e) = file.write_all(lines.as_bytes()) {
             eprintln!("dominion agents: usage log: {e}");
             self.file = None;
         }
@@ -119,10 +138,19 @@ mod tests {
         log.record(
             &json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 40},
                 "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 20},
-                "total_tokens": 130}),
+                "total_tokens": 130, "service_tier": "default"}),
+            "priority",
         );
-        log.record(&json!({"input_tokens": 0, "output_tokens": 0}));
-        log.record(&json!({"input_tokens": 10, "cached_input_tokens": 5, "output_tokens": 2}));
+        log.record(&json!({"input_tokens": 0, "output_tokens": 0}), "fast");
+        log.record(
+            &json!({"input_tokens": 10, "cached_input_tokens": 5, "output_tokens": 2}),
+            "fast",
+        );
+        log.record(&json!({"input_tokens": 10, "output_tokens": 2}), "fast");
+        log.record(
+            &json!({"input_tokens": 7, "output_tokens": 3, "service_tier": "default"}),
+            "priority",
+        );
         let files: Vec<_> = walkdir(&home.path().join("sessions/dominion-arena"));
         assert_eq!(files.len(), 1);
         let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
@@ -132,7 +160,7 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 8);
         assert_eq!(lines[0]["payload"]["id"], log.session);
         assert_eq!(lines[1]["payload"]["model"], "gpt-test");
         assert_eq!(
@@ -140,11 +168,21 @@ mod tests {
             json!({"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 30,
                 "reasoning_output_tokens": 20, "total_tokens": 130})
         );
-        assert_eq!(lines[3]["payload"]["usage"]["total_tokens"], 12);
-        assert_ne!(
-            lines[2]["payload"]["response_id"],
-            lines[3]["payload"]["response_id"]
-        );
+        for (line, tier) in [(3, "fast"), (6, "default")] {
+            assert_eq!(lines[line]["type"], "event_msg");
+            assert_eq!(lines[line]["payload"]["type"], "thread_settings_applied");
+            assert_eq!(
+                lines[line]["payload"]["thread_settings"]["service_tier"],
+                tier
+            );
+        }
+        assert_eq!(lines[4]["payload"]["usage"]["total_tokens"], 12);
+        for (request, line) in [2, 4, 5, 7].into_iter().enumerate() {
+            assert_eq!(
+                lines[line]["payload"]["response_id"],
+                format!("{}:{}", log.session, request + 1)
+            );
+        }
     }
 
     fn walkdir(dir: &Path) -> Vec<std::path::PathBuf> {

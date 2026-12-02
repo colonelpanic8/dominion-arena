@@ -532,7 +532,8 @@ impl Harness {
                 if let Some(log) = &mut self.usage
                     && event["type"] == "turn.completed"
                 {
-                    log.record(&event["usage"]);
+                    let tier = if spec.fast_mode { "fast" } else { "default" };
+                    log.record(&event["usage"], tier);
                 }
                 events.push(event);
             }
