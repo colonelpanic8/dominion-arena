@@ -77,6 +77,9 @@ pub struct Options {
     pub control_socket: Option<PathBuf>,
     /// The official accounts kept connected.
     pub online: Vec<online::Hosted>,
+    /// Where every official account `dominion serve` keeps records its games, also an
+    /// account that is not connected: their replays and how they ended stay readable.
+    pub online_recordings: Vec<PathBuf>,
     pub official_server: Option<Arc<official_host::Host>>,
     /// What dominion.games draws on each card, by name ([`online::online_cards`]).
     pub online_cards: Arc<online::OnlineCards>,
@@ -96,6 +99,7 @@ impl Default for Options {
             agent_socket: None,
             control_socket: None,
             online: Vec::new(),
+            online_recordings: Vec::new(),
             official_server: None,
             online_cards: Default::default(),
         }
@@ -170,6 +174,7 @@ pub async fn serve(
     let online = (!options.online.is_empty()).then(|| {
         online::router(
             &options.online,
+            &options.online_recordings,
             arena.clone(),
             hosts.clone(),
             options.session_idle,
