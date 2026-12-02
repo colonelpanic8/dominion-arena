@@ -414,10 +414,11 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           game, Replay, Play this kingdom); `GameBrowser`, shared with a
                           player's page, which lists its games the same way: a rail of
                           how each ended (its last turn, whose it was, how long it took,
-                          why it stopped), players in seat order either side of the
+                          why it stopped, a three-pile ending's emptied piles as cards
+                          while hovered), players in seat order either side of the
                           boxed score (rated or not over it, where it was played under
-                          it), the first on the left, the winner crowned, each name with
-                          an icon (a person, a bot, a token, an agent's maker's logo),
+                          it, the kingdom while hovered), the first on the left, the
+                          winner crowned, each name with an icon (a person, a bot, a token, an agent's maker's logo),
                           a caption of what played it (`PlayedBy`) and its rating, with
                           its card while hovered; on a player's page the
                           sheet's pane has a Head to head tab (`Rivals`), whose pick
