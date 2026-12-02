@@ -1294,6 +1294,25 @@ a.lb-h2h-name:hover { text-decoration: underline; }
 .lb-rail-end.victory { color: #a9c98a; }
 .lb-rail-end.piles { color: #e8a46a; }
 .lb-rail-end.quit { color: var(--bad); }
+.lb-rail-end.tipped { cursor: help; text-decoration: underline dotted; text-underline-offset: .2em; }
+/* The piles a three-pile ending emptied, shown while the pointer is over it. */
+.lb-end-tip {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: .5vh;
+  padding: .7vh 1vh;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: .6vh;
+  background: rgb(22, 18, 13);
+  box-shadow: 0 .6vh 2vh rgba(0, 0, 0, .6);
+  text-decoration: none;
+}
+.lb-end-tip-key { font: 600 .95vh var(--ui); letter-spacing: .09em; text-transform: uppercase; color: var(--text-muted); }
+.lb-end-tip-piles { display: flex; gap: .5vh; }
+.lb-end-tip-pile { padding: .25vh .7vh; border: 1px solid #e8a46a; border-radius: .3vh; font: 700 1.25vh var(--ui); color: var(--text); white-space: nowrap; }
 .lb-rail-glyph {
   flex-shrink: 0;
   width: 1.3vh;

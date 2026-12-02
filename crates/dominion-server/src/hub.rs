@@ -282,6 +282,8 @@ pub struct Ended {
     pub info: GameInfo,
     /// What it was set up with besides its Kingdom piles and landscapes.
     pub setup: Vec<String>,
+    /// The Supply piles empty when it ended.
+    pub emptied: Vec<String>,
 }
 
 /// When the deciding seat of a timed game forfeits. Zero is never.
@@ -2569,6 +2571,7 @@ impl Hub {
                 meta: lock(&game.meta).clone(),
                 seed: table.game().config().seed,
                 setup: crate::setup_cards::setup_cards(&view),
+                emptied: crate::setup_cards::emptied(&view),
                 info: view.game,
             }
         });
@@ -3035,6 +3038,7 @@ impl Hub {
                         meta: meta.clone(),
                         seed: table.game().config().seed,
                         setup: crate::setup_cards::setup_cards(&view),
+                        emptied: crate::setup_cards::emptied(&view),
                         info: view.game,
                     }
                 })

@@ -28,6 +28,9 @@ pub(super) struct Official {
 /// Whether the official game a history id names has a recording to replay.
 pub type Replayable = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// The reason of a dominion.games game whose ending wasn't read from its result.
+pub const UNEXPLAINED: &str = "official server result";
+
 /// The records of the official accounts' finished games.
 pub(super) struct OfficialRecords {
     pub db: Arc<Db>,
@@ -131,6 +134,33 @@ impl Arena {
     /// call counts.
     pub fn set_official_replays(&self, replayable: Replayable) {
         let _ = self.official_replays.set(replayable);
+    }
+
+    /// Gives each recorded dominion.games game whose ending was never read from its
+    /// result (recorded before the reducer read it) what `ending` reads from its
+    /// recording: how it ended and the piles it left empty. How many it gave one.
+    pub fn explain_official_endings(
+        &self,
+        ending: impl Fn(&str) -> Option<(String, Vec<String>)>,
+    ) -> Result<usize> {
+        let records = self.db.transaction(db::official_records)?;
+        let mut explained = 0;
+        for mut record in records.into_iter().filter(|r| r.reason == UNEXPLAINED) {
+            let Some((reason, emptied)) = ending(&record.game_id) else {
+                continue;
+            };
+            if reason == record.reason && emptied == record.emptied {
+                continue;
+            }
+            record.reason = reason;
+            record.emptied = emptied;
+            self.db.transaction(|tx| db::set_record(tx, &record))?;
+            explained += 1;
+        }
+        if explained > 0 {
+            self.bump();
+        }
+        Ok(explained)
     }
 
     /// The agent that has played official account `account`'s game `game`: the only one
@@ -252,6 +282,7 @@ impl Arena {
                 kingdom: game.kingdom.clone(),
                 landscapes: game.landscapes.clone(),
                 others: game.others.clone(),
+                emptied: game.emptied.clone(),
                 players,
                 seed: None,
                 version: crate::commit(),
@@ -290,6 +321,7 @@ mod tests {
             kingdom: vec!["Village".into()],
             landscapes: vec![],
             others: vec!["Colony".into()],
+            emptied: vec![],
             levels: vec![Some(41.25), None],
         };
         let mut info = OfficialAccount {

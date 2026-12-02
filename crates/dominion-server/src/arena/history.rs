@@ -268,6 +268,7 @@ mod tests {
             kingdom: vec![card.into()],
             landscapes: vec![],
             others: vec![],
+            emptied: vec![],
             players: (players.iter().enumerate())
                 .map(|(i, name)| PastPlayer {
                     seat: i as u8,

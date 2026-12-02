@@ -994,6 +994,21 @@ pub(super) fn arena_records(tx: &Transaction<'_>) -> Result<Vec<(GameRecord, Vec
     Ok(out)
 }
 
+/// Every dominion.games game's record.
+pub(super) fn official_records(tx: &Transaction<'_>) -> Result<Vec<GameRecord>> {
+    let mut query = tx.prepare("SELECT id, record FROM games WHERE venue = 'official'")?;
+    let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = vec![];
+    for row in rows {
+        let (id, json) = row?;
+        out.push(
+            serde_json::from_str(&json)
+                .map_err(|e| Error::Storage(format!("game {id}'s record: {e}")))?,
+        );
+    }
+    Ok(out)
+}
+
 /// An account's rating, rated games, rated wins and rated ties.
 pub(super) struct Rated {
     pub id: String,
@@ -1188,6 +1203,7 @@ mod venue_tests {
             kingdom: vec![],
             landscapes: vec![],
             others: vec![],
+            emptied: vec![],
             players: vec![],
             seed: None,
             version: None,

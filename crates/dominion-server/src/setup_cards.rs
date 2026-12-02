@@ -27,6 +27,14 @@ pub fn setup_cards(view: &AgentView) -> Vec<String> {
     out
 }
 
+/// The Supply piles empty in `view`, by their cards' names.
+pub fn emptied(view: &AgentView) -> Vec<String> {
+    (view.supply.iter())
+        .filter(|p| p.count == 0)
+        .map(|p| p.card.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

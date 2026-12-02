@@ -367,6 +367,7 @@ mod tests {
                         kingdom: vec![],
                         landscapes: vec![],
                         others: vec![],
+                        emptied: vec![],
                         players: vec![seat(&accounts[0].name, 1), seat(&accounts[1].name, 2)],
                         seed: None,
                         version: None,

@@ -1964,3 +1964,17 @@ fn pile_landscape_and_fallback_counters_ignore_is_visible() {
     assert_eq!(v.landscapes[0].active, Some(false));
     assert_eq!(v.you.unwrap().counters.get("counter 17"), Some(&2));
 }
+
+#[test]
+fn an_official_result_says_how_the_game_ended() {
+    assert_eq!(ending_reason(Some("TIMED_OUT"), &["PROVINCE"]), "timeout");
+    assert_eq!(ending_reason(Some("FORCE_RESIGNED"), &[]), "abandoned");
+    assert_eq!(ending_reason(Some("MANUAL"), &[]), "resigned");
+    assert_eq!(ending_reason(None, &["PROVINCE"]), "provinces-gone");
+    assert_eq!(ending_reason(None, &["COLONY", "CURSE"]), "colonies-gone");
+    assert_eq!(
+        ending_reason(None, &["CURSE", "ESTATE", "LURKER"]),
+        "piles-empty"
+    );
+    assert_eq!(ending_reason(None, &[]), "official server result");
+}
