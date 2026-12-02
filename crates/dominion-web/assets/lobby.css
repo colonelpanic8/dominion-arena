@@ -1288,7 +1288,7 @@ a.lb-h2h-name:hover { text-decoration: underline; }
 .lb-rail-turn { font: 700 2.6vh var(--num); color: var(--gold-pale); line-height: 1; }
 .lb-rail-pips { display: inline-flex; align-items: center; gap: .35vh; height: .8vh; }
 .lb-pip { width: .7vh; height: .7vh; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--text-faint); }
-.lb-pip.now { background: var(--gold-pale); border-color: var(--gold-pale); }
+.lb-pip.took { background: var(--gold-pale); border-color: var(--gold-pale); }
 .lb-rail-length { font: 600 1.25vh var(--num); color: var(--text-soft); line-height: 1.1; }
 .lb-rail-end { display: inline-flex; align-items: center; gap: .35vh; font: 700 1.1vh var(--ui); white-space: nowrap; line-height: 1.1; color: var(--text-soft); }
 .lb-rail-end.victory { color: #a9c98a; }

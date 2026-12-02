@@ -559,8 +559,8 @@ fn how(game: &PastGame) -> String {
     parts.join(" · ")
 }
 
-/// The last turn played: its number, and which seat (in seat order) played it, the last
-/// of those who took that many.
+/// The last turn played: its number, and the last seat (in seat order) to take it: the
+/// seats up to it have played that turn.
 struct LastTurn {
     turn: u32,
     seat: usize,
@@ -895,7 +895,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let last_title = last
         .as_ref()
         .and_then(|t| seated.get(t.seat))
-        .map(|p| format!("{} played the last turn", p.name))
+        .map(|p| format!("Turn taken through {}", p.name))
         .unwrap_or_default();
     let end = ending(&game);
     let (first, rest) = match seated.split_first() {
@@ -930,7 +930,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                     span { class: "lb-rail-turn", "{t.turn}" }
                     span { class: "lb-rail-pips", title: last_title,
                         for i in 0..t.of {
-                            span { key: "{i}", class: if i == t.seat { "lb-pip now" } else { "lb-pip" } }
+                            span { key: "{i}", class: if i <= t.seat { "lb-pip took" } else { "lb-pip" } }
                         }
                     }
                 }
