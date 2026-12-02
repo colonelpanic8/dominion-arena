@@ -7,7 +7,7 @@ use dominion_online::{
     transport::{
         Endpoint, Group, Message, RequiredSlot, RuleValue, TableDetails, TableRule, TimerUpdate,
         Transport,
-        ancillary::{PlayerProfile, ProfileResult},
+        ancillary::{LeaderboardEntry, PlayerProfile, ProfileResult},
         command,
         outgoing::Command,
     },
@@ -394,6 +394,8 @@ enum Request {
     /// A player's profile (this account's when none) under a `RatingTypes` ordinal.
     Profile(Option<i32>, i32, Reply<PlayerProfile>),
     Results(i32, Reply<Vec<ProfileResult>>),
+    /// dominion.games' leaderboards, one per `RatingTypes` ordinal.
+    Leaderboard(Reply<Leaderboards>),
     /// Opens a private unrated table for the account with that player id to join.
     PairOpen(i32, PairTable, Reply<i64>),
     /// Joins the other account's table, made by that host for this account to play at.
@@ -404,6 +406,7 @@ enum Request {
     PairAbandon(oneshot::Sender<Result<(), String>>),
 }
 type Reply<T> = oneshot::Sender<Result<T, String>>;
+pub(crate) type Leaderboards = Vec<(i32, Vec<LeaderboardEntry>)>;
 /// How long dominion.games has to answer a player-page request (its own client's limit).
 const PROFILE_TIMEOUT: Duration = Duration::from_secs(15);
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -414,6 +417,8 @@ const PAIRING_TIMEOUT: Duration = Duration::from_secs(30);
 const PROFILE_PERIOD: i32 = 25;
 const PROFILE_HISTORY: i32 = 30;
 const RESULTS: i32 = 25;
+/// What the official client asks of the leaderboard when its tab is opened.
+const LEADERBOARD_FROM: i32 = 50;
 
 /// Player-page requests waiting for the server's reply, by what they ask: a rating type,
 /// with the player for a profile.
@@ -506,6 +511,7 @@ impl Client {
             timer_presets: Vec::new(),
             profiles: Waiting::default(),
             results: Waiting::default(),
+            leaderboard: Waiting::default(),
             socket: Some(socket),
             endpoint,
             auto_endpoint: pinned.is_none(),
@@ -676,6 +682,11 @@ impl Client {
                         publish.send_replace(runtime.published());
                         continue;
                     }
+                    Request::Leaderboard(reply) => {
+                        runtime.request_leaderboard(reply).await;
+                        publish.send_replace(runtime.published());
+                        continue;
+                    }
                     Request::PairOpen(partner, options, reply) => {
                         let result = match tokio::time::timeout(
                             PAIRING_TIMEOUT,
@@ -821,6 +832,10 @@ impl Client {
     pub(crate) async fn results(&self, kind: i32) -> Result<Vec<ProfileResult>, String> {
         self.ask(|reply| Request::Results(kind, reply)).await
     }
+    /// dominion.games' leaderboards, one per `RatingTypes` ordinal.
+    pub(crate) async fn leaderboard(&self) -> Result<Leaderboards, String> {
+        self.ask(Request::Leaderboard).await
+    }
     async fn ask<T>(&self, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, String> {
         let (tx, rx) = oneshot::channel();
         self.tx
@@ -915,6 +930,7 @@ struct Runtime {
     timer_presets: Vec<(i32, dominion_online::transport::TimerSettings)>,
     profiles: Waiting<(i32, i32), PlayerProfile>,
     results: Waiting<i32, Vec<ProfileResult>>,
+    leaderboard: Waiting<(), Leaderboards>,
     update: Update,
     store: Store,
     recorder: Recorder,
@@ -1116,7 +1132,9 @@ impl Runtime {
             }
             Message::Failed(f)
                 if f.reason == "RATING_SERVICE_DOWN"
-                    && !(self.profiles.is_empty() && self.results.is_empty()) =>
+                    && !(self.profiles.is_empty()
+                        && self.results.is_empty()
+                        && self.leaderboard.is_empty()) =>
             {
                 self.answer_player_page("dominion.games' rating service is down".into());
             }
@@ -1607,6 +1625,11 @@ impl Runtime {
             }) => {
                 self.results.answer(Some(rating_type), Ok(results));
             }
+            Message::Ancillary(dominion_online::transport::ancillary::Message::Leaderboard(
+                boards,
+            )) => {
+                self.leaderboard.answer(None, Ok(boards));
+            }
             Message::Succeeded(6) if self.search.is_some() => {
                 self.queue_status = Some(false);
                 self.update.searching = false;
@@ -1676,6 +1699,19 @@ impl Runtime {
             }
         }
     }
+    async fn request_leaderboard(&mut self, reply: Reply<Leaderboards>) {
+        if let Err(e) = self.connected() {
+            let _ = reply.send(Err(e));
+        } else if self.leaderboard.wait((), reply) {
+            let command = Command::RequestLeaderboard {
+                from: LEADERBOARD_FROM,
+                refresh: true,
+            };
+            if let Err(e) = self.send_command(command).await {
+                self.leaderboard.answer(None, Err(e));
+            }
+        }
+    }
     fn connected(&self) -> Result<(), String> {
         if self.socket.is_none() || self.session.is_none() {
             return Err("official connection closed; reconnect first".into());
@@ -1700,7 +1736,8 @@ impl Runtime {
     /// Answers every player-page request waiting.
     fn answer_player_page(&mut self, error: String) {
         self.profiles.answer(None, Err(error.clone()));
-        self.results.answer(None, Err(error));
+        self.results.answer(None, Err(error.clone()));
+        self.leaderboard.answer(None, Err(error));
     }
     async fn answer(&mut self, answer: Answer, expect: Option<Vec<String>>) -> Result<(), String> {
         self.update.view()?;

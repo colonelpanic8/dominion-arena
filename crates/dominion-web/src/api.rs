@@ -751,6 +751,14 @@ pub async fn online_rating(
     let kind = kind.as_ref().and_then(|v| v.as_str()).unwrap_or("2p");
     imp::get(&online_path(account, &format!("rating?type={kind}")), None).await
 }
+/// dominion.games' leaderboard of one rating type.
+pub async fn online_leaderboard(
+    kind: dominion_protocol::api::OnlineRatingType,
+) -> Result<dominion_protocol::api::OnlineLeaderboard> {
+    let kind = serde_json::to_value(kind).ok();
+    let kind = kind.as_ref().and_then(|v| v.as_str()).unwrap_or("2p");
+    imp::get(&format!("/api/online/leaderboard?type={kind}"), None).await
+}
 pub async fn online_management(
     account: Option<&str>,
 ) -> Result<dominion_protocol::api::OnlineManagement> {

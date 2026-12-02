@@ -1153,6 +1153,12 @@ a.lb-board-player:has(.first) { border-left-color: var(--gold); background: line
 a.lb-board-player.lb-board-provisional .lb-board-rating, a.lb-board-player.lb-board-provisional .lb-board-num { opacity: .55; }
 .lb-board-num { text-align: right; font: 600 calc(2 * var(--lu)) var(--num); color: var(--text); white-space: nowrap; }
 .lb-board-head .lb-board-num, .lb-board-head .lb-board-rating { font: inherit; color: inherit; }
+.lb-board-line.lb-board-online { grid-template-columns: calc(6 * var(--lu)) minmax(0, 1fr) calc(22 * var(--lu)) calc(13 * var(--lu)) calc(9 * var(--lu)) calc(12 * var(--lu)) calc(10 * var(--lu)); }
+div.lb-board-player { min-height: calc(7 * var(--lu)); padding-top: calc(1 * var(--lu)); padding-bottom: calc(1 * var(--lu)); border-left: calc(.3 * var(--lu)) solid transparent; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+div.lb-board-player:has(.first) { border-left-color: var(--gold); background: linear-gradient(90deg, color-mix(in srgb, var(--gold) 10%, transparent), transparent 45%); }
+.lb-board-trend { font: 600 calc(1.4 * var(--lu)) var(--num); }
+.lb-board-trend.up { color: var(--good); }
+.lb-board-trend.down { color: var(--bad); }
 .lb-board-rate { color: var(--gold-pale); }
 .lb-board-foot { margin: calc(1 * var(--lu)) calc(1.4 * var(--lu)) calc(.4 * var(--lu)); font: calc(1.35 * var(--lu)) var(--ui); color: var(--text-muted); }
 

@@ -100,6 +100,7 @@ fn runtime() -> (TempDir, Runtime) {
         timer_presets: Vec::new(),
         profiles: Waiting::default(),
         results: Waiting::default(),
+        leaderboard: Waiting::default(),
         update: Update {
             reducer: Reducer::new(catalog(), 42),
             error: None,
@@ -2179,6 +2180,35 @@ fn player_page_replies_answer_the_requests_waiting_for_their_player_and_rating_t
     assert!(three_rx.try_recv().unwrap().is_err());
     assert!(results_rx.try_recv().unwrap().is_err());
     assert!(runtime.process(down()).is_err());
+}
+
+#[test]
+fn a_leaderboard_reply_answers_every_request_waiting_and_an_outage_fails_them() {
+    use dominion_online::transport::{Failure, ancillary};
+    let (_directory, mut runtime) = active_runtime();
+    let (first, mut first_rx) = oneshot::channel();
+    let (second, mut second_rx) = oneshot::channel();
+    assert!(runtime.leaderboard.wait((), first));
+    assert!(
+        !runtime.leaderboard.wait((), second),
+        "one request is sent for both"
+    );
+    let boards = vec![(0, vec![]), (1, vec![])];
+    runtime
+        .process(Message::Ancillary(ancillary::Message::Leaderboard(
+            boards.clone(),
+        )))
+        .unwrap();
+    assert_eq!(first_rx.try_recv().unwrap().unwrap(), boards);
+    assert_eq!(second_rx.try_recv().unwrap().unwrap(), boards);
+    let (third, mut third_rx) = oneshot::channel();
+    assert!(runtime.leaderboard.wait((), third));
+    let down = Message::Failed(Failure {
+        reason: "RATING_SERVICE_DOWN",
+        card: None,
+    });
+    assert!(!runtime.process(down).unwrap());
+    assert!(third_rx.try_recv().unwrap().is_err());
 }
 
 #[tokio::test]

@@ -70,7 +70,11 @@ finished one back step by step as that account saw it
 (`GET /api/online/replays/{history id}?step=K`, a watcher's `SeatView` with
 `replay.seat` set: no other seat's view can be asked for; its log is whole at every
 step). A game recorded under an older
-dominion.games client is read with that client's card list, from `online_cache_dir`. Its
+dominion.games client is read with that client's card list, from `online_cache_dir`. The
+Leaderboard tab's dominion.games pane shows dominion.games' own leaderboard
+(`GET /api/online/leaderboard?type=2p|3p|2p-blitz|3p-blitz`, public), asked of the first
+connected account (the primary first) at most every 10 minutes; when dominion.games
+doesn't answer, the last board read is served with the time it was read. Its
 account setup, cache, state, reconnect rules, and current limitations are in
 [the official-backend guide](crates/dominion-online/README.md). Arena's hosted
 engine and existing APIs remain available through `dominion serve`.

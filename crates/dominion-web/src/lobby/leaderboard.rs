@@ -21,14 +21,40 @@ const OFFICIAL_TITLE: &str =
 #[component]
 pub fn LeaderboardTab() -> Element {
     let board = use_resource(|| async { api::leaderboard().await });
+    // dominion.games' board is offered when this server keeps an official account.
+    let official = use_resource(|| async { api::online_accounts().await });
+    let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
+    let mut pick = use_signal(|| false);
+    let online = official && pick();
     rsx! {
         LobbyFrame { tab: Tab::Leaderboard,
             div { class: "lb-board-page",
-                Fieldset { title: "Leaderboard", class: "lb-board",
-                    match &*board.read() {
-                        None => rsx! {},
-                        Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
-                        Some(Ok(Leaderboard { players })) => rsx! { Standings { players: players.clone() } },
+                Fieldset {
+                    title: if official { String::new() } else { "Leaderboard".to_string() },
+                    class: "lb-board",
+                    after_title: rsx! {
+                        if official {
+                            span { class: "lb-pane-tabs", role: "tablist",
+                                for (o, label) in [(false, "Arena"), (true, "dominion.games")] {
+                                    span {
+                                        key: "{label}",
+                                        class: if online == o { "lb-pane-tab on" } else { "lb-pane-tab" },
+                                        role: "tab",
+                                        onclick: move |_| pick.set(o),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    if online {
+                        super::online_board::OnlineBoard {}
+                    } else {
+                        match &*board.read() {
+                            None => rsx! {},
+                            Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
+                            Some(Ok(Leaderboard { players })) => rsx! { Standings { players: players.clone() } },
+                        }
                     }
                 }
             }

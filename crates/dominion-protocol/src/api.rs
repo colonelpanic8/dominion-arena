@@ -626,6 +626,41 @@ impl OnlineRatingType {
     }
 }
 
+/// dominion.games' leaderboard of one rating type, read through a connected official
+/// account (`GET /api/online/leaderboard?type=2p`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineLeaderboard {
+    #[serde(rename = "type")]
+    pub rating_type: OnlineRatingType,
+    /// Best first, as dominion.games orders them.
+    pub players: Vec<OnlineLeader>,
+    /// When the official server sent it, in milliseconds since the Unix epoch.
+    pub fetched: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineLeader {
+    /// None while unranked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    pub name: String,
+    pub level: f64,
+    /// Since the last rating period.
+    pub level_change: f64,
+    /// Skill (mu).
+    pub skill: f64,
+    pub deviation: f64,
+    pub games: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub ties: u32,
+    /// One of this server's official accounts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hosted: bool,
+}
+
 /// A connected official account's rating and record on dominion.games, as its player page
 /// shows them (`GET /api/online/<id>/rating?type=2p`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

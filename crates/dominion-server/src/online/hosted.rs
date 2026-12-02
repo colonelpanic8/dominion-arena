@@ -1,7 +1,10 @@
 mod feed;
 mod model;
 use super::recordings::{Refused, Replays};
-use super::{Client, mcp, runtime::Update};
+use super::{
+    Client, mcp,
+    runtime::{Leaderboards, Update},
+};
 use crate::{arena::Arena, config::Config};
 use axum::{
     Router,
@@ -19,10 +22,10 @@ use dominion_online::{
     transport::ancillary::{PlayerProfile, ProfileResult},
 };
 use dominion_protocol::api::{
-    OnlineAccountInfo, OnlineAttach, OnlineManagement, OnlineMatching, OnlineMode,
-    OnlineObservation, OnlineOpponent, OnlineOutcome, OnlineRating, OnlineRatingPeriod,
-    OnlineRatingPoint, OnlineRatingType, OnlineResign, OnlineResult, OnlineResultOpponent,
-    OnlineStart, SeatView, UndoRequest, UndoState,
+    OnlineAccountInfo, OnlineAttach, OnlineLeader, OnlineLeaderboard, OnlineManagement,
+    OnlineMatching, OnlineMode, OnlineObservation, OnlineOpponent, OnlineOutcome, OnlineRating,
+    OnlineRatingPeriod, OnlineRatingPoint, OnlineRatingType, OnlineResign, OnlineResult,
+    OnlineResultOpponent, OnlineStart, SeatView, UndoRequest, UndoState,
 };
 use dominion_protocol::lobby::{GameMeta, OfficialAccount, OfficialGame, SeatLevel, UserKind};
 pub(crate) use model::Shared;
@@ -109,6 +112,7 @@ pub fn router(
         .position(|h| h.id == super::LEGACY_ID)
         .unwrap_or(0);
     let list: Vec<Hosted> = hosted.to_vec();
+    let board = Board::new(hosted, primary);
     let peers: Arc<[Hosted]> = hosted.into();
     let dirs: Vec<PathBuf> = hosted.iter().filter_map(|h| h.recordings.clone()).collect();
     let replays = match hosted.first() {
@@ -151,6 +155,10 @@ pub fn router(
                     )
                 }
             }),
+        )
+        .route(
+            "/api/online/leaderboard",
+            get(leaderboard).with_state(board),
         )
         .layer(middleware::from_fn(no_cache))
         .layer(middleware::from_fn_with_state(
@@ -982,6 +990,98 @@ fn transcript_log_end(update: &Update, game: &str) -> Option<usize> {
     let id = update.reducer.game_id?;
     (format!("dominion.games:{id}") == game)
         .then(|| update.reducer.logs.last().map_or(0, |entry| entry.seq + 1))
+}
+
+/// How long dominion.games' leaderboard is served before it is asked again. It changes
+/// only when a rating period closes.
+const LEADERBOARD_FRESH_MS: u64 = 10 * 60_000;
+
+/// dominion.games' leaderboards, asked of the first connected account (the primary
+/// first) and kept for `LEADERBOARD_FRESH_MS`.
+#[derive(Clone)]
+struct Board {
+    accounts: Arc<[Hosted]>,
+    kept: Arc<tokio::sync::Mutex<Option<(u64, Leaderboards)>>>,
+}
+
+impl Board {
+    fn new(hosted: &[Hosted], primary: usize) -> Self {
+        let mut accounts = hosted.to_vec();
+        if primary < accounts.len() {
+            accounts[..=primary].rotate_right(1);
+        }
+        Board {
+            accounts: accounts.into(),
+            kept: Default::default(),
+        }
+    }
+
+    /// The boards and when they were read. A failed read serves the last boards read.
+    async fn read(&self) -> Result<(u64, Leaderboards), String> {
+        let mut kept = self.kept.lock().await;
+        let now = crate::hub::now_ms();
+        if let Some(k) = kept
+            .as_ref()
+            .filter(|(at, _)| now.saturating_sub(*at) < LEADERBOARD_FRESH_MS)
+        {
+            return Ok(k.clone());
+        }
+        let mut error = "no official account is connected to dominion.games".to_string();
+        for account in self.accounts.iter() {
+            if !account.client.current().connected {
+                continue;
+            }
+            match account.client.leaderboard().await {
+                Ok(boards) => {
+                    *kept = Some((crate::hub::now_ms(), boards));
+                    return Ok(kept.clone().expect("just kept"));
+                }
+                Err(e) => error = e,
+            }
+        }
+        kept.clone().ok_or(error)
+    }
+
+    fn of(
+        &self,
+        kind: OnlineRatingType,
+        (fetched, boards): (u64, Leaderboards),
+    ) -> OnlineLeaderboard {
+        let count = |n: i32| u32::try_from(n).unwrap_or(0);
+        let entries = boards.into_iter().find(|(k, _)| *k == kind.ordinal());
+        let players = (entries.map(|(_, e)| e).unwrap_or_default().into_iter())
+            .map(|e| OnlineLeader {
+                rank: u32::try_from(e.rank).ok().filter(|&n| n > 0),
+                hosted: (self.accounts.iter())
+                    .any(|a| a.account.eq_ignore_ascii_case(&e.player.name)),
+                name: e.player.name,
+                level: e.level,
+                level_change: e.level_change,
+                skill: e.skill,
+                deviation: e.deviation,
+                games: count(e.game_count),
+                wins: count(e.record.wins),
+                losses: count(e.record.losses),
+                ties: count(e.record.ties),
+            })
+            .collect();
+        OnlineLeaderboard {
+            rating_type: kind,
+            players,
+            fetched,
+        }
+    }
+}
+
+async fn leaderboard(State(board): State<Board>, Query(query): Query<RatingQuery>) -> Response {
+    match board.read().await {
+        Ok(read) => axum::Json(board.of(query.kind, read)).into_response(),
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(dominion_protocol::api::ApiError { error }),
+        )
+            .into_response(),
+    }
 }
 
 /// Keeps the account's job in step with its connection: a searching job becomes the

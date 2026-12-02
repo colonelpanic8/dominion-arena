@@ -12,6 +12,7 @@ mod history;
 mod home;
 mod leaderboard;
 pub mod my_table;
+mod online_board;
 pub mod rules;
 pub mod seat_link;
 mod selector;

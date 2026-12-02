@@ -427,6 +427,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           (a picture, else what played it on a disc), `SeatIcon` (that
                           mark alone, inline with text), the caption, an agent's maker,
                           model and effort in words
+    online_board.rs       the Leaderboard tab's dominion.games pane: dominion.games' own
+                          leaderboard (`/api/online/leaderboard`, read through an official
+                          account by `hosted.rs`), by rating type
   assets/lobby.css        lobby styles, in dominion.games' vh/vw
   assets/tokens.css       the palette and fonts the other stylesheets take (see "Web styles")
   tests/lobby.rs          table rules and specs against the engine's cards, seats, the
