@@ -379,6 +379,22 @@ impl Replays {
         Ok(catalog)
     }
 
+    /// How game `id` ended, as its recording's last step shows it: its reason and the
+    /// Supply piles left empty.
+    pub fn ending(&self, id: &str) -> Result<(Option<String>, Vec<String>), Refused> {
+        let game = Self::number(id)
+            .ok_or_else(|| Refused::BadRequest(format!("{id} is no dominion.games game")))?;
+        let last = self.recording(game)?.ends.len() - 1;
+        let seen = self.view(id, last)?;
+        let reason = seen
+            .view
+            .game
+            .result
+            .as_ref()
+            .and_then(|r| r.reason.clone());
+        Ok((reason, crate::setup_cards::emptied(&seen.view)))
+    }
+
     /// Game `id` as it stood at `step`, as its recording account saw it. Its log is whole
     /// at every step: dominion.games rewrites entries, so no step's log goes on from
     /// another's.

@@ -614,6 +614,9 @@ pub struct OfficialGame {
     /// What it was set up with besides those: Platinum and Colony, Shelters, Heirlooms, ...
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<String>,
+    /// The Supply piles empty when it ended, by their cards' names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emptied: Vec<String>,
     /// Per seat: the player's dominion.games level as the game began, once known (none for
     /// a bot or an unrated player).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1168,6 +1171,9 @@ pub struct GameRecord {
     /// What it was set up with besides those: Platinum and Colony, Shelters, Heirlooms, ...
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<String>,
+    /// The Supply piles empty when it ended, by their cards' names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emptied: Vec<String>,
     pub players: Vec<RecordPlayer>,
     /// The game's seed: the same setup and seed deal each seat the same starting cards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1412,6 +1418,9 @@ pub struct PastGame {
     /// Empty for games recorded before it was kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<String>,
+    /// The Supply piles empty when it ended, by their cards' names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emptied: Vec<String>,
     /// By seat.
     pub players: Vec<PastPlayer>,
     /// An Arena game's seed: the same setup and seed deal each seat the same starting

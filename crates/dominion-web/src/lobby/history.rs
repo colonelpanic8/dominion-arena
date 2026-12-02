@@ -898,6 +898,16 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
         .map(|p| format!("Turn taken through {}", p.name))
         .unwrap_or_default();
     let end = ending(&game);
+    let piles =
+        Some(game.emptied.clone()).filter(|p| game.reason == "piles-empty" && !p.is_empty());
+    let mut tip = use_signal(|| None::<(f64, f64)>);
+    let tip_style = tip().map(|(x, y)| {
+        let (vw, vh) = platform::viewport();
+        let margin = 8.0;
+        let left = (x + 14.0).min(vw - 34.0 * vh / 100.0 - margin).max(margin);
+        let top = (y + 14.0).min(vh - 8.0 * vh / 100.0 - margin).max(margin);
+        format!("left:{left:.0}px;top:{top:.0}px;")
+    });
     let (first, rest) = match seated.split_first() {
         Some((f, r)) => (Some((*f).clone()), r.iter().map(|p| (*p).clone()).collect()),
         None => (None, vec![]),
@@ -937,9 +947,26 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                 if let Some(took) = length(&game) {
                     span { class: "lb-rail-length", title: "How long the game took", "{took}" }
                 }
-                span { class: "lb-rail-end {end.tone}", title: end.title,
+                span {
+                    class: if piles.is_some() { "lb-rail-end {end.tone} tipped" } else { "lb-rail-end {end.tone}" },
+                    title: if piles.is_none() { end.title.clone() },
+                    onmouseenter: move |e: MouseEvent| {
+                        let p = e.client_coordinates();
+                        tip.set(Some((p.x, p.y)));
+                    },
+                    onmouseleave: move |_| tip.set(None),
                     EndGlyph { glyph: end.glyph }
                     "{end.word}"
+                    if let (Some(piles), Some(style)) = (piles.as_ref(), tip_style) {
+                        span { class: "lb-end-tip", style,
+                            span { class: "lb-end-tip-key", "Piles that ran out" }
+                            span { class: "lb-end-tip-piles",
+                                for pile in piles.iter() {
+                                    span { key: "{pile}", class: "lb-end-tip-pile", "{pile}" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             span { class: "lb-history-entry-body",
@@ -1343,6 +1370,7 @@ mod tests {
             kingdom: vec![],
             landscapes: vec![],
             others: vec![],
+            emptied: vec![],
             players,
             seed: None,
             version: None,

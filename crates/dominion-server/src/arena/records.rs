@@ -46,6 +46,7 @@ impl Arena {
             seed,
             info,
             setup,
+            emptied,
         } = ended;
         let Some(result) = info.result else {
             return Ok(());
@@ -131,6 +132,7 @@ impl Arena {
                 kingdom: info.kingdom.clone(),
                 landscapes: info.landscapes.clone(),
                 others: setup,
+                emptied,
                 players,
                 seed: Some(seed),
                 version: crate::commit(),
@@ -493,6 +495,7 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
         kingdom: record.kingdom,
         landscapes: record.landscapes,
         others: record.others,
+        emptied: record.emptied,
         players: (record.players.into_iter())
             .map(|p| {
                 // An Arena seat's name is its account's; an official one's is the official

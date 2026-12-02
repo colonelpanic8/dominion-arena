@@ -219,15 +219,21 @@ impl Reducer {
                 resigned: p.resignation_type.is_some(),
             });
         }
+        let mut empty = vec![];
         for name in &result.empty_piles {
-            self.catalog.card(*name)?;
+            empty.push(self.catalog.card(*name)?.key.as_str());
         }
+        let resignation = (result.players.iter())
+            .filter_map(|p| p.resignation_type)
+            .filter_map(|t| self.catalog.enums.get("ResignationTypes")?.get(t as usize))
+            .next();
+        let reason = ending_reason(resignation.map(String::as_str), &empty);
         players.sort_by_key(|p| p.index);
         self.invalidate();
         self.running = false;
         self.finished_scores = scores;
         self.result = Some(view::GameResult {
-            reason: Some("official server result".into()),
+            reason: Some(reason.into()),
             players,
         });
         Ok(())
@@ -2409,6 +2415,27 @@ fn zone_label(kind: i32) -> &'static str {
         24 | 26..=28 | 31 => "setAside",
         THE_BOX => "box",
         _ => "hidden",
+    }
+}
+
+/// How an official game ended, in the engine's words, from its result: the first
+/// resignation's type (`ResignationTypes`), else the Supply piles it left empty (by
+/// card key).
+fn ending_reason(resignation: Option<&str>, empty: &[&str]) -> &'static str {
+    match resignation {
+        Some("TIMED_OUT") => return "timeout",
+        Some("FORCE_RESIGNED") => return "abandoned",
+        Some(_) => return "resigned",
+        None => {}
+    }
+    if empty.contains(&"PROVINCE") {
+        "provinces-gone"
+    } else if empty.contains(&"COLONY") {
+        "colonies-gone"
+    } else if empty.len() >= 3 {
+        "piles-empty"
+    } else {
+        "official server result"
     }
 }
 

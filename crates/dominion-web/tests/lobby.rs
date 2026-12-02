@@ -424,6 +424,7 @@ fn a_running_official_game_is_listed_for_watching() {
         kingdom: vec![],
         landscapes: vec![],
         others: vec![],
+        emptied: vec![],
         levels: vec![],
     };
     let account = |id: &str, running| OfficialAccount {

@@ -117,6 +117,20 @@ pub fn router(
             let replays = Arc::new(Replays::new(dirs, first.cache.clone(), catalog));
             let has = replays.clone();
             arena.set_official_replays(Arc::new(move |id| has.has(id)));
+            let (read, records) = (replays.clone(), arena.clone());
+            std::thread::spawn(move || {
+                let ending = |id: &str| match read.ending(id) {
+                    Ok((Some(reason), emptied)) => Some((reason, emptied)),
+                    _ => None,
+                };
+                match records.explain_official_endings(ending) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        eprintln!("dominion: read how {n} recorded dominion.games games ended")
+                    }
+                    Err(e) => eprintln!("dominion: reading how dominion.games games ended: {e}"),
+                }
+            });
             Router::new()
                 .route("/api/online/replays/{id}", get(replay))
                 .with_state(replays)
@@ -732,6 +746,7 @@ impl Web {
                     .map(|r| r.map(|r| r.level))
                     .collect(),
                 others: crate::setup_cards::setup_cards(v),
+                emptied: crate::setup_cards::emptied(v),
             })
         });
         let info = OfficialAccount {
