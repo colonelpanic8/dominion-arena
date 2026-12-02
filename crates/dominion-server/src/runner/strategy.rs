@@ -119,11 +119,11 @@ pub(super) async fn run(
         let target = plan.map_or(OPENING_TARGET_S, |p| p.target_seconds);
         guidance.push_str(&opening_budget(target));
     }
-    if analyzing {
+    if analyzing.opening {
         guidance.push_str(" A separate analyst is studying the kingdom; its opening plan reaches you beside a later decision. Do not wait for it. Use any opening plans that fit the current hand and budget. Choose your move from the current legal options.");
-        if plan.is_some_and(|a| a.background) {
-            guidance.push_str(" Later strategy notes can arrive between decisions. Keep playing while the analyst works.");
-        }
+    }
+    if analyzing.background {
+        guidance.push_str(" Later strategy notes can arrive between decisions. Keep playing while the analyst works.");
     }
     advice.deliver(&mut view);
     let mut message = provider.opening_message(job, spec);
@@ -136,7 +136,7 @@ pub(super) async fn run(
     if let Some(facts) = view
         .json
         .as_ref()
-        .filter(|_| analyzing)
+        .filter(|_| analyzing.opening)
         .and_then(|s| serde_json::from_value(game_state(s).clone()).ok())
         .and_then(|v| analyst::opening_facts(&v))
     {

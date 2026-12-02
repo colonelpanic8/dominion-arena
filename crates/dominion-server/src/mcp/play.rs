@@ -81,10 +81,12 @@ pub struct StepParams {
     /// it wins. Only when a NOTES line asks for it, or when you change it.
     pub plan: Option<String>,
     /// How your game stands, from far behind to far ahead. Only with `read`.
+    /// Never rate ahead or far ahead if the opponent can end and win next turn unless they whiff
+    /// (unless you can end and win first).
     #[schemars(with = "Option<Standing>")]
     pub standing: Option<String>,
-    /// Only when a NOTES line asks for it: in at most 40 words, what most holds your
-    /// deck back and what you will do about it.
+    /// Only when a NOTES line asks for it: in at most 40 words, name the opponent's fastest
+    /// winning/ending threat, what most holds your deck back, and what you will do about it.
     pub read: Option<String>,
 }
 
@@ -266,6 +268,16 @@ fn ending_in_view(view: &AgentView) -> bool {
     low >= 2
         || (view.supply.iter())
             .any(|p| matches!(p.card.as_str(), "Province" | "Colony") && p.count <= 4)
+}
+
+/// Whether a Buy-phase decision still offers unplayed Treasures alongside Buy options.
+fn unplayed_treasures_with_buys(d: &AgentDecision) -> bool {
+    let has_buy = d.options.iter().any(|o| o.action == "buy");
+    let has_treasure_play = d
+        .options
+        .iter()
+        .any(|o| o.action == "play" || o.label == "Autoplay Treasures");
+    has_buy && has_treasure_play
 }
 
 /// Whether an answer to `d` may change the seat's deck for good: its `why` is wanted.
@@ -783,6 +795,17 @@ impl Presentation {
                 .is_some_and(|d| d.player.is_none_or(|p| Some(p) == view.seat));
             // A seat short of time is asked for nothing but its move.
             let pressed = clock_cue(view, clock.as_ref(), clock_info.as_ref());
+            if own
+                && view.game.running
+                && view
+                    .decision
+                    .as_ref()
+                    .is_some_and(unplayed_treasures_with_buys)
+            {
+                text.push_str(
+                    "\nTREASURES: unplayed Treasures remain in hand; choosing a Buy ends Treasure play for the turn.",
+                );
+            }
             if self.note_cues
                 && pressed.is_none()
                 && advising.is_none()
@@ -1227,5 +1250,41 @@ mod tests {
             };
             assert!(validate_expect(&d, &params).is_ok());
         }
+    }
+
+    #[test]
+    fn unplayed_treasures_cue_fires_only_when_buys_and_treasures_coexist() {
+        let (_, mut observation) = observation();
+        let d = observation.view.decision.as_mut().unwrap();
+        let opt =
+            |index, action: &str, label: &str, card: Option<&str>| dominion_protocol::AgentOption {
+                index,
+                group: 0,
+                action: action.into(),
+                label: label.into(),
+                card: card.map(str::to_owned),
+                zone: None,
+                cost: None,
+                value: None,
+                player: None,
+            };
+        let buy_only = AgentDecision {
+            options: vec![opt(0, "buy", "Buy Silver", Some("Silver"))],
+            ..d.clone()
+        };
+        assert!(!unplayed_treasures_with_buys(&buy_only));
+        let play_only = AgentDecision {
+            options: vec![opt(0, "play", "Play Village", Some("Village"))],
+            ..d.clone()
+        };
+        assert!(!unplayed_treasures_with_buys(&play_only));
+        let mixed = AgentDecision {
+            options: vec![
+                buy_only.options[0].clone(),
+                opt(1, "select", "Autoplay Treasures", None),
+            ],
+            ..d.clone()
+        };
+        assert!(unplayed_treasures_with_buys(&mixed));
     }
 }
