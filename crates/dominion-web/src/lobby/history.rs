@@ -901,11 +901,15 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let piles =
         Some(game.emptied.clone()).filter(|p| game.reason == "piles-empty" && !p.is_empty());
     let mut tip = use_signal(|| None::<(f64, f64)>);
+    let shown = piles.as_ref().map_or(0, Vec::len);
     let tip_style = tip().map(|(x, y)| {
         let (vw, vh) = platform::viewport();
+        let lu = (vh / 100.0).min(vw / 200.0);
         let margin = 8.0;
-        let left = (x + 14.0).min(vw - 34.0 * vh / 100.0 - margin).max(margin);
-        let top = (y + 14.0).min(vh - 8.0 * vh / 100.0 - margin).max(margin);
+        let width = shown as f64 * 10.6 * lu + 3.0 * lu;
+        let height = 13.5 * lu;
+        let left = (x + 14.0).min(vw - width - margin).max(margin);
+        let top = (y + 14.0).min(vh - height - margin).max(margin);
         format!("left:{left:.0}px;top:{top:.0}px;")
     });
     let (first, rest) = match seated.split_first() {
@@ -962,7 +966,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                             span { class: "lb-end-tip-key", "Piles that ran out" }
                             span { class: "lb-end-tip-piles",
                                 for pile in piles.iter() {
-                                    span { key: "{pile}", class: "lb-end-tip-pile", "{pile}" }
+                                    div { key: "{pile}", class: "lb-kcard", CardView { name: pile.clone(), size: CardSize::Mini } }
                                 }
                             }
                         }
@@ -976,7 +980,10 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                             Seated { won: p.rank == 1, venue: at, player: p, rating: first_rating }
                         }
                     }
-                    span { class: "lb-history-mid",
+                    KingdomPeek {
+                        kingdom: game.kingdom.clone(),
+                        landscapes: game.landscapes.clone(),
+                        others: game.others.clone(),
                         match (game.rated, game.voided) {
                             (_, Some(_)) => rsx! { span { class: "lb-history-rated void", title: VOIDED, "Voided" } },
                             (true, None) => rsx! { span { class: "lb-history-rated", "Rated" } },
@@ -1001,6 +1008,57 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                 span { class: "lb-history-how",
                     span { class: "lb-history-facts", "{facts}" }
                     span { class: "lb-history-time", "{clock(game.ended)}" }
+                }
+            }
+        }
+    }
+}
+
+/// The boxed score, which shows the game's kingdom while the pointer is over it.
+#[component]
+fn KingdomPeek(
+    kingdom: Vec<String>,
+    landscapes: Vec<String>,
+    others: Vec<String>,
+    children: Element,
+) -> Element {
+    let mut at = use_signal(|| None::<(f64, f64)>);
+    let popup = at().map(|(x, y)| {
+        let (vw, vh) = platform::viewport();
+        let lu = (vh / 100.0).min(vw / 200.0);
+        let margin = 8.0;
+        let side = if landscapes.is_empty() {
+            0.0
+        } else {
+            16.5 * lu
+        };
+        let width = 5.0 * 10.6 * lu + side + 3.0 * lu;
+        let also = if others.is_empty() { 0.0 } else { 12.6 * lu };
+        let height = 2.0 * 10.4 * lu + also + 3.0 * lu;
+        let mut left = x + 24.0;
+        if left + width > vw - margin {
+            left = x - 24.0 - width;
+        }
+        let left = left.min(vw - width - margin).max(margin);
+        let top = (y - height / 2.0).min(vh - height - margin).max(margin);
+        format!("left:{left:.0}px;top:{top:.0}px;")
+    });
+    rsx! {
+        span {
+            class: "lb-history-mid",
+            onmouseenter: move |e: MouseEvent| {
+                let p = e.client_coordinates();
+                at.set(Some((p.x, p.y)));
+            },
+            onmouseleave: move |_| at.set(None),
+            {children}
+            if let Some(style) = popup {
+                div { class: "lb-peek-pop", style,
+                    KingdomCards {
+                        kingdom: kingdom.clone(),
+                        landscapes: landscapes.clone(),
+                        others: others.clone(),
+                    }
                 }
             }
         }
