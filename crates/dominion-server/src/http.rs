@@ -109,7 +109,9 @@ pub fn router(
         .route("/tables/{id}", get(table))
         .route("/tables/{id}/spec", put(set_spec))
         .route("/tables/{id}/seats", put(set_seats))
+        .route("/tables/{id}/seats/{seat}", put(set_table_seat))
         .route("/tables/{id}/join", post(join_table))
+        .route("/tables/{id}/spectate", post(spectate_table))
         .route("/tables/{id}/leave", post(leave_table))
         .route("/tables/{id}/ready", post(ready))
         .route("/automatch", post(search).delete(cancel_search))
@@ -1535,6 +1537,28 @@ async fn set_seats(
     let ident = api.signed_in(&headers)?;
     let seats: Vec<SeatEdit> = body(&req)?;
     Ok(axum::Json(api.arena.set_seats(&ident, &id, &seats)?))
+}
+
+async fn set_table_seat(
+    State(api): State<Api>,
+    Path((id, seat)): Path<(String, u8)>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<TableInfo> {
+    let ident = api.signed_in(&headers)?;
+    let edit: SeatEdit = body(&req)?;
+    Ok(axum::Json(
+        api.arena.set_table_seat(&ident, &id, seat, &edit)?,
+    ))
+}
+
+async fn spectate_table(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<TableInfo> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(api.arena.spectate_table(&ident, &id)?))
 }
 
 async fn join_table(

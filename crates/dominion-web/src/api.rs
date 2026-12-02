@@ -321,6 +321,18 @@ pub async fn set_table_seats(id: &str, seats: &[SeatEdit]) -> Result<TableInfo> 
     imp::send("PUT", &url, None, Some(&seats)).await
 }
 
+/// Sets one seat: one of the server's agents in an open seat, or an agent seat open.
+pub async fn set_table_seat(id: &str, seat: u8, edit: &SeatEdit) -> Result<TableInfo> {
+    let url = format!("/api/tables/{}/seats/{seat}", encode(id));
+    imp::send("PUT", &url, None, Some(edit)).await
+}
+
+/// Watches table `id`: from the lobby, or giving up your seat at it.
+pub async fn spectate_table(id: &str) -> Result<TableInfo> {
+    let url = format!("/api/tables/{}/spectate", encode(id));
+    imp::send("POST", &url, None, None::<&()>).await
+}
+
 pub async fn join_table(id: &str, seat: Option<u8>) -> Result<TableInfo> {
     let url = format!("/api/tables/{}/join", encode(id));
     imp::post(&url, None, &JoinTable { seat }).await

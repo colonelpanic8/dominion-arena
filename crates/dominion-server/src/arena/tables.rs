@@ -27,8 +27,12 @@ pub(super) enum Seat {
         ready: bool,
     },
     Token(String),
-    /// One of the server's agents, by its account's id.
-    Agent(String, dominion_protocol::lobby::LaunchOptions),
+    /// One of the server's agents, by its account's id, and the account that seated it.
+    Agent {
+        user: String,
+        options: dominion_protocol::lobby::LaunchOptions,
+        by: String,
+    },
 }
 
 pub(super) struct Table {
@@ -37,6 +41,10 @@ pub(super) struct Table {
     host: String,
     spec: TableSpec,
     seats: Vec<Seat>,
+    /// Accounts at the table without a seat, who watch its game.
+    spectators: Vec<String>,
+    /// The host, watching, has said the game may start.
+    host_ready: bool,
     /// The game it started, while that runs.
     game: Option<String>,
     last_game: Option<String>,
@@ -56,10 +64,20 @@ impl Table {
         })
     }
 
+    /// Everyone at the table: its players, then those watching.
+    fn people(&self) -> impl Iterator<Item = &str> {
+        self.players()
+            .chain(self.spectators.iter().map(String::as_str))
+    }
+
+    fn sits(&self, user: &str) -> bool {
+        self.players().any(|p| p == user)
+    }
+
     /// The server's agents seated, by account id.
     fn agents(&self) -> impl Iterator<Item = &str> {
         self.seats.iter().filter_map(|s| match s {
-            Seat::Agent(user, _) => Some(user.as_str()),
+            Seat::Agent { user, .. } => Some(user.as_str()),
             _ => None,
         })
     }
@@ -70,7 +88,19 @@ impl Table {
                 *ready = false;
             }
         }
+        self.host_ready = false;
         self.idle_since = Instant::now();
+    }
+
+    /// Whether its game may start: no seat open, every player ready, and the host ready
+    /// when watching.
+    fn all_ready(&self) -> bool {
+        let seats = self.seats.iter().all(|s| match s {
+            Seat::Open => false,
+            Seat::Player { ready, .. } => *ready,
+            Seat::Token(_) | Seat::Agent { .. } => true,
+        });
+        seats && (self.host_ready || self.sits(&self.host))
     }
 
     pub(super) fn info(&self, state: &State, db: &Db) -> TableInfo {
@@ -88,6 +118,7 @@ impl Table {
                         name: None,
                         ready: *ready,
                         here: state.here(user),
+                        by: None,
                     },
                     Seat::Token(name) => TableSeat {
                         options: Default::default(),
@@ -96,17 +127,23 @@ impl Table {
                         name: Some(name.clone()),
                         ready: true,
                         here: false,
+                        by: None,
                     },
-                    Seat::Agent(user, strategy) => TableSeat {
-                        options: *strategy,
+                    Seat::Agent { user, options, by } => TableSeat {
+                        options: *options,
                         kind: SeatKind::Agent,
                         user: db.user_ref(user),
                         name: None,
                         ready: true,
                         here: state.house.offers(user),
+                        by: db.user_ref(by).map(|u| u.name),
                     },
                 })
                 .collect(),
+            spectators: (self.spectators.iter())
+                .filter_map(|u| db.user_ref(u))
+                .collect(),
+            host_ready: self.host_ready,
             game: self.game.clone(),
             last_game: self.last_game.clone(),
         }
@@ -157,7 +194,7 @@ fn check_seats(seats: &[Seat]) -> Result<()> {
     let names: Vec<String> = (seats.iter())
         .filter_map(|s| match s {
             Seat::Token(name) => Some(format!("token {}", name.to_lowercase())),
-            Seat::Agent(user, _) => Some(format!("agent {user}")),
+            Seat::Agent { user, .. } => Some(format!("agent {user}")),
             _ => None,
         })
         .collect();
@@ -167,53 +204,71 @@ fn check_seats(seats: &[Seat]) -> Result<()> {
     Ok(())
 }
 
-/// A seat for the server's agent `name`, set by `host`: one the runner offers now, or
-/// one of the table's seats already.
+/// A seat for the server's agent `name`, set by `by`: one of the table's seats already
+/// (kept as it is, with whoever seated it), else one the runner offers now.
 fn agent_seat(
     state: &State,
     db: &Db,
+    by: &str,
     may: bool,
     selection: &dominion_protocol::lobby::AgentSelection,
     old: &[Seat],
 ) -> Result<Seat> {
-    if !may {
-        return Err(super::house::no_agents());
-    }
     let name = selection.name();
-    if let Some(agent) = state.house.agent_named(name) {
-        state.house.check_options(name, selection.options())?;
-        return Ok(Seat::Agent(agent.user.clone(), selection.options()));
-    }
     let key = name.trim().to_lowercase();
     let seated = old.iter().find(|s| match s {
-        Seat::Agent(user, _) => db
+        Seat::Agent { user, .. } => db
             .user_ref(user)
             .is_some_and(|u| u.name.to_lowercase() == key),
         _ => false,
     });
+    if let Some(seat @ Seat::Agent { options, .. }) = seated
+        && *options == selection.options()
+    {
+        return Ok(seat.clone());
+    }
+    if !may {
+        return Err(super::house::no_agents());
+    }
+    if let Some(agent) = state.house.agent_named(name) {
+        state.house.check_options(name, selection.options())?;
+        return Ok(Seat::Agent {
+            user: agent.user.clone(),
+            options: selection.options(),
+            by: by.to_string(),
+        });
+    }
     match seated {
-        Some(Seat::Agent(_, strategy)) if *strategy != selection.options() => {
-            bad("unavailable agent cannot change launch options")
-        }
-        Some(seat) => Ok(seat.clone()),
+        Some(_) => bad("unavailable agent cannot change launch options"),
         None => bad(format!("the server has no agent called {}", name.trim())),
     }
 }
 
 impl State {
-    /// Takes `user` out of the table they sit at; the table goes with its last player,
-    /// and the next one hosts when the host leaves.
+    /// Takes `user` out of the table they are at, with the agents they seated; the table
+    /// goes with the last person at it, and the next player (else the next one watching)
+    /// hosts when the host leaves.
     pub(super) fn leave_table(&mut self, db: &Db, user: &str) -> Option<String> {
         let id = self.seated.remove(user)?;
         let name = db.user_ref(user).map(|u| u.name);
         let table = self.tables.get_mut(&id)?;
-        for seat in &mut table.seats {
-            if matches!(seat, Seat::Player { user: u, .. } if u == user) {
-                *seat = Seat::Open;
+        if table.game.is_none() && !table.starting {
+            for seat in &mut table.seats {
+                if matches!(seat, Seat::Player { user: u, .. } | Seat::Agent { by: u, .. } if u == user)
+                {
+                    *seat = Seat::Open;
+                }
+            }
+        } else {
+            for seat in &mut table.seats {
+                if matches!(seat, Seat::Player { user: u, .. } if u == user) {
+                    *seat = Seat::Open;
+                }
             }
         }
+        table.spectators.retain(|s| s != user);
         table.unready();
-        let next = table.players().next().map(str::to_string);
+        let next = table.people().next().map(str::to_string);
         match next {
             None => {
                 self.tables.remove(&id);
@@ -248,7 +303,7 @@ impl State {
     pub(super) fn drop_absent(&mut self, db: &Db) -> bool {
         let gone: Vec<String> = (self.tables.values())
             .filter(|t| t.game.is_none() && !t.starting && t.idle_since.elapsed() >= ABSENT)
-            .flat_map(|t| t.players())
+            .flat_map(|t| t.people())
             .filter(|u| {
                 (self.presence.get(*u)).is_none_or(|p| p.streams == 0 && p.seen.elapsed() >= ABSENT)
             })
@@ -339,7 +394,7 @@ impl Arena {
                 SeatEdit::Token(name) => Seat::Token(
                     seat_name(name).map_err(|e| Error::BadRequest(format!("a seat's name {e}")))?,
                 ),
-                SeatEdit::Agent(name) => agent_seat(&state, &self.db, may, name, &[])?,
+                SeatEdit::Agent(name) => agent_seat(&state, &self.db, &ident.user, may, name, &[])?,
                 SeatEdit::Player(_) => return bad("a new table seats only its host"),
             });
         }
@@ -355,6 +410,8 @@ impl Arena {
             host: ident.user.clone(),
             spec: new.spec.clone(),
             seats,
+            spectators: vec![],
+            host_ready: false,
             game: None,
             last_game: None,
             tokens: vec![],
@@ -400,6 +457,9 @@ impl Arena {
         let mut spec = table.spec.clone();
         change(&mut spec, table.seats.len())?;
         check_spec(&spec, table.seats.len())?;
+        if !spec.watchable && !table.spectators.is_empty() {
+            return conflict("people are watching the table: it must allow spectators");
+        }
         if table.spec != spec {
             table.spec = spec;
             table.unready();
@@ -428,7 +488,9 @@ impl Arena {
                 SeatEdit::Token(name) => Seat::Token(
                     seat_name(name).map_err(|e| Error::BadRequest(format!("a seat's name {e}")))?,
                 ),
-                SeatEdit::Agent(name) => agent_seat(&state, &self.db, may, name, &old)?,
+                SeatEdit::Agent(name) => {
+                    agent_seat(&state, &self.db, &ident.user, may, name, &old)?
+                }
                 SeatEdit::Player(name) => {
                     let user = self.db.user_by_name(name)?.map(|u| u.id);
                     let seat = old.iter().find(
@@ -445,8 +507,12 @@ impl Arena {
         let sits = |seats: &[Seat], user: &str| {
             (seats.iter()).any(|s| matches!(s, Seat::Player { user: u, .. } if u == user))
         };
-        if !sits(&seats, &ident.user) {
-            return bad("the host keeps a seat; leave the table instead");
+        let watching = state
+            .hosted(id, &ident.user)?
+            .spectators
+            .contains(&ident.user);
+        if !watching && !sits(&seats, &ident.user) {
+            return bad("the host keeps a seat; watch or leave the table instead");
         }
         let removed: Vec<String> = (old.iter())
             .filter_map(|s| match s {
@@ -474,12 +540,14 @@ impl Arena {
         info
     }
 
-    /// Sits `ident` down at a table: at seat `seat`, or the first open one.
+    /// Sits `ident` down at a table: at seat `seat`, or the first open one. Someone
+    /// watching the table takes a seat at it.
     pub fn join_table(&self, ident: &Ident, id: &str, seat: Option<u8>) -> Result<TableInfo> {
         limited(&self.limits.lobby, ident.user.clone(), "changes to tables")?;
         let name = self.user(&ident.user)?.name;
         let mut state = lock(&self.state);
-        if state.seated.get(&ident.user).is_some_and(|t| t == id) {
+        let here = state.seated.get(&ident.user).is_some_and(|t| t == id);
+        if here && state.table_of(id)?.sits(&ident.user) {
             return self.table_info(&state, id);
         }
         let table = state.table_of(id)?;
@@ -495,7 +563,9 @@ impl Arena {
                 None => return conflict("the table has no open seat"),
             },
         };
-        state.leave_all(&self.db, &ident.user);
+        if !here {
+            state.leave_all(&self.db, &ident.user);
+        }
         let table = state.table_of(id)?;
         if table.seats.get(at) != Some(&Seat::Open) {
             return conflict("the table has no open seat");
@@ -504,6 +574,8 @@ impl Arena {
             user: ident.user.clone(),
             ready: false,
         };
+        table.spectators.retain(|s| *s != ident.user);
+        table.host_ready = false;
         table.idle_since = Instant::now();
         state.seated.insert(ident.user.clone(), id.to_string());
         state.touch(&ident.user);
@@ -520,7 +592,115 @@ impl Arena {
         info
     }
 
-    /// Takes `ident` out of the table they sit at.
+    /// Has `ident` watch a table: from its lobby, or giving up their seat at it, which
+    /// opens. They stay at the table, and watch its game once it starts.
+    pub fn spectate_table(&self, ident: &Ident, id: &str) -> Result<TableInfo> {
+        limited(&self.limits.lobby, ident.user.clone(), "changes to tables")?;
+        let name = self.user(&ident.user)?.name;
+        let mut state = lock(&self.state);
+        let here = state.seated.get(&ident.user).is_some_and(|t| t == id);
+        let table = state.table_of(id)?;
+        if here && !table.sits(&ident.user) {
+            return self.table_info(&state, id);
+        }
+        if !table.spec.watchable {
+            return Err(Error::Forbidden("the table allows no spectators".into()));
+        }
+        if here && (table.game.is_some() || table.starting) {
+            return conflict("the table's game is running");
+        }
+        if !here {
+            state.leave_all(&self.db, &ident.user);
+        }
+        let table = state.table_of(id)?;
+        for seat in &mut table.seats {
+            if matches!(seat, Seat::Player { user, .. } if *user == ident.user) {
+                *seat = Seat::Open;
+            }
+        }
+        table.spectators.push(ident.user.clone());
+        if here {
+            table.unready();
+        }
+        table.idle_since = Instant::now();
+        state.seated.insert(ident.user.clone(), id.to_string());
+        state.touch(&ident.user);
+        state.say(
+            &format!("table-{id}"),
+            "",
+            ChatKind::System,
+            &format!("{name} is watching."),
+        );
+        let info = self.table_info(&state, id);
+        drop(state);
+        self.bump();
+        self.chat.send_modify(|v| *v += 1);
+        info
+    }
+
+    /// Sets seat `seat` of the table `ident` is at: one of the server's agents in an open
+    /// seat, by anyone at the table who may seat them (and counted as theirs), or an
+    /// agent seat open again, by whoever seated it or the host.
+    pub fn set_table_seat(
+        &self,
+        ident: &Ident,
+        id: &str,
+        seat: u8,
+        edit: &SeatEdit,
+    ) -> Result<TableInfo> {
+        limited(&self.limits.lobby, ident.user.clone(), "changes to tables")?;
+        let user = self.user(&ident.user)?;
+        let may = match edit {
+            SeatEdit::Agent(selection) => {
+                let may = self.may_seat_agents(&user);
+                if may {
+                    self.summon(selection.name())?;
+                }
+                may
+            }
+            SeatEdit::Open => false,
+            _ => return bad("a seat is set to one of the server's agents, or open"),
+        };
+        let mut state = lock(&self.state);
+        if state.seated.get(&ident.user).is_none_or(|t| t != id) {
+            return Err(Error::Forbidden("you aren't at that table".into()));
+        }
+        let table = state.table_of(id)?;
+        if table.game.is_some() || table.starting {
+            return conflict("the table's game is running");
+        }
+        let host = table.host == ident.user;
+        let at = usize::from(seat);
+        let old = table.seats.clone();
+        let new = match (old.get(at), edit) {
+            (None, _) => return Err(Error::NotFound(format!("the table has no seat {seat}"))),
+            (Some(Seat::Open), SeatEdit::Agent(selection)) => {
+                agent_seat(&state, &self.db, &ident.user, may, selection, &[])?
+            }
+            (Some(Seat::Agent { by, .. }), SeatEdit::Open) if host || *by == ident.user => {
+                Seat::Open
+            }
+            (Some(Seat::Agent { by, .. }), SeatEdit::Agent(selection))
+                if host || *by == ident.user =>
+            {
+                agent_seat(&state, &self.db, &ident.user, may, selection, &old)?
+            }
+            (Some(Seat::Open), SeatEdit::Open) => Seat::Open,
+            _ => return Err(Error::Forbidden("that seat isn't yours to change".into())),
+        };
+        let mut seats = old;
+        seats[at] = new;
+        check_seats(&seats)?;
+        let table = state.table_of(id)?;
+        table.seats = seats;
+        table.idle_since = Instant::now();
+        let info = self.table_info(&state, id);
+        drop(state);
+        self.bump();
+        info
+    }
+
+    /// Takes `ident` out of the table they are at.
     pub fn leave_table(&self, ident: &Ident) {
         let left = lock(&self.state).leave_table(&self.db, &ident.user);
         if left.is_some() {
@@ -558,8 +738,8 @@ impl Arena {
         limited(&self.limits.lobby, ident.user.clone(), "changes to tables")?;
         let mut state = lock(&self.state);
         let table = state.hosted(id, &ident.user)?;
-        if !table.players().any(|p| p == target) {
-            return bad("the new host must sit at the table");
+        if !table.people().any(|p| p == target) {
+            return bad("the new host must be at the table");
         }
         table.host = target.into();
         table.unready();
@@ -593,29 +773,29 @@ impl Arena {
     /// Says whether `ident` is ready. With everyone ready and no seat open, the table's
     /// game starts.
     pub fn ready(&self, ident: &Ident, id: &str, ready: bool) -> Result<TableInfo> {
-        if ready && self.hub.in_timed_game(&ident.user) {
-            return conflict("finish or resign the game you are in first");
-        }
         let start = {
             let mut state = lock(&self.state);
             let table = state.table_of(id)?;
             if table.game.is_some() || table.starting {
                 return conflict("the table's game is running");
             }
+            let watching_host = table.host == ident.user && !table.sits(&ident.user);
+            if ready && !watching_host && self.hub.in_timed_game(&ident.user) {
+                return conflict("finish or resign the game you are in first");
+            }
             let seat = table.seats.iter_mut().find_map(|s| match s {
                 Seat::Player { user, ready } if *user == ident.user => Some(ready),
                 _ => None,
             });
-            let Some(seat) = seat else {
-                return Err(Error::Forbidden("you aren't sitting at that table".into()));
-            };
-            *seat = ready;
+            match seat {
+                Some(seat) => *seat = ready,
+                None if watching_host => table.host_ready = ready,
+                None => {
+                    return Err(Error::Forbidden("you aren't sitting at that table".into()));
+                }
+            }
             table.idle_since = Instant::now();
-            let all = table.seats.iter().all(|s| match s {
-                Seat::Open => false,
-                Seat::Player { ready, .. } => *ready,
-                Seat::Token(_) | Seat::Agent(..) => true,
-            });
+            let all = table.all_ready();
             if all {
                 table.starting = true;
             }
@@ -695,7 +875,7 @@ impl Arena {
             order.shuffle(&mut rand::rng());
         }
         let is_agent: Vec<bool> = (order.iter())
-            .map(|&i| matches!(start.seats[i], Seat::Agent(..)))
+            .map(|&i| matches!(start.seats[i], Seat::Agent { .. }))
             .collect();
         let (names, owners): (Vec<String>, Vec<Option<String>>) = (order.iter())
             .map(|&i| match &start.seats[i] {
@@ -703,7 +883,7 @@ impl Arena {
                     let name = self.db.user_ref(user).map(|u| u.name);
                     (name.unwrap_or_default(), Some(user.clone()))
                 }
-                Seat::Agent(user, _) => {
+                Seat::Agent { user, .. } => {
                     let name = self.db.user_ref(user).map(|u| u.name);
                     (name.unwrap_or_default(), Some(user.clone()))
                 }
@@ -731,20 +911,30 @@ impl Arena {
             launch_options: order
                 .iter()
                 .map(|&i| match &start.seats[i] {
-                    Seat::Agent(_, strategy) => *strategy,
+                    Seat::Agent { options, .. } => *options,
                     _ => Default::default(),
+                })
+                .collect(),
+            seated_by: order
+                .iter()
+                .map(|&i| match &start.seats[i] {
+                    Seat::Agent { by, .. } => Some(by.clone()),
+                    _ => None,
                 })
                 .collect(),
             table: Some(start.table.clone()),
             ..Meta::default()
         };
-        let agents = start
-            .seats
-            .iter()
-            .filter(|s| matches!(s, Seat::Agent(..)))
-            .count();
+        let mut by: std::collections::BTreeMap<&str, u32> = Default::default();
+        for seat in &start.seats {
+            if let Seat::Agent { by: who, .. } = seat {
+                *by.entry(who).or_default() += 1;
+            }
+        }
         self.validate_start(&config, &meta)?;
-        let reservation = self.reserve(&start.host, agents as u32)?;
+        let reservations = (by.into_iter())
+            .map(|(who, seats)| self.reserve(who, seats))
+            .collect::<Result<Vec<_>>>()?;
         let created = self.hub.host(config, names, meta)?;
         let mut state = lock(&self.state);
         if let Some(table) = state.tables.get_mut(&start.table) {
@@ -755,7 +945,7 @@ impl Arena {
                 .collect();
         }
         drop(state);
-        reservation.keep();
+        reservations.into_iter().for_each(|r| r.keep());
         Ok(())
     }
 

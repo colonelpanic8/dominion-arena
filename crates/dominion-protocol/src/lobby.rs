@@ -395,6 +395,9 @@ pub struct TableSeat {
     /// A `player` seat's player is connected; an `agent` seat's agent can be started now.
     #[serde(default, skip_serializing_if = "is_false")]
     pub here: bool,
+    /// An `agent` seat's: who seated it, the account its seat counts for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// A table in the lobby.
@@ -406,6 +409,13 @@ pub struct TableInfo {
     pub host: String,
     pub spec: TableSpec,
     pub seats: Vec<TableSeat>,
+    /// Those at the table without a seat, who watch its game.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectators: Vec<UserRef>,
+    /// The host, watching, has said the game may start: it does once every seat is taken
+    /// and every player is ready.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub host_ready: bool,
     /// The game it started, while that runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<String>,

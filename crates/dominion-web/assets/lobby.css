@@ -861,6 +861,8 @@ a.lb-user-name:hover { text-decoration: underline; }
 }
 .lb-person.empty { background: none; }
 .lb-person.fake { background: none; border: 1px dashed #222; }
+.lb-spectators { display: flex; flex-direction: column; gap: .5vh; margin: .5vh .5vw 0; }
+.lb-person.lb-spectator { background: none; border-style: dashed; margin: 0; }
 .lb-person-name { grid-column: 1; display: flex; align-items: center; overflow: hidden; white-space: nowrap; }
 .lb-person-input {
   width: 100%;

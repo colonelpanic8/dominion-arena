@@ -719,7 +719,7 @@ pub fn free_seat_name(seats: &[TableSeat], stem: &str) -> String {
 }
 
 /// What a table that isn't playing waits for, as told to `me`: its empty slots to be
-/// taken, then `me` to be ready, then the others.
+/// taken, then `me` to be ready, then the others, then a host watching to start it.
 pub fn waiting_for(table: &TableInfo, me: &str) -> Option<String> {
     if table.game.is_some() {
         return None;
@@ -737,8 +737,13 @@ pub fn waiting_for(table: &TableInfo, me: &str) -> Option<String> {
         .filter_map(|s| s.user.as_ref().map(|u| u.name.as_str()))
         .collect();
     let others: Vec<&str> = unready.iter().copied().filter(|n| *n != me).collect();
+    let host_sits = (table.seats.iter()).any(|s| {
+        s.kind == SeatKind::Player && s.user.as_ref().is_some_and(|u| u.name == table.host)
+    });
     match (others.as_slice(), unready.len() > others.len()) {
-        ([], false) => None,
+        ([], false) if host_sits || table.host_ready => None,
+        ([], false) if table.host == me => Some("The game starts when you start it.".into()),
+        ([], false) => Some(format!("Waiting for {} to start the game.", table.host)),
         ([], true) => Some("The game starts when you are ready.".into()),
         (_, true) => Some("The game starts when everyone is ready.".into()),
         (others, false) => Some(format!("Waiting for {} to be ready.", others.join(", "))),

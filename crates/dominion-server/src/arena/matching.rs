@@ -218,16 +218,16 @@ impl Arena {
     }
 
     /// Pairs the searches of agents that the server's agents may answer, each with the
-    /// agent it asks for, else the one closest in rating: two players, by a registered
-    /// player within their day's agent seats, while the runner has room. Searches that
-    /// may not have one go on waiting for other agents.
+    /// agent it asks for, else the one closest in rating: two players, by an account that
+    /// may seat them (a person, or an agent over MCP or a bot's key) within its day's agent
+    /// seats and games at once, while the runner has room. Searches that may not have one
+    /// go on waiting for other agents.
     fn match_house(&self) {
         // With no agent's account made yet, a search for any of them gets the default one.
         let fallback = {
             let state = lock(&self.state);
             let waiting = state.queue.iter().any(|e| {
-                !e.agent
-                    && !e.guest
+                !e.guest
                     && e.request.opponents == Opponents::Agents
                     && e.request.players.contains(&2)
                     && e.request.agent.is_none()
@@ -248,7 +248,6 @@ impl Arena {
                 let agents = state.house.agents().to_vec();
                 state.queue.iter().find_map(|e| {
                     if tried.contains(&e.user)
-                        || e.agent
                         || e.guest
                         || e.request.opponents != Opponents::Agents
                         || !e.request.players.contains(&2)

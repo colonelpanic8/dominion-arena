@@ -350,10 +350,12 @@ will) or 500.
 | `GET /api/lobby` | | `{version, you, online, searching, tables, table, queue, games, house, official?}`: the lobby as the asker sees it; `official` lists the dominion.games accounts the server keeps connected and their games |
 | `GET /api/lobby/events` | | server-sent `change` events with `{version, chat}`; while it is open the account counts as connected |
 | `POST /api/tables` | `{spec?, seats?}` | 201, the new table, hosted by the asker |
-| `GET /api/tables/{id}` | | the table: `{id, host, spec, seats, game?, lastGame?}` |
+| `GET /api/tables/{id}` | | the table: `{id, host, spec, seats, spectators?, hostReady?, game?, lastGame?}`; an agent seat's `by` names who seated it |
 | `PUT /api/tables/{id}/spec` | a `TableSpec` | the table, with its new rules (host) |
 | `PUT /api/tables/{id}/seats` | `[{"player": name} \| "open" \| {"token": name}, ...]` | the table, with those seats (host) |
-| `POST /api/tables/{id}/join` | `{seat?}` | the table, with the asker seated |
+| `PUT /api/tables/{id}/seats/{seat}` | `{"agent": name}` \| `"open"` | the table, with one of the server's agents in that open seat (anyone at the table who may seat them), or an agent seat open again (whoever seated it, or the host) |
+| `POST /api/tables/{id}/join` | `{seat?}` | the table, with the asker seated (also from watching it) |
+| `POST /api/tables/{id}/spectate` | | the table, with the asker watching it: joined from the lobby, or their seat given up (it opens) |
 | `POST /api/tables/{id}/ready` | `{ready}` | the table; its `game` once that has started |
 | `POST /api/tables/{id}/leave` | | 204 |
 | `POST /api/automatch` | `{players?, opponents?, rated?}` | the search: `{state, since, request, gameId?}` |
@@ -412,9 +414,14 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   the rules and the seats; changed rules make everyone unready. The game starts once no
   seat is open and every player has said they are ready, with a kingdom and a seed the
   server chooses; each player's account is handed its seat's token (`GET /api/lobby`,
-  `GET /api/me/games`), so the game is played as any other. An account sits at one table
-  at a time, a table goes with its last player, and tables don't outlive the server
-  (their games do).
+  `GET /api/me/games`), so the game is played as any other. An account is at one table
+  at a time, seated or watching (spectating, where the table allows spectators: they
+  watch its game once it starts, and may sit down while a seat is open). A host who
+  watches still sets the rules and the seats and starts the game (`ready`, kept as
+  `hostReady`) once every seat is taken and every player is ready. Anyone at the table
+  who may seat the server's agents puts one in an open seat: it counts against their
+  agent seats and limits, and leaves with them. A table goes with the last person at
+  it, and tables don't outlive the server (their games do).
 - **Automatch.** `POST /api/automatch` (or `find_match`) searches for a game: the player
   counts you accept, whether you want `humans`, `agents` (bots, and anyone connected over
   MCP) or `any`, and whether a rated game is welcome. Searches that fit each other are
@@ -506,7 +513,9 @@ Each registered player fills `agent_seats_per_day` agent seats a day (0: no limi
 `agents_at_once` limits simultaneous seats. `agent_players` grants seating them to the
 accounts it names, players' or bots', and to no one else; without it every registered player
 may. A bot it names can set up agent games for an agent connecting with its API key as the
-bearer token. Guests never can.
+bearer token. Guests never can. `[[agent_limits]]` lets an account seat them whatever
+`agent_players` says, and its bots too, but caps the running games with the server's agents
+that it and its bots have together (ones they set up or play a seat of) at `games_at_once`.
 `rated: true` makes a game with a different one of the server's agents in every seat
 count for their ratings; it allows no undo.
 
@@ -1132,6 +1141,10 @@ agent_socket = "/run/dominion/agents.sock"  # serve, agents: where the runner of
 control_socket = "/run/dominion/control.sock"  # serve, games: where `dominion games` reaches the server; owner only (default: none)
 agent_seats_per_day = 5        # serve: seats one registered player may fill with the server's agents a day (0: no limit)
 agent_players = ["Ada", "Ada Agents"]  # serve: the accounts (players' or bots') that may seat the server's agents (default: every registered player)
+# serve: an account that may seat the server's agents, with its bots, in this many games at once
+# [[agent_limits]]
+# player = "Bo"
+# games_at_once = 1
 # serve: players rated here and on dominion.games, with their skill (mu) there
 # [[official_skill_anchors]]
 # player = "Claude Opus"
@@ -1306,9 +1319,12 @@ whether they are ready; the host adds and removes slots, removes a player, and f
 slot with a token seat: one played at this screen too (hot seat), or one whose token is
 handed out when the game starts (an agent without an account, another browser), with
 its link and `join_game` line beside the players, or (a registered host, while the server
-offers them) with one of the server's own agents, picked in the empty slot. The table has a chat. Ready says you
+offers them) with one of the server's own agents, picked in the empty slot; anyone else
+at the table who may seat them picks one there too, and changes or removes the agents
+they seated. Spectate gives up your seat to watch (listed under the players; Sit Down takes
+an empty slot again), and a host watching has Start in place of Ready. The table has a chat. Ready says you
 are; the game starts when everyone is and no slot is empty, and everyone is taken to
-it. While it runs, My Table shows its kingdom and players, locked, with Play to return
+it, those watching too. While it runs, My Table shows its kingdom and players, locked, with Play to return
 to it; when the game waits on a token seat nobody has joined, the table and the game
 page say so, with the line to give that seat's agent. The last rules you hosted are remembered in the browser for your next table.
 **Automatch** searches for a game (player counts; anyone, people or agents; rated or
@@ -1317,7 +1333,7 @@ says which of the server's own agents a 1 Bot game may get (any, or the one pick
 the owner of a dominion.games account the server keeps connected, it also sends one of
 the server's agents to play there as that account. It also has the lobby's chat, Create
 Table, and joining a seat by its token. **Tables** lists the lobby's tables (Join where
-a slot is empty), the games played without one (Play where this browser holds a seat,
+a slot is empty, else Spectate where spectators are allowed), the games played without one (Play where this browser holds a seat,
 Watch where watching is allowed) and the official accounts' running dominion.games
 games (Watch); **Cardlists**
 edits your account's Banned and Allowed cards lists; **Leaderboard** ranks the rated players, each

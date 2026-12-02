@@ -146,6 +146,8 @@ fn info(id: &str, seats: Vec<TableSeat>) -> TableInfo {
             .unwrap_or_default(),
         spec: TableSpec::default(),
         seats,
+        spectators: vec![],
+        host_ready: false,
         game: None,
         last_game: None,
     }
@@ -206,6 +208,23 @@ fn a_table_says_what_it_waits_for() {
     assert_eq!(waiting_for(&t, "Ada"), None);
     t.last_game = t.game.take();
     assert_eq!(TableStatus::of(&t), TableStatus::PostGame);
+}
+
+#[test]
+fn a_table_whose_host_watches_waits_for_them_to_start_it() {
+    let mut t = info("t1", vec![token("Ada Bot"), token("Agent 1")]);
+    t.host = "Ada".into();
+    t.spectators = vec![user("Ada"), user("Bob")];
+    assert_eq!(
+        waiting_for(&t, "Ada").unwrap(),
+        "The game starts when you start it."
+    );
+    assert_eq!(
+        waiting_for(&t, "Bob").unwrap(),
+        "Waiting for Ada to start the game."
+    );
+    t.host_ready = true;
+    assert_eq!(waiting_for(&t, "Bob"), None);
 }
 
 fn game(id: &str, names: &[&str], running: bool, watchable: bool) -> GameSummary {
@@ -294,7 +313,7 @@ fn the_tables_tab_offers_what_each_line_allows() {
     assert_eq!(by("t1").marks(), [SeatMark::You, SeatMark::Open]);
     assert_eq!(by("t1").status, TableStatus::PostGame);
     assert_eq!(by("t2").action, Action::Join);
-    assert_eq!(by("t3").action, Action::None, "no open seat");
+    assert_eq!(by("t3").action, Action::Spectate, "no open seat");
     assert_eq!(
         by("t3").marks(),
         [
