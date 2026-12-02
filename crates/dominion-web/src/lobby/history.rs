@@ -2,7 +2,7 @@
 //! player's page shares with it. Everything here comes from `/api/history` and
 //! `/api/users/{name}` as the protocol's `PastGame`s.
 
-use super::rules::{Pick, TableRules, Ternary, is_landscape};
+use super::rules::{Pick, TableRules, Ternary};
 use super::who::{SeatIcon, agent_title, caption};
 use super::{
     Fieldset, LobbyCtx, LobbyFrame, Oval, Tab, clock, create_table, day, flash, store, use_lobby,
@@ -10,13 +10,11 @@ use super::{
 };
 use crate::account::{Account, use_account};
 use crate::api;
-use crate::app::{Route, use_cards};
-use crate::assets::{self, use_assets};
+use crate::app::Route;
 use crate::card::{CardHover, CardSize, CardView};
 use crate::platform;
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
-use dominion_protocol::api::CardInfo;
 use dominion_protocol::lobby::{
     Arranged, HeadToHeadQuery, HistoryQuery, Matchup, PastGame, PastPlayer, PlayedBy, Venue,
 };
@@ -561,7 +559,326 @@ fn how(game: &PastGame) -> String {
     parts.join(" · ")
 }
 
-/// One game in the list: the winner and the score, or the side's result.
+/// The last turn played: its number, and which seat (in seat order) played it, the last
+/// of those who took that many.
+struct LastTurn {
+    turn: u32,
+    seat: usize,
+    of: usize,
+}
+
+fn last_turn(seated: &[&PastPlayer]) -> Option<LastTurn> {
+    let turn = seated.iter().map(|p| p.turns).max().filter(|t| *t > 0)?;
+    let seat = seated.iter().rposition(|p| p.turns == turn)?;
+    Some(LastTurn {
+        turn,
+        seat,
+        of: seated.len(),
+    })
+}
+
+/// How long a game took, from its start to its end.
+fn length(game: &PastGame) -> Option<String> {
+    let ms = game
+        .ended
+        .checked_sub(game.started)
+        .filter(|_| game.started > 0)?;
+    let minutes = (ms + 30_000) / 60_000;
+    Some(if minutes >= 60 {
+        format!("{}h {:02}m", minutes / 60, minutes % 60)
+    } else {
+        format!("{minutes} min")
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Glyph {
+    Victory,
+    Piles,
+    Flag,
+    Clock,
+}
+
+/// How a game ended, as the list's rail says it: a word, its colour and mark, and who
+/// left it if someone did.
+struct Ending {
+    word: String,
+    tone: &'static str,
+    glyph: Glyph,
+    title: String,
+    why: Option<String>,
+}
+
+fn ending(game: &PastGame) -> Ending {
+    let out = game
+        .players
+        .iter()
+        .find(|p| p.resigned)
+        .map(|p| p.name.as_str());
+    let end = |word: &str, tone, glyph, title: &str| Ending {
+        word: word.into(),
+        tone,
+        glyph,
+        title: title.into(),
+        why: None,
+    };
+    match game.reason.as_str() {
+        "provinces-gone" => end(
+            "Provinces",
+            "victory",
+            Glyph::Victory,
+            "The Provinces ran out",
+        ),
+        "colonies-gone" => end(
+            "Colonies",
+            "victory",
+            Glyph::Victory,
+            "The Colonies ran out",
+        ),
+        "piles-empty" => end(
+            "Three pile",
+            "piles",
+            Glyph::Piles,
+            "Three Supply piles ran out",
+        ),
+        "turn-limit" => end(
+            "Turn limit",
+            "other",
+            Glyph::Clock,
+            "The turn limit was reached",
+        ),
+        "stalled" => end(
+            "Stalled",
+            "other",
+            Glyph::Clock,
+            "No one could do anything any more",
+        ),
+        "timeout" => Ending {
+            why: out.map(|n| format!("{n} ran out of time")),
+            ..end("Timeout", "quit", Glyph::Clock, "A player ran out of time")
+        },
+        "abandoned" => Ending {
+            why: out.map(|n| format!("{n} abandoned the game")),
+            ..end(
+                "Abandoned",
+                "quit",
+                Glyph::Flag,
+                "A player abandoned the game",
+            )
+        },
+        _ if out.is_some() || game.reason == "resigned" => Ending {
+            why: out.map(|n| format!("{n} resigned")),
+            ..end("Resignation", "quit", Glyph::Flag, "A player resigned")
+        },
+        // dominion.games says only that the game is over.
+        _ if game.venue == Venue::Official => end(
+            "Game over",
+            "other",
+            Glyph::Victory,
+            "Finished on dominion.games",
+        ),
+        code => end(&reason(code), "other", Glyph::Clock, ""),
+    }
+}
+
+#[component]
+fn EndGlyph(glyph: Glyph) -> Element {
+    rsx! {
+        svg { class: "lb-rail-glyph", view_box: "0 0 16 16", "aria-hidden": "true",
+            match glyph {
+                Glyph::Victory => rsx! {
+                    rect { x: "4", y: "2.5", width: "8", height: "11", rx: "1" }
+                    path { d: "M6.5 9.5 8 6l1.5 3.5" }
+                },
+                Glyph::Piles => rsx! {
+                    rect { x: "1.8", y: "9", width: "3.2", height: "4.5" }
+                    rect { x: "6.4", y: "9", width: "3.2", height: "4.5" }
+                    rect { x: "11", y: "9", width: "3.2", height: "4.5" }
+                    path { d: "M1.8 6h12.4" }
+                },
+                Glyph::Flag => rsx! { path { d: "M4 14V2.5M4 3h7.5l-1.8 2.7 1.8 2.8H4" } },
+                Glyph::Clock => rsx! {
+                    circle { cx: "8", cy: "8", r: "5.8" }
+                    path { d: "M8 4.8V8l2.2 1.6" }
+                },
+            }
+        }
+    }
+}
+
+/// How the players came together, and who left the game early.
+fn facts(game: &PastGame, why: Option<String>) -> String {
+    let mut parts = vec![];
+    match (game.arranged, official_seat(game)) {
+        (Some(Arranged::Automatch), _) => parts.push("Automatch".to_string()),
+        (Some(Arranged::Table), _) => parts.push("Table".into()),
+        (Some(Arranged::Tokens), _) => parts.push("By token".into()),
+        (Some(Arranged::Agents), _) => parts.push("Agents".into()),
+        (None, Some(p)) => parts.push(format!("as {}", p.name)),
+        (None, None) => {}
+    }
+    parts.extend(why);
+    parts.join(" · ")
+}
+
+/// A seat's rating as the list shows it beside the name, and what its card says.
+#[derive(Clone, PartialEq)]
+struct SeatRating {
+    name: String,
+    kind: RatingKind,
+    /// The other seats' ratings going in.
+    against: Vec<(String, f64)>,
+    voided: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RatingKind {
+    /// Arena's Glicko-2 rating before and after.
+    Arena(f64, f64),
+    /// dominion.games' level as the game began.
+    Level(f64),
+}
+
+fn seat_rating(game: &PastGame, p: &PastPlayer) -> Option<SeatRating> {
+    let kind = match (p.rating, p.level) {
+        (Some((before, after)), _) => RatingKind::Arena(before, after),
+        (None, Some(level)) => RatingKind::Level(level),
+        (None, None) => return None,
+    };
+    let against = (game.players.iter())
+        .filter(|o| o.seat != p.seat)
+        .filter_map(|o| {
+            let going_in = match kind {
+                RatingKind::Arena(..) => o.rating.map(|r| r.0),
+                RatingKind::Level(_) => o.level,
+            };
+            going_in.map(|r| (o.name.clone(), r))
+        })
+        .collect();
+    Some(SeatRating {
+        name: p.name.clone(),
+        kind,
+        against,
+        voided: game.voided.is_some(),
+    })
+}
+
+fn signed(n: f64) -> String {
+    let n = n.round();
+    match n {
+        n if n > 0.0 => format!("+{n:.0}"),
+        n if n < 0.0 => format!("−{:.0}", -n),
+        _ => "±0".into(),
+    }
+}
+
+/// A rating beside a seat's name, its card shown while the pointer is over it.
+#[component]
+fn RatingChip(rating: SeatRating) -> Element {
+    let mut at = use_signal(|| None::<(f64, f64)>);
+    let popup = at().map(|(x, y)| {
+        let (vw, vh) = platform::viewport();
+        let lu = vh / 100.0;
+        let (width, height, margin) = (30.0 * lu, 22.0 * lu, 8.0);
+        let mut left = x + 16.0;
+        if left + width > vw - margin {
+            left = x - 16.0 - width;
+        }
+        let left = left.min(vw - width - margin).max(margin);
+        let top = (y + 16.0).min(vh - height - margin).max(margin);
+        format!("left:{left:.0}px;top:{top:.0}px;")
+    });
+    let teal = matches!(rating.kind, RatingKind::Level(_));
+    rsx! {
+        span {
+            class: if teal { "lb-rating-chip teal" } else { "lb-rating-chip" },
+            onmouseenter: move |e: MouseEvent| {
+                let p = e.client_coordinates();
+                at.set(Some((p.x, p.y)));
+            },
+            onmouseleave: move |_| at.set(None),
+            match rating.kind {
+                RatingKind::Arena(before, after) => rsx! {
+                    "{after:.0}"
+                    span {
+                        class: if rating.voided { "struck" } else if after >= before { "up" } else { "down" },
+                        {signed(after - before)}
+                    }
+                },
+                RatingKind::Level(level) => rsx! {
+                    span { class: "lv", "Lv" }
+                    "{level:.1}"
+                },
+            }
+            if let Some(style) = popup {
+                RatingCard { rating: rating.clone(), style }
+            }
+        }
+    }
+}
+
+#[component]
+fn RatingCard(rating: SeatRating, style: String) -> Element {
+    let teal = matches!(rating.kind, RatingKind::Level(_));
+    let pill = match (rating.kind, rating.voided) {
+        (RatingKind::Level(_), _) => "dominion.games level",
+        (RatingKind::Arena(..), true) => "Voided",
+        (RatingKind::Arena(..), false) => "Arena · Glicko-2",
+    };
+    rsx! {
+        div { class: if teal { "lb-rating-pop rt rt-teal" } else { "lb-rating-pop rt" }, style,
+            div { class: "lb-rating-pop-head",
+                span { class: "lb-rating-pop-name", "{rating.name}" }
+                span { class: if rating.voided { "lb-rating-pill warn" } else { "lb-rating-pill" }, "{pill}" }
+            }
+            match rating.kind {
+                RatingKind::Arena(before, after) => rsx! {
+                    div { class: "lb-rating-hero",
+                        span { class: "from", "{before:.0}" }
+                        span { class: "arrow", "→" }
+                        span { class: "to", "{after:.0}" }
+                        span { class: if after >= before { "delta up" } else { "delta down" }, {signed(after - before)} }
+                    }
+                    span { class: "lb-rating-cap",
+                        if rating.voided {
+                            "The change was taken back when the game was voided"
+                        } else {
+                            "Rating here before and after this game"
+                        }
+                    }
+                },
+                RatingKind::Level(level) => rsx! {
+                    div { class: "lb-rating-hero",
+                        span { class: "to", "{level:.2}" }
+                    }
+                    span { class: "lb-rating-cap", "Level on dominion.games as the game began" }
+                },
+            }
+            if !rating.against.is_empty() {
+                div { class: "rt-cells",
+                    for (name, r) in rating.against.iter() {
+                        div { key: "{name}", class: "rt-cell",
+                            span { class: "rt-key", "Against {name}" }
+                            span { class: "rt-value",
+                                if teal { "{r:.2}" } else { "{r:.0}" }
+                            }
+                            span { class: "rt-sub",
+                                match rating.kind {
+                                    RatingKind::Arena(before, _) => format!("{} from {before:.0}, going in", signed(before - r)),
+                                    RatingKind::Level(level) => format!("{:+.2} from {level:.2}, going in", level - r),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One game in the list: a rail of how it ended (the last turn, who played it, how long
+/// it took and why it stopped), the players either side of a box with the score, whether
+/// it was rated and where it was played, and under them how they came together.
 #[component]
 fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let seated = by_seat(&game);
@@ -570,16 +887,27 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     } else {
         "lb-history-entry"
     };
-    let (venue, venue_name) = match game.venue {
-        Venue::Arena => ("arena", "Played on Arena"),
-        Venue::Official => ("official", "Played on dominion.games"),
+    let (venue, venue_name, venue_short) = match game.venue {
+        Venue::Arena => ("arena", "Played on Arena", "Arena"),
+        Venue::Official => ("official", "Played on dominion.games", "d.games"),
     };
+    let last = last_turn(&seated);
+    let last_title = last
+        .as_ref()
+        .and_then(|t| seated.get(t.seat))
+        .map(|p| format!("{} played the last turn", p.name))
+        .unwrap_or_default();
+    let end = ending(&game);
     let (first, rest) = match seated.split_first() {
         Some((f, r)) => (Some((*f).clone()), r.iter().map(|p| (*p).clone()).collect()),
         None => (None, vec![]),
     };
     let rest: Vec<PastPlayer> = rest;
     let at = game.venue;
+    let first_rating = first.as_ref().and_then(|p| seat_rating(&game, p));
+    let rest_ratings: Vec<Option<SeatRating>> =
+        rest.iter().map(|p| seat_rating(&game, p)).collect();
+    let facts = facts(&game, end.why.clone());
     rsx! {
         div {
             class,
@@ -596,129 +924,56 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                 }
             },
             span { class: "lb-history-venue", title: venue_name }
+            span { class: "lb-rail",
+                if let Some(t) = last {
+                    span { class: "lb-rail-key", "Turn" }
+                    span { class: "lb-rail-turn", "{t.turn}" }
+                    span { class: "lb-rail-pips", title: last_title,
+                        for i in 0..t.of {
+                            span { key: "{i}", class: if i == t.seat { "lb-pip now" } else { "lb-pip" } }
+                        }
+                    }
+                }
+                if let Some(took) = length(&game) {
+                    span { class: "lb-rail-length", title: "How long the game took", "{took}" }
+                }
+                span { class: "lb-rail-end {end.tone}", title: end.title,
+                    EndGlyph { glyph: end.glyph }
+                    "{end.word}"
+                }
+            }
             span { class: "lb-history-entry-body",
                 span { class: "lb-history-entry-line",
                     span { class: "lb-entry-side",
                         if let Some(p) = first {
-                            Seated { won: p.rank == 1, venue: at, player: p }
+                            Seated { won: p.rank == 1, venue: at, player: p, rating: first_rating }
                         }
                     }
-                    span { class: "lb-history-score",
-                        for (i, p) in seated.iter().enumerate() {
-                            span { key: "{p.seat}", class: if p.rank == 1 { "lb-score-won" } else { "lb-score-lost" },
-                                if i > 0 { "–" }
-                                "{p.vp}"
+                    span { class: "lb-history-mid",
+                        match (game.rated, game.voided) {
+                            (_, Some(_)) => rsx! { span { class: "lb-history-rated void", title: VOIDED, "Voided" } },
+                            (true, None) => rsx! { span { class: "lb-history-rated", "Rated" } },
+                            (false, None) => rsx! { span { class: "lb-history-rated no", "Unrated" } },
+                        }
+                        span { class: "lb-history-score",
+                            for (i, p) in seated.iter().enumerate() {
+                                span { key: "{p.seat}", class: if p.rank == 1 { "lb-score-won" } else { "lb-score-lost" },
+                                    if i > 0 { span { class: "lb-score-dash", "–" } }
+                                    {p.vp.to_string().replace('-', "−")}
+                                }
                             }
                         }
+                        span { class: "lb-history-where", title: venue_name, "{venue_short}" }
                     }
                     span { class: "lb-entry-side right",
-                        for p in rest.iter() {
-                            Seated { key: "{p.seat}", player: p.clone(), won: p.rank == 1, venue: at, right: true }
+                        for (p, rating) in rest.iter().zip(rest_ratings) {
+                            Seated { key: "{p.seat}", player: p.clone(), won: p.rank == 1, venue: at, right: true, rating }
                         }
                     }
                 }
                 span { class: "lb-history-how",
-                    span {
-                        if game.voided.is_some() {
-                            span { class: "lb-voided", title: VOIDED, "Voided" }
-                        }
-                        "{how(&game)}"
-                    }
+                    span { class: "lb-history-facts", "{facts}" }
                     span { class: "lb-history-time", "{clock(game.ended)}" }
-                }
-                KingdomPeek {
-                    kingdom: game.kingdom.clone(),
-                    landscapes: game.landscapes.clone(),
-                    others: game.others.clone(),
-                }
-            }
-        }
-    }
-}
-
-/// The colour a card's thumbnail is framed in without its art: its main type's.
-fn tone(card: Option<&CardInfo>) -> &'static str {
-    let Some(card) = card else {
-        return "action";
-    };
-    if is_landscape(card) {
-        return "landscape";
-    }
-    let has = |t: &str| card.types.iter().any(|x| x == t);
-    if has("Night") {
-        "night"
-    } else if has("Duration") {
-        "duration"
-    } else if has("Reaction") {
-        "reaction"
-    } else if has("Treasure") && !has("Action") {
-        "treasure"
-    } else if has("Victory") && !has("Action") {
-        "victory"
-    } else {
-        "action"
-    }
-}
-
-/// A kingdom as a strip of tiny pictures of its cards' art, which shows the whole of it
-/// while the pointer is over it.
-#[component]
-fn KingdomPeek(kingdom: Vec<String>, landscapes: Vec<String>, others: Vec<String>) -> Element {
-    let cards = use_cards();
-    let art = use_assets();
-    let mut at = use_signal(|| None::<(f64, f64)>);
-    let popup = at().map(|(x, y)| {
-        let (vw, vh) = platform::viewport();
-        let lu = (vh / 100.0).min(vw / 200.0);
-        let margin = 8.0;
-        let side = if landscapes.is_empty() {
-            0.0
-        } else {
-            16.5 * lu
-        };
-        let width = 5.0 * 10.6 * lu + side + 3.0 * lu;
-        let also = if others.is_empty() { 0.0 } else { 12.6 * lu };
-        let height = 2.0 * 10.4 * lu + also + 3.0 * lu;
-        let mut left = x + 24.0;
-        if left + width > vw - margin {
-            left = x - 24.0 - width;
-        }
-        let left = left.min(vw - width - margin).max(margin);
-        let top = (y - height / 2.0).min(vh - height - margin).max(margin);
-        format!("left:{left:.0}px;top:{top:.0}px;")
-    });
-    rsx! {
-        span {
-            class: "lb-thumbs",
-            onmouseenter: move |e: MouseEvent| {
-                let p = e.client_coordinates();
-                at.set(Some((p.x, p.y)));
-            },
-            onmouseleave: move |_| at.set(None),
-            for name in kingdom.iter().chain(&landscapes).chain(&others) {
-                {
-                    let card = cards.get(name);
-                    let wide = card.is_some_and(is_landscape);
-                    let picture = (art.card(name))
-                        .and_then(|f| f.mini_art.as_deref().or(f.art.as_deref()))
-                        .map(|path| format!("background-image: url('{}');", assets::url(path)))
-                        .unwrap_or_default();
-                    rsx! {
-                        span {
-                            key: "{name}",
-                            class: if wide { "lb-thumb wide {tone(card)}" } else { "lb-thumb {tone(card)}" },
-                            style: picture,
-                        }
-                    }
-                }
-            }
-            if let Some(style) = popup {
-                div { class: "lb-peek-pop", style,
-                    KingdomCards {
-                        kingdom: kingdom.clone(),
-                        landscapes: landscapes.clone(),
-                        others: others.clone(),
-                    }
                 }
             }
         }
@@ -746,6 +1001,7 @@ fn Seated(
     /// On the right of the line: aligned to it, its icon outermost.
     #[props(default)]
     right: bool,
+    #[props(default)] rating: Option<SeatRating>,
 ) -> Element {
     let class = match (won, right) {
         (true, true) => "lb-seat won right",
@@ -789,6 +1045,9 @@ fn Seated(
                         }
                     },
                     None => rsx! { span { class: "lb-caption lb-seat-caption", "{caption(&player)}" } },
+                }
+                if let Some(rating) = rating {
+                    span { class: "lb-seat-rating", RatingChip { rating } }
                 }
             }
         }
@@ -1043,5 +1302,90 @@ async fn play_kingdom(
                 nav.push(Route::MyTable {});
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(seat: u8, name: &str, turns: u32, resigned: bool) -> PastPlayer {
+        PastPlayer {
+            seat,
+            name: name.into(),
+            account: None,
+            played_by: PlayedBy::Official,
+            vp: 0,
+            rank: 1,
+            turns,
+            resigned,
+            rating: None,
+            level: None,
+            agent: None,
+            model: None,
+            held_by: None,
+        }
+    }
+
+    fn game(venue: Venue, reason: &str, players: Vec<PastPlayer>) -> PastGame {
+        PastGame {
+            id: "g".into(),
+            venue,
+            arranged: None,
+            official_id: None,
+            open: false,
+            replayable: false,
+            started: 1,
+            ended: 1 + 14 * 60_000,
+            rated: true,
+            voided: None,
+            reason: reason.into(),
+            kingdom: vec![],
+            landscapes: vec![],
+            others: vec![],
+            players,
+            seed: None,
+            version: None,
+        }
+    }
+
+    #[test]
+    fn the_last_turn_is_the_last_seat_to_take_the_most() {
+        let g = game(
+            Venue::Arena,
+            "provinces-gone",
+            vec![player(0, "a", 12, false), player(1, "b", 11, false)],
+        );
+        let t = last_turn(&by_seat(&g)).unwrap();
+        assert_eq!((t.turn, t.seat, t.of), (12, 0, 2));
+        let g = game(
+            Venue::Arena,
+            "provinces-gone",
+            vec![player(0, "a", 12, false), player(1, "b", 12, false)],
+        );
+        assert_eq!(last_turn(&by_seat(&g)).unwrap().seat, 1);
+        assert_eq!(length(&g).as_deref(), Some("14 min"));
+    }
+
+    #[test]
+    fn endings_say_who_left() {
+        let official = game(
+            Venue::Official,
+            "official server result",
+            vec![player(0, "a", 4, true), player(1, "b", 4, false)],
+        );
+        let end = ending(&official);
+        assert_eq!(
+            (end.word.as_str(), end.why.as_deref()),
+            ("Resignation", Some("a resigned"))
+        );
+        let timed = game(
+            Venue::Arena,
+            "timeout",
+            vec![player(0, "a", 9, false), player(1, "b", 9, true)],
+        );
+        assert_eq!(ending(&timed).why.as_deref(), Some("b ran out of time"));
+        let piles = game(Venue::Arena, "piles-empty", vec![player(0, "a", 9, false)]);
+        assert_eq!(ending(&piles).word, "Three pile");
     }
 }
