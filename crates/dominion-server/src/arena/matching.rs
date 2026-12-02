@@ -3,11 +3,13 @@
 
 use super::{Arena, Ident, Result, State, bad, conflict, limited};
 use crate::hub::{self, Meta, lock, now_ms};
+use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::DealRequest;
 use dominion_protocol::lobby::{
     MatchRequest, Opponents, QueueState, QueueStatus, Source, UserKind,
 };
 use rand::seq::SliceRandom;
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 pub(super) struct Entry {
@@ -20,7 +22,9 @@ pub(super) struct Entry {
     request: MatchRequest,
     /// Milliseconds since the Unix epoch.
     since: u64,
-    banned: Vec<String>,
+    /// Never dealt to them at random: their Banned list and what their Allowed list
+    /// leaves out.
+    excluded: BTreeSet<String>,
 }
 
 pub(super) struct Matched {
@@ -40,6 +44,14 @@ fn fits(a: &Entry, b: &Entry) -> bool {
         Opponents::Agents => y.agent,
     };
     a.owner != b.owner && wants(a, b) && wants(b, a)
+}
+
+/// What no player of `group` is dealt at random.
+fn excluded<'a>(group: impl IntoIterator<Item = &'a Entry>) -> BTreeSet<String> {
+    group
+        .into_iter()
+        .flat_map(|e| e.excluded.iter().cloned())
+        .collect()
 }
 
 impl State {
@@ -86,9 +98,11 @@ impl State {
                     if group.len() == usize::from(size) {
                         break;
                     }
+                    let with = group.iter().chain([&other]).map(|&i| &self.queue[i]);
                     if group
                         .iter()
                         .all(|&g| fits(&self.queue[g], &self.queue[other]))
+                        && super::accounts::kingdom_left(&excluded(with)) >= KINGDOM_PILES
                     {
                         group.push(other);
                     }
@@ -142,8 +156,7 @@ impl Arena {
             agent: ident.agent || user.kind() == UserKind::Bot,
             guest: user.kind() == UserKind::Guest,
             rating: user.rating.rating,
-            banned: (user.banned_cards.clone())
-                .unwrap_or_else(|| self.settings.banned_cards.clone()),
+            excluded: self.excluded(&user),
             user: user.id.clone(),
             request,
             since: now_ms(),
@@ -279,7 +292,7 @@ impl Arena {
                 rating,
                 request: entry.request.clone(),
                 since: now_ms(),
-                banned: vec![],
+                excluded: BTreeSet::new(),
             };
             let mut group = vec![entry, house];
             group.shuffle(&mut rand::rng());
@@ -311,15 +324,9 @@ impl Arena {
     }
 
     fn start_match(&self, group: &[Entry], house: Option<(&str, &str)>) -> Result<String> {
-        let mut banned: Vec<String> = vec![];
-        for card in group.iter().flat_map(|e| &e.banned) {
-            if !banned.contains(card) {
-                banned.push(card.clone());
-            }
-        }
         let request = DealRequest {
             players: group.len() as u8,
-            banned,
+            banned: excluded(group).into_iter().collect(),
             ..DealRequest::default()
         };
         let (config, _) = hub::deal_config(&request)?;

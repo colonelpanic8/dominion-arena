@@ -1,4 +1,5 @@
-//! Accounts, how they sign in, and what they keep: sessions, bots, the Banned list.
+//! Accounts, how they sign in, and what they keep: sessions, bots, the Banned and Allowed
+//! cards lists.
 
 use super::{Arena, Error, Ident, Login, Result, User, bad, conflict, limited};
 use crate::hub::{lock, now_ms};
@@ -8,6 +9,7 @@ use dominion_engine::Card;
 use dominion_protocol::lobby::{BotKey, Credentials, Me, UserKind};
 use rand::Rng;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 /// The cookie a browser's session token is kept in.
@@ -32,6 +34,18 @@ fn hex(bytes: &[u8]) -> String {
 
 fn sha256(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))
+}
+
+/// What a card list may name: a Kingdom pile or a landscape.
+fn listable(card: &Card) -> bool {
+    card.def().kingdom || card.kind().is_landscape()
+}
+
+/// The Kingdom piles a random deal can still give when `excluded` are never dealt.
+pub(super) fn kingdom_left(excluded: &BTreeSet<String>) -> usize {
+    (Card::ALL.iter())
+        .filter(|c| c.def().kingdom && !c.def().removed && !excluded.contains(c.name()))
+        .count()
 }
 
 fn secret(bytes: usize) -> String {
@@ -386,11 +400,9 @@ impl Arena {
     pub fn set_banned_cards(&self, ident: &Ident, names: &[String]) -> Result<Vec<String>> {
         let mut cards: Vec<String> = vec![];
         for name in names {
-            let card = Card::from_name(name)
-                .filter(|c| c.def().kingdom || c.kind().is_landscape())
-                .ok_or_else(|| {
-                    Error::BadRequest(format!("{name:?} is not a Kingdom pile or landscape"))
-                })?;
+            let card = Card::from_name(name).filter(listable).ok_or_else(|| {
+                Error::BadRequest(format!("{name:?} is not a Kingdom pile or landscape"))
+            })?;
             if !cards.iter().any(|c| c == card.name()) {
                 cards.push(card.name().to_string());
             }
@@ -398,6 +410,59 @@ impl Arena {
         self.user(&ident.user)?;
         self.db.set_banned_cards(&ident.user, &cards)?;
         Ok(cards)
+    }
+
+    /// The Allowed cards list that applies to `ident`; empty: every card.
+    pub fn allowed_cards(&self, ident: Option<&Ident>) -> Vec<String> {
+        let user = ident.and_then(|i| self.db.user(&i.user).ok().flatten());
+        user.map(|u| u.allowed_cards).unwrap_or_default()
+    }
+
+    /// Replaces `ident`'s Allowed cards list: card names, or set names standing for
+    /// every Kingdom pile and landscape of the set. The list as kept.
+    pub fn set_allowed_cards(&self, ident: &Ident, names: &[String]) -> Result<Vec<String>> {
+        let mut cards: Vec<String> = vec![];
+        for name in names {
+            let named: Vec<Card> = match Card::from_name(name).filter(listable) {
+                Some(card) => vec![card],
+                None => {
+                    let set = crate::hub::set(name).map_err(|_| {
+                        Error::BadRequest(format!(
+                            "{name:?} is not a Kingdom pile, landscape or set"
+                        ))
+                    })?;
+                    (Card::ALL.iter().copied())
+                        .filter(|c| c.set() == set && listable(c) && !c.def().removed)
+                        .collect()
+                }
+            };
+            for card in named {
+                if !cards.iter().any(|c| c == card.name()) {
+                    cards.push(card.name().to_string());
+                }
+            }
+        }
+        self.user(&ident.user)?;
+        self.db.set_allowed_cards(&ident.user, &cards)?;
+        Ok(cards)
+    }
+
+    /// What a random deal leaves out for `user`: their Banned list (else the server's),
+    /// and every Kingdom pile and landscape their Allowed list doesn't name.
+    pub(super) fn excluded(&self, user: &User) -> BTreeSet<String> {
+        let banned = user.banned_cards.as_ref();
+        let mut out: BTreeSet<String> = (banned.unwrap_or(&self.settings.banned_cards))
+            .iter()
+            .cloned()
+            .collect();
+        if !user.allowed_cards.is_empty() {
+            out.extend(
+                (Card::ALL.iter())
+                    .filter(|c| listable(c) && !user.allowed_cards.iter().any(|a| a == c.name()))
+                    .map(|c| c.name().to_string()),
+            );
+        }
+        out
     }
 
     /// Ends the sessions nobody has used for too long, and deletes the guests left

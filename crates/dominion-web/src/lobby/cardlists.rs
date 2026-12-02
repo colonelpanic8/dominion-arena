@@ -1,9 +1,11 @@
 //! Cardlists: dominion.games' Banned cards list (its Liked and Disliked lists weight the
-//! original's random deals, which the engine doesn't do). The list is the account's own:
-//! a change signs a guest in where nobody is, and is saved with the account.
+//! original's random deals, which the engine doesn't do), and the Allowed cards list: the
+//! only cards dealt at random, for a player (or a bot) that knows only some. The lists
+//! are the account's own: a change signs a guest in where nobody is, and is saved with
+//! the account.
 
 use super::rules::{expansion_icon, expansions, is_landscape, search, selectable, set_cards};
-use super::{LobbyFrame, Tab, flash, signed_in, use_banned, use_toast};
+use super::{LobbyFrame, Tab, flash, signed_in, use_toast};
 use crate::account::use_account;
 use crate::api;
 use crate::app::{Route, Settings, use_cards};
@@ -21,7 +23,12 @@ pub fn CardlistsTab() -> Element {
     let account = use_account();
     let nav = navigator();
     let mut settings = use_context::<Settings>().0;
-    let banned = use_banned();
+    let mut allowing = use_signal(|| false);
+    let list = if allowing() {
+        settings.read().allowed_cards.clone()
+    } else {
+        settings.read().banned_cards.clone()
+    };
     let mut active = use_signal(|| "Base".to_string());
     let mut query = use_signal(String::new);
     let sets = expansions(&cards);
@@ -37,16 +44,21 @@ pub fn CardlistsTab() -> Element {
             if !signed_in(account, toast, nav).await {
                 return;
             }
-            match api::set_banned_cards(&next).await {
+            let saved = if allowing() {
+                api::set_allowed_cards(&next).await
+            } else {
+                api::set_banned_cards(&next).await
+            };
+            match saved {
                 Ok(s) => settings.set(s),
                 Err(e) => flash(toast, e.message),
             }
         });
     };
     let toggle = {
-        let banned = banned.clone();
+        let list = list.clone();
         move |name: String| {
-            let mut next = banned.clone();
+            let mut next = list.clone();
             if let Some(i) = next.iter().position(|n| *n == name) {
                 next.remove(i);
             } else {
@@ -66,6 +78,24 @@ pub fn CardlistsTab() -> Element {
             query.set(String::new());
         }
     };
+    let set_names: Vec<String> = set_cards(&cards, Some(&active()))
+        .into_iter()
+        .filter(|c| c.kingdom || is_landscape(c))
+        .map(|c| c.name.clone())
+        .collect();
+    let whole_set = set_names.iter().all(|n| list.contains(n));
+    let toggle_set = {
+        let list = list.clone();
+        move |_| {
+            let mut next = list.clone();
+            if whole_set {
+                next.retain(|n| !set_names.contains(n));
+            } else {
+                next.extend(set_names.iter().filter(|n| !list.contains(n)).cloned());
+            }
+            save(next);
+        }
+    };
     let owner = match account.me.read().as_ref() {
         Some(me) if me.user.kind == UserKind::Guest => {
             format!(
@@ -73,19 +103,41 @@ pub fn CardlistsTab() -> Element {
                 me.user.name
             )
         }
+        Some(me) if allowing() => format!(
+            "{}'s list: the only cards dealt at random at a table you sit at that respects the players' lists, and in your automatch games. Empty: every card.",
+            me.user.name
+        ),
         Some(me) => format!(
             "{}'s list: never dealt at random at a table you sit at that respects it, nor in your automatch games.",
             me.user.name
         ),
         None => "The server's list. Changing it makes it yours.".to_string(),
     };
-    let mut listed: Vec<&CardInfo> = banned.iter().filter_map(|n| cards.get(n)).collect();
+    let mut listed: Vec<&CardInfo> = list.iter().filter_map(|n| cards.get(n)).collect();
+    let count = if allowing() {
+        if listed.is_empty() {
+            "Every card allowed".to_string()
+        } else {
+            format!("{} allowed", listed.len())
+        }
+    } else {
+        format!("{} banned", listed.len())
+    };
     listed.sort_by(|a, b| super::rules::card_order(&cards, a, b));
     rsx! {
         LobbyFrame { tab: Tab::Cardlists,
             div { class: "lb-cardlists-page",
                 div { class: "lb-cardlist-buttons",
-                    button { class: "lb-oval lb-cardlist-button active", "Banned cards" }
+                    button {
+                        class: if allowing() { "lb-oval lb-cardlist-button" } else { "lb-oval lb-cardlist-button active" },
+                        onclick: move |_| allowing.set(false),
+                        "Banned cards"
+                    }
+                    button {
+                        class: if allowing() { "lb-oval lb-cardlist-button active" } else { "lb-oval lb-cardlist-button" },
+                        onclick: move |_| allowing.set(true),
+                        "Allowed cards"
+                    }
                     p { class: "lb-note lb-cardlist-owner", "{owner}" }
                 }
                 div { class: "lb-cardlist-body",
@@ -108,6 +160,16 @@ pub fn CardlistsTab() -> Element {
                         Link { class: "lb-cardlist-gallery", to: Route::Gallery {}, "Card Gallery" }
                     }
                     div { class: "lb-cardlist-main",
+                        if allowing() && query().trim().is_empty() {
+                            div { class: "lb-cardlist-actions",
+                                button { class: "lb-button lb-copper", onclick: toggle_set,
+                                    if whole_set { "Disallow {active}" } else { "Allow all of {active}" }
+                                }
+                                if !list.is_empty() {
+                                    button { class: "lb-button lb-copper", onclick: move |_| save(vec![]), "Allow every card" }
+                                }
+                            }
+                        }
                         input {
                             class: "lb-selector-input",
                             placeholder: "Select Cards",
@@ -123,7 +185,8 @@ pub fn CardlistsTab() -> Element {
                             for c in shown.into_iter().filter(|c| c.kingdom || is_landscape(c)) {
                                 {
                                     let name = c.name.clone();
-                                    let on = banned.contains(&name);
+                                    let on = list.contains(&name);
+                                    let crossed = if allowing() { !list.is_empty() && !on } else { on };
                                     let landscape = is_landscape(c);
                                     let n = name.clone();
                                     let toggle = toggle.clone();
@@ -132,10 +195,10 @@ pub fn CardlistsTab() -> Element {
                                             key: "{name}",
                                             class: if landscape { "lb-scard landscape" } else { "lb-scard" },
                                             "data-card": "{name}",
-                                            "data-banned": "{on}",
+                                            "data-banned": "{crossed}",
                                             onclick: move |_| toggle(n.clone()),
                                             CardView { name: name.clone(), size: CardSize::Mini }
-                                            if on { div { class: "lb-red-cross shown" } }
+                                            if crossed { div { class: "lb-red-cross shown" } }
                                         }
                                     }
                                 }
@@ -143,7 +206,7 @@ pub fn CardlistsTab() -> Element {
                         }
                     }
                     div { class: "lb-cardlist-list",
-                        div { class: "lb-cardlist-count", "{listed.len()} banned" }
+                        div { class: "lb-cardlist-count", "{count}" }
                         for c in listed {
                             {
                                 let n = c.name.clone();

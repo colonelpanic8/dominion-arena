@@ -900,7 +900,7 @@ fn dealable_sets() -> Vec<Set> {
         .collect()
 }
 
-fn set(name: &str) -> Result<Set, HubError> {
+pub(crate) fn set(name: &str) -> Result<Set, HubError> {
     let key = |s: &str| s.to_lowercase().replace(['&', ' ', '-', '_'], "");
     let sets = dealable_sets();
     sets.iter()

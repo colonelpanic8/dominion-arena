@@ -217,6 +217,9 @@ pub struct WebSettings {
     /// dominion.games' Banned cards list: a table that respects it never deals them.
     /// Your own when you are signed in and have set one, else the server's.
     pub banned_cards: Vec<String>,
+    /// The only Kingdom piles and landscapes dealt to you at random, in automatch and at
+    /// a table that respects the players' lists; empty: every one.
+    pub allowed_cards: Vec<String>,
     /// New accounts can be registered.
     pub registration: bool,
     /// People can play without an account.
@@ -250,6 +253,7 @@ impl Default for WebSettings {
             web_sounds: true,
             web_volume: 0.5,
             banned_cards: vec![],
+            allowed_cards: vec![],
             registration: true,
             guests: true,
             invites: false,

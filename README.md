@@ -320,6 +320,7 @@ will) or 500.
 | `GET /api/cards` | | every card-shaped object as printed |
 | `GET /api/settings` | | the web client's settings: `{webAnimations, webAnimationSpeed, webMoveKingdom, webConfirmSingle, webBackground, webSounds, webVolume, bannedCards, registration, guests}`; `bannedCards` is the asker's own list once they have set one |
 | `PUT /api/settings/banned-cards` | `["Witch", ...]` | the settings, after replacing the asker's Banned cards list (signed in) |
+| `PUT /api/settings/allowed-cards` | `["Base", "Moat", ...]` | the settings, after replacing the asker's Allowed cards list (signed in; a set's name stands for its Kingdom piles and landscapes; `[]` allows every card) |
 | `GET /api/games[?id=G][&running=true]` | | the games (only game `G`, only those still running), as `list_games` gives them, with `joined` (per seat, whether its token has been used since the server started), `source` (`direct`, `table`, `automatch`), `rated`, `watchable`, `users` (per seat, the account playing it), `agents` (per seat, the server's agent playing it) and, while it runs, `progress`: `{player, turn, phase, seats}`, the seat whose turn it is, its turn number and phase, and in a watchable game per seat its `vp` if the game ended now and the cards it `owned` by name |
 | `POST /api/games` | `create_game`'s arguments, including optional `agents` (profile name or `null` per seat) | 201, the game id and tokens for seats without agents |
 | `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, landscapes?, slots?, banned?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
@@ -418,7 +419,9 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   counts you accept, whether you want `humans`, `agents` (bots, and anyone connected over
   MCP) or `any`, and whether a rated game is welcome. Searches that fit each other are
   paired, closest in rating first, into a timed, watchable game with a random kingdom
-  that leaves out the cards on its players' Banned lists, where an undo needs the other
+  that leaves out the cards on its players' Banned lists and deals only cards on all
+  their Allowed lists (searches whose lists leave fewer than ten Kingdom piles between
+  them aren't paired), where an undo needs the other
   players to allow it. A search ends when its player
   disconnects.
 - **Ratings and records.** A game counts for ratings (Glicko-2, a game a rating period,
@@ -1088,7 +1091,10 @@ record and what it does to its players' ratings and tallies are written together
 at all, and a server that stopped in between finds the record there when it starts again.
 Tables, searches and chat are the running server's only. The Banned cards list is each
 account's own; `banned_cards` in the settings file is the list of everyone who hasn't
-set theirs.
+set theirs. So is the Allowed cards list: the only Kingdom piles and landscapes dealt to
+the account at random (empty, the default: every one), for a bot that knows only some
+cards. It applies wherever the Banned list does; a table respecting the lists refuses to
+start when they leave fewer than ten Kingdom piles.
 
 Settings live in `$XDG_CONFIG_HOME/dominion/config.toml`; flags override them:
 
@@ -1314,7 +1320,7 @@ Table, and joining a seat by its token. **Tables** lists the lobby's tables (Joi
 a slot is empty), the games played without one (Play where this browser holds a seat,
 Watch where watching is allowed) and the official accounts' running dominion.games
 games (Watch); **Cardlists**
-edits your account's Banned cards list; **Leaderboard** ranks the rated players, each
+edits your account's Banned and Allowed cards lists; **Leaderboard** ranks the rated players, each
 name leading to that player's page (`/user/<name>`: rating, tallies, latest games).
 After a game the score page has the table's Ready (another game at the same table),
 Edit Table and Leave Table, as dominion.games has.

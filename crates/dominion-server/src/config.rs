@@ -512,6 +512,7 @@ impl Config {
                 .filter(|v| v.is_finite())
                 .map_or(d.web_volume, |v| v.clamp(0.0, 1.0)),
             banned_cards: self.banned_cards.clone().unwrap_or_default(),
+            allowed_cards: vec![],
             registration: self.registration.unwrap_or(d.registration),
             guests: self.guests.unwrap_or(d.guests),
             invites: self.admins.as_ref().is_some_and(|a| !a.is_empty()),
@@ -715,6 +716,7 @@ mod tests {
                 web_sounds: false,
                 web_volume: 0.2,
                 banned_cards: vec!["Witch".into()],
+                allowed_cards: vec![],
                 registration: true,
                 guests: true,
                 invites: false,

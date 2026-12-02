@@ -1581,6 +1581,7 @@ a.lb-h2h-name:hover { text-decoration: underline; }
 .lb-cardlist-set.active { color: #fff; border-color: var(--copper); box-shadow: 0 0 .5vh var(--ember) inset; }
 .lb-cardlist-gallery { margin-top: 1.5vh; color: var(--text-soft); font-size: 1.8vh; }
 .lb-cardlist-main { flex-grow: 1; display: flex; flex-direction: column; min-width: 0; }
+.lb-cardlist-actions { display: flex; gap: 1vh; margin-bottom: 1vh; }
 .lb-cardlist-main .lb-selector-input { flex-grow: 0; height: 4vh; margin-bottom: 1vh; }
 .lb-cardlist-list { width: 16vw; flex-shrink: 0; display: flex; flex-direction: column; gap: .3vh; overflow-y: auto; }
 .lb-cardlist-count { font: 700 2.2vh var(--ui); margin-bottom: .5vh; }
