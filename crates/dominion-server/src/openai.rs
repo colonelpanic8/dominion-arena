@@ -167,6 +167,13 @@ impl Session {
                 }
                 Err(e) => return Err(format!("OpenAI: {e}")),
             };
+            let streamed = (status == 200).then(|| {
+                parse_stream(&text, |usage| {
+                    if let Some(log) = &mut self.usage {
+                        log.record(usage, "default");
+                    }
+                })
+            });
             if let Some(wait) = retry_after(status, &text)
                 && waited + wait <= MAX_OVERLOAD_WAIT
             {
@@ -178,14 +185,10 @@ impl Session {
                 waited += wait;
                 continue;
             }
+            if let Some(response) = streamed {
+                return response;
+            }
             match status {
-                200 => {
-                    let (items, usage) = parse_stream(&text)?;
-                    if let Some(log) = &mut self.usage {
-                        log.record(&usage);
-                    }
-                    return Ok((items, usage));
-                }
                 401 if !refreshed => {
                     if let Auth::ChatGpt { file } = &self.auth {
                         refresh(file).await?;
@@ -383,10 +386,13 @@ pub(crate) fn rfc3339(time: std::time::SystemTime) -> String {
     )
 }
 
-/// The output items and usage of a streamed response.
-fn parse_stream(text: &str) -> Result<(Vec<Value>, Value), String> {
+/// The output items of a completed response. Report usage even if the response failed
+/// or stopped early, since OpenAI can report tokens spent in those cases too.
+fn parse_stream(
+    text: &str,
+    mut record_usage: impl FnMut(&Value),
+) -> Result<(Vec<Value>, Value), String> {
     let mut items = vec![];
-    let mut usage = Value::Null;
     for line in text.lines() {
         let Some(data) = line.strip_prefix("data:") else {
             continue;
@@ -396,28 +402,35 @@ fn parse_stream(text: &str) -> Result<(Vec<Value>, Value), String> {
         };
         match event["type"].as_str() {
             Some("response.output_item.done") => items.push(event["item"].clone()),
-            Some("response.completed") => {
+            Some(kind @ ("response.completed" | "response.failed" | "response.incomplete")) => {
                 let response = &event["response"];
-                usage = response["usage"].clone();
+                let mut counts = response["usage"].clone();
                 if let (Some(counts), Some(tier)) =
-                    (usage.as_object_mut(), response["service_tier"].as_str())
+                    (counts.as_object_mut(), response["service_tier"].as_str())
                 {
                     counts.insert("service_tier".into(), json!(tier));
                 }
+                if !counts.is_null() {
+                    record_usage(&counts);
+                }
+                match kind {
+                    "response.completed" if !counts.is_null() => return Ok((items, counts)),
+                    "response.failed" => {
+                        return Err(format!("OpenAI: {}", snippet(&event.to_string())));
+                    }
+                    _ => break,
+                }
             }
-            Some("response.failed" | "error") => {
+            Some("error") => {
                 return Err(format!("OpenAI: {}", snippet(&event.to_string())));
             }
             _ => {}
         }
     }
-    if usage.is_null() {
-        return Err(format!(
-            "OpenAI: the response didn't complete: {}",
-            snippet(text)
-        ));
-    }
-    Ok((items, usage))
+    Err(format!(
+        "OpenAI: the response didn't complete: {}",
+        snippet(text)
+    ))
 }
 
 /// The function tools the model gets: the game's, and the playbook's when there is one.
@@ -1011,12 +1024,41 @@ data: {"error":{"code":"server_is_overloaded","headers":{"retry-after":"323","re
     #[test]
     fn streamed_responses_give_their_items_and_usage() {
         let text = "event: x\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"service_tier\":\"default\",\"usage\":{\"input_tokens\":3}}}\n";
-        let (items, usage) = parse_stream(text).unwrap();
+        let mut recorded = vec![];
+        let (items, usage) = parse_stream(text, |usage| recorded.push(usage.clone())).unwrap();
         assert_eq!(items, [json!({"type":"message"})]);
         assert_eq!(usage["input_tokens"], 3);
         assert_eq!(usage["service_tier"], "default");
-        assert!(parse_stream("data: {\"type\":\"response.failed\"}\n").is_err());
-        assert!(parse_stream("data: {\"type\":\"response.created\"}\n").is_err());
+        assert_eq!(recorded, [usage]);
+        assert!(
+            parse_stream("data: {\"type\":\"response.failed\"}\n", |_| {
+                panic!("no usage reported");
+            })
+            .is_err()
+        );
+        assert!(parse_stream("data: {\"type\":\"response.created\"}\n", |_| {}).is_err());
+    }
+
+    #[test]
+    fn streamed_failures_and_incomplete_responses_report_spent_tokens() {
+        for kind in ["response.failed", "response.incomplete"] {
+            let event = json!({
+                "type": kind,
+                "response": {
+                    "service_tier": "priority",
+                    "usage": { "input_tokens": 18, "output_tokens": 4 },
+                },
+            });
+            let mut recorded = vec![];
+            let response = parse_stream(&format!("data: {event}\n"), |usage| {
+                recorded.push(usage.clone());
+            });
+            assert!(response.is_err());
+            assert_eq!(
+                recorded,
+                [json!({"input_tokens": 18, "output_tokens": 4, "service_tier": "priority"})]
+            );
+        }
     }
 
     #[test]
