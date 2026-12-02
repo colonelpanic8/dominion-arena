@@ -210,7 +210,14 @@ impl Advice {
         }
         let label = note.position.as_ref().map_or_else(
             || format!("{} (initial kingdom)", note.from()),
-            |p| format!("{} (turn {})", note.from(), p.turn),
+            |p| {
+                let score_shifted = position.as_ref().is_some_and(|cur| !p.same_scores(cur));
+                if score_shifted {
+                    format!("{} (as of turn {})", note.from(), p.turn)
+                } else {
+                    format!("{} (turn {})", note.from(), p.turn)
+                }
+            },
         );
         reply.text = format!("{label}: {}\n\n{}", note.text, reply.text);
         self.report(note.position.as_ref(), EvaluationStatus::Delivered, None);
@@ -228,6 +235,12 @@ fn analysis_dir(archive: &Archive, role: &str) -> std::path::PathBuf {
     archive.dir.join(format!("{role}-{attempt}"))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Started {
+    pub opening: bool,
+    pub background: bool,
+}
+
 pub(super) fn start(
     tasks: &mut JoinSet<()>,
     advice: &Advice,
@@ -236,9 +249,9 @@ pub(super) fn start(
     job: &Job,
     reply: &Reply,
     archive: &Archive,
-) -> bool {
+) -> Started {
     let (Some(config), Some(json)) = (plan, &reply.json) else {
-        return false;
+        return Started::default();
     };
     // A person's seat is advised on any game, under the server's own brief; a model's
     // own, where its clock runs and no creator gave it a plan.
@@ -247,19 +260,20 @@ pub(super) fn start(
         false => job.brief.is_none() && job.options.strategy.timed_opening(json),
     };
     if !wanted {
-        return false;
+        return Started::default();
     }
     let game = &game_state(json)["game"];
     let Some(_) = game["kingdom"].as_array().filter(|a| !a.is_empty()) else {
-        return false;
+        return Started::default();
     };
     if game["id"].as_str() != Some(job.game_id.as_str()) {
-        return false;
+        return Started::default();
     }
     let Ok(view) = serde_json::from_value::<dominion_agent::AgentView>(game_state(json).clone())
     else {
-        return false;
+        return Started::default();
     };
+    let skip_opening = should_skip_opening(view.turn.number);
     let board = board::setup(&view);
     let analyst = model.for_model(&config.model);
     let dir = analysis_dir(archive, "analyst");
@@ -282,6 +296,13 @@ pub(super) fn start(
             }
         });
     }
+    if skip_opening {
+        let _ = done.send(());
+        return Started {
+            opening: false,
+            background: config.background,
+        };
+    }
     tasks.spawn(async move {
         let brief = "Give the player an opening and game plan from this public setup. Explain your evaluation of the kingdom, the main alternative and what would change your plan in a short paragraph for spectators. Finish with STRATEGY NOTE: and an actionable opening for the player in under 100 words.";
         let review = Review::start(&advice, None);
@@ -296,7 +317,16 @@ pub(super) fn start(
         }
         let _ = done.send(());
     });
-    true
+    Started {
+        opening: true,
+        background: config.background,
+    }
+}
+
+/// Opening plans are dropped as stale past turn 5, so reconnecting late skips the opening
+/// run entirely instead of publishing a stale note and blocking background strategy notes.
+fn should_skip_opening(turn: Option<u32>) -> bool {
+    turn.is_some_and(|n| n > 5)
 }
 
 pub(super) fn available_time(reply: &Value, now_ms: u64) -> Option<(u64, u64)> {
@@ -394,6 +424,15 @@ mod tests {
         assert_eq!(analysis_timeout(&spec), Duration::from_secs(420));
         spec.response_seconds = Some(90);
         assert_eq!(analysis_timeout(&spec), Duration::from_secs(90));
+    }
+
+    #[test]
+    fn opening_analyst_is_skipped_on_late_reconnect() {
+        assert!(!should_skip_opening(None));
+        assert!(!should_skip_opening(Some(1)));
+        assert!(!should_skip_opening(Some(5)));
+        assert!(should_skip_opening(Some(6)));
+        assert!(should_skip_opening(Some(21)));
     }
 
     #[test]
