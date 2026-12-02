@@ -412,10 +412,14 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
     history.rs            History: finished games (filtered by where, whose, rated, a
                           name) beside the picked one's sheet (kingdom, standings, Review
                           game, Replay, Play this kingdom); `GameBrowser`, shared with a
-                          player's page, which lists its games the same way: players in
-                          seat order, the first on the left, the winner crowned, each name with
-                          an icon (a person, a bot, a token, an agent's maker's logo) and
-                          a caption of what played it (`PlayedBy`); on a player's page the
+                          player's page, which lists its games the same way: a rail of
+                          how each ended (its last turn, whose it was, how long it took,
+                          why it stopped), players in seat order either side of the
+                          boxed score (rated or not over it, where it was played under
+                          it), the first on the left, the winner crowned, each name with
+                          an icon (a person, a bot, a token, an agent's maker's logo),
+                          a caption of what played it (`PlayedBy`) and its rating, with
+                          its card while hovered; on a player's page the
                           sheet's pane has a Head to head tab (`Rivals`), whose pick
                           narrows the games to those against that opponent
     cardlists.rs          Cardlists: the account's Banned list
