@@ -40,6 +40,8 @@ pub enum SeatMark {
 pub enum Action {
     /// Sit down at the table.
     Join,
+    /// Join the table to watch: it has no open seat.
+    Spectate,
     /// Go to My Table: it is yours.
     Open,
     /// Go to the game: this browser holds a seat in it.
@@ -52,6 +54,7 @@ impl Action {
     fn label(self) -> &'static str {
         match self {
             Action::Join => "Join",
+            Action::Spectate => "Spectate",
             Action::Open => "Open",
             Action::Play => "Play",
             Action::Watch => "Watch",
@@ -221,6 +224,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             Some(game) if held(game) => Action::Play,
             Some(game) if watchable(game) => Action::Watch,
             None if open => Action::Join,
+            None if t.spec.watchable => Action::Spectate,
             _ => Action::None,
         };
         lines.push(Line {
@@ -483,9 +487,10 @@ pub fn TablesTab() -> Element {
                                                     return;
                                                 }
                                                 match (action, table, game) {
-                                                    (Action::Join, Some(id), _) => {
+                                                    (Action::Join | Action::Spectate, Some(id), _) => {
+                                                        let watch = action == Action::Spectate;
                                                         spawn(async move {
-                                                            if join_table(ctx, account, toast, nav, id).await {
+                                                            if join_table(ctx, account, toast, nav, id, watch).await {
                                                                 nav.push(Route::MyTable {});
                                                             }
                                                         });

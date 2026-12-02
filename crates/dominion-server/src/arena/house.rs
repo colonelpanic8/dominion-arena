@@ -10,7 +10,7 @@ use super::{Arena, Error, Login, Result, State, User, conflict};
 use crate::house::{Job, Offer, ToRunner};
 use crate::hub::{lock, now_ms};
 use dominion_protocol::lobby::{self, AgentSetup, HouseAgent, HouseChoice, HouseModel, UserKind};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -35,6 +35,8 @@ pub(super) struct House {
     reserved: u32,
     /// The official-server job of each official account, by its id.
     official: BTreeMap<String, Job>,
+    /// Games with agents being set up for an account `agent_limits` names, by its id.
+    starting: HashMap<String, u32>,
     /// When each account filled its agent seats, over the last day (ms).
     filled: HashMap<String, VecDeque<u64>>,
     /// What each agent was when last offered, by its name in lower case: kept after it
@@ -194,6 +196,8 @@ pub(crate) struct Reservation<'a> {
     arena: &'a Arena,
     host: String,
     seats: u32,
+    /// The limited account the game counts for while it is set up.
+    limited: Option<String>,
     kept: bool,
 }
 
@@ -213,6 +217,14 @@ impl Drop for Reservation<'_> {
             let mut state = lock(&self.arena.state);
             let house = &mut state.house;
             house.reserved = house.reserved.saturating_sub(self.seats);
+            if let Some(account) = &self.limited
+                && let Some(n) = house.starting.get_mut(account)
+            {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    house.starting.remove(account);
+                }
+            }
             if self.kept {
                 let times = house.filled.entry(self.host.clone()).or_default();
                 times.extend(std::iter::repeat_n(now_ms(), self.seats as usize));
@@ -690,18 +702,30 @@ impl Arena {
     /// Keeps `seats` agent seats for a game `host` is setting up, if they may fill that
     /// many today and the runner has room for them.
     pub(super) fn reserve(&self, host: &str, seats: u32) -> Result<Reservation<'_>> {
-        let reservation = |seats| Reservation {
+        let reservation = |seats, limited| Reservation {
             arena: self,
             host: host.to_string(),
             seats,
+            limited,
             kept: false,
         };
         if seats == 0 {
-            return Ok(reservation(0));
+            return Ok(reservation(0, None));
         }
-        if !self.may_seat_agents(&self.user(host)?) {
+        let user = self.user(host)?;
+        if !self.may_seat_agents(&user) {
             return Err(no_agents());
         }
+        let limit = match self.agent_limit(&user)? {
+            Some((account, at_once)) => {
+                let mut group: HashSet<String> = (self.db.bots_of(&account)?.into_iter())
+                    .map(|b| b.id)
+                    .collect();
+                group.insert(account.clone());
+                Some((account, at_once, group))
+            }
+            None => None,
+        };
         let per_day = self.settings.agent_seats_per_day;
         let mut state = lock(&self.state);
         let Some(runner) = &state.house.runner else {
@@ -722,15 +746,50 @@ impl Arena {
                 Duration::from_secs(3600),
             ));
         }
+        let limited = match limit {
+            Some((account, at_once, group)) => {
+                let running = self.hub.agent_games_of(&group) as u32
+                    + state.house.starting.get(&account).copied().unwrap_or(0);
+                if running >= at_once {
+                    return conflict(format!(
+                        "this account may have {} with the server's agents at once; \
+                         finish the one running first",
+                        dominion_engine::amount(at_once, "game", "games"),
+                    ));
+                }
+                *state.house.starting.entry(account.clone()).or_default() += 1;
+                Some(account)
+            }
+            None => None,
+        };
         state.house.reserved += seats;
-        Ok(reservation(seats))
+        Ok(reservation(seats, limited))
+    }
+
+    /// The limit `agent_limits` sets on `user`'s games with the server's agents, with the
+    /// account it counts against: theirs, or a bot's owner's.
+    fn agent_limit(&self, user: &User) -> Result<Option<(String, u32)>> {
+        if self.settings.agent_limits.is_empty() {
+            return Ok(None);
+        }
+        let account = match user.owner() {
+            Some(owner) => match self.db.user(owner)? {
+                Some(owner) => owner,
+                None => return Ok(None),
+            },
+            None => user.clone(),
+        };
+        Ok((self.settings.agent_limits.iter())
+            .find(|l| l.player.trim().eq_ignore_ascii_case(&account.name))
+            .map(|l| (account.id.clone(), l.games_at_once)))
     }
 
     /// Whether `user` may seat the server's agents: an account `agent_players` names, or
-    /// without that list, any registered player.
+    /// without that list, any registered player; or one `agent_limits` names, or its bot.
     pub(super) fn may_seat_agents(&self, user: &User) -> bool {
         match (&self.settings.agent_players, &user.login) {
             (_, Login::Guest | Login::House) => false,
+            _ if self.agent_limit(user).ok().flatten().is_some() => true,
             (None, _) => user.kind() == UserKind::Registered,
             (Some(allowed), _) => {
                 (allowed.iter()).any(|name| name.trim().eq_ignore_ascii_case(&user.name))
@@ -813,6 +872,7 @@ impl Arena {
             arena: self,
             host: owner.into(),
             seats: 1,
+            limited: None,
             kept: false,
         })
     }

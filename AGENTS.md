@@ -110,7 +110,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           and a player's record against each opponent (`head_to_head`)
     house.rs              the server's own agents: their accounts, the runner connected,
                           its jobs (every seat they hold in a running game, sent when they
-                          change), each player's agent seats a day
+                          change), each player's agent seats a day, and the agent
+                          games an account `agent_limits` names (with its bots) has at once
   src/rating.rs           Glicko-2 (pure)
   src/limits.rs           token-bucket rate limits (pure)
   src/model_control.rs    a seat a person and a model share (`ModelControl`): who holds it,
@@ -383,7 +384,10 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           kingdom, the token seats played at this screen, the last search
     my_table.rs           My Table, the server's table: Kingdom Options and Game Options
                           (the host edits, the others read), Players (accounts, token
-                          seats, the server's agents, open seats), the table's chat, Ready and Leave Table;
+                          seats, the server's agents, which anyone at the table who may
+                          seat them picks in an open seat, open seats, those watching),
+                          the table's chat, Ready (Start for a host watching), Spectate /
+                          Sit Down and Leave Table;
                           while its game runs, that game locked, with the seat links of the
                           tokens handed out. Shared with the score page
     agent_picker.rs       one of the server's agents picked by model, then effort

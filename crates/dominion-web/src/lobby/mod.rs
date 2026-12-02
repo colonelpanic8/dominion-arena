@@ -88,6 +88,11 @@ fn name_now(account: Account) -> Option<String> {
     account.me.peek().as_ref().map(|me| me.user.name.clone())
 }
 
+fn spectates(lobby: &Lobby) -> bool {
+    let you = lobby.you.as_ref().map(|me| me.user.name.as_str());
+    my_table(lobby).is_some_and(|t| t.spectators.iter().any(|u| Some(u.name.as_str()) == you))
+}
+
 fn hosts(lobby: &Lobby) -> bool {
     let you = lobby.you.as_ref().map(|me| me.user.name.as_str());
     my_table(lobby).is_some_and(|t| Some(t.host.as_str()) == you)
@@ -298,6 +303,38 @@ impl LobbyCtx {
         }
     }
 
+    /// Sets one seat of the table: an agent this account seats, or one it opens again.
+    pub async fn set_seat(self, toast: Signal<Option<String>>, seat: u8, edit: SeatEdit) {
+        let Some(table) = self.table_now() else {
+            return;
+        };
+        match api::set_table_seat(&table.id, seat, &edit).await {
+            Ok(info) => self.took_table(info),
+            Err(e) => flash(toast, e.message),
+        }
+    }
+
+    /// Gives up this account's seat at its table to watch it, or takes an open seat
+    /// again.
+    pub async fn spectate(self, toast: Signal<Option<String>>, watch: bool) {
+        let Some(table) = self.table_now() else {
+            return;
+        };
+        let changed = match watch {
+            true => api::spectate_table(&table.id).await,
+            false => api::join_table(&table.id, None).await,
+        };
+        match changed {
+            Ok(info) => self.took_table(info),
+            Err(e) => flash(toast, e.message),
+        }
+    }
+
+    /// Whether this account watches its table rather than sitting at it.
+    pub fn spectating(&self) -> bool {
+        self.lobby.read().as_ref().is_some_and(spectates)
+    }
+
     /// Says whether this account is ready. The host's rules go first, so that everyone
     /// is ready for what the table shows.
     pub async fn set_ready(self, toast: Signal<Option<String>>, ready: bool) {
@@ -477,18 +514,22 @@ pub async fn create_table(
     }
 }
 
-/// Sits down at table `id`. Whether that worked.
+/// Sits down at table `id`, or with `watch` joins it to watch. Whether that worked.
 pub async fn join_table(
     ctx: LobbyCtx,
     account: Account,
     toast: Signal<Option<String>>,
     nav: Navigator,
     id: String,
+    watch: bool,
 ) -> bool {
     if !signed_in(account, toast, nav).await {
         return false;
     }
-    let joined = api::join_table(&id, None).await;
+    let joined = match watch {
+        true => api::spectate_table(&id).await,
+        false => api::join_table(&id, None).await,
+    };
     ctx.refresh().await;
     match joined {
         Ok(_) => true,
@@ -519,7 +560,8 @@ pub fn LobbyWatcher() -> Element {
             return;
         };
         let playing = |game: &str| lobby.games.iter().any(|g| g.game_id == game && g.running);
-        if !playing(&id) {
+        let watching = started.is_some() && spectates(lobby);
+        if !playing(&id) && !watching {
             return;
         }
         if let Route::Game { id: at } = &route

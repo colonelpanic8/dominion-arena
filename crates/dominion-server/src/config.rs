@@ -166,6 +166,10 @@ pub struct Config {
     /// The accounts, players' or bots', that may seat the server's agents, by name
     /// (default: every registered player).
     pub agent_players: Option<Vec<String>>,
+    /// Accounts that may seat the server's agents, `agent_players` or not, in only so many
+    /// games at once, as `[[agent_limits]]` tables: `player` (its bots counted with it) and
+    /// `games_at_once`.
+    pub agent_limits: Option<Vec<crate::arena::AgentLimit>>,
     /// The agents `dominion agents` offers, as `[[agents]]` tables: `name`, `program`
     /// (`claude`, `codex`, or `antigravity`), and optionally `model`, `command`, `about` (default: Claude
     /// Opus, Claude Sonnet and Codex).
@@ -428,6 +432,7 @@ impl Config {
                 .agent_seats_per_day
                 .unwrap_or(DEFAULT_AGENT_SEATS_PER_DAY),
             agent_players: self.agent_players.clone(),
+            agent_limits: self.agent_limits.clone().unwrap_or_default(),
             skill_anchors: self.official_skill_anchors.clone().unwrap_or_default(),
             table_seed: self.table_seed,
         }

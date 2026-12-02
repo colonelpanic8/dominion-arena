@@ -22,7 +22,7 @@ use dominion_protocol::view::GameInfo;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -119,6 +119,9 @@ pub struct Meta {
     pub remote_agents: Vec<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub launch_options: Vec<dominion_protocol::lobby::LaunchOptions>,
+    /// Per seat: the account that seated the server's agent there, at a lobby table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seated_by: Vec<Option<String>>,
     /// The lobby table that started it.
     pub table: Option<String>,
     /// Milliseconds since the Unix epoch.
@@ -3186,6 +3189,27 @@ impl Hub {
             .collect();
         hosting.sort_by_key(|h| (h.id.len(), h.id.clone()));
         hosting
+    }
+
+    /// How many running games the server's agents play in (a seat, or a model attached
+    /// to one) that one of `users` created, plays a seat of or seated an agent in.
+    pub fn agent_games_of(&self, users: &HashSet<String>) -> usize {
+        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
+        games
+            .iter()
+            .filter(|g| {
+                if lock(&g.table).is_over() {
+                    return false;
+                }
+                let meta = lock(&g.meta);
+                let agents = meta.agents.iter().any(|a| *a)
+                    || meta.model_controls.iter().any(|c| c.attached.is_some());
+                let theirs = meta.host.as_ref().is_some_and(|h| users.contains(h))
+                    || meta.owners.iter().flatten().any(|o| users.contains(o))
+                    || meta.seated_by.iter().flatten().any(|o| users.contains(o));
+                agents && theirs
+            })
+            .count()
     }
 
     /// Stops hosting game `id` now, moving its file to `expired/` as expiry does. An

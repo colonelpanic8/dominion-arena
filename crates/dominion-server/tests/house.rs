@@ -5,7 +5,7 @@ use dominion_protocol::lobby::{
     Credentials, HistoryQuery, MatchRequest, NewTable, Opponents, PlayedBy, QueueState, SeatAgent,
     SeatEdit, SeatKind, TableSpec, UserKind,
 };
-use dominion_server::arena::{Arena, Error, Ident, Settings};
+use dominion_server::arena::{AgentLimit, Arena, Error, Ident, Settings};
 use dominion_server::house::{Job, Offer, OfferedModel, ToRunner};
 use dominion_server::hub::Hub;
 use std::net::IpAddr;
@@ -218,6 +218,175 @@ fn only_the_accounts_granted_agents_seat_them() {
     assert_eq!(jobs(&mut told).map(|j| j.len()), Some(1));
     end(&arena, &game);
     assert_eq!(arena.lobby(Some(&agents)).house.left, Some(0));
+    assert_eq!(arena.lobby(Some(&ada)).house.left, Some(1));
+}
+
+#[test]
+fn a_limited_account_and_its_bots_have_only_so_many_agent_games_at_once() {
+    let settings = Settings {
+        agent_seats_per_day: 0,
+        agent_limits: vec![AgentLimit {
+            player: "mastermind".into(),
+            games_at_once: 1,
+        }],
+        ..Settings::default()
+    };
+    let arena = Arena::open(Arc::new(Hub::default()), settings).unwrap();
+    let mut told = runner(&arena, &["Claude Opus"], 4);
+    let (mastermind, bo) = (register(&arena, "Mastermind"), register(&arena, "Bo"));
+    let bot = |owner: &Ident, name: &str| {
+        let key = arena.new_bot(owner, name).unwrap().key;
+        arena.identify(&key).unwrap()
+    };
+    let bos_bot = bot(&bo, "Bo Bot");
+    assert!(matches!(
+        arena.new_table(&bos_bot, &with_agent("Claude Opus")),
+        Err(Error::Forbidden(_))
+    ));
+
+    let their_bot = bot(&mastermind, "Mastermind Bot");
+    let table = arena
+        .new_table(&their_bot, &with_agent("Claude Opus"))
+        .unwrap();
+    let game = arena
+        .ready(&their_bot, &table.id, true)
+        .unwrap()
+        .game
+        .unwrap();
+    assert_eq!(jobs(&mut told).map(|j| j.len()), Some(1));
+
+    let second = arena
+        .new_table(&mastermind, &with_agent("Claude Opus"))
+        .unwrap();
+    assert!(matches!(
+        arena.ready(&mastermind, &second.id, true),
+        Err(Error::Conflict(_))
+    ));
+    let theirs = arena.new_table(&bo, &with_agent("Claude Opus")).unwrap();
+    arena.ready(&bo, &theirs.id, true).unwrap().game.unwrap();
+
+    end(&arena, &game);
+    arena
+        .ready(&mastermind, &second.id, true)
+        .unwrap()
+        .game
+        .unwrap();
+}
+
+#[test]
+fn an_agents_search_of_agents_gets_a_server_agent_within_its_accounts_limit() {
+    let settings = Settings {
+        agent_limits: vec![AgentLimit {
+            player: "Mastermind".into(),
+            games_at_once: 1,
+        }],
+        ..Settings::default()
+    };
+    let arena = Arena::open(Arc::new(Hub::default()), settings).unwrap();
+    let _told = runner(&arena, &["Claude Opus"], 4);
+    let (mastermind, bo) = (register(&arena, "Mastermind"), register(&arena, "Bo"));
+    let bot = |owner: &Ident, name: &str| {
+        let key = arena.new_bot(owner, name).unwrap().key;
+        arena.identify(&key).unwrap()
+    };
+    let agents = MatchRequest {
+        opponents: Opponents::Agents,
+        ..MatchRequest::default()
+    };
+    let bos_bot = bot(&bo, "Bo Bot");
+    let waiting = arena.search(&bos_bot, &agents).unwrap();
+    assert_eq!(waiting.state, QueueState::Searching);
+    arena.cancel_search(&bos_bot);
+
+    let their_bot = bot(&mastermind, "Mastermind Bot");
+    let found = arena.search(&their_bot, &agents).unwrap();
+    assert_eq!(found.state, QueueState::Matched);
+    let over_mcp = Ident {
+        agent: true,
+        ..mastermind.clone()
+    };
+    let waiting = arena.search(&over_mcp, &agents).unwrap();
+    assert_eq!(waiting.state, QueueState::Searching);
+    end(&arena, &found.game_id.unwrap());
+    let found = arena.search(&over_mcp, &agents).unwrap();
+    assert_eq!(found.state, QueueState::Matched);
+}
+
+#[test]
+fn a_host_who_watches_their_table_starts_its_game_between_a_bot_and_an_agent() {
+    let arena = arena(5);
+    let mut told = runner(&arena, &["Claude Opus"], 2);
+    let ada = register(&arena, "Ada");
+    let key = arena.new_bot(&ada, "Ada Bot").unwrap().key;
+    let bot = arena.identify(&key).unwrap();
+    let table = arena.new_table(&ada, &with_agent("Claude Opus")).unwrap();
+
+    let table = arena.spectate_table(&ada, &table.id).unwrap();
+    assert_eq!(table.seats[0].kind, SeatKind::Open);
+    assert_eq!(table.spectators[0].name, "Ada");
+    assert_eq!(
+        arena.lobby(Some(&ada)).table.map(|t| t.id),
+        Some(table.id.clone())
+    );
+    let table = arena.join_table(&bot, &table.id, None).unwrap();
+    let table = arena.ready(&bot, &table.id, true).unwrap();
+    assert_eq!(table.game, None);
+    // Watching and sitting down again leaves it to say it is ready again.
+    let table = arena.spectate_table(&bot, &table.id).unwrap();
+    assert_eq!(table.spectators.len(), 2);
+    let table = arena.join_table(&bot, &table.id, None).unwrap();
+    assert!(!table.seats[0].ready);
+    arena.ready(&bot, &table.id, true).unwrap();
+    let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    assert_eq!(jobs(&mut told).map(|j| j.len()), Some(1));
+    let meta = arena.hub.meta(&game).unwrap();
+    assert_eq!(meta.agents.iter().filter(|a| **a).count(), 1);
+    assert_eq!(arena.lobby(Some(&ada)).house.left, Some(4));
+}
+
+#[test]
+fn anyone_at_a_table_may_seat_an_agent_and_it_counts_as_theirs() {
+    let arena = arena(1);
+    let _told = runner(&arena, &["Claude Opus", "Codex"], 4);
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let new = NewTable {
+        spec: TableSpec::default(),
+        seats: Some(vec![SeatEdit::Open, SeatEdit::Open]),
+    };
+    let table = arena.new_table(&ada, &new).unwrap();
+    arena.join_table(&bo, &table.id, Some(1)).unwrap();
+    let codex = SeatEdit::Agent("Codex".into());
+    let table = arena.set_table_seat(&bo, &table.id, 2, &codex).unwrap();
+    assert_eq!(table.seats[2].by.as_deref(), Some("Bo"));
+    assert!(matches!(
+        arena.set_table_seat(&bo, &table.id, 1, &codex),
+        Err(Error::Forbidden(_))
+    ));
+    // Leaving takes the agent away with Bo; sitting down again brings nothing back.
+    arena.leave_table(&bo);
+    assert_eq!(
+        arena.table(&table.id).unwrap().seats[2].kind,
+        SeatKind::Open
+    );
+    arena.join_table(&bo, &table.id, Some(1)).unwrap();
+    arena.set_table_seat(&bo, &table.id, 2, &codex).unwrap();
+    // The host may change what another seated, which stays theirs.
+    let table = arena
+        .set_seats(
+            &ada,
+            &table.id,
+            &[
+                SeatEdit::Player("Ada".into()),
+                SeatEdit::Player("Bo".into()),
+                SeatEdit::Agent("Codex".into()),
+            ],
+        )
+        .unwrap();
+    assert_eq!(table.seats[2].by.as_deref(), Some("Bo"));
+
+    arena.ready(&bo, &table.id, true).unwrap();
+    arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    assert_eq!(arena.lobby(Some(&bo)).house.left, Some(0));
     assert_eq!(arena.lobby(Some(&ada)).house.left, Some(1));
 }
 

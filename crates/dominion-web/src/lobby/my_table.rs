@@ -728,6 +728,7 @@ pub fn Players() -> Element {
         return rsx! {};
     };
     let host = ctx.is_host() && t.game.is_none();
+    let editable = t.game.is_none();
     let me = ctx
         .lobby
         .read()
@@ -775,6 +776,7 @@ pub fn Players() -> Element {
     };
     let agents = models_but(None);
     let left_today = House::left_today(house.left.unwrap_or(0));
+    let spectators = t.spectators.clone();
     rsx! {
         Fieldset { title: "Players ({filled}/{n})", class: "lb-players",
             div { class: "lb-players-content",
@@ -799,6 +801,8 @@ pub fn Players() -> Element {
                         let is_me = kind == SeatKind::Player && Some(&user_name) == me.as_ref();
                         let played_here = here.contains(&name);
                         let table_id = t.id.clone();
+                        let mine_to_change = host
+                            || (editable && kind == SeatKind::Agent && seat.by.is_some() && seat.by == me);
                         rsx! {
                             div {
                                 key: "{i}",
@@ -809,7 +813,7 @@ pub fn Players() -> Element {
                                 "data-here": "{seat.here}",
                                 div { class: "lb-person-name",
                                     match kind {
-                                        SeatKind::Open if host && !agents.is_empty() => rsx! {
+                                        SeatKind::Open if editable && !agents.is_empty() => rsx! {
                                             AgentPicker {
                                                 models: agents.clone(),
                                                 none: "Empty Slot",
@@ -818,7 +822,7 @@ pub fn Players() -> Element {
                                                 title: "Seat one of the server's agents: the server starts it when the game does ({left_today})",
                                                 onpick: move |name: Option<dominion_protocol::lobby::AgentSelection>| {
                                                     if let Some(name) = name {
-                                                        change_seats(ctx, toast, move |_, s| s[i] = SeatEdit::Agent(name));
+                                                        spawn(ctx.set_seat(toast, i as u8, SeatEdit::Agent(name)));
                                                     }
                                                 },
                                             }
@@ -826,7 +830,8 @@ pub fn Players() -> Element {
                                         SeatKind::Open => rsx! { span { class: "lb-empty-label", "Empty Slot" } },
                                         SeatKind::Agent => {
                                             let models = models_but(Some(&user_name));
-                                            let pickable = host && house_choice(&models, &user_name).is_some();
+                                            let pickable = mine_to_change && house_choice(&models, &user_name).is_some();
+                                            let by = seat.by.clone().filter(|b| Some(b) != me.as_ref());
                                             rsx! {
                                                 if pickable {
                                                     AgentPicker {
@@ -837,14 +842,20 @@ pub fn Players() -> Element {
                                                         title: "{user_name}: the server starts it when the game does",
                                                         onpick: move |name: Option<dominion_protocol::lobby::AgentSelection>| {
                                                             if let Some(name) = name {
-                                                                change_seats(ctx, toast, move |_, s| s[i] = SeatEdit::Agent(name));
+                                                                spawn(ctx.set_seat(toast, i as u8, SeatEdit::Agent(name)));
                                                             }
                                                         },
                                                     }
                                                 } else if let Some(u) = user.clone() {
                                                     UserName { user: u }
                                                 }
-                                                span { class: "lb-person-away", if seat.here { "agent" } else { "agent, unavailable" } }
+                                                span { class: "lb-person-away",
+                                                    match (seat.here, by) {
+                                                        (true, Some(by)) => format!("agent, seated by {by}"),
+                                                        (true, None) => "agent".to_string(),
+                                                        (false, _) => "agent, unavailable".to_string(),
+                                                    }
+                                                }
                                             }
                                         },
                                         SeatKind::Token => rsx! { TokenName { index: i, name: name.clone(), editable: host } },
@@ -901,7 +912,7 @@ pub fn Players() -> Element {
                                             if let Some(g) = bot_g { "{g}" }
                                         }
                                         div { class: "{ready} c4", onmouseenter: move |e| show_tooltip(tip, "Ready".into(), &e), onmouseleave: hide }
-                                        if host {
+                                        if mine_to_change {
                                             div {
                                                 class: "{exit} c7 clickable",
                                                 "data-action": "kick",
@@ -910,7 +921,7 @@ pub fn Players() -> Element {
                                                 onclick: move |_| {
                                                     let mut tip = tip;
                                                     tip.set(None);
-                                                    change_seats(ctx, toast, move |_, s| s[i] = SeatEdit::Open);
+                                                    spawn(ctx.set_seat(toast, i as u8, SeatEdit::Open));
                                                 },
                                                 if let Some(g) = exit_g { "{g}" }
                                             }
@@ -1022,6 +1033,21 @@ pub fn Players() -> Element {
                             onmouseleave: hide,
                             onclick: move |_| change_seats(ctx, toast, |_, s| s.push(SeatEdit::Open)),
                             if !has_add { "+" }
+                        }
+                    }
+                }
+            }
+            if !spectators.is_empty() {
+                div { class: "lb-spectators", "data-spectators": "{spectators.len()}",
+                    div { class: "lb-list-head", "Spectators" }
+                    for (k, u) in spectators.iter().cloned().enumerate() {
+                        div { key: "{k}", class: "lb-person lb-spectator",
+                            div { class: "lb-person-name",
+                                UserName { user: u.clone() }
+                                if u.name == t.host {
+                                    span { class: "lb-person-away", "host" }
+                                }
+                            }
                         }
                     }
                 }
@@ -1193,7 +1219,8 @@ fn LockedPlayers(game: GameSummary) -> Element {
     }
 }
 
-/// Ready, and Not Ready once you are: the game starts when everyone at the table is.
+/// Ready, and Not Ready once you are: the game starts when everyone at the table is. A
+/// host watching starts it instead; anyone else watching has nothing to say.
 #[component]
 pub fn ReadyButton() -> Element {
     let ctx = use_lobby();
@@ -1207,8 +1234,24 @@ pub fn ReadyButton() -> Element {
     let Some(t) = ctx.table() else {
         return rsx! {};
     };
-    let mine = |s: &&TableSeat| s.user.as_ref().map(|u| &u.name) == me.as_ref();
-    let ready = t.seats.iter().find(mine).is_some_and(|s| s.ready);
+    let mine = |s: &&TableSeat| {
+        s.kind == SeatKind::Player && s.user.as_ref().map(|u| &u.name) == me.as_ref()
+    };
+    let seat = t.seats.iter().find(mine);
+    let watching_host = seat.is_none() && me.as_ref() == Some(&t.host);
+    if seat.is_none() && !watching_host {
+        return rsx! {};
+    }
+    let ready = match seat {
+        Some(s) => s.ready,
+        None => t.host_ready,
+    };
+    let label = match (watching_host, ready) {
+        (false, true) => "Not Ready",
+        (false, false) => "Ready",
+        (true, true) => "Don't Start",
+        (true, false) => "Start",
+    };
     rsx! {
         button {
             class: if ready { "lb-button lb-stone activated" } else { "lb-button lb-gold" },
@@ -1225,7 +1268,7 @@ pub fn ReadyButton() -> Element {
                     busy.set(false);
                 });
             },
-            if ready { "Not Ready" } else { "Ready" }
+            "{label}"
         }
     }
 }
@@ -1241,7 +1284,11 @@ fn TableButtons(table: TableInfo) -> Element {
         .read()
         .as_ref()
         .and_then(|l| l.you.as_ref().map(|y| y.user.name.clone()));
+    let toast = use_toast();
     let note = waiting_for(&table, me.as_deref().unwrap_or_default());
+    let watching = ctx.spectating();
+    let open = table.seats.iter().any(|s| s.kind == SeatKind::Open);
+    let can_watch = table.game.is_none() && !watching && table.spec.watchable;
     rsx! {
         div { class: "lb-table-buttons",
             // Always present: it holds the column left of the buttons.
@@ -1249,12 +1296,30 @@ fn TableButtons(table: TableInfo) -> Element {
             if let Some(game) = table.game.clone() {
                 button {
                     class: "lb-button lb-gold",
-                    "data-action": "play",
+                    "data-action": if watching { "watch" } else { "play" },
                     onclick: move |_| { nav.push(Route::Game { id: game.clone() }); },
-                    "Play"
+                    if watching { "Watch" } else { "Play" }
                 }
             } else {
                 ReadyButton {}
+            }
+            if table.game.is_none() && watching && open {
+                button {
+                    class: "lb-button lb-copper",
+                    "data-action": "sit",
+                    title: "Take an empty seat",
+                    onclick: move |_| { spawn(ctx.spectate(toast, false)); },
+                    "Sit Down"
+                }
+            }
+            if can_watch {
+                button {
+                    class: "lb-button lb-copper",
+                    "data-action": "spectate",
+                    title: "Give up your seat and watch the game instead",
+                    onclick: move |_| { spawn(ctx.spectate(toast, true)); },
+                    "Spectate"
+                }
             }
             button {
                 class: "lb-button lb-copper",

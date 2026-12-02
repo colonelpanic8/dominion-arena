@@ -99,11 +99,24 @@ pub struct Settings {
     /// The accounts, players' or bots', that may seat the server's agents (none: every
     /// registered player).
     pub agent_players: Option<Vec<String>>,
+    /// Accounts that may seat the server's agents, `agent_players` or not, in only so many
+    /// games at once.
+    pub agent_limits: Vec<AgentLimit>,
     /// Players rated here and on dominion.games, which ratings are read off on its scale.
     pub skill_anchors: Vec<SkillAnchor>,
     /// Every lobby table's game is dealt with this seed (none: a random one). For
     /// reproducible tests, such as tools/parity.
     pub table_seed: Option<u64>,
+}
+
+/// An account that may seat the server's agents in only so many games at once.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLimit {
+    /// The account, a player's: its bots may seat them too, counted with it.
+    pub player: String,
+    /// Running games with the server's agents it and its bots may have at once.
+    pub games_at_once: u32,
 }
 
 /// A player rated here and on dominion.games.
@@ -129,6 +142,7 @@ impl Default for Settings {
             keep_idle: Duration::from_secs(30 * 86_400),
             agent_seats_per_day: 5,
             agent_players: None,
+            agent_limits: vec![],
             skill_anchors: vec![],
             table_seed: None,
         }
