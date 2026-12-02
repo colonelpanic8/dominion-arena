@@ -79,6 +79,11 @@ pub async fn set_banned_cards(cards: &[String]) -> Result<WebSettings> {
     imp::send("PUT", "/api/settings/banned-cards", None, Some(&cards)).await
 }
 
+/// Replaces your Allowed cards list (signed in); an empty one allows every card.
+pub async fn set_allowed_cards(cards: &[String]) -> Result<WebSettings> {
+    imp::send("PUT", "/api/settings/allowed-cards", None, Some(&cards)).await
+}
+
 pub async fn seat(token: &str) -> Result<SeatInfo> {
     imp::get("/api/seat", Some(token)).await
 }

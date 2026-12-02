@@ -907,6 +907,7 @@ async fn settings_serve_the_web_client_settings_without_a_token() {
             "webSounds": true,
             "webVolume": 0.25,
             "bannedCards": [],
+            "allowedCards": [],
             "registration": true,
             "guests": true,
             "invites": false

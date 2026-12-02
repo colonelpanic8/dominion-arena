@@ -5,12 +5,14 @@
 use super::db::Db;
 use super::{Arena, Error, Ident, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, ClockState, Meta, lock, seat_name};
+use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::{DealRequest, SeatToken};
 use dominion_protocol::lobby::{
     ChatKind, MyTable, NewTable, SeatEdit, SeatKind, Source, TableInfo, TableSeat, TableSpec,
     UserKind,
 };
 use rand::seq::SliceRandom;
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 const MAX_TABLES: usize = 200;
@@ -288,7 +290,9 @@ struct Start {
     host: String,
     spec: TableSpec,
     seats: Vec<Seat>,
-    banned: Vec<String>,
+    /// Never dealt at random: the players' Banned lists and what their Allowed lists
+    /// leave out, when the table respects them.
+    banned: BTreeSet<String>,
     rated: bool,
 }
 
@@ -639,15 +643,10 @@ impl Arena {
         let users: Vec<User> = (table.players().chain(table.agents()))
             .filter_map(|u| self.db.user(u).ok().flatten())
             .collect();
-        let mut banned: Vec<String> = vec![];
+        let mut banned: BTreeSet<String> = BTreeSet::new();
         if table.spec.respect_banned {
             for user in users.iter().filter(|u| !table.agents().any(|a| a == u.id)) {
-                let list = user.banned_cards.as_ref();
-                for card in list.unwrap_or(&self.settings.banned_cards) {
-                    if !banned.contains(card) {
-                        banned.push(card.clone());
-                    }
-                }
+                banned.extend(self.excluded(user));
             }
         }
         // A bot against its owner, or two bots of one owner, play for no rating.
@@ -677,9 +676,17 @@ impl Arena {
             let name = self.db.user_ref(&user).map(|u| u.name);
             return conflict(format!("{} is still in a game", name.unwrap_or_default()));
         }
-        let mut request = deal_request(&start.spec, start.seats.len(), start.banned);
+        let lists = !start.banned.is_empty();
+        let banned = start.banned.into_iter().collect();
+        let mut request = deal_request(&start.spec, start.seats.len(), banned);
         request.seed = self.settings.table_seed;
         let (mut config, _) = hub::deal_config(&request)?;
+        if lists && config.kingdom.len() < KINGDOM_PILES {
+            return conflict(format!(
+                "the players' Banned and Allowed cards lists leave fewer than \
+                 {KINGDOM_PILES} Kingdom piles to deal"
+            ));
+        }
         config.colonies = start.spec.colonies;
         config.shelters = start.spec.shelters;
         config.turn_limit = start.spec.turn_limit;

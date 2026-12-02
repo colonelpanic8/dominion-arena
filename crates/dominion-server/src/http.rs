@@ -70,6 +70,7 @@ pub fn router(
         .route("/cards", get(cards))
         .route("/settings", get(settings))
         .route("/settings/banned-cards", put(set_banned_cards))
+        .route("/settings/allowed-cards", put(set_allowed_cards))
         .route("/games", get(list).post(create))
         .route("/deal", post(deal))
         .route("/seat", get(seat))
@@ -841,6 +842,7 @@ fn web_settings(api: &Api, ident: Option<&Ident>) -> WebSettings {
     let server = api.arena.settings();
     WebSettings {
         banned_cards: api.arena.banned_cards(ident),
+        allowed_cards: api.arena.allowed_cards(ident),
         registration: server.registration,
         guests: server.guests,
         invites: !server.admins.is_empty(),
@@ -861,6 +863,18 @@ async fn set_banned_cards(
     let ident = api.signed_in(&headers)?;
     let names: Vec<String> = body(&req)?;
     api.arena.set_banned_cards(&ident, &names)?;
+    Ok(axum::Json(web_settings(&api, Some(&ident))))
+}
+
+/// Replaces the asker's Allowed cards list.
+async fn set_allowed_cards(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<WebSettings> {
+    let ident = api.signed_in(&headers)?;
+    let names: Vec<String> = body(&req)?;
+    api.arena.set_allowed_cards(&ident, &names)?;
     Ok(axum::Json(web_settings(&api, Some(&ident))))
 }
 

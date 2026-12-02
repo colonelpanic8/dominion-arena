@@ -39,7 +39,9 @@ CREATE TABLE IF NOT EXISTS users (
     -- Rated games everyone tied for first in.
     rated_ties INTEGER NOT NULL DEFAULT 0,
     -- Their own Banned cards list as a JSON array, once they have set one.
-    banned_cards TEXT
+    banned_cards TEXT,
+    -- The only cards dealt to them at random, as a JSON array; none: every card.
+    allowed_cards TEXT
 );
 CREATE INDEX IF NOT EXISTS users_owner ON users (owner);
 CREATE INDEX IF NOT EXISTS users_rating ON users (rating DESC) WHERE rated_games > 0;
@@ -221,6 +223,17 @@ fn add_rated_ties(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Gives a database from before `users.allowed_cards` the column.
+fn add_allowed_cards(conn: &Connection) -> rusqlite::Result<()> {
+    let has = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'allowed_cards'")?
+        .exists([])?;
+    if !has {
+        conn.execute_batch("ALTER TABLE users ADD COLUMN allowed_cards TEXT")?;
+    }
+    Ok(())
+}
+
 /// Whether the account called `name` (lowercased) won `record`: placed first, with
 /// someone placed lower.
 fn rated_win(record: &GameRecord, name: &str) -> bool {
@@ -231,10 +244,11 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 9;
 
 const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
-                    rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties";
+                    rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties, \
+                    allowed_cards";
 
 /// When account `id`'s picture was set, if it has one.
 fn avatar_set(conn: &Connection, id: &str) -> rusqlite::Result<Option<u64>> {
@@ -293,6 +307,9 @@ fn read_user(row: &Row<'_>) -> rusqlite::Result<User> {
         rated_wins: row.get(14)?,
         rated_ties: row.get(15)?,
         banned_cards: banned.and_then(|b| serde_json::from_str(&b).ok()),
+        allowed_cards: (row.get::<_, Option<String>>(16)?)
+            .and_then(|a| serde_json::from_str(&a).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -409,6 +426,7 @@ impl Db {
         add_venues(&conn)?;
         add_rated_wins(&conn)?;
         add_rated_ties(&conn)?;
+        add_allowed_cards(&conn)?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS games_venue ON games (venue, ended DESC)")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Db {
@@ -692,6 +710,17 @@ impl Db {
         let conn = lock(&self.conn);
         conn.execute(
             "UPDATE users SET banned_cards = ?2 WHERE id = ?1",
+            params![row_of(id), json],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces account `id`'s Allowed cards list; an empty one allows every card.
+    pub fn set_allowed_cards(&self, id: &str, cards: &[String]) -> Result<()> {
+        let json = (!cards.is_empty()).then(|| serde_json::to_string(cards).unwrap_or_default());
+        let conn = lock(&self.conn);
+        conn.execute(
+            "UPDATE users SET allowed_cards = ?2 WHERE id = ?1",
             params![row_of(id), json],
         )?;
         Ok(())

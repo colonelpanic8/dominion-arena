@@ -325,6 +325,35 @@ fn the_banned_list_is_each_accounts_own() {
 }
 
 #[test]
+fn automatch_deals_only_from_the_players_allowed_cards() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let base = arena.set_allowed_cards(&ada, &["Base".into()]).unwrap();
+    assert!(base.contains(&"Village".to_string()) && !base.contains(&"Adventurer".into()));
+    assert_eq!(arena.allowed_cards(Some(&ada)), base);
+    assert!(arena.set_allowed_cards(&ada, &["Copper".into()]).is_err());
+    let few: Vec<String> = base[..9].to_vec();
+    arena.set_allowed_cards(&bo, &few).unwrap();
+    arena.search(&ada, &MatchRequest::default()).unwrap();
+    let waiting = arena.search(&bo, &MatchRequest::default()).unwrap();
+    assert_eq!(waiting.state, QueueState::Searching);
+    arena.set_allowed_cards(&bo, &[]).unwrap();
+    assert!(arena.allowed_cards(Some(&bo)).is_empty());
+    let game = (arena.search(&bo, &MatchRequest::default()).unwrap())
+        .game_id
+        .unwrap();
+    let config = arena.hub.configuration(&game).unwrap();
+    assert_eq!(config.kingdom.len(), 10);
+    assert!(
+        config
+            .kingdom
+            .iter()
+            .all(|c| base.iter().any(|b| b == c.name()))
+    );
+    assert!(config.landscapes.is_empty());
+}
+
+#[test]
 fn a_table_starts_its_game_once_every_seat_is_taken_and_ready() {
     let arena = arena();
     let (ada, bo, cy) = (

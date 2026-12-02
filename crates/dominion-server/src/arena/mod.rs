@@ -174,6 +174,8 @@ struct User {
     rated_ties: u32,
     /// Their own Banned cards list, once they have set one.
     banned_cards: Option<Vec<String>>,
+    /// The only Kingdom cards and landscapes dealt to them at random; empty: every one.
+    allowed_cards: Vec<String>,
 }
 
 impl User {
