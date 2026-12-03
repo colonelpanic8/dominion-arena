@@ -3059,6 +3059,24 @@ impl Hub {
         }
     }
 
+    /// Notes that game `id` was rated, its seats `owners` played by those accounts, if it
+    /// is still hosted. A rated game allows no undo.
+    pub fn rate(&self, id: &str, owners: &[(u8, String)]) {
+        if let Ok(game) = self.game(id) {
+            self.note(&game, |meta, seats| {
+                meta.rated = true;
+                meta.voided = None;
+                meta.undo = UndoRule::Off;
+                meta.owners.resize(meta.owners.len().max(seats), None);
+                for (seat, user) in owners {
+                    if let Some(owner) = meta.owners.get_mut(usize::from(*seat)) {
+                        owner.get_or_insert_with(|| user.clone());
+                    }
+                }
+            });
+        }
+    }
+
     /// Notes that game `id`'s record has been written.
     pub fn set_recorded(&self, id: &str) {
         if let Ok(game) = self.game(id) {

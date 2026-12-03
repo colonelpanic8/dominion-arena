@@ -1,5 +1,5 @@
-//! Voiding rated games: their records are marked voided (and so unrated), and every
-//! rating is worked out again from the rated records left, in the order the games ended.
+//! Voiding rated games, or rating unrated ones: their records are marked so, and every
+//! rating is worked out again from the rated records, in the order the games ended.
 
 use super::db;
 use super::{Arena, Error, Result};
@@ -28,6 +28,26 @@ pub struct Voided {
     /// Each account the games counted for: its name, then the games and wins taken off
     /// its tally of every game.
     #[serde(default)]
+    pub tallies: Vec<(String, u32, u32)>,
+}
+
+/// A seat given an account when its game is rated: `rate_games`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seating {
+    pub game: String,
+    pub seat: u8,
+    /// The account's name.
+    pub account: String,
+}
+
+/// What rating games changed, or would.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rerated {
+    pub games: Vec<String>,
+    /// Each account whose rating changes: its name, then its rating before and after.
+    pub ratings: Vec<(String, f64, f64)>,
+    /// Each account the games now count for that they didn't: its name, then the games
+    /// and wins added to its tally of every game.
     pub tallies: Vec<(String, u32, u32)>,
 }
 
@@ -92,59 +112,20 @@ impl Arena {
                     tallies,
                 });
             }
-            // Only a rated game moves a rating: an unrated one needs no account per seat,
-            // and one whose accounts were renamed since can't always say which.
-            let keys = (played.iter())
-                .map(|(record, users)| match record.rated {
-                    true => seat_keys(record, users, &names),
-                    false => Ok(vec![None; record.players.len()]),
-                })
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(Error::Conflict)?;
-            let kept =
-                replay(&mut played, &keys, &HashSet::new(), at, true).map_err(Error::Conflict)?;
-            for a in &accounts {
-                let stored = Standing {
-                    rating: a.rating,
-                    games: a.games,
-                    wins: a.wins,
-                    ties: a.ties,
-                };
-                let expected = kept.get(&a.id).copied().unwrap_or_default();
-                if !same(stored, expected) {
-                    return Err(Error::Conflict(format!(
-                        "{}'s rating is not what the records make it ({:.2} kept, {:.2} \
-                         from the records): nothing changed",
-                        a.name, stored.rating.rating, expected.rating.rating
-                    )));
-                }
-            }
+            let keys = rated_keys(&played, &names)?;
+            let kept = kept_standings(&mut played, &keys, &accounts, at)?;
             let after = replay(&mut played, &keys, &void, at, false).map_err(Error::Conflict)?;
-            let mut voided = Voided {
-                games: games.to_vec(),
-                ratings: vec![],
-                tallies,
-            };
-            for a in &accounts {
-                let (old, new) = (kept.get(&a.id), after.get(&a.id));
-                if old == new {
-                    continue;
-                }
-                let new = new.copied().unwrap_or_default();
-                let old = old.copied().unwrap_or_default();
-                voided
-                    .ratings
-                    .push((a.name.clone(), old.rating.rating, new.rating.rating));
-                if !dry_run {
-                    db::set_rating(tx, &a.id, new.rating, new.games, new.wins, new.ties)?;
-                }
-            }
+            let ratings = apply_ratings(tx, &accounts, &kept, &after, dry_run)?;
             if !dry_run {
                 for (record, _) in &played {
                     db::set_record(tx, record)?;
                 }
             }
-            Ok(voided)
+            Ok(Voided {
+                games: games.to_vec(),
+                ratings,
+                tallies,
+            })
         })?;
         if !dry_run {
             for id in games {
@@ -154,6 +135,214 @@ impl Arena {
         }
         Ok(voided)
     }
+
+    /// Rates finished unrated (or voided) games: gives the seats in `seats` their
+    /// accounts, counts the games for every account they didn't count for, and makes every
+    /// rating what the rated games, these among them, make it, played again in the order
+    /// they ended. Every seat must end with an account of its own. Refuses unless the
+    /// records as they stand give exactly the ratings kept.
+    pub fn rate_games(
+        &self,
+        games: &[String],
+        seats: &[Seating],
+        dry_run: bool,
+    ) -> Result<Rerated> {
+        if let Some(s) = seats.iter().find(|s| !games.contains(&s.game)) {
+            return Err(Error::BadRequest(format!(
+                "a seat of {}, which is not one of the games to rate",
+                s.game
+            )));
+        }
+        let at = now_ms();
+        let mut owners: HashMap<String, Vec<(u8, String)>> = HashMap::new();
+        let rerated = self.db.transaction(|tx| {
+            owners.clear();
+            let mut played = db::arena_records(tx)?;
+            let accounts = db::ratings(tx)?;
+            let names: HashMap<&str, &str> = (accounts.iter())
+                .map(|a| (a.id.as_str(), a.name.as_str()))
+                .collect();
+            let keys = rated_keys(&played, &names)?;
+            let kept = kept_standings(&mut played, &keys, &accounts, at)?;
+            let mut tallies: Vec<(String, u32, u32)> = vec![];
+            let mut joined: Vec<(String, String, u64)> = vec![];
+            for id in games {
+                let Some((r, users)) = played.iter_mut().find(|(r, _)| r.game_id == *id) else {
+                    return Err(Error::NotFound(format!("no record of game {id}")));
+                };
+                if r.rated {
+                    return Err(Error::Conflict(format!("{id} is rated already")));
+                }
+                // An unrated game counted for its accounts when it ended; a voided one no
+                // longer does.
+                let counted: Vec<bool> = (r.players.iter())
+                    .map(|p| p.kind.is_some() && r.voided.is_none())
+                    .collect();
+                for s in seats.iter().filter(|s| s.game == *id) {
+                    let Some(p) = r.players.iter_mut().find(|p| p.seat == s.seat) else {
+                        return Err(Error::BadRequest(format!("{id} has no seat {}", s.seat)));
+                    };
+                    if p.kind.is_some() {
+                        return Err(Error::Conflict(format!(
+                            "{id}'s seat {} has an account already",
+                            s.seat
+                        )));
+                    }
+                    let found = (accounts.iter())
+                        .find(|a| a.name.eq_ignore_ascii_case(&s.account))
+                        .ok_or_else(|| {
+                            Error::NotFound(format!("nobody is called {}", s.account))
+                        })?;
+                    let user = db::user_in(tx, &found.id)?.ok_or_else(|| {
+                        Error::NotFound(format!("nobody is called {}", s.account))
+                    })?;
+                    p.kind = Some(user.kind());
+                    p.user = Some(user.name.clone()).filter(|n| *n != p.name);
+                    p.owner = (user.owner())
+                        .and_then(|o| names.get(o))
+                        .map(|n| n.to_string());
+                    users.push(user.id.clone());
+                    joined.push((user.id.clone(), id.clone(), r.ended));
+                    owners
+                        .entry(id.clone())
+                        .or_default()
+                        .push((s.seat, user.id.clone()));
+                }
+                if let Some(p) = r.players.iter().find(|p| p.kind.is_none()) {
+                    return Err(Error::Conflict(format!(
+                        "{id}'s seat {} ({}) has no account: give it one",
+                        p.seat, p.name
+                    )));
+                }
+                let seated = seat_keys(r, users, &names).map_err(Error::Conflict)?;
+                let distinct: HashSet<&Option<String>> = seated.iter().collect();
+                if distinct.len() != seated.len() {
+                    return Err(Error::Conflict(format!(
+                        "{id} has one account in two seats"
+                    )));
+                }
+                let won = r.players.iter().filter(|p| p.rank == 1).count() < r.players.len();
+                for (i, p) in r.players.iter().enumerate() {
+                    let Some((key, name)) = (seated[i].as_deref())
+                        .filter(|_| !counted[i])
+                        .and_then(|k| names.get(k).map(|n| (k, n)))
+                    else {
+                        continue;
+                    };
+                    let win = won && p.rank == 1;
+                    match tallies.iter_mut().find(|(n, ..)| n == name) {
+                        Some(t) => (t.1, t.2) = (t.1 + 1, t.2 + u32::from(win)),
+                        None => tallies.push((name.to_string(), 1, u32::from(win))),
+                    }
+                    if !dry_run {
+                        let t = db::Tally {
+                            user: key,
+                            win,
+                            tie: !won,
+                            rating: None,
+                        };
+                        db::tally(tx, &t)?;
+                    }
+                }
+                r.rated = true;
+                r.voided = None;
+            }
+            let keys = rated_keys(&played, &names)?;
+            let after =
+                replay(&mut played, &keys, &HashSet::new(), at, false).map_err(Error::Conflict)?;
+            let ratings = apply_ratings(tx, &accounts, &kept, &after, dry_run)?;
+            if !dry_run {
+                for (record, _) in &played {
+                    db::set_record(tx, record)?;
+                }
+                for (user, game, ended) in &joined {
+                    db::add_player(tx, user, *ended, game)?;
+                }
+            }
+            Ok(Rerated {
+                games: games.to_vec(),
+                ratings,
+                tallies,
+            })
+        })?;
+        if !dry_run {
+            for id in games {
+                self.hub
+                    .rate(id, owners.get(id).map(Vec::as_slice).unwrap_or_default());
+            }
+            self.bump();
+        }
+        Ok(rerated)
+    }
+}
+
+/// Whose rating each seat of every record moves. Only a rated game moves a rating: an
+/// unrated one needs no account per seat, and one whose accounts were renamed since can't
+/// always say which.
+fn rated_keys(
+    played: &[(GameRecord, Vec<String>)],
+    names: &HashMap<&str, &str>,
+) -> Result<Vec<Vec<Option<String>>>> {
+    (played.iter())
+        .map(|(record, users)| match record.rated {
+            true => seat_keys(record, users, names),
+            false => Ok(vec![None; record.players.len()]),
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Error::Conflict)
+}
+
+/// The standing of every account as the rated records make it, refused unless it is
+/// exactly the standing each account keeps, so that nothing the records don't say is lost.
+fn kept_standings(
+    played: &mut [(GameRecord, Vec<String>)],
+    keys: &[Vec<Option<String>>],
+    accounts: &[db::Rated],
+    at: u64,
+) -> Result<HashMap<String, Standing>> {
+    let kept = replay(played, keys, &HashSet::new(), at, true).map_err(Error::Conflict)?;
+    for a in accounts {
+        let stored = Standing {
+            rating: a.rating,
+            games: a.games,
+            wins: a.wins,
+            ties: a.ties,
+        };
+        let expected = kept.get(&a.id).copied().unwrap_or_default();
+        if !same(stored, expected) {
+            return Err(Error::Conflict(format!(
+                "{}'s rating is not what the records make it ({:.2} kept, {:.2} \
+                 from the records): nothing changed",
+                a.name, stored.rating.rating, expected.rating.rating
+            )));
+        }
+    }
+    Ok(kept)
+}
+
+/// Sets each account's standing from `kept` to `after` where it changes; with `dry_run`,
+/// only says so. Each such account's name, then its rating before and after.
+fn apply_ratings(
+    tx: &rusqlite::Transaction<'_>,
+    accounts: &[db::Rated],
+    kept: &HashMap<String, Standing>,
+    after: &HashMap<String, Standing>,
+    dry_run: bool,
+) -> Result<Vec<(String, f64, f64)>> {
+    let mut changed = vec![];
+    for a in accounts {
+        let (old, new) = (kept.get(&a.id), after.get(&a.id));
+        if old == new {
+            continue;
+        }
+        let new = new.copied().unwrap_or_default();
+        let old = old.copied().unwrap_or_default();
+        changed.push((a.name.clone(), old.rating.rating, new.rating.rating));
+        if !dry_run {
+            db::set_rating(tx, &a.id, new.rating, new.games, new.wins, new.ties)?;
+        }
+    }
+    Ok(changed)
 }
 
 /// Takes the games `void` of `played` off the tallies of the accounts that played them, as
@@ -586,6 +775,94 @@ mod tests {
             .transaction(|tx| db::add_record(tx, Venue::Arena, &g4, &no_one))
             .unwrap();
         assert!(refused("g4"));
+    }
+
+    #[test]
+    fn rating_a_token_seat_game_rates_everything_after_it_too() {
+        let arena = arena();
+        let bo = arena.db.user_by_name("Bo").unwrap().unwrap().id;
+        // Between g1 and g2: Bo beat a token seat Ada played, counted for Bo alone.
+        let mut g4 = record(&arena, "g1");
+        g4.game_id = "g4".into();
+        g4.ended = 36 * 3_600_000;
+        g4.rated = false;
+        g4.players = vec![seat("Ada (token)", 2), seat("Bo", 1)];
+        g4.players[0].kind = None;
+        g4.players[1].seat = 1;
+        (arena.db)
+            .transaction(|tx| {
+                db::add_record(tx, Venue::Arena, &g4, &[None, Some(bo.clone())])?;
+                let t = db::Tally {
+                    user: &bo,
+                    win: true,
+                    tie: false,
+                    rating: None,
+                };
+                db::tally(tx, &t)
+            })
+            .unwrap();
+        let before = ["Ada", "Bo", "Cy"].map(|n| (standing(&arena, n), tally(&arena, n)));
+        let rate = |seats: &[Seating], dry_run| arena.rate_games(&["g4".into()], seats, dry_run);
+        assert!(matches!(rate(&[], false), Err(Error::Conflict(_))));
+        let seat_0 = |account: &str| Seating {
+            game: "g4".into(),
+            seat: 0,
+            account: account.into(),
+        };
+        assert!(matches!(
+            rate(&[seat_0("Bo")], false),
+            Err(Error::Conflict(_))
+        ));
+        let dry = rate(&[seat_0("ada")], true).unwrap();
+        assert_eq!(
+            ["Ada", "Bo", "Cy"].map(|n| (standing(&arena, n), tally(&arena, n))),
+            before
+        );
+        assert_eq!(rate(&[seat_0("Ada")], false).unwrap(), dry);
+        assert_eq!(dry.tallies, [("Ada".to_string(), 1, 0)]);
+        let fresh = Rating::default();
+        let g1 = rating::after_game(&[fresh, fresh], &[1, 2], 86_400);
+        let g4r = rating::after_game(&[g1[0], g1[1]], &[2, 1], 36 * 3_600);
+        let g2 = rating::after_game(&[g4r[1], fresh], &[1, 2], 2 * 86_400);
+        let g3 = rating::after_game(&[g4r[0], g2[1]], &[1, 2], 3 * 86_400);
+        assert_eq!(standing(&arena, "Ada"), (g3[0].rating, 3, 2));
+        assert_eq!(standing(&arena, "Bo"), (g2[0].rating, 3, 2));
+        assert_eq!(standing(&arena, "Cy"), (g3[1].rating, 2, 0));
+        assert_eq!(
+            (tally(&arena, "Ada"), tally(&arena, "Bo")),
+            ((3, 2), (3, 2))
+        );
+        let rated = record(&arena, "g4");
+        assert!(rated.rated && rated.voided.is_none());
+        assert_eq!(rated.players[0].kind, Some(UserKind::Bot));
+        assert_eq!(rated.players[0].user.as_deref(), Some("Ada"));
+        assert_eq!(rated.players[0].rating, Some((g1[0].rating, g4r[0].rating)));
+        assert_eq!(
+            record(&arena, "g3").players[0].rating,
+            Some((g4r[0].rating, g3[0].rating))
+        );
+        let shown = arena.profile("Ada").unwrap();
+        assert!(shown.recent.iter().any(|g| g.id == "g4"));
+        assert!(matches!(rate(&[], false), Err(Error::Conflict(_))));
+    }
+
+    #[test]
+    fn rating_a_voided_game_again_undoes_the_void() {
+        let arena = arena();
+        let names = ["Ada", "Bo", "Cy"];
+        let before = names.map(|n| (standing(&arena, n), tally(&arena, n)));
+        arena.void_ratings(&["g1".into()], VOID).unwrap();
+        let rated = arena.rate_games(&["g1".into()], &[], false).unwrap();
+        let mut added = rated.tallies.clone();
+        added.sort();
+        assert_eq!(added, [("Ada".into(), 1, 1), ("Bo".into(), 1, 0)]);
+        for (n, (s, t)) in names.iter().zip(before) {
+            let (now, then) = (standing(&arena, n), s);
+            assert!((now.0 - then.0).abs() < EPSILON, "{n}");
+            assert_eq!((now.1, now.2, tally(&arena, n)), (then.1, then.2, t));
+        }
+        let g1 = record(&arena, "g1");
+        assert!(g1.rated && g1.voided.is_none());
     }
 
     #[test]

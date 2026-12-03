@@ -1232,10 +1232,16 @@ game's files and record stay. Games voided before records kept that say only `ra
 false` and still count among their players' Arena games; `dominion games void
 --record-only ID...` marks them voided (when it is run) and takes them off those
 tallies, changing no rating, and refuses a game that is rated, voided already, or had a
-seat of no account. Before a planned restart, `dominion games drain --wait` stops official
+seat of no account. `dominion games rate ID... [--seat [GAME:]SEAT=ACCOUNT]... [--dry-run]`
+does the reverse: it rates finished unrated or voided games, giving each token seat named
+by `--seat` (numbered from 0) that account, counts each game for every account it didn't
+count for, and works every rating out again from the rated records, these among them, in
+the order the games ended. It refuses a game left with a seat of no account, or with one
+account in two seats, and, like a void, unless the records give exactly the ratings kept.
+Before a planned restart, `dominion games drain --wait` stops official
 accounts starting games and returns once none is running: the official server's clock
 runs while ours is down, and a restart mid-game can cost a seat the game. A restarted
-server starts undrained (`--cancel` stops draining without one). All four talk to
+server starts undrained (`--cancel` stops draining without one). All five talk to
 `control_socket`, which only the server's user can reach; the NixOS module sets it and
 installs `dominion-games` for root: `sudo dominion-games list`.
 

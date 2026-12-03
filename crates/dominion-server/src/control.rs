@@ -1,5 +1,5 @@
 //! The operator's socket: `dominion games` lists the games a running `dominion serve`
-//! hosts, retires them, voids finished rated games, and drains official accounts before
+//! hosts, retires them, voids finished rated games or rates unrated ones, and drains official accounts before
 //! a restart. A connection sends one request
 //! line and reads one reply line, both JSON. Only the socket's owner may connect.
 
@@ -25,6 +25,12 @@ pub enum Request {
         #[serde(default)]
         record_only: bool,
     },
+    Rate {
+        games: Vec<String>,
+        #[serde(default)]
+        seats: Vec<crate::arena::Seating>,
+        dry_run: bool,
+    },
     /// Start draining official accounts for a restart (or stop, with `cancel`): no new
     /// games start, and the reply lists those still running.
     Drain {
@@ -46,6 +52,10 @@ pub enum Reply {
     },
     Voided {
         voided: crate::arena::Voided,
+        dry_run: bool,
+    },
+    Rerated {
+        rerated: crate::arena::Rerated,
         dry_run: bool,
     },
     Draining {
@@ -143,6 +153,16 @@ fn handle(arena: &Arena, request: Request) -> Reply {
                 },
             }
         }
+        Request::Rate {
+            games,
+            seats,
+            dry_run,
+        } => match arena.rate_games(&games, &seats, dry_run) {
+            Ok(rerated) => Reply::Rerated { rerated, dry_run },
+            Err(e) => Reply::Error {
+                message: e.to_string(),
+            },
+        },
     }
 }
 

@@ -1082,6 +1082,16 @@ pub(super) fn set_record(tx: &Transaction<'_>, record: &GameRecord) -> Result<()
     Ok(())
 }
 
+/// Notes that account `user` played game `game`, which ended at `ended`.
+pub(super) fn add_player(tx: &Transaction<'_>, user: &str, ended: u64, game: &str) -> Result<()> {
+    let ended = ended.min(i64::MAX as u64) as i64;
+    tx.execute(
+        "INSERT OR IGNORE INTO game_players (user, ended, game) VALUES (?1, ?2, ?3)",
+        params![row_of(user), ended, game],
+    )?;
+    Ok(())
+}
+
 /// Sets account `user`'s rating, rated games, rated wins and rated ties.
 pub(super) fn set_rating(
     tx: &Transaction<'_>,
