@@ -139,7 +139,8 @@ impl Arena {
     /// Rates finished unrated (or voided) games: gives the seats in `seats` their
     /// accounts, counts the games for every account they didn't count for, and makes every
     /// rating what the rated games, these among them, make it, played again in the order
-    /// they ended. Every seat must end with an account of its own. Refuses unless the
+    /// they ended. A voided game's seat may be given another account. Every seat must end
+    /// with an account of its own. Refuses unless the
     /// records as they stand give exactly the ratings kept.
     pub fn rate_games(
         &self,
@@ -166,6 +167,7 @@ impl Arena {
             let kept = kept_standings(&mut played, &keys, &accounts, at)?;
             let mut tallies: Vec<(String, u32, u32)> = vec![];
             let mut joined: Vec<(String, String, u64)> = vec![];
+            let mut left: Vec<(String, String)> = vec![];
             for id in games {
                 let Some((r, users)) = played.iter_mut().find(|(r, _)| r.game_id == *id) else {
                     return Err(Error::NotFound(format!("no record of game {id}")));
@@ -178,15 +180,29 @@ impl Arena {
                 let counted: Vec<bool> = (r.players.iter())
                     .map(|p| p.kind.is_some() && r.voided.is_none())
                     .collect();
+                // A voided game was rated, so it can say who played each seat.
+                let old_keys = match r.voided {
+                    Some(_) => seat_keys(r, users, &names).map_err(Error::Conflict)?,
+                    None => vec![],
+                };
                 for s in seats.iter().filter(|s| s.game == *id) {
-                    let Some(p) = r.players.iter_mut().find(|p| p.seat == s.seat) else {
+                    let Some(i) = r.players.iter().position(|p| p.seat == s.seat) else {
                         return Err(Error::BadRequest(format!("{id} has no seat {}", s.seat)));
                     };
+                    let p = &mut r.players[i];
                     if p.kind.is_some() {
-                        return Err(Error::Conflict(format!(
-                            "{id}'s seat {} has an account already",
-                            s.seat
-                        )));
+                        // Its account still counts it unless it is voided.
+                        if r.voided.is_none() {
+                            return Err(Error::Conflict(format!(
+                                "{id}'s seat {} has an account already: void the game to \
+                                 give it another",
+                                s.seat
+                            )));
+                        }
+                        if let Some(old) = old_keys.get(i).cloned().flatten() {
+                            users.retain(|u| *u != old);
+                            left.push((old, id.clone()));
+                        }
                     }
                     let found = (accounts.iter())
                         .find(|a| a.name.eq_ignore_ascii_case(&s.account))
@@ -254,6 +270,9 @@ impl Arena {
             if !dry_run {
                 for (record, _) in &played {
                     db::set_record(tx, record)?;
+                }
+                for (user, game) in &left {
+                    db::remove_player(tx, user, game)?;
                 }
                 for (user, game, ended) in &joined {
                     db::add_player(tx, user, *ended, game)?;
@@ -844,6 +863,15 @@ mod tests {
         let shown = arena.profile("Ada").unwrap();
         assert!(shown.recent.iter().any(|g| g.id == "g4"));
         assert!(matches!(rate(&[], false), Err(Error::Conflict(_))));
+        // The seat was Cy's: voided, it is given to Cy instead, and Ada is as before.
+        arena.void_ratings(&["g4".into()], VOID).unwrap();
+        rate(&[seat_0("Cy")], false).unwrap();
+        assert_eq!(standing(&arena, "Ada").1, 2);
+        assert_eq!(tally(&arena, "Ada"), before[0].1);
+        assert_eq!(standing(&arena, "Cy").1, 3);
+        assert_eq!(record(&arena, "g4").players[0].user.as_deref(), Some("Cy"));
+        let shown = arena.profile("Ada").unwrap();
+        assert!(shown.recent.iter().all(|g| g.id != "g4"));
     }
 
     #[test]
