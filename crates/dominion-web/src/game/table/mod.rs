@@ -5,6 +5,7 @@
 //! answers through the [`interaction`](super::interaction) model: every target of the
 //! open decision has one [`Spot`] where it is clicked.
 
+mod fates;
 pub mod layout;
 pub mod model;
 mod motion;
@@ -828,6 +829,7 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
     let side_tab = use_signal(side::Tab::default);
     let mut started = use_signal(|| false);
     sound::use_sound(board_memo, game, muted);
+    let fate_flash = fates::use_flash(game);
     let mut viewport = use_signal(platform::viewport);
     use_future(move || async move {
         let mut eval = document::eval(VIEWPORT_JS);
@@ -916,6 +918,11 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         .as_ref()
         .is_some_and(|u| !u.inter.treasures.is_empty());
     let looking = Rc::new(looked_at(&b, ui_now.as_deref()));
+    // Where the decision's own window isn't.
+    let fate_low = match prompt::decision_window(ui_now.as_deref(), &sel, !looking.is_empty()) {
+        Some(low) => !low,
+        None => ui_now.as_ref().is_some_and(|u| u.piles_clickable()),
+    };
     rsx! {
         document::Style { "{CSS}" }
         style { "{extra_css}" }
@@ -965,6 +972,13 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                 busy: answering,
                 can_treasures,
                 looking: !looking.is_empty(),
+            }
+            fates::FateWindow {
+                board: b.clone(),
+                g: g.clone(),
+                log: Rc::new(log.clone()),
+                flash: fate_flash.read().clone(),
+                low: fate_low,
             }
             prompt::DecisionWindow { g: g.clone(), ui: ui_now.clone(), sel: sel.clone(), looking }
             if !starting {
@@ -1144,12 +1158,15 @@ fn looked_at(b: &Board, ui: Option<&Ui>) -> Vec<String> {
     let Some(z) = you.zones.iter().find(|z| z.key == "looking") else {
         return vec![];
     };
+    // A Boon or Hex turned over into the Reveal zone has a window of its own.
+    let card = |c: &String| !you.fates.contains(c);
     if !z.order.is_empty() {
-        return z.order.clone();
+        return z.order.iter().filter(|c| card(c)).cloned().collect();
     }
     z.zone
         .known
         .iter()
+        .filter(|s| card(&s.card))
         .flat_map(|s| std::iter::repeat_n(s.card.clone(), s.count as usize))
         .collect()
 }

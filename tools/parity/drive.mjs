@@ -189,13 +189,14 @@ export class Driver {
 
   /// Turns of "turn A, B" (or "spree") until `stop` holds before an answer of a turn, at
   /// most `limit` turns.
-  async until(stop, buys, { spree = false, limit = 100 } = {}) {
-    for (let i = 0; i < limit; i++) if (await this.turn(buys, spree, stop)) return;
+  async until(stop, buys, { spree = false, limit = 100, any = false } = {}) {
+    for (let i = 0; i < limit; i++) if (await this.turn(buys, spree, stop, any)) return;
     throw new Error(`no position met the condition in ${limit} turns`);
   }
 
-  /// One turn of whoever is deciding now. Returns true if `stop` stopped it.
-  async turn(buys, spree = false, stop = null) {
+  /// One turn of whoever is deciding now. Returns true if `stop` stopped it: at a turn's
+  /// moves, or with `any` at any decision.
+  async turn(buys, spree = false, stop = null, any = false) {
     const first = await this.deciding();
     if (!first) throw new Error('turn: nobody is deciding');
     const who = first.name;
@@ -205,7 +206,7 @@ export class Driver {
       if (!d) return false;
       if (d.name !== who && d.decision.kind === 'turn') return false;
       if (d.name === who && d.decision.kind === 'turn' && d.view.turn?.number !== turnNo) return false;
-      if (stop && d.decision.kind === 'turn' && stop(d)) return true;
+      if (stop && (any || d.decision.kind === 'turn') && stop(d)) return true;
       if (d.decision.kind !== 'turn') {
         await this.fallback(d);
         continue;

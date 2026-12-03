@@ -211,8 +211,9 @@ impl Geometry {
         }
     }
 
-    /// A window of `units` card widths (a landscape counts as two): centred over the
-    /// table, below the kingdom's top or, when a pile is to be clicked, over the hand.
+    /// A window of `units` card widths (a landscape counts as three, though it is drawn
+    /// two wide): centred over the table, below the kingdom's top or, when a pile is to
+    /// be clicked, over the hand.
     pub fn window(&self, units: f64, low: bool) -> Rect {
         let w = (48.0 * self.vw).min(30.0 * self.vh / FULL * (2.0 + 0.8 * units));
         let h = 32.0 * self.vh;

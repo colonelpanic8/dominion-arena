@@ -396,6 +396,11 @@ pub struct PlayerTable {
     /// dominion.games gives each card's set-aside cards a tab ("Set Aside (Archive)").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<SetAsideFor>,
+    /// The Boons and Hexes they have turned over and not yet put back, while they are
+    /// received (not those kept until Clean-up): dominion.games shows them in the
+    /// player's Reveal zone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fates: Vec<String>,
 }
 
 /// One source of a player's VP: `count` copies of a card they own, worth `vp` together,

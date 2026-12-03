@@ -1027,6 +1027,14 @@ impl Reducer {
                         })
                     })
                     .collect();
+                // Their server turns a Boon or Hex over into its receiver's Reveal zone.
+                let fates = (state.zones.iter())
+                    .filter(|z| z.owner == owner && zone_key(z.kind) == "looking")
+                    .flat_map(|z| self.knowledge.ordered(z.index))
+                    .filter_map(|(_, name)| self.catalog.card(name?).ok())
+                    .filter(|c| c.types.iter().any(|t| t == "Boon" || t == "Hex"))
+                    .map(|c| c.name.clone())
+                    .collect();
                 view::api::PlayerTable {
                     seat: owner as u8,
                     in_play,
@@ -1036,6 +1044,7 @@ impl Reducer {
                         .get(&(owner as u8))
                         .map(|score| score.parts.clone()),
                     set_aside: self.set_aside_for(owner),
+                    fates,
                 }
             })
             .collect();

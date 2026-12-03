@@ -651,6 +651,18 @@ export const SCENARIOS = [
     ],
   },
   {
+    name: 'hex-received',
+    about: 'a Hex being received: Alice answers it while it is turned over',
+    spec: {
+      kingdom: ['Skulk', 'Cursed Village', 'Leprechaun', 'Werewolf', 'Tormentor', 'Village', 'Smithy', 'Market', 'Festival', 'Cellar'],
+    },
+    steps: [
+      'villages',
+      'turns 8 Skulk, Tormentor, Werewolf, Silver',
+      (d) => d.until((x) => x.name === 'Alice' && ['Poverty', 'Fear', 'Haunting'].includes(x.decision.source), ['Gold', 'Skulk', 'Silver'], { any: true }),
+    ],
+  },
+  {
     name: 'heirlooms',
     about: "every Heirloom in the starting deck, some in the first turn's hand",
     spec: {

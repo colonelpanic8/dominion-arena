@@ -686,6 +686,7 @@ impl Table {
                             }
                         })
                         .collect(),
+                    fates: p.fates().iter().map(|c| c.name().to_string()).collect(),
                 })
                 .collect(),
             shadowed: view

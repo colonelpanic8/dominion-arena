@@ -591,6 +591,15 @@ impl<'a> PlayerView<'a> {
         &self.player.boons_kept
     }
 
+    /// The Boons and Hexes they took from their deck that are still out of it and not
+    /// kept until Clean-up: turned over, or being received.
+    pub fn fates(&self) -> Vec<Card> {
+        let kept = &self.player.boons_kept;
+        (self.player.fates.iter().copied())
+            .filter(|c| !kept.contains(c))
+            .collect()
+    }
+
     /// Their Adventures tokens and the pile each is on.
     pub fn tokens(&self) -> &'a BTreeMap<Token, Option<PileId>> {
         &self.player.tokens

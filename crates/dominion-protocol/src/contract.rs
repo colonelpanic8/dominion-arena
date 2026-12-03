@@ -262,6 +262,26 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
                 ));
             }
         }
+        let discarded = [&view.boons, &view.hexes]
+            .into_iter()
+            .flatten()
+            .flat_map(|d| &d.discard)
+            .collect::<Vec<_>>();
+        for card in &t.fates {
+            if view.boons.is_none() && view.hexes.is_none() {
+                out.push(format!(
+                    "{} has {card} out in a game without Boons or Hexes",
+                    p.name
+                ));
+            } else if discarded.contains(&card) {
+                out.push(format!(
+                    "{} has {card} out, which lies in its discard pile",
+                    p.name
+                ));
+            } else if p.boons.contains(card) {
+                out.push(format!("{} has {card} out and keeps it too", p.name));
+            }
+        }
         if t.discard_top.is_some() && p.discard.count == 0 {
             out.push(format!("{}'s empty discard pile has a top card", p.name));
         }

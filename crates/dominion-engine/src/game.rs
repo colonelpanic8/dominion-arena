@@ -108,6 +108,10 @@ pub struct Player {
     pub states: Vec<Card>,
     /// Boons received and kept until Clean-up (The Field's Gift, ...).
     pub boons_kept: Vec<Card>,
+    /// Boons and Hexes this player took from their deck or discard pile and hasn't put
+    /// back: being received, or kept (`boons_kept`).
+    #[serde(default)]
+    pub fates: Vec<Card>,
     /// Adventures tokens and the pile each is on (`None` for ones not on a pile).
     pub tokens: BTreeMap<Token, Option<PileId>>,
     /// The -1 Card token: the next draw removes it instead of drawing its first card.
@@ -1970,6 +1974,7 @@ impl Game {
             self.journal_fate_shuffled(hexes);
         }
         let card = self.fates(hexes).draw.pop()?;
+        self.players[p.index()].fates.push(card);
         self.journal_fate(card, crate::journal::Spot::Player(p));
         Some(card)
     }
@@ -1985,6 +1990,9 @@ impl Game {
     /// Puts the Boon or Hex `card` on its discard pile.
     pub(crate) fn discard_fate(&mut self, card: Card) {
         self.fates(card.kind() == Kind::Hex).discard.push(card);
+        for p in &mut self.players {
+            p.fates.retain(|&c| c != card);
+        }
         self.journal_fate(card, crate::journal::Spot::Discard);
     }
 
@@ -1998,6 +2006,7 @@ impl Game {
         } else {
             return;
         }
+        self.players[p.index()].fates.push(card);
         self.journal_fate(card, crate::journal::Spot::Player(p));
     }
 
