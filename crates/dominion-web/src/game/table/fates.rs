@@ -96,8 +96,8 @@ pub fn use_flash(game: GameCtx) -> Signal<Vec<Shown>> {
         let before = seen.replace(last);
         let got = match (before, last) {
             (Some(b), Some(l)) if l > b => {
-                let entries: Vec<LogEntry> = st.log.iter().filter(|e| e.seq > b).cloned().collect();
-                received(&entries, &cards.peek())
+                let start = st.log.partition_point(|e| e.seq <= b);
+                received(&st.log[start..], &cards.peek())
             }
             _ => vec![],
         };
@@ -126,13 +126,22 @@ pub fn use_flash(game: GameCtx) -> Signal<Vec<Shown>> {
 pub fn FateWindow(
     board: Rc<Board>,
     g: Rc<Geometry>,
-    log: Rc<Vec<LogEntry>>,
+    ui: Option<Rc<super::Ui>>,
     flash: Vec<Shown>,
-    low: bool,
+    looking: bool,
 ) -> Element {
     let cards = use_cards();
     let mut hidden = use_signal(|| None::<Vec<String>>);
-    let items = shown(&board, &log, &flash, &cards);
+    let ctx = super::use_table();
+    let game = crate::game::use_game();
+    if flash.is_empty() && board.players().all(|p| p.fates.is_empty()) {
+        return rsx! {};
+    }
+    let low = match super::prompt::decision_window(ui.as_deref(), &ctx.selection(), looking) {
+        Some(low) => !low,
+        None => ui.as_ref().is_some_and(|u| u.piles_clickable()),
+    };
+    let items = shown(&board, &game.state.read().log, &flash, &cards);
     let names: Vec<String> = items.iter().map(|s| s.card.clone()).collect();
     if items.is_empty() || hidden.read().as_ref() == Some(&names) {
         return rsx! {};

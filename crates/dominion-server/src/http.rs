@@ -54,6 +54,14 @@ pub fn router(
         .public_url
         .as_deref()
         .map(|u| u.trim_end_matches('/'));
+    let cards_json: Bytes = serde_json::to_vec(
+        &Card::ALL
+            .iter()
+            .map(|&c| card_info(c, &options.online_cards))
+            .collect::<Vec<_>>(),
+    )
+    .expect("card catalog is serializable")
+    .into();
     let state = Api {
         hub: arena.hub.clone(),
         arena,
@@ -64,7 +72,7 @@ pub fn router(
         origin: public.map(|u| Arc::new(u.to_ascii_lowercase())),
         official_server: options.official_server.clone(),
         native_web_dir: options.web_dir.clone(),
-        online_cards: options.online_cards.clone(),
+        cards_json,
     };
     let api = Router::new()
         .route("/cards", get(cards))
@@ -547,7 +555,7 @@ struct Api {
     origin: Option<Arc<String>>,
     official_server: Option<Arc<crate::official_host::Host>>,
     native_web_dir: Option<std::path::PathBuf>,
-    online_cards: Arc<crate::online::OnlineCards>,
+    cards_json: Bytes,
 }
 
 pub(crate) struct Error {
@@ -831,13 +839,12 @@ pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> Card
     }
 }
 
-async fn cards(State(api): State<Api>) -> axum::Json<Vec<CardInfo>> {
-    axum::Json(
-        Card::ALL
-            .iter()
-            .map(|&c| card_info(c, &api.online_cards))
-            .collect(),
+async fn cards(State(api): State<Api>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        api.cards_json.clone(),
     )
+        .into_response()
 }
 
 fn web_settings(api: &Api, ident: Option<&Ident>) -> WebSettings {
@@ -894,7 +901,9 @@ async fn list(
     q: Queried<GamesQuery>,
 ) -> Json<Vec<dominion_protocol::api::GameSummary>> {
     let q = query(q)?;
-    Ok(axum::Json(api.hub.list_of(q.id.as_deref(), q.running)))
+    Ok(axum::Json(
+        blocking(move || Ok(api.hub.list_of(q.id.as_deref(), q.running))).await?,
+    ))
 }
 
 async fn create(
@@ -1030,12 +1039,11 @@ async fn watch(
     let view_query = query(view_query)?;
     let from = view_query.log_from.unwrap_or(0);
     if let Some(step) = view_query.step {
-        return Ok(axum::Json(api.hub.replay_view(
-            &id,
-            step,
-            from,
-            view_query.as_seat,
-        )?));
+        let hub = api.hub.clone();
+        let id = id.clone();
+        let as_seat = view_query.as_seat;
+        let view = blocking(move || Ok(hub.replay_view(&id, step, from, as_seat)?)).await?;
+        return Ok(axum::Json(view));
     }
     // Whoever holds a seat for its model plays it from that seat's view.
     let held = (ident.as_ref())
@@ -1682,7 +1690,8 @@ async fn say(
 }
 
 async fn profile(State(api): State<Api>, Path(name): Path<String>) -> Json<Profile> {
-    Ok(axum::Json(api.arena.profile(&name)?))
+    let arena = api.arena.clone();
+    Ok(axum::Json(blocking(move || arena.profile(&name)).await?))
 }
 
 #[derive(Deserialize, Default)]
@@ -1692,7 +1701,10 @@ struct ListQuery {
 
 async fn leaderboard(State(api): State<Api>, list: Queried<ListQuery>) -> Json<Leaderboard> {
     let limit = query(list)?.limit.unwrap_or(50);
-    Ok(axum::Json(api.arena.leaderboard(limit)?))
+    let arena = api.arena.clone();
+    Ok(axum::Json(
+        blocking(move || arena.leaderboard(limit)).await?,
+    ))
 }
 
 async fn opponents(
@@ -1700,13 +1712,22 @@ async fn opponents(
     Path(name): Path<String>,
     q: Queried<HeadToHeadQuery>,
 ) -> Json<HeadToHead> {
-    Ok(axum::Json(api.arena.head_to_head(&name, &query(q)?)?))
+    let q = query(q)?;
+    let arena = api.arena.clone();
+    Ok(axum::Json(
+        blocking(move || arena.head_to_head(&name, &q)).await?,
+    ))
 }
 
 async fn official_player(State(api): State<Api>, Path(name): Path<String>) -> Json<OfficialPlayer> {
-    Ok(axum::Json(api.arena.official_player(&name)?))
+    let arena = api.arena.clone();
+    Ok(axum::Json(
+        blocking(move || arena.official_player(&name)).await?,
+    ))
 }
 
 async fn history(State(api): State<Api>, q: Queried<HistoryQuery>) -> Json<History> {
-    Ok(axum::Json(api.arena.history(&query(q)?)?))
+    let q = query(q)?;
+    let arena = api.arena.clone();
+    Ok(axum::Json(blocking(move || arena.history(&q)).await?))
 }

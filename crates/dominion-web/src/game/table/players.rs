@@ -34,21 +34,28 @@ fn zone_popup(title: String, z: &Zone, note: Option<String>) -> Popup {
 #[component]
 fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usize) -> Element {
     let ctx = use_table();
+    let game = crate::game::use_game();
     let assets = use_assets();
     let p = &player;
     let seat = p.seat;
     let cube = assets.file_url(&cube_icon(seat));
     let account = p.account.clone();
     let away = account.as_ref().is_some_and(|a| !a.connected);
-    let clock = crate::game::use_clock().and_then(|c| crate::game::meta::seat_clock(&c, seat));
+    let has_clock = use_memo(use_reactive!(|seat| {
+        game.state
+            .read()
+            .meta
+            .clock
+            .as_ref()
+            .and_then(|c| c.left.get(usize::from(seat)))
+            .is_some()
+    }));
     // The name shrinks to fit beside the VP shield (and the connection mark).
     let vh = at.h / if you { 6.0 } else { 5.5 };
     let chars = p.name.chars().count().max(1) as f64;
-    let beside =
-        if p.account.is_some() { 7.5 } else { 5.5 } + if clock.is_some() { 5.0 } else { 0.0 };
+    let beside = if p.account.is_some() { 7.5 } else { 5.5 } + if has_clock() { 5.0 } else { 0.0 };
     let name_px = (2.5 * vh).min((at.w - beside * vh) / (0.55 * chars));
     let score = super::score::score_popup(p);
-    let scored = (ctx.popup.read().as_ref()).is_some_and(|(q, _)| *q == score);
     rsx! {
         div {
             class: "dt-bar {seat_class(seat)}",
@@ -74,29 +81,9 @@ fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usiz
                         title: "{a.title()}",
                     }
                 }
-                if let Some(c) = &clock {
-                    span {
-                        class: "dt-clock",
-                        class: if c.running { "dt-clock-running" },
-                        class: if let Some(level) = c.level { "dt-clock-{level}" },
-                        title: if c.running { "Time left: running" } else { "Time left" },
-                        "data-clock": "{seat}",
-                        if let Some(free) = &c.free {
-                            span { class: "dt-clock-free", title: "Free time for this decision", "{free}" }
-                        }
-                        "{c.text}"
-                    }
-                }
+                PlayerClock { seat }
                 if let Some(vp) = p.vp {
-                    span {
-                        class: "dt-vp",
-                        class: if scored { "dt-vp-open" },
-                        "data-vp": "{seat}",
-                        onmouseenter: { let p = score.clone(); move |_| ctx.peek_open(p.clone()) },
-                        onmouseleave: move |_| ctx.peek_close(),
-                        onclick: { let p = score.clone(); move |e| { e.stop_propagation(); ctx.open(p.clone()); } },
-                        "{vp}"
-                    }
+                    VpShield { seat, vp, score }
                 }
             }
             div { class: "dt-bar-bottom",
@@ -125,6 +112,45 @@ fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usiz
                     span { class: "dt-bar-who", "data-level": "{seat}", title: "{title}", "{text}" }
                 }
             }
+        }
+    }
+}
+
+/// A seat's live chess clock, isolated so clock ticks don't re-render the rest of the bar.
+#[component]
+fn PlayerClock(seat: u8) -> Element {
+    let Some(c) = crate::game::use_seat_clock(seat) else {
+        return rsx! {};
+    };
+    rsx! {
+        span {
+            class: "dt-clock",
+            class: if c.running { "dt-clock-running" },
+            class: if let Some(level) = c.level { "dt-clock-{level}" },
+            title: if c.running { "Time left: running" } else { "Time left" },
+            "data-clock": "{seat}",
+            if let Some(free) = &c.free {
+                span { class: "dt-clock-free", title: "Free time for this decision", "{free}" }
+            }
+            "{c.text}"
+        }
+    }
+}
+
+/// A player's VP shield, isolated so hovering popups doesn't re-render the rest of the bar.
+#[component]
+fn VpShield(seat: u8, vp: i32, score: Popup) -> Element {
+    let ctx = use_table();
+    let scored = (ctx.popup.read().as_ref()).is_some_and(|(q, _)| *q == score);
+    rsx! {
+        span {
+            class: "dt-vp",
+            class: if scored { "dt-vp-open" },
+            "data-vp": "{seat}",
+            onmouseenter: { let p = score.clone(); move |_| ctx.peek_open(p.clone()) },
+            onmouseleave: move |_| ctx.peek_close(),
+            onclick: { let p = score.clone(); move |e| { e.stop_propagation(); ctx.open(p.clone()); } },
+            "{vp}"
         }
     }
 }
@@ -341,10 +367,11 @@ fn PlayerTabs(player: PlayerEntry, g: Rc<Geometry>, you: bool, show_in_play: boo
 }
 
 #[component]
-pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>, active: Option<u8>) -> Element {
+pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>) -> Element {
     let ctx = use_table();
     let cards = use_cards();
     let b = &board;
+    let active = super::active_opponent(b, *ctx.chosen_opponent.read());
     let them = active.and_then(|s| b.others().iter().find(|o| o.seat == s).cloned());
     rsx! {
         for (o, r) in b.others().iter().zip(g.opponent_bars.iter()) {
@@ -422,10 +449,22 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>, active: Option<u8>) -> Eleme
 /// last and stepping down 0, 4 and 8vh in turn: dominion.games' row, in which the
 /// overlap says nothing about which card played which.
 #[component]
-pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Selection) -> Element {
+pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Element {
+    let ctx = use_table();
     let pa = &board.play_area;
     let Some(who) = pa.player.clone() else {
         return rsx! {};
+    };
+    let yours = board.you.as_ref().is_some_and(|y| y.seat == who.seat);
+    let sel = if yours
+        && ui.as_ref().is_some_and(|u| {
+            u.spots
+                .iter()
+                .any(|s| matches!(s, Spot::InPlay(_) | Spot::Ability))
+        }) {
+        ctx.selection()
+    } else {
+        Selection::default()
     };
     let cards = use_cards();
     let assets = use_assets();
@@ -433,7 +472,6 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
     let pig = (assets.card("Enchantress"))
         .and_then(|f| f.pig_art())
         .filter(|p| assets.has(p));
-    let yours = board.you.as_ref().is_some_and(|y| y.seat == who.seat);
     let theirs = board.front().is_none_or(|f| f.seat != who.seat);
     let mut slots: Vec<Stack> = pa.order.clone();
     let shown: u32 = slots.iter().map(|s| s.count).sum();
@@ -880,9 +918,15 @@ fn DecksCounts(board: Rc<Board>) -> Element {
 /// The area of the seat's own player: their bar, deck and discard pile, hand and tabs.
 /// Someone watching sees the first player there.
 #[component]
-pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Selection) -> Element {
+pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Element {
     let Some(you) = board.front().cloned() else {
         return rsx! {};
+    };
+    let ctx = use_table();
+    let sel = if ui.is_some() {
+        ctx.selection()
+    } else {
+        Selection::default()
     };
     let watching = board.watching;
     let deck = deck_popup(&you);
@@ -894,7 +938,6 @@ pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>, sel: Sele
     let your_turn = board.play_area.player.as_ref().map(|w| w.seat) == Some(you.seat);
     let cards = use_cards();
     let click_answers = ui.as_ref().is_some_and(|u| u.click_answers);
-    let ctx = use_table();
     // dominion.games puts the game's first Way on each Action card in your own hand.
     let first_way = (!watching)
         .then(|| board.landscapes.iter().find(|l| l.kind == "way"))

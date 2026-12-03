@@ -176,6 +176,52 @@ pub fn CardView(
     #[props(default = VNode::empty())] children: Element,
 ) -> Element {
     let cards = use_cards();
+    let info = cards.get(&name);
+    let is_landscape = info.is_some_and(layout::is_landscape);
+    let ratio = layout::ratio(is_landscape, size);
+    let landscape = if is_landscape {
+        "dc-landscape"
+    } else {
+        "dc-portrait"
+    };
+    rsx! {
+        div {
+            class: "dc-card {size.class()} {landscape} {class}",
+            style: "aspect-ratio: {1.0 / ratio};",
+            "data-card": "{name}",
+            CardFace {
+                name: name.clone(),
+                size,
+                cost,
+                shifted,
+                pile,
+                attached,
+                inset,
+                title,
+                inverted,
+                art,
+            }
+            div { class: "dc-overlay", {children} }
+        }
+    }
+}
+
+/// The card face itself, kept free of `Element` props so Dioxus skips re-rendering it
+/// whenever only the surrounding wrapper or overlay changes (hover movement, selection).
+#[component]
+fn CardFace(
+    name: String,
+    size: CardSize,
+    cost: Option<dominion_protocol::Cost>,
+    shifted: bool,
+    pile: Option<Vec<String>>,
+    attached: Option<String>,
+    inset: bool,
+    title: Option<String>,
+    inverted: bool,
+    art: Option<String>,
+) -> Element {
+    let cards = use_cards();
     let assets = use_assets();
     let live_types = try_use_context::<CardTypeContext>().map(|ctx| ctx.0());
     let estate = live_types
@@ -189,7 +235,7 @@ pub fn CardView(
     });
     let price = price(cost, info.as_ref().and_then(|c| c.cost));
     let m = measure::measurer(assets.fonts);
-    let body = match &info {
+    match &info {
         Some(info) => draw(
             info,
             size,
@@ -212,23 +258,6 @@ pub fn CardView(
             m.as_ref(),
         ),
         None => draw_unknown(&name, size, &assets, m.as_ref()),
-    };
-    let ratio = info
-        .as_ref()
-        .map_or(layout::ratio(false, size), |c| Shape::of(c).ratio(size));
-    let landscape = if info.as_ref().is_some_and(layout::is_landscape) {
-        "dc-landscape"
-    } else {
-        "dc-portrait"
-    };
-    rsx! {
-        div {
-            class: "dc-card {size.class()} {landscape} {class}",
-            style: "aspect-ratio: {1.0 / ratio};",
-            "data-card": "{name}",
-            {body}
-            div { class: "dc-overlay", {children} }
-        }
     }
 }
 
@@ -273,7 +302,10 @@ pub fn CardHover(name: String, children: Element) -> Element {
     let height = width * layout::ratio(landscape, CardSize::Full) as f64;
     let place = move |e: MouseEvent| {
         let p = e.client_coordinates();
-        at.set(Some((p.x, p.y)));
+        let next = Some((p.x.round(), p.y.round()));
+        if *at.peek() != next {
+            at.set(next);
+        }
     };
     let popup = (*at.read()).map(|(x, y)| {
         let (vw, vh) = platform::viewport();
@@ -519,7 +551,7 @@ fn draw(
         });
     let lines = match online {
         Some(_) => vec![],
-        None if inverted => vec![],
+        None if size != CardSize::Full || inverted => vec![],
         None => text::parse(&info.text),
     };
     let (heirloom, body): (Vec<Line>, Vec<Line>) = lines

@@ -65,6 +65,18 @@ pub fn GameBrowser(
     let mut rated = use_signal(|| false);
     let mut voided = use_signal(|| false);
     let mut text = use_signal(String::new);
+    let mut debounced_text = use_signal(String::new);
+    use_resource(move || {
+        let value = text();
+        async move {
+            if !value.trim().is_empty() {
+                crate::platform::sleep(250).await;
+            }
+            if *debounced_text.peek() != value {
+                debounced_text.set(value);
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let mut more = use_signal(Vec::<PastGame>::new);
     let mut more_next = use_signal(|| None::<Option<u64>>);
@@ -88,7 +100,7 @@ pub fn GameBrowser(
         player: named.clone(),
         rated: rated(),
         voided: voided(),
-        q: Some(text()).filter(|t| !t.trim().is_empty()),
+        q: Some(debounced_text()).filter(|t| !t.trim().is_empty()),
         vs: vs().map(|(key, _)| key),
         limit: Some(PAGE),
         before: None,

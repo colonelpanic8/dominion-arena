@@ -52,10 +52,8 @@ fn take(mut state: Signal<GameState>, sv: SeatView, onward: bool) {
         table::before_change();
     } else {
         let jumps = st.jumps + 1;
-        *st = GameState {
-            jumps,
-            ..GameState::default()
-        };
+        st.reset();
+        st.jumps = jumps;
     }
     st.server_ahead = ahead;
     st.apply(sv);

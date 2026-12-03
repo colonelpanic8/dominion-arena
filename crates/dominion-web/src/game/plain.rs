@@ -255,7 +255,7 @@ fn PlayerBox(
     level: Option<f64>,
 ) -> Element {
     let p = &player;
-    let clock = super::use_clock().and_then(|c| meta::seat_clock(&c, p.index));
+    let clock = super::use_seat_clock(p.index);
     let mut extras = token_list(&p.tokens);
     for (token, pile) in &p.adventure_tokens {
         extras.push(match pile {

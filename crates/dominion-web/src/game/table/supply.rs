@@ -117,12 +117,17 @@ fn kingdom(b: &Board) -> Vec<PileEntry> {
 }
 
 #[component]
-pub fn SupplyArea(
-    board: Rc<Board>,
-    g: Rc<Geometry>,
-    ui: Option<Rc<Ui>>,
-    sel: Selection,
-) -> Element {
+pub fn SupplyArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Element {
+    let ctx = use_table();
+    let sel = if ui.as_ref().is_some_and(|u| {
+        u.spots
+            .iter()
+            .any(|s| matches!(s, Spot::Pile(_) | Spot::Landscape(_)))
+    }) {
+        ctx.selection()
+    } else {
+        Selection::default()
+    };
     let (victory, treasures) = basic_columns(&board);
     let kingdom = kingdom(&board);
     let wide = wides(&board);

@@ -415,11 +415,15 @@ fn a_change_giving_the_end_of_the_log_goes_on_only_from_the_view_it_names() {
         (4, 0, &["a plays 2 Coppers"][..], &["a plays 2 Coppers"][..]),
         (5, 1, &["b"], &["a plays 2 Coppers", "b"]),
         (5, 2, &[], &["a plays 2 Coppers", "b"]),
+        (6, 1, &["c"], &["a plays 2 Coppers", "c"]),
         (7, 1, &[], &["a plays 2 Coppers"]),
     ] {
         let (sv, t) = tail(version, st.version, from, given);
         assert!(st.follows(&sv, t), "version {version}");
+        let changed = texts(&st) != log;
+        let revision = st.log_gen;
         st.apply_tail(sv, t);
+        assert_eq!(st.log_gen != revision, changed);
         assert_eq!(st.version, version);
         assert_eq!(texts(&st), log);
         assert_eq!(
