@@ -245,14 +245,17 @@ fn apply(
     let mut st = state.write();
     match update.game {
         Some(sv) => {
-            game.set(sv.view.game.id.clone().unwrap_or_default());
+            let id = sv.view.game.id.as_deref().unwrap_or_default();
+            if *game.peek() != id {
+                game.set(id.to_owned());
+            }
             st.server_ahead = crate::game::server_ahead(sv.meta.now, st.server_ahead);
             match update.log_tail {
                 Some(tail) => st.apply_tail(sv, tail),
                 None => st.apply_whole(sv),
             }
         }
-        None => *st = GameState::default(),
+        None => st.reset(),
     }
     st.chat = update.chat;
     st.error = update
@@ -318,6 +321,7 @@ pub fn OnlinePage(account: Option<String>) -> Element {
                     if matches!(e.status, 401 | 403) {
                         current.view = None;
                         current.log.clear();
+                        current.log_gen += 1;
                     }
                     current.error = Some(e.to_string());
                 }

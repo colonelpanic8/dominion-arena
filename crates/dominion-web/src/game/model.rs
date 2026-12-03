@@ -782,15 +782,16 @@ pub fn use_unread_evaluations(looking: bool) -> usize {
     }
 }
 
-/// The agents' transcript for the pane that shows it: loaded once it is first in view
-/// (`looking`), and followed from then on.
+/// The agents' transcript for the pane that shows it: loaded and followed while it is in
+/// view (`looking`), paused when another tab is shown, and caught up from `timeline.next`
+/// when revisited.
 pub fn use_agents(looking: bool) -> (crate::transcript::Feed, crate::transcript::Show) {
     let offers = use_game().offers;
-    let mut opened = use_signal(|| false);
-    let game = use_memo(move || opened().then(|| offers.read().transcript.clone()).flatten());
-    if looking && !opened() {
-        opened.set(true);
+    let mut active = use_signal(|| looking);
+    if *active.peek() != looking {
+        active.set(looking);
     }
+    let game = use_memo(move || active().then(|| offers.read().transcript.clone()).flatten());
     (
         crate::transcript::use_feed(game),
         crate::transcript::use_show(),

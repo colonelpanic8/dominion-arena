@@ -989,8 +989,16 @@ fn a_finished_game_that_can_be_undone_converts_and_is_served_once_it_cannot_chan
 
     // Undone, and played on differently: the old stream is set aside, never served.
     let seats = seats(&hub, dir, "g4");
+    assert!(hub.list_of(Some("g4"), true).is_empty());
     let middle = before_undo.game().log().len() / 2;
     assert!(hub.undo(&seats[0], Some(middle)).unwrap());
+    assert_eq!(
+        hub.list_of(None, true)
+            .iter()
+            .filter(|g| g.game_id == "g4")
+            .count(),
+        1
+    );
     assert!(!path.exists());
     assert_eq!(
         fs::read(dir.join("g4.stale.events.cbor")).unwrap(),

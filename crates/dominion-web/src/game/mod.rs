@@ -244,7 +244,7 @@ pub(crate) fn server_ahead(server_now: u64, was: i64) -> i64 {
 }
 
 /// The deciding seat's time running out, when there is something to say about it; the
-/// calling component is drawn again every second while it counts down.
+/// calling component is drawn again only when the notice actually changes.
 pub fn use_forfeit() -> Option<(meta::Forfeit, String)> {
     let game = use_game();
     let mut now = use_signal(now_ms);
@@ -260,40 +260,55 @@ pub fn use_forfeit() -> Option<(meta::Forfeit, String)> {
             }
         }
     });
-    let st = game.state.read();
-    let view = st.view.as_ref()?;
-    let server_now = match now() {
-        0 => 0,
-        here => (here as i64 + st.server_ahead).max(1) as u64,
-    };
-    let f = meta::forfeit(&st.meta, st.deciding, view.seat, server_now)?;
-    let names = logfmt::names(view);
-    let name = names.get(usize::from(f.seat)).cloned().unwrap_or_default();
-    let text = f.text(&name);
-    Some((f, text))
+    let value = use_memo(move || {
+        let st = game.state.read();
+        let view = st.view.as_ref()?;
+        let server_now = match now() {
+            0 => 0,
+            here => (here as i64 + st.server_ahead).max(1) as u64,
+        };
+        let f = meta::forfeit(&st.meta, st.deciding, view.seat, server_now)?;
+        let names = logfmt::names(view);
+        let name = names.get(usize::from(f.seat)).cloned().unwrap_or_default();
+        let text = f.text(&name);
+        Some((f, text))
+    });
+    value()
 }
 
-/// The game's chess clock as it stands now, if it has one; the calling component is
-/// drawn again as the running seat's time counts down.
-pub fn use_clock() -> Option<dominion_protocol::lobby::ClockView> {
+/// One seat's chess clock as it stands now, if the game has one; ticks only while
+/// `seat`'s clock is running, and only re-renders the caller when the displayed clock
+/// changes.
+pub fn use_seat_clock(seat: u8) -> Option<meta::SeatClock> {
     let game = use_game();
+    let mut seat_sig = use_signal(|| seat);
+    if *seat_sig.peek() != seat {
+        seat_sig.set(seat);
+    }
     let mut now = use_signal(now_ms);
     use_future(move || async move {
         while now_ms() != 0 {
-            platform::sleep(250).await;
+            let has_clock = game.state.peek().meta.clock.is_some();
+            platform::sleep(if has_clock { 250 } else { 1000 }).await;
+            let s = *seat_sig.peek();
             let st = game.state.peek();
-            if st.meta.clock.as_ref().is_some_and(|c| c.running.is_some()) {
+            if st.meta.clock.as_ref().is_some_and(|c| c.running == Some(s)) {
                 now.set(now_ms());
             }
         }
     });
-    let st = game.state.read();
-    let clock = st.meta.clock.as_ref()?;
-    let server_now = match now() {
-        0 => 0,
-        here => (here as i64 + st.server_ahead).max(1) as u64,
-    };
-    Some(meta::clock_at(clock, st.meta.now, server_now))
+    let value = use_memo(move || {
+        let s = seat_sig();
+        let st = game.state.read();
+        let clock = st.meta.clock.as_ref()?;
+        let server_now = match now() {
+            0 => 0,
+            here => (here as i64 + st.server_ahead).max(1) as u64,
+        };
+        let clock = meta::clock_at(clock, st.meta.now, server_now);
+        meta::seat_clock(&clock, s)
+    });
+    value()
 }
 
 /// How a page reaches its game: as a seat, by its token, or as someone watching, by the
@@ -893,7 +908,7 @@ pub fn GamePage(id: String) -> Element {
         if let Some(t) = driver.take() {
             t.cancel();
         }
-        state.set(GameState::default());
+        state.write().reset();
         if let Some(via) = via {
             driver.set(Some(spawn(drive(live, via))));
         }

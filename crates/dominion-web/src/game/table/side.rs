@@ -14,7 +14,6 @@ use crate::game::score::{self, Source};
 use crate::game::{chat, menu, model, use_game};
 use crate::notes::{Note, Notes};
 use dioxus::prelude::*;
-use dominion_protocol::LogEntry;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -95,7 +94,7 @@ fn line_notes(lines: &[LogLine], until: usize, notes: &Notes) -> Vec<Vec<Note>> 
 /// A turn's header, which opens and closes it, with what each player gained (+) and
 /// trashed (−) in it.
 #[component]
-fn TurnHead(turn: LogTurn, short: Vec<String>, open: bool, ontoggle: EventHandler) -> Element {
+fn TurnHead(turn: Rc<LogTurn>, short: Vec<String>, open: bool, ontoggle: EventHandler) -> Element {
     let head = turn.head.as_ref().expect("a turn's header");
     let owner = head.player;
     let mut players = turn.changed_players();
@@ -187,8 +186,6 @@ impl Tab {
 pub fn Column(
     g: Rc<Geometry>,
     tab: Signal<Tab>,
-    entries: Vec<LogEntry>,
-    names: Vec<String>,
     game_id: Option<String>,
     board: Rc<Board>,
     muted: Signal<bool>,
@@ -198,9 +195,7 @@ pub fn Column(
     let game = use_game();
     let ctx = use_context::<TableCtx>();
     let offers = game.offers.read().clone();
-    let st = game.state.read();
-    let shown = st.view.as_ref().and_then(|v| v.seat);
-    drop(st);
+    let shown = use_memo(move || game.state.read().view.as_ref().and_then(|v| v.seat))();
     let seats = game.models.listed();
     let tabs: Vec<Tab> = [
         Some(Tab::Log),
@@ -251,7 +246,7 @@ pub fn Column(
             }
             // Kept while another tab shows: it holds which turns are open.
             div { class: "dt-side-pane", hidden: current != Tab::Log,
-                Log { entries, names, game_id, board: board.clone(), shown: current == Tab::Log }
+                Log { game_id, board: board.clone(), shown: current == Tab::Log }
                 More { board: board.clone() }
                 div { class: "dt-side-tools dt-controls",
                     button {
@@ -287,23 +282,32 @@ pub fn Column(
 /// The log, a turn to a group that opens and closes, following its end unless scrolled
 /// up. The last round's turns are open until someone opens or closes them.
 #[component]
-fn Log(
-    entries: Vec<LogEntry>,
-    names: Vec<String>,
-    game_id: Option<String>,
-    board: Rc<Board>,
-    shown: bool,
-) -> Element {
-    let cards = use_cards();
-    let turns = use_memo(use_reactive!(|entries, names| {
-        log_turns(&entries, &names, &cards)
-    }));
+fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
+    let game = use_game();
+    let cards = use_context::<crate::app::Cards>().0;
+    let log_key = use_memo(move || {
+        let st = game.state.read();
+        let names = st
+            .view
+            .as_ref()
+            .map(crate::game::logfmt::names)
+            .unwrap_or_default();
+        (st.log_gen, st.log.len(), names)
+    });
+    let turns = use_memo(move || {
+        let (_, _, names) = log_key();
+        let st = game.state.peek();
+        log_turns(&st.log, &names, &cards.read())
+            .into_iter()
+            .map(Rc::new)
+            .collect::<Vec<_>>()
+    });
+    let (_, len, names) = log_key();
     let mut toggled = use_signal(HashMap::<usize, bool>::new);
     let short = initials(&names);
     let header =
         crate::game::meta::log_header(game_id.as_deref(), board.rated, board.voided, board.timed);
     let mut stick = use_signal(|| true);
-    let len = entries.len();
     use_effect(use_reactive!(|len, shown| {
         let _ = len;
         if shown && *stick.peek() {
@@ -313,8 +317,7 @@ fn Log(
         }
     }));
     let turns = turns.read();
-    let notes = crate::game::use_game().notes;
-    let notes = notes.read();
+    let notes = game.notes.read();
     // Where each turn's lines end: at the next turn's first line, so that a note placed
     // at that turn's header is on the line before it.
     let ends: Vec<usize> = (turns.iter().skip(1))
@@ -353,7 +356,11 @@ fn Log(
                     {
                         let key = t.head.as_ref().map_or(0, |h| h.seq);
                         let open = toggled.read().get(&key).copied().unwrap_or(i >= recent);
-                        let said = line_notes(&t.lines, end, &notes);
+                        let said = if open {
+                            line_notes(&t.lines, end, &notes)
+                        } else {
+                            vec![]
+                        };
                         rsx! {
                             li { key: "{key}", class: "dt-log-group",
                                 TurnHead {

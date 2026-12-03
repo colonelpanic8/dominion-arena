@@ -475,6 +475,12 @@ impl Db {
     ) -> Result<dominion_protocol::transcript::TranscriptPage> {
         use dominion_protocol::transcript::{TranscriptEntry, TranscriptKind, TranscriptPage};
         let conn = lock(&self.conn);
+        let high_water: Option<u64> = if notes {
+            conn.prepare_cached("SELECT MAX(sequence) FROM agent_transcript WHERE game=?1")?
+                .query_row([game], |row| row.get(0))?
+        } else {
+            None
+        };
         let kinds = if notes {
             let kinds: Vec<String> = (TranscriptKind::FOR_NOTES.iter())
                 .map(|k| serde_json::to_string(k).map(|k| k.replace('"', "'")))
@@ -513,6 +519,11 @@ impl Db {
         let more = entries.len() > 200;
         entries.truncate(200);
         let next = entries.last().map_or(after, |e| e.sequence);
+        let next = if more {
+            next
+        } else {
+            next.max(high_water.unwrap_or(after))
+        };
         Ok(TranscriptPage {
             entries,
             next,
@@ -1231,6 +1242,29 @@ mod transcript_tests {
             ]
         );
         assert_eq!(page.next, 6);
+        let mut entry = page.entries[0].activity.clone();
+        entry.kind = TranscriptKind::Reasoning;
+        entry.offset = 7;
+        db.append_transcript("g1", 0, "Agent", &[entry.clone()])
+            .unwrap();
+        let skipped = db.transcript("g1", page.next, true).unwrap();
+        assert!(skipped.entries.is_empty());
+        assert_eq!(skipped.next, 7);
+
+        entry.kind = TranscriptKind::Why;
+        let batch = (8..=208)
+            .map(|offset| TranscriptInput {
+                offset,
+                ..entry.clone()
+            })
+            .collect::<Vec<_>>();
+        db.append_transcript("g1", 0, "Agent", &batch).unwrap();
+        let first = db.transcript("g1", skipped.next, true).unwrap();
+        assert!(first.more);
+        assert_eq!(first.entries.len(), 200);
+        let last = db.transcript("g1", first.next, true).unwrap();
+        assert_eq!(last.entries.len(), 1);
+        assert_eq!(last.entries[0].activity.offset, 208);
     }
 }
 

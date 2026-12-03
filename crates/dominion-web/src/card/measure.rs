@@ -29,11 +29,21 @@ mod imp {
     use web_sys::CanvasRenderingContext2d;
 
     /// Widths by font and text, for one font generation.
-    type Widths = (u32, HashMap<(Font, String), f32>);
+    type Widths = (u32, [HashMap<String, f32>; 5]);
 
     thread_local! {
         static CTX: RefCell<Option<CanvasRenderingContext2d>> = const { RefCell::new(None) };
-        static CACHE: RefCell<Widths> = RefCell::new((0, HashMap::new()));
+        static CACHE: RefCell<Widths> = RefCell::new((0, std::array::from_fn(|_| HashMap::new())));
+    }
+
+    fn font_index(font: Font) -> usize {
+        match font {
+            Font::Body => 0,
+            Font::BodyBold => 1,
+            Font::BodyItalic => 2,
+            Font::Number => 3,
+            Font::Title => 4,
+        }
     }
 
     fn context() -> Option<CanvasRenderingContext2d> {
@@ -65,10 +75,11 @@ mod imp {
             CACHE.with(|cache| {
                 let mut cache = cache.borrow_mut();
                 if cache.0 != self.generation {
-                    *cache = (self.generation, HashMap::new());
+                    *cache = (self.generation, std::array::from_fn(|_| HashMap::new()));
                 }
-                if let Some(w) = cache.1.get(&(font, text.to_string())) {
-                    return *w;
+                let bucket = &mut cache.1[font_index(font)];
+                if let Some(&w) = bucket.get(text) {
+                    return w;
                 }
                 self.ctx.set_font(canvas_font(font));
                 let w = self
@@ -76,7 +87,7 @@ mod imp {
                     .measure_text(text)
                     .map(|m| m.width() as f32 / 100.0)
                     .unwrap_or_else(|_| Approx.width(text, font));
-                cache.1.insert((font, text.to_string()), w);
+                bucket.insert(text.to_string(), w);
                 w
             })
         }

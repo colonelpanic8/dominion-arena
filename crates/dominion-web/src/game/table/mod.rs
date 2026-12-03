@@ -25,7 +25,7 @@ use super::interaction::{
 use super::state::{Selection, answers_on_click};
 use super::{use_game, wording};
 use crate::app::{Cards, Settings};
-use crate::assets::use_assets;
+use crate::assets::Assets;
 use crate::platform;
 use dioxus::prelude::*;
 use dominion_protocol::{AgentDecision, Answer, Cost};
@@ -202,6 +202,9 @@ struct Run {
 pub struct TableCtx {
     pub ui: Memo<Option<Rc<Ui>>>,
     pub sel: Signal<Sel>,
+    /// The selection for the open decision, memoized so non-selection updates don't
+    /// re-render selection subscribers.
+    pub selection: Memo<Selection>,
     /// The card shown in the study view.
     pub studied: Signal<Option<String>>,
     /// The window a tab or pile opened, and whether a click keeps it open.
@@ -224,12 +227,7 @@ pub fn use_table() -> TableCtx {
 impl TableCtx {
     /// The selection for the open decision.
     pub fn selection(&self) -> Selection {
-        let ui = self.ui.read();
-        let s = self.sel.read();
-        match ui.as_ref() {
-            Some(u) if u.decision.id == s.id => s.sel.clone(),
-            _ => Selection::default(),
-        }
+        self.selection.read().clone()
     }
 
     fn busy(&self) -> bool {
@@ -780,9 +778,19 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                 .unwrap_or_default(),
         )
     });
+    let sel_sig = use_signal(Sel::default);
+    let selection = use_memo(move || {
+        let ui = ui.read();
+        let s = sel_sig.read();
+        match ui.as_ref() {
+            Some(u) if u.decision.id == s.id => s.sel.clone(),
+            _ => Selection::default(),
+        }
+    });
     let ctx = use_context_provider(|| TableCtx {
         ui,
-        sel: Signal::new(Sel::default()),
+        sel: sel_sig,
+        selection,
         studied: Signal::new(None),
         popup: Signal::new(None),
         chosen_opponent: Signal::new(None),
@@ -867,20 +875,22 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         }
     });
 
-    let assets = use_assets();
-    let extra_css = table_css(&assets, &settings.read().web_background);
-    let st = game.state.read();
-    let error = st.error.clone();
-    let answering = st.answering || run.read().is_some();
-    let log = st.log.clone();
-    let names = st
-        .view
-        .as_ref()
-        .map(super::logfmt::names)
-        .unwrap_or_default();
-    let seat = st.view.as_ref().and_then(|v| v.seat);
-    let game_id = st.view.as_ref().and_then(|v| v.game.id.clone());
-    drop(st);
+    let assets = use_context::<Assets>().0;
+    let extra_css = use_memo(move || table_css(&assets.read(), &settings.read().web_background));
+    let error = use_memo(move || game.state.read().error.clone());
+    let answering = use_memo(move || game.state.read().answering || run.read().is_some());
+    let seat = use_memo(move || game.state.read().view.as_ref().and_then(|v| v.seat));
+    let game_id = use_memo(move || {
+        game.state
+            .read()
+            .view
+            .as_ref()
+            .and_then(|v| v.game.id.clone())
+    });
+    let error = error();
+    let answering = answering();
+    let seat = seat();
+    let game_id = game_id();
     let b = board_memo.read().clone();
     let Some(b) = b else {
         return rsx! {
@@ -910,19 +920,13 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
     } else {
         b
     };
-    let sel = ctx.selection();
     let ui_now = if starting { None } else { ui.read().clone() };
     let g = geometry();
-    let active = active_opponent(&b, *ctx.chosen_opponent.read());
     let can_treasures = ui_now
         .as_ref()
         .is_some_and(|u| !u.inter.treasures.is_empty());
     let looking = Rc::new(looked_at(&b, ui_now.as_deref()));
-    // Where the decision's own window isn't.
-    let fate_low = match prompt::decision_window(ui_now.as_deref(), &sel, !looking.is_empty()) {
-        Some(low) => !low,
-        None => ui_now.as_ref().is_some_and(|u| u.piles_clickable()),
-    };
+    let extra_css = extra_css.read();
     rsx! {
         document::Style { "{CSS}" }
         style { "{extra_css}" }
@@ -942,10 +946,10 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                 }
             },
             div { class: "dt-bg" }
-            supply::SupplyArea { board: b.clone(), g: g.clone(), ui: ui_now.clone(), sel: sel.clone() }
-            players::Opponents { board: b.clone(), g: g.clone(), active }
-            players::PlayArea { board: b.clone(), g: g.clone(), ui: ui_now.clone(), sel: sel.clone() }
-            players::YourArea { board: b.clone(), g: g.clone(), ui: ui_now.clone(), sel: sel.clone() }
+            supply::SupplyArea { board: b.clone(), g: g.clone(), ui: ui_now.clone() }
+            players::Opponents { board: b.clone(), g: g.clone() }
+            players::PlayArea { board: b.clone(), g: g.clone(), ui: ui_now.clone() }
+            players::YourArea { board: b.clone(), g: g.clone(), ui: ui_now.clone() }
             prompt::StatusBar {
                 board: b.clone(),
                 g: g.clone(),
@@ -968,7 +972,6 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
             prompt::Buttons {
                 g: g.clone(),
                 ui: ui_now.clone(),
-                sel: sel.clone(),
                 busy: answering,
                 can_treasures,
                 looking: !looking.is_empty(),
@@ -976,11 +979,11 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
             fates::FateWindow {
                 board: b.clone(),
                 g: g.clone(),
-                log: Rc::new(log.clone()),
                 flash: fate_flash.read().clone(),
-                low: fate_low,
+                ui: ui_now.clone(),
+                looking: !looking.is_empty(),
             }
-            prompt::DecisionWindow { g: g.clone(), ui: ui_now.clone(), sel: sel.clone(), looking }
+            prompt::DecisionWindow { g: g.clone(), ui: ui_now.clone(), looking }
             if !starting {
                 super::WaitingNotice {
                     style: format!(
@@ -1007,14 +1010,10 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                     ),
                 }
             }
-            if let Some((p, _)) = ctx.popup.read().clone() {
-                PopupView { popup: p, g: g.clone(), board: b.clone() }
-            }
+            PopupLayer { g: g.clone(), board: b.clone() }
             side::Column {
                 g: g.clone(),
                 tab: side_tab,
-                entries: log,
-                names,
                 game_id,
                 board: b.clone(),
                 muted,
@@ -1026,9 +1025,20 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
             }
             super::menu::ResignDialog {}
             pieces::StudyLayer {}
-            motion::GhostPool { flight: flight() }
+            motion::GhostPool { flight }
         }
     }
+}
+
+/// Hosts the active hover/click popup so opening or hovering tabs doesn't re-render the
+/// whole table.
+#[component]
+fn PopupLayer(g: Rc<layout::Geometry>, board: Rc<Board>) -> Element {
+    let ctx = use_table();
+    let Some((p, _)) = ctx.popup.read().clone() else {
+        return rsx! {};
+    };
+    rsx! { PopupView { popup: p, g, board } }
 }
 
 /// Nothing has happened yet: every player still owns just their starting cards, with

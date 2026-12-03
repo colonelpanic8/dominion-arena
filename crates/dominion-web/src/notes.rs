@@ -517,6 +517,7 @@ impl Turns {
 /// without one, or one the viewer may not read, has none.
 pub fn use_notes(game: Memo<Option<String>>) -> Signal<Notes> {
     let mut notes = use_signal(Notes::default);
+    let mut cursor = use_signal(|| 0);
     let mut loaded = use_signal(|| None::<String>);
     let account = crate::account::use_account();
     use_resource(move || {
@@ -524,6 +525,7 @@ pub fn use_notes(game: Memo<Option<String>>) -> Signal<Notes> {
         let game = game();
         async move {
             if loaded.peek().as_ref() != game.as_ref() {
+                cursor.set(0);
                 notes.set(Notes::default());
                 loaded.set(game.clone());
             }
@@ -533,10 +535,11 @@ pub fn use_notes(game: Memo<Option<String>>) -> Signal<Notes> {
                 .map(|s| s.token.clone());
             let refresh = |game: String, token: Option<String>| async move {
                 loop {
-                    let after = notes.peek().next;
+                    let after = *cursor.peek();
                     let page = api::transcript_notes(&game, token.as_deref(), after).await?;
                     let more = page.more;
-                    if !page.entries.is_empty() || page.next > after {
+                    cursor.set(page.next);
+                    if !page.entries.is_empty() {
                         notes.write().merge(page);
                     }
                     if !more {

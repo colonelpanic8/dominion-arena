@@ -83,6 +83,22 @@ fn plural(n: u32, one: &str, many: &str) -> String {
 }
 
 #[component]
+fn ForfeitNotice(running: bool, starting: bool) -> Element {
+    let forfeit = crate::game::use_forfeit().filter(|_| running && !starting);
+    let Some((f, text)) = forfeit else {
+        return rsx! {};
+    };
+    rsx! {
+        span {
+            class: "dt-forfeit",
+            "data-forfeit": "{f.seat}",
+            "data-seconds": "{f.seconds}",
+            " {text}"
+        }
+    }
+}
+
+#[component]
 pub fn StatusBar(
     board: Rc<Board>,
     g: Rc<Geometry>,
@@ -94,7 +110,6 @@ pub fn StatusBar(
 ) -> Element {
     let ctx = use_table();
     let cards = use_cards();
-    let forfeit = crate::game::use_forfeit();
     let s = &board.status;
     let turn_player = s
         .player
@@ -176,7 +191,6 @@ pub fn StatusBar(
             None => rsx! { "Waiting…" },
         }
     };
-    let forfeit = forfeit.filter(|_| s.running && !starting);
     // The phase's end, inside the bar's right end.
     let end = ui.as_ref().and_then(|u| {
         u.spots
@@ -237,14 +251,7 @@ pub fn StatusBar(
             }
             div { class: "dt-ticker",
                 {ticker}
-                if let Some((f, text)) = forfeit {
-                    span {
-                        class: "dt-forfeit",
-                        "data-forfeit": "{f.seat}",
-                        "data-seconds": "{f.seconds}",
-                        " {text}"
-                    }
-                }
+                ForfeitNotice { running: s.running, starting }
                 if let Some(e) = error {
                     span { class: "dt-error", "data-error": "1", " {e}" }
                 }
@@ -370,7 +377,6 @@ enum Act {
 pub fn Buttons(
     g: Rc<Geometry>,
     ui: Option<Rc<Ui>>,
-    sel: Selection,
     busy: bool,
     can_treasures: bool,
     /// The question's window shows cards looked at, which may answer it.
@@ -384,6 +390,7 @@ pub fn Buttons(
     let Some(u) = ui else {
         return rsx! {};
     };
+    let sel = ctx.selection();
     let d = &u.decision;
     let by_cards = wording::answered_by_cards(d).filter(|_| looking);
     let main: Vec<usize> = (0..u.spots.len())
@@ -932,7 +939,6 @@ pub fn decision_window(ui: Option<&Ui>, sel: &Selection, looking: bool) -> Optio
 pub fn DecisionWindow(
     g: Rc<Geometry>,
     ui: Option<Rc<Ui>>,
-    sel: Selection,
     /// Cards looked at while answering a question about something else.
     #[props(default)]
     looking: Rc<Vec<String>>,
@@ -951,6 +957,7 @@ pub fn DecisionWindow(
             LookingWindow { key: "revealed:{reveal}", g, cards: looking, answer: None, low: false }
         };
     };
+    let sel = ctx.selection();
     let tray = tray(&u);
     let show_order = u.inter.ordered && sel.picks().len() > 1;
     if tray.is_empty() && !u.inter.name_any && !show_order && !looking.is_empty() {

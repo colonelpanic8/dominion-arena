@@ -420,6 +420,8 @@ struct Hosted {
     since: AtomicU64,
     /// When the game last changed.
     changed: AtomicU64,
+    /// Whether the game is still running (`!table.is_over()`).
+    running: AtomicBool,
     /// Bumped after every answer, for waiters.
     version: watch::Sender<u64>,
     /// Bumped after every chat message.
@@ -560,6 +562,7 @@ impl Hosted {
         let now = now_ms();
         let seats = tokens.len();
         let built = matches!(stream, Stream::Reconstructed(..)).then(|| table.history());
+        let running = !table.is_over();
         Hosted {
             table: Mutex::new(table),
             meta: Mutex::new(meta),
@@ -575,6 +578,7 @@ impl Hosted {
             told: Mutex::new((vec![true; seats], 0)),
             since: AtomicU64::new(now),
             changed: AtomicU64::new(changed),
+            running: AtomicBool::new(running),
             tokens,
             version: watch::channel(0).0,
             chat: watch::channel(0).0,
@@ -723,6 +727,12 @@ struct Index {
 }
 
 impl Index {
+    fn running(&self) -> impl Iterator<Item = &Arc<Hosted>> {
+        self.games
+            .values()
+            .filter(|g| g.running.load(Ordering::Relaxed))
+    }
+
     fn insert(&mut self, id: &str, hosted: Hosted) {
         for (i, token) in hosted.tokens.iter().enumerate() {
             let seat = Seat {
@@ -1583,6 +1593,7 @@ impl Hub {
         drop(meta);
         if let Some(next) = next {
             *table = next;
+            game.running.store(!table.is_over(), Ordering::Relaxed);
         }
         game.changed.store(now_ms(), Ordering::Relaxed);
         self.write_events(game, table);
@@ -1699,14 +1710,7 @@ impl Hub {
         let id = {
             let mut index = lock(&self.index);
             let max = self.max_games.load(Ordering::Relaxed) as usize;
-            if index.games.len() >= max
-                && index
-                    .games
-                    .values()
-                    .filter(|g| !lock(&g.table).is_over())
-                    .count()
-                    >= max
-            {
+            if index.games.len() >= max && index.running().count() >= max {
                 return Err(HubError::Busy(format!(
                     "this server is hosting {max} games, as many as it will; try again later"
                 )));
@@ -1927,6 +1931,7 @@ impl Hub {
             let index = lock(&self.index);
             match id {
                 Some(id) => index.games.get(id).cloned().into_iter().collect(),
+                None if running => index.running().cloned().collect(),
                 None => index.games.values().cloned().collect(),
             }
         };
@@ -2992,12 +2997,9 @@ impl Hub {
     /// Wakes the followers of every running game in which a seat has come or gone, or
     /// the number watching has changed: neither changes the game, so nothing else says.
     pub fn notice_presence(&self) {
-        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
         let now = now_ms();
         for game in games {
-            if lock(&game.table).is_over() {
-                continue;
-            }
             let connected: Vec<bool> = (0..game.tokens.len())
                 .map(|s| game.connected(s, now))
                 .collect();
@@ -3014,7 +3016,7 @@ impl Hub {
     /// `abandoned` (the deciding seat of a timed game was away or too slow).
     pub fn overdue(&self) -> Vec<(Seat, &'static str)> {
         let timing = *lock(&self.timing);
-        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
         let now = now_ms();
         games
             .iter()
@@ -3225,13 +3227,10 @@ impl Hub {
     /// How many running games the server's agents play in (a seat, or a model attached
     /// to one) that one of `users` created, plays a seat of or seated an agent in.
     pub fn agent_games_of(&self, users: &HashSet<String>) -> usize {
-        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
         games
             .iter()
             .filter(|g| {
-                if lock(&g.table).is_over() {
-                    return false;
-                }
                 let meta = lock(&g.meta);
                 let agents = meta.agents.iter().any(|a| *a)
                     || meta.model_controls.iter().any(|c| c.attached.is_some());

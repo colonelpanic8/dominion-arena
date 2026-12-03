@@ -14,6 +14,7 @@ use dominion_protocol::transcript::{
 };
 use futures_util::StreamExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 const CSS: &str = include_str!("../assets/transcript.css");
 
@@ -33,13 +34,14 @@ pub struct Block {
 
 #[derive(Clone, Default)]
 pub struct Timeline {
-    pub blocks: Vec<Block>,
+    pub blocks: Vec<Rc<Block>>,
     pub next: u64,
     index: HashMap<String, usize>,
 }
 
 impl Timeline {
     pub fn merge(&mut self, page: Page) {
+        let mut needs_sort = false;
         for entry in page.entries {
             if entry.sequence <= self.next {
                 continue;
@@ -63,20 +65,29 @@ impl Timeline {
                 if a.kind == Kind::Game {
                     continue;
                 }
+                let block = Rc::make_mut(&mut self.blocks[i]);
                 if a.evaluation.is_some() {
-                    self.blocks[i].evaluation = a.evaluation;
+                    block.evaluation = a.evaluation;
                     if !a.append {
-                        self.blocks[i].time = a.time;
+                        needs_sort |= block.time != a.time;
+                        block.time = a.time;
                     }
                 }
                 if a.append {
-                    self.blocks[i].text.push_str(&a.text);
+                    block.text.push_str(&a.text);
                 } else {
-                    self.blocks[i].text = a.text;
+                    block.text = a.text;
                 }
             } else {
+                if self
+                    .blocks
+                    .last()
+                    .is_some_and(|prev| (prev.time, prev.sequence) > (a.time, sequence))
+                {
+                    needs_sort = true;
+                }
                 self.index.insert(key.clone(), self.blocks.len());
-                self.blocks.push(Block {
+                self.blocks.push(Rc::new(Block {
                     key,
                     sequence,
                     time: a.time,
@@ -86,16 +97,18 @@ impl Timeline {
                     text: a.text,
                     evaluation: a.evaluation,
                     result,
-                });
+                }));
             }
         }
-        self.blocks.sort_by_key(|b| (b.time, b.sequence));
-        self.index = self
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.key.clone(), i))
-            .collect();
+        if needs_sort {
+            self.blocks.sort_by_key(|b| (b.time, b.sequence));
+            self.index = self
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.key.clone(), i))
+                .collect();
+        }
         self.next = self.next.max(page.next);
     }
 }
@@ -111,15 +124,15 @@ fn result_block(call: &str) -> Option<String> {
 
 /// Each shown block, a tool call with its result: a result whose call is shown is shown
 /// with it instead of in its own place.
-fn paired(blocks: Vec<Block>) -> Vec<(Block, Option<Block>)> {
+fn paired(blocks: Vec<Rc<Block>>) -> Vec<(Rc<Block>, Option<Rc<Block>>)> {
     let calls: HashSet<&str> = blocks.iter().filter_map(|b| b.result.as_deref()).collect();
-    let mut results: HashMap<String, Block> = blocks
+    let mut results: HashMap<String, Rc<Block>> = blocks
         .iter()
         .filter(|b| b.kind == Kind::Result && calls.contains(b.key.as_str()))
-        .map(|b| (b.key.clone(), b.clone()))
+        .map(|b| (b.key.clone(), Rc::clone(b)))
         .collect();
     let with_call: HashSet<String> = results.keys().cloned().collect();
-    let mut shown = vec![];
+    let mut shown = Vec::with_capacity(blocks.len());
     for b in blocks {
         if b.kind == Kind::Result && with_call.contains(&b.key) {
             continue;
@@ -147,7 +160,9 @@ async fn refresh(
         let after = timeline.peek().next;
         let page = api::transcript(game, token, after).await?;
         let more = page.more;
-        timeline.write().merge(page);
+        if page.next > after || !page.entries.is_empty() {
+            timeline.write().merge(page);
+        }
         if !more {
             return Ok(());
         }
@@ -247,6 +262,9 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
             let (send, mut receive) = futures_channel::mpsc::unbounded();
             let changed = async {
                 while receive.next().await.is_some() {
+                    // Coalesce streaming token bursts into one page fetch and render.
+                    crate::platform::sleep(150).await;
+                    while receive.try_recv().is_ok() {}
                     match refresh(timeline, &game, token.as_deref()).await {
                         Ok(()) => error.set(None),
                         Err(e) => error.set(Some(e.to_string())),
@@ -289,7 +307,7 @@ pub fn use_show() -> Show {
 }
 
 impl Show {
-    fn blocks(&self, timeline: &Timeline) -> Vec<(Block, Option<Block>)> {
+    fn blocks(&self, timeline: &Timeline) -> Vec<(Rc<Block>, Option<Rc<Block>>)> {
         let (seat, reasoning, inputs, tools) = (
             (self.seat)(),
             (self.reasoning)(),
@@ -332,7 +350,7 @@ fn use_follow(feed: Feed, show: Show, script: &'static str) {
 }
 
 /// Scrolls every transcript that scrolls by itself (`data-trace-scroll`) to its end.
-const SCROLL_OWN: &str = "for (const e of document.querySelectorAll('[data-trace-scroll]')) e.scrollTop = e.scrollHeight";
+const SCROLL_OWN: &str = "requestAnimationFrame(() => { for (const e of document.querySelectorAll('[data-trace-scroll]')) e.scrollTop = e.scrollHeight; })";
 
 const DESCRIPTION: &str = "Everything each model was given and everything it returned, in order: its system prompt, prompts, reasoning, replies, tool calls and what they returned, with the game's events. Long inputs and results are folded; open them, or expand everything. Transcripts may reveal hidden cards. Reasoning appears when the model provides it. Times are UTC.";
 
@@ -420,6 +438,45 @@ fn Seats(feed: Feed, show: Show) -> Element {
     }
 }
 
+#[component]
+fn TraceRow(block: Rc<Block>, result: Option<Rc<Block>>, expand: bool) -> Element {
+    rsx! {
+        li {
+            class: format!("trace-block trace-{:?}", block.kind).to_lowercase(),
+            style: "--seat: var(--seat-{block.seat % 6})",
+            time { "{clock(block.time)}" }
+            div { class: "trace-content",
+                if block.kind == Kind::Game {
+                    p { class: "trace-game-line", span { class: "trace-kind", "Game" } "{block.text}" }
+                } else {
+                    header {
+                        span { class: "trace-kind", if result.is_some() { "Tool call and result" } else { "{label(block.kind)}" } }
+                        span { class:"trace-agent", span { class:"seat-dot" }
+                            if let Some(e) = &block.evaluation { "P{block.seat+1} · {e.analyst} · {analyst::title(e.turn)}" } else { "P{block.seat+1} · {block.agent}" }}
+                    }
+                    if let Some(e) = &block.evaluation {
+                        span { class: "trace-lines", "{analyst::status(e.delivery, block.seat)}" }
+                    }
+                    if block.kind == Kind::Call {
+                        div { class: "trace-call-body",
+                            Body { kind: block.kind, text: block.text.clone(), expand }
+                        }
+                    } else {
+                        Body { kind: block.kind, text: block.text.clone(), expand }
+                    }
+                    if let Some(result) = result {
+                        div { class: "trace-result trace-paired",
+                            span { class: "trace-kind", "Result" }
+                            span { class: "trace-lines", " · {took(result.time.saturating_sub(block.time))}" }
+                            Body { kind: result.kind, text: result.text.clone(), expand }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The timeline, with what is wrong or why it is empty.
 #[component]
 fn Entries(feed: Feed, show: Show) -> Element {
@@ -431,36 +488,11 @@ fn Entries(feed: Feed, show: Show) -> Element {
         if ready && blocks.is_empty() {p {class:"transcript-empty",role:"status","Waiting for agent activity. New output will appear here automatically."}}
         ol {class:"transcript-timeline", "aria-label":"Agent activity",
             for (block, result) in blocks {
-                li {key:"{block.sequence}",class:format!("trace-block trace-{:?}",block.kind).to_lowercase(), style:"--seat: var(--seat-{block.seat % 6})",
-                    time {"{clock(block.time)}"}
-                    div { class:"trace-content",
-                        if block.kind==Kind::Game {
-                            p { class:"trace-game-line", span {class:"trace-kind","Game"} "{block.text}" }
-                        } else {
-                            header {
-                                span {class:"trace-kind", if result.is_some() { "Tool call and result" } else { "{label(block.kind)}" }}
-                                span {class:"trace-agent", span { class:"seat-dot" }
-                                    if let Some(e) = &block.evaluation { "P{block.seat+1} · {e.analyst} · {analyst::title(e.turn)}" } else { "P{block.seat+1} · {block.agent}" }}
-                            }
-                            if let Some(e) = &block.evaluation {
-                                span { class: "trace-lines", "{analyst::status(e.delivery, block.seat)}" }
-                            }
-                            if block.kind == Kind::Call {
-                                div { class:"trace-call-body",
-                                    Body { kind: block.kind, text: block.text.clone(), expand }
-                                }
-                            } else {
-                                Body { kind: block.kind, text: block.text.clone(), expand }
-                            }
-                            if let Some(result) = result {
-                                div { class:"trace-result trace-paired",
-                                    span { class:"trace-kind", "Result" }
-                                    span { class:"trace-lines", " · {took(result.time.saturating_sub(block.time))}" }
-                                    Body { kind: result.kind, text: result.text.clone(), expand }
-                                }
-                            }
-                        }
-                    }
+                TraceRow {
+                    key: "{block.sequence}",
+                    block,
+                    result,
+                    expand,
                 }
             }
         }
@@ -921,7 +953,7 @@ mod tests {
         });
         let shown: Vec<_> = paired(model.blocks)
             .into_iter()
-            .map(|(b, r)| (b.text, r.map(|r| r.text)))
+            .map(|(b, r)| (b.text.clone(), r.map(|r| r.text.clone())))
             .collect();
         assert_eq!(
             shown,

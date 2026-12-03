@@ -554,7 +554,8 @@ pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Optio
 
 /// The faces ghosts are cloned from, out of sight.
 #[component]
-pub fn GhostPool(flight: Option<Flight>) -> Element {
+pub fn GhostPool(flight: Signal<Option<Flight>>) -> Element {
+    let flight = flight.read();
     let mut names: Vec<String> = flight
         .iter()
         .flat_map(|f| f.ghosts.iter().filter_map(|(g, _)| g.card.clone()))
