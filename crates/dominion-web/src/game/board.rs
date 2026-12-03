@@ -312,6 +312,8 @@ pub struct PlayerEntry {
     pub projects: Vec<String>,
     pub states: Vec<String>,
     pub boons: Vec<String>,
+    /// The Boons and Hexes they have turned over and not put back, while received.
+    pub fates: Vec<String>,
     pub artifacts: Vec<String>,
     /// What dominion.games reminds the player of beside their name, by card with how
     /// many each has, in card order: lasting effects, kept Boons, States and Artifacts.
@@ -985,6 +987,7 @@ fn player_entry(
         projects: p.projects.clone(),
         states: p.states.clone(),
         boons: p.boons.clone(),
+        fates: extra.map(|t| t.fates.clone()).unwrap_or_default(),
         artifacts: p.artifacts.clone(),
         reminders: reminders(view, p, cards),
         owned: Zone {

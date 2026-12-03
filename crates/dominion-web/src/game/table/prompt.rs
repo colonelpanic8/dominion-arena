@@ -903,6 +903,29 @@ fn zone_text(zone: &str) -> &str {
     }
 }
 
+/// The options the decision window shows. Naming a card, dominion.games shows its input
+/// box alone, even for cards on no pile.
+fn tray(u: &Ui) -> Vec<usize> {
+    (0..u.spots.len())
+        .filter(|&i| {
+            !u.inter.name_any
+                && (u.spots[i] == Spot::Tray
+                    || (u.spots[i] == Spot::Ability
+                        && discard_reaction_preview(&u.inter.targets[i])))
+        })
+        .collect()
+}
+
+/// Whether [`DecisionWindow`] shows a window, and if so whether low (over the hand).
+pub fn decision_window(ui: Option<&Ui>, sel: &Selection, looking: bool) -> Option<bool> {
+    let Some(u) = ui else {
+        return looking.then_some(false);
+    };
+    let order = u.inter.ordered && sel.picks().len() > 1;
+    let tray = !tray(u).is_empty() || u.inter.name_any || order;
+    (tray || looking).then(|| u.piles_clickable())
+}
+
 /// The window of choices the table shows nowhere else, as dominion.games opens one over
 /// the table for revealed or looked-at cards. Its ✕ hides it until the next decision.
 #[component]
@@ -928,15 +951,7 @@ pub fn DecisionWindow(
             LookingWindow { key: "revealed:{reveal}", g, cards: looking, answer: None, low: false }
         };
     };
-    // Naming a card, dominion.games shows its input box alone, even for cards on no pile.
-    let tray: Vec<usize> = (0..u.spots.len())
-        .filter(|&i| {
-            !u.inter.name_any
-                && (u.spots[i] == Spot::Tray
-                    || (u.spots[i] == Spot::Ability
-                        && discard_reaction_preview(&u.inter.targets[i])))
-        })
-        .collect();
+    let tray = tray(&u);
     let show_order = u.inter.ordered && sel.picks().len() > 1;
     if tray.is_empty() && !u.inter.name_any && !show_order && !looking.is_empty() {
         let answer = wording::answered_by_cards(&u.decision)
@@ -1029,14 +1044,15 @@ pub fn DecisionWindow(
                 .is_some_and(crate::card::is_landscape)
         })
         .collect();
-    let units: f64 = wide
-        .iter()
-        .map(|&w| if w { 2.0 } else { 1.0 })
-        .sum::<f64>()
-        .max(1.0);
-    let mut win = g.window(units, u.piles_clickable());
+    let units = |landscape: f64| {
+        (wide.iter())
+            .map(|&w| if w { landscape } else { 1.0 })
+            .sum::<f64>()
+            .max(1.0)
+    };
+    let mut win = g.window(units(3.0), u.piles_clickable());
     if from_trash {
-        let w = g.tab_window(units).w;
+        let w = g.tab_window(units(2.0)).w;
         win = Rect::new(win.x + (win.w - w) / 2.0, win.y, w, win.h);
     }
     let extra = if u.inter.name_any || show_order {

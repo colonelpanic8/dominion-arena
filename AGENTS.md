@@ -338,6 +338,10 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           Animation Type timings, queued across changes as its
                           AnimationDirector queues them; no shuffle animation
     sound.rs              your-turn and end-of-game sounds when dominion.games plays them
+    fates.rs              Boons and Hexes being received, in a window as dominion.games
+                          shows its Reveal zone: those out with a player now (the table
+                          extras' `fates`), and for a moment those the log says were
+                          received since the last view
     layout.rs             every zone's box from the window size, in dominion.games' vh/vw
                           rules: basic columns, the kingdom grid (its `Layout` step for
                           step), rows, windows (pure)

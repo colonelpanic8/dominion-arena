@@ -565,6 +565,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-window-bottom { left: calc(1.4 * var(--vh)); }
 .dt-window-top { right: calc(3 * var(--vh)); }
 .dt-window-end-with-picks { bottom: calc(10.1 * var(--vh)); }
+.dt-fate-who { position: absolute; font-family: var(--title); font-size: calc(2 * var(--vh)); text-align: center; color: #fff; text-shadow: 1px 1px 0 #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .dt-window-empty { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #aaa; }
 .dt-note { color: #ccc; font-size: calc(1.6 * var(--vh)); margin: 0; }
 .dt-window > .dt-note { position: absolute; left: calc(1 * var(--vh)); bottom: calc(0.5 * var(--vh)); }

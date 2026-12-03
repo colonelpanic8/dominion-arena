@@ -243,6 +243,13 @@ fn build(
             slots.resize(size, None);
             zones.push(VisibleZone::new(kind, owner, 0, slots));
         }
+        // Their server turns a Boon or Hex over into the Reveal zone of the player taking it.
+        let fates = p.fates();
+        if !fates.is_empty() && p.looking_size() == 0 {
+            let mut z = VisibleZone::named(zone::REVEAL, 0, &fates);
+            z.wire.owner = owner;
+            zones.push(z);
+        }
         if table::uses_journey(view) {
             zones.push(VisibleZone::new(zone::TOKENS, owner, 0, vec![]));
         }
