@@ -578,7 +578,8 @@ async fn serve(config: Config) -> Result<(), String> {
             );
         }
         Some(dir) => {
-            let (hub, loaded) = Hub::open(&dir, config.keep_finished())
+            let share = config.share_games.unwrap_or(false);
+            let (hub, loaded) = Hub::open_sharing(&dir, config.keep_finished(), share)
                 .map_err(|e| format!("opening {}: {e}", dir.display()))?;
             for (path, e) in &loaded.unreadable {
                 eprintln!("dominion: skipping {}: {e}", path.display());
