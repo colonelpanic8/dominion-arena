@@ -3070,7 +3070,7 @@ impl Hub {
                 meta.owners.resize(meta.owners.len().max(seats), None);
                 for (seat, user) in owners {
                     if let Some(owner) = meta.owners.get_mut(usize::from(*seat)) {
-                        owner.get_or_insert_with(|| user.clone());
+                        *owner = Some(user.clone());
                     }
                 }
             });

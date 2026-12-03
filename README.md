@@ -1236,7 +1236,8 @@ seat of no account. `dominion games rate ID... [--seat [GAME:]SEAT=ACCOUNT]... [
 does the reverse: it rates finished unrated or voided games, giving each token seat named
 by `--seat` (numbered from 0) that account, counts each game for every account it didn't
 count for, and works every rating out again from the rated records, these among them, in
-the order the games ended. It refuses a game left with a seat of no account, or with one
+the order the games ended. A voided game's seat may be given another account: void a game
+rated with the wrong account on a seat, then rate it again. It refuses a game left with a seat of no account, or with one
 account in two seats, and, like a void, unless the records give exactly the ratings kept.
 Before a planned restart, `dominion games drain --wait` stops official
 accounts starting games and returns once none is running: the official server's clock

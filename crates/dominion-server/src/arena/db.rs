@@ -1092,6 +1092,15 @@ pub(super) fn add_player(tx: &Transaction<'_>, user: &str, ended: u64, game: &st
     Ok(())
 }
 
+/// Notes that account `user` didn't play game `game` after all.
+pub(super) fn remove_player(tx: &Transaction<'_>, user: &str, game: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM game_players WHERE user = ?1 AND game = ?2",
+        params![row_of(user), game],
+    )?;
+    Ok(())
+}
+
 /// Sets account `user`'s rating, rated games, rated wins and rated ties.
 pub(super) fn set_rating(
     tx: &Transaction<'_>,
