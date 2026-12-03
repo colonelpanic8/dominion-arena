@@ -186,6 +186,7 @@ async fn reply_to(
             Ok(text)
         }
         Program::T3Code => Err("a T3 Code agent answers nothing on the side".into()),
+        Program::External => Err("an external program answers nothing on the side".into()),
         Program::Claude | Program::Codex | Program::Antigravity => {
             let from = dir.to_path_buf();
             let shown = tokio::task::spawn_blocking(move || crate::transcript::read(&from))

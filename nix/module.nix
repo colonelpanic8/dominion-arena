@@ -192,6 +192,15 @@ in {
         default = 2;
         description = "Agent seats played at once (`agents_at_once`).";
       };
+      readGames = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Let the agents read the games' snapshots in `state_dir` (`share_games`; the state
+          directory becomes traversable by the `dominion` group, which the agents' service
+          is in): for an external agent that searches the game it plays.
+        '';
+      };
       anthropic = {
         apiKeyCredential = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -231,6 +240,7 @@ in {
       cfg.onlineAccounts);
     services.dominion.settings = {
       state_dir = lib.mkDefault "/var/lib/dominion/games";
+      share_games = lib.mkIf cfg.agents.readGames true;
       assets_dir = lib.mkDefault "/var/cache/dominion/assets";
       agent_socket = lib.mkIf cfg.agents.enable (lib.mkDefault "/run/dominion/agents.sock");
       control_socket = lib.mkDefault "/run/dominion/control.sock";
@@ -299,7 +309,10 @@ in {
         User = "dominion";
         Group = "dominion";
         StateDirectory = "dominion";
-        StateDirectoryMode = "0700";
+        StateDirectoryMode =
+          if cfg.agents.readGames
+          then "0710"
+          else "0700";
         CacheDirectory = "dominion";
         # The agent socket's: the group may reach it.
         RuntimeDirectory = "dominion";

@@ -73,6 +73,7 @@ impl Program {
             Program::T3Code => "T3 Code",
             Program::OpenAi => "OpenAI",
             Program::Anthropic => "Claude API",
+            Program::External => "Program",
         }
     }
 
@@ -84,7 +85,7 @@ impl Program {
             Program::Antigravity => &["low", "medium", "high", "xhigh", "max"],
             Program::OpenAi => &["minimal", "low", "medium", "high", "xhigh"],
             Program::Anthropic => &["low", "medium", "high", "xhigh", "max"],
-            Program::T3Code => &[],
+            Program::T3Code | Program::External => &[],
         }
     }
 
@@ -94,7 +95,7 @@ impl Program {
             Program::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
             Program::Codex | Program::OpenAi => ("CODEX_HOME", ".codex"),
             Program::Antigravity => ("GEMINI_HOME", ".gemini"),
-            Program::T3Code | Program::Anthropic => return None,
+            Program::T3Code | Program::Anthropic | Program::External => return None,
         };
         std::env::var_os(var)
             .map(PathBuf::from)
@@ -104,7 +105,10 @@ impl Program {
 
 impl CatalogSpec {
     pub fn validate(&self) -> Result<(), String> {
-        if matches!(self.program, Program::T3Code | Program::Anthropic) {
+        if matches!(
+            self.program,
+            Program::T3Code | Program::Anthropic | Program::External
+        ) {
             return Err(format!(
                 "{:?} models aren't listed in a catalog: offer them as [[agents]]",
                 self.program
@@ -170,7 +174,7 @@ impl CatalogSpec {
                 }
                 antigravity_models(&run(cmd, LIST_TIMEOUT).map_err(|e| format!("agy models: {e}"))?)
             }
-            Program::T3Code | Program::Anthropic => vec![],
+            Program::T3Code | Program::Anthropic | Program::External => vec![],
         };
         Ok(found.into_iter().filter_map(|m| self.allowed(m)).collect())
     }
@@ -183,6 +187,7 @@ impl CatalogSpec {
             program: self.program,
             model: Some(id),
             command: self.command.clone(),
+            args: vec![],
             about: None,
             instructions: self.instructions.clone(),
             effort: own_effort,
@@ -474,7 +479,7 @@ pub fn offers(
         name: model.name.clone(),
         effort: effort.map(String::from),
         fast_mode: false,
-        supports_clock_aware: program != Program::T3Code,
+        supports_clock_aware: program.supports_clock_aware(),
         supports_speed: program.supports_speed(),
     };
     for (catalog, found) in catalogs {
@@ -526,7 +531,7 @@ pub fn offers(
                 name: id.unwrap_or(&profile.name).into(),
                 effort: profile.effort.clone(),
                 fast_mode: profile.fast_mode,
-                supports_clock_aware: profile.program != Program::T3Code,
+                supports_clock_aware: profile.program.supports_clock_aware(),
                 supports_speed: profile.program.supports_speed(),
             },
         };

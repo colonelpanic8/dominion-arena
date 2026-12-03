@@ -18,6 +18,8 @@ pub struct Store {
     dir: PathBuf,
     /// Held locked while the directory is in use, so two servers never share it.
     _lock: fs::File,
+    /// Whether the directory and the games' snapshots are readable by its group.
+    shared: bool,
     /// Test hooks: how many of the next snapshot and stream writes fail.
     #[cfg(test)]
     pub(crate) fail_saves: std::sync::atomic::AtomicU32,
@@ -61,6 +63,7 @@ impl Store {
         Ok(Store {
             dir: dir.to_path_buf(),
             _lock: lock,
+            shared: false,
             #[cfg(test)]
             fail_saves: Default::default(),
             #[cfg(test)]
@@ -70,6 +73,19 @@ impl Store {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Lets the directory's group read the games' snapshots (the directory 0750, each
+    /// `<key>.json` 0640 from its next save): for an external agent that searches the
+    /// game it plays. Streams and the accounts' database stay the owner's.
+    pub fn share_with_group(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        fs::set_permissions(
+            &self.dir,
+            std::os::unix::fs::PermissionsExt::from_mode(0o750),
+        )?;
+        self.shared = true;
+        Ok(())
     }
 
     /// Writes `<key>.json`.
@@ -83,7 +99,7 @@ impl Store {
         #[cfg(test)]
         injected(&self.fail_saves)?;
         let tmp = self.dir.join(format!(".{key}.json.tmp"));
-        let file = private_file(&tmp)?;
+        let file = new_file(&tmp, if self.shared { 0o640 } else { 0o600 })?;
         let mut out = BufWriter::new(&file);
         out.write_all(bytes)?;
         out.flush()?;
@@ -242,9 +258,37 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn private_file(path: &Path) -> io::Result<fs::File> {
+    new_file(path, 0o600)
+}
+
+fn new_file(path: &Path, mode: u32) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    #[cfg(not(unix))]
+    let _ = mode;
     options.open(path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::Store;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &std::path::Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn snapshots_are_the_owners_unless_shared_with_the_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("games");
+        let mut store = Store::open(&dir).unwrap();
+        store.save_bytes("g1", b"{}").unwrap();
+        assert_eq!((mode(&dir), mode(&dir.join("g1.json"))), (0o700, 0o600));
+        store.share_with_group().unwrap();
+        store.save_bytes("g1", b"{}").unwrap();
+        assert_eq!((mode(&dir), mode(&dir.join("g1.json"))), (0o750, 0o640));
+    }
 }

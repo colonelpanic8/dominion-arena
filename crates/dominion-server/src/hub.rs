@@ -1363,7 +1363,20 @@ impl Hub {
     /// games whose last change is older than `keep_finished` are moved to `expired/`.
     /// Fails if `dir` can't be written to or another server has it open.
     pub fn open(dir: &Path, keep_finished: Duration) -> io::Result<(Hub, Loaded)> {
-        let store = Store::open(dir)?;
+        Hub::open_sharing(dir, keep_finished, false)
+    }
+
+    /// [`Hub::open`], with the games' snapshots readable by the directory's group when
+    /// `share` ([`Store::share_with_group`]).
+    pub fn open_sharing(
+        dir: &Path,
+        keep_finished: Duration,
+        share: bool,
+    ) -> io::Result<(Hub, Loaded)> {
+        let mut store = Store::open(dir)?;
+        if share {
+            store.share_with_group()?;
+        }
         let mut loaded = Loaded::default();
         let mut index = Index::default();
         // An expired game keeps its id, so no new game is saved over its file.

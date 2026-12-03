@@ -83,6 +83,9 @@ impl AnalysisModel {
                     crate::anthropic::analyze(&spec, &brief, position, &mut log).await
                 }
                 Program::T3Code => Err("T3 Code does not offer isolated analysis".into()),
+                Program::External => {
+                    Err("an external program does not offer isolated analysis".into())
+                }
                 Program::Claude | Program::Codex | Program::Antigravity => {
                     let mut sandbox = self.sandbox.clone();
                     sandbox.playbook = None;
@@ -264,6 +267,7 @@ pub(crate) async fn play_with_plan(
                 PlayerProvider::Native(Box::new(Harness::new(spec, sandbox, &archive.dir)?))
             }
             Program::T3Code => return Err("T3 Code requires its conversation adapter".into()),
+            Program::External => return Err("an external program plays in its own process".into()),
         };
         if provider.native() && job.options.strategy.is_classic() && !job.official {
             // Prime the common tool stream before the classic grouped card reference.

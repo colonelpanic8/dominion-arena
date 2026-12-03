@@ -91,6 +91,9 @@ pub struct Config {
     pub persist: Option<bool>,
     /// Where saved games live (default `$XDG_STATE_HOME/dominion/games`).
     pub state_dir: Option<PathBuf>,
+    /// Whether the server's group may read the games' snapshots in `state_dir` (default
+    /// false): an external agent that searches the game it plays reads them there.
+    pub share_games: Option<bool>,
     /// Days a finished game is hosted before it is moved to `expired/` (default 7; 0: no
     /// limit).
     pub keep_finished_days: Option<u32>,
