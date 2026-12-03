@@ -92,7 +92,7 @@ impl Harness {
     pub fn new(spec: &AgentSpec, settings: &Sandbox, archive: &Path) -> Result<Self, String> {
         if matches!(
             spec.program,
-            Program::T3Code | Program::OpenAi | Program::Anthropic
+            Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External
         ) {
             return Err("only CLI agents have a native harness".into());
         }
@@ -135,7 +135,7 @@ impl Harness {
                 conversations = antigravity::conversations(spec, &auth, archive);
                 antigravity::launch(spec)
             }
-            Program::T3Code | Program::OpenAi | Program::Anthropic => {
+            Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                 unreachable!("only CLI agents have a native harness")
             }
         };
@@ -228,7 +228,7 @@ impl Harness {
                 antigravity::write_agent(&self.work, self.playbook, &self.brief)?;
                 antigravity::enable_mcp(&self.work, url, self.playbook)?
             }
-            Program::T3Code | Program::OpenAi | Program::Anthropic => {
+            Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                 unreachable!("only CLI agents have a native harness")
             }
         }
@@ -301,7 +301,7 @@ impl Harness {
                     "antigravity-cli/installation_id",
                 ],
             ),
-            Program::T3Code | Program::OpenAi | Program::Anthropic => {
+            Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                 unreachable!("only CLI agents have a native harness")
             }
         };
@@ -405,7 +405,7 @@ impl Harness {
                     ["--output-schema".into(), "/work/schema.json".into()],
                 );
             }
-            Program::T3Code | Program::OpenAi | Program::Anthropic => {
+            Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                 unreachable!("only CLI agents have a native harness")
             }
         }
@@ -566,7 +566,7 @@ impl Harness {
                 Program::Claude => claude::response(&events),
                 Program::Codex => codex::response(&events),
                 Program::Antigravity => antigravity::response(&events),
-                Program::T3Code | Program::OpenAi | Program::Anthropic => {
+                Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                     unreachable!("only CLI agents have a native harness")
                 }
             }
@@ -582,7 +582,7 @@ impl Harness {
             Program::Claude => claude::response(&events),
             Program::Codex => codex::response(&events),
             Program::Antigravity => antigravity::response(&events),
-            Program::T3Code | Program::OpenAi | Program::Anthropic => {
+            Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                 unreachable!("only CLI agents have a native harness")
             }
         }?;

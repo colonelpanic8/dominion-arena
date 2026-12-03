@@ -44,6 +44,9 @@ pub enum Program {
     OpenAi,
     /// Anthropic's Messages API called directly (`crate::anthropic`), with no CLI.
     Anthropic,
+    /// A program of its own (`crate::external`): `command` with `args`, started for each
+    /// seat with the seat's token, playing over the HTTP API until the game is over.
+    External,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,6 +86,9 @@ impl ClockAwareSettings {
         if model.program == Program::T3Code {
             return Err("T3 Code does not offer isolated analysis".into());
         }
+        if model.program == Program::External {
+            return Err("an external program does not offer isolated analysis".into());
+        }
         Ok(provider::AnalysisPlan {
             model: model.clone(),
             target_seconds: self.target_seconds,
@@ -102,6 +108,9 @@ pub struct AgentSpec {
     pub program: Program,
     pub model: Option<String>,
     pub command: Option<String>,
+    /// external: the arguments `command` is started with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
     pub about: Option<String>,
     pub instructions: Option<String>,
     /// Request the priority service tier for a direct OpenAI or native Codex seat.
@@ -146,6 +155,10 @@ impl Program {
     pub(crate) fn supports_speed(self) -> bool {
         matches!(self, Self::OpenAi | Self::Codex)
     }
+
+    pub(crate) fn supports_clock_aware(self) -> bool {
+        !matches!(self, Self::T3Code | Self::External)
+    }
 }
 
 impl AgentSpec {
@@ -189,6 +202,16 @@ impl AgentSpec {
         {
             return Err(format!(
                 "{}: opening_analyst requires Antigravity, a model and a supported effort",
+                self.name
+            ));
+        }
+        let external = self.program == Program::External;
+        if external && self.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            return Err(format!("{}: an external agent needs a command", self.name));
+        }
+        if !external && !self.args.is_empty() {
+            return Err(format!(
+                "{}: args require program = \"external\"",
                 self.name
             ));
         }
@@ -244,6 +267,7 @@ pub fn default_agents() -> Vec<AgentSpec> {
         program,
         model: model.map(String::from),
         command: None,
+        args: vec![],
         about: None,
         instructions: None,
         effort: None,
@@ -598,6 +622,10 @@ async fn keep_playing(
                     (Program::T3Code, None) => Err("a t3code agent needs [t3code] settings".into()),
                     (Program::T3Code, Some(t3)) => {
                         crate::t3::play(t3, &spec, &job, &server, &mut archive, cancelled.clone())
+                            .await
+                    }
+                    (Program::External, _) => {
+                        crate::external::play(&spec, &job, &server, &mut archive, cancelled.clone())
                             .await
                     }
                     _ => {

@@ -12,6 +12,7 @@ pub mod client;
 mod codex_usage;
 pub mod config;
 pub mod control;
+pub mod external;
 pub mod harness;
 pub mod house;
 pub mod http;

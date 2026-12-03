@@ -962,6 +962,28 @@ model = "claude-fable-5-2"
 effort = "high"
 ```
 
+#### External program agents
+
+`program = "external"` offers a program of its own as an agent: a bot that plays over
+the HTTP API rather than a model behind a harness. For each seat the runner starts
+`command` with `args`, outside the sandbox, with the seat's credentials in its
+environment: `DOMINION_SERVER` (the server's base URL, `server` without `/mcp`),
+`DOMINION_SEAT_TOKEN`, `DOMINION_GAME_ID` and `DOMINION_SEAT`. It plays as any token seat
+does (`GET /api/games/{id}/view`, `POST /api/games/{id}/answer`) and exits once the game
+is over; its output goes to `program.log` in the seat's archive. Exiting with a failure
+is retried like any agent's error. External agents play only Arena's own games, take no
+effort or speed, and answer no asides, briefs or debriefs. The program is trusted with
+the seat's token, so offer only programs you run yourself.
+
+```toml
+[[agents]]
+name = "TGG Search"
+program = "external"
+command = "/path/to/tgg-bot"
+args = ["--search-iterations", "400", "--state-dir", "/srv/dominion/state", "join"]
+about = "TGG's network with search over Arena's engine"
+```
+
 #### T3 Code agent profiles
 
 The runner can also use T3 Code's MCP server. T3 owns the provider accounts, models,
