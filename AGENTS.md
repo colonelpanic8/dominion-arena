@@ -101,7 +101,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           voided and taken off their players' tallies, every rating worked
                           out again from the rated records left, refused unless the
                           records as they stand give the ratings kept; `--record-only`
-                          marks games voided before records kept it
+                          marks games voided before records kept it; rating unrated or
+                          voided games (`dominion games rate`), token seats given accounts
     official.rs           the official accounts as the lobby lists them; their finished
                           games' records (no rating or tally), `OfficialRecords`
     history.rs            the history read model: `/api/history` and players' pages read

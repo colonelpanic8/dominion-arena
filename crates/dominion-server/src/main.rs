@@ -67,8 +67,8 @@ enum Command {
     /// Play the server's own agents on this machine: connect to its `agent_socket` and
     /// run Claude Code, Codex or T3 Code for every seat they hold.
     Agents,
-    /// List or retire the games a running `dominion serve` hosts, or void finished games'
-    /// ratings, through its `control_socket`.
+    /// List or retire the games a running `dominion serve` hosts, or void or rate finished
+    /// games, through its `control_socket`.
     Games {
         /// The server's control socket (default from the config file).
         #[arg(long)]
@@ -122,6 +122,21 @@ enum GamesCommand {
         /// kept in the record, and take them off their players' tallies; no rating changes.
         #[arg(long)]
         record_only: bool,
+    },
+    /// Rate finished unrated (or voided) games: give their token seats accounts, count
+    /// the games for every account they didn't, and make every rating what the rated
+    /// games make it, played again in the order they ended. Refused unless the records
+    /// give exactly the ratings kept now, or a seat is left without an account of its own.
+    Rate {
+        #[arg(required = true)]
+        games: Vec<String>,
+        /// Give a seat (numbered from 0) an account: `SEAT=ACCOUNT` when rating one
+        /// game, else `GAME:SEAT=ACCOUNT`.
+        #[arg(long = "seat", value_name = "[GAME:]SEAT=ACCOUNT")]
+        seats: Vec<String>,
+        /// Say what would change, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Drain official accounts before a restart: they start no new games, and their
     /// running games play to the end (a restart mid-game costs the seat its clock).
@@ -377,6 +392,18 @@ async fn games(
             dry_run,
             record_only,
         },
+        GamesCommand::Rate {
+            games,
+            seats,
+            dry_run,
+        } => Request::Rate {
+            seats: seats
+                .iter()
+                .map(|s| seating(s, &games))
+                .collect::<Result<_, _>>()?,
+            games,
+            dry_run,
+        },
         GamesCommand::Drain { wait, cancel } => loop {
             let reply = request(&socket, &Request::Drain { cancel }).await?;
             let Reply::Draining { draining, running } = reply else {
@@ -451,9 +478,38 @@ async fn games(
             }
             Ok(())
         }
+        Reply::Rerated { rerated, dry_run } => {
+            let verb = if dry_run { "would rate" } else { "rated" };
+            println!("{verb} {}", rerated.games.join(" "));
+            for (name, before, after) in &rerated.ratings {
+                println!("  {name:<24} {before:>8.1} -> {after:>8.1}");
+            }
+            for (name, games, wins) in &rerated.tallies {
+                println!("  {name:<24} games +{games}, wins +{wins}");
+            }
+            Ok(())
+        }
         Reply::Draining { .. } => unreachable!("drained above"),
         Reply::Error { message } => Err(message),
     }
+}
+
+/// A `--seat` of `games rate`: `[GAME:]SEAT=ACCOUNT`.
+fn seating(arg: &str, games: &[String]) -> Result<dominion_server::arena::Seating, String> {
+    let bad = || format!("--seat {arg}: expected [GAME:]SEAT=ACCOUNT");
+    let (seat, account) = arg.split_once('=').ok_or_else(bad)?;
+    let (game, seat) = match seat.split_once(':') {
+        Some((game, seat)) => (game.to_string(), seat),
+        None => match games {
+            [game] => (game.clone(), seat),
+            _ => return Err(format!("--seat {arg}: name its game when rating several")),
+        },
+    };
+    Ok(dominion_server::arena::Seating {
+        game,
+        seat: seat.trim().parse().map_err(|_| bad())?,
+        account: account.trim().to_string(),
+    })
 }
 
 fn idle(seconds: u64) -> String {

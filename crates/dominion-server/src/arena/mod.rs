@@ -41,7 +41,7 @@ use tokio::sync::watch;
 pub use accounts::SESSION_COOKIE;
 pub(crate) use chat::line as chat_line;
 pub use house::RunnerId;
-pub use rerate::{VoidHow, Voided};
+pub use rerate::{Rerated, Seating, VoidHow, Voided};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
