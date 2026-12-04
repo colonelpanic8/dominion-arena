@@ -514,7 +514,7 @@ fn an_agent_offered_on_demand_has_an_account_once_seated_and_after_its_runner_re
         name: name.into(),
         about: format!("Claude Code, claude-opus-5-5, {effort} effort"),
         model: Some(OfferedModel {
-            supports_speed: false,
+            speeds: vec![],
             supports_clock_aware: name != "Opus High",
             fast_mode: false,
             program: "Claude Code".into(),
@@ -619,6 +619,62 @@ fn an_agent_offered_on_demand_has_an_account_once_seated_and_after_its_runner_re
 }
 
 #[test]
+fn a_seat_may_ask_only_for_the_speeds_its_model_offers() {
+    use dominion_protocol::lobby::{AgentSelection, InferenceSpeed::*, LaunchOptions};
+    let arena = arena(5);
+    let offer = |name: &str, id: &str, speeds| Offer {
+        name: name.into(),
+        about: name.into(),
+        model: Some(OfferedModel {
+            speeds,
+            supports_clock_aware: false,
+            fast_mode: false,
+            program: "Codex".into(),
+            id: id.into(),
+            name: id.into(),
+            effort: Some("high".into()),
+        }),
+        on_demand: false,
+    };
+    let offers = vec![
+        offer("Sol High", "gpt-6.2-sol", vec![Fast, Ultrafast]),
+        offer("Terra High", "gpt-6.1-terra", vec![]),
+    ];
+    let (send, mut told) = unbounded_channel();
+    let _runner = arena.runner_connected(offers, 4, send);
+    let ada = register(&arena, "Ada");
+    let speeds: Vec<_> = (arena.lobby(Some(&ada)).house.models.iter())
+        .map(|m| m.choices[0].speeds.clone())
+        .collect();
+    assert_eq!(speeds, [vec![Fast, Ultrafast], vec![]]);
+    let seat = |agent: &str, speed| NewTable {
+        spec: TableSpec::default(),
+        seats: Some(vec![SeatEdit::Agent(AgentSelection::new(
+            agent.into(),
+            LaunchOptions {
+                speed: Some(speed),
+                ..LaunchOptions::default()
+            },
+        ))]),
+    };
+    assert!(matches!(
+        arena.new_table(&ada, &seat("Terra High", Fast)),
+        Err(Error::BadRequest(_))
+    ));
+    arena
+        .new_table(&ada, &seat("Terra High", Standard))
+        .unwrap();
+    arena.leave_table(&ada);
+    let table = arena.new_table(&ada, &seat("Sol High", Ultrafast)).unwrap();
+    arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    let jobs = jobs(&mut told).unwrap();
+    assert_eq!(
+        (jobs.len(), jobs[0].agent.as_str(), jobs[0].options.speed),
+        (1, "Sol High", Some(Ultrafast))
+    );
+}
+
+#[test]
 fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
     let arena = arena(5);
     let (send, _told) = unbounded_channel();
@@ -649,7 +705,7 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
         name: "Sol High".into(),
         about: "OpenAI, gpt-6.2-sol, high effort".into(),
         model: Some(OfferedModel {
-            supports_speed: false,
+            speeds: vec![],
             supports_clock_aware: false,
             fast_mode: false,
             program: "OpenAI".into(),
@@ -680,7 +736,7 @@ fn a_search_for_any_agent_gets_one_when_none_has_an_account_yet() {
         name: name.into(),
         about: "Claude Code".into(),
         model: Some(OfferedModel {
-            supports_speed: false,
+            speeds: vec![],
             supports_clock_aware: false,
             fast_mode: false,
             program: "Claude Code".into(),

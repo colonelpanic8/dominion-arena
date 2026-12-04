@@ -15,6 +15,7 @@ use crate::runner::AgentSpec;
 use crate::runner::aside::Fork;
 use crate::runner::provider::{PlayerOpening, Seat};
 use crate::usage::Tally;
+use dominion_protocol::lobby::InferenceSpeed;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -294,6 +295,9 @@ pub(crate) async fn analyze(
     if let Some(effort) = &spec.effort {
         body["output_config"] = json!({"effort":effort});
     }
+    if spec.speed() == InferenceSpeed::Fast {
+        body["speed"] = json!("fast");
+    }
     let reply = session.respond(&body).await?;
     archive.record("direct_usage", reply.usage)?;
     let text = reply
@@ -436,9 +440,12 @@ async fn converse(
         if let Some(effort) = &spec.effort {
             body["output_config"] = json!({"effort": effort});
         }
+        if spec.speed() == InferenceSpeed::Fast {
+            body["speed"] = json!("fast");
+        }
         archive.record(
             "direct_request",
-            json!({"model": model, "items": messages.len()}),
+            json!({"model": model, "items": messages.len(), "speed": body.get("speed")}),
         )?;
         let body = std::sync::Arc::new(body);
         seat.asides.keep(Fork::Anthropic(body.clone()));

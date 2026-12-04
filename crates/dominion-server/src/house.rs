@@ -33,8 +33,9 @@ pub struct Offer {
 pub struct OfferedModel {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_clock_aware: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub supports_speed: bool,
+    /// The speeds the model offers beyond standard, as its provider lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<dominion_protocol::lobby::InferenceSpeed>,
 
     /// What runs it ("Claude Code").
     pub program: String,

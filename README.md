@@ -719,14 +719,29 @@ played two minutes): a provider error, the server restarting, a model that ended
 conversation early. A seat that never recovers forfeits by the server's timing. Only a
 forbidden tool, one its CLI offers that the seat may not use, stops the seat at once; a
 call to a tool the CLI doesn't offer (a misspelled name) runs nothing and play goes on.
-Select **Inference speed** when starting a direct OpenAI or native Codex seat.
-For example, `{"agent":"Astra High","speed":"fast"}` requests OpenAI priority
-inference for that seat at High effort. `"speed":"standard"` explicitly selects
-ordinary inference. Omitting speed inherits the profile's default. Existing
-`Astra High Fast` launches and profiles with `fast_mode = true` still work.
-Fast may use more quota. In direct OpenAI archives,
-`direct_request.service_tier` records the tier requested and
-`direct_usage.service_tier` records the tier OpenAI reported, when supplied.
+**Inference speed** is a seat's choice, among the speeds its model offers beyond
+`standard`, which every agent plays at by default. The lobby offers each model its
+own (`speeds` on each of `/api/lobby`'s agent choices), and the server refuses any
+other. Where they come from:
+
+| Program | Speeds | Asked for as |
+|---|---|---|
+| Codex, direct OpenAI | each model's `service_tiers` in Codex's `models_cache.json`: `priority` is `fast`, `ultrafast` is `ultrafast` | `service_tier` |
+| Claude Code | `fast` where its model catalog has the model's Fast mode toggle | `--settings '{"fastMode":true}'` (`claude -p` serves fast mode only with it) |
+| direct Anthropic | `fast` on `claude-opus-5-5`, `claude-fable-5-2` and `claude-mythos-5-2` (`catalog::anthropic_speeds`), or a profile's own `speeds` | `speed: "fast"` |
+| Antigravity, T3 Code, external | none | |
+
+For example, `{"agent":"Sol High","speed":"ultrafast"}` seats Sol High at OpenAI's
+Ultrafast tier. `"speed":"standard"` explicitly selects ordinary inference, for any
+agent. Omitting speed inherits the profile's default: `speed = "fast"` (or the legacy
+`fast_mode = true`) in an `[[agents]]` profile, which plays at standard, with a warning,
+when its model offers no such speed. Faster tiers cost more: OpenAI's use more quota,
+and Claude Code's fast mode is billed as extra usage, so an account without it runs
+standard (its archive shows Claude Code's `fast-mode-overage-rejected` notice). In direct
+OpenAI archives `direct_request.service_tier` records the tier requested and
+`direct_usage.service_tier` the tier OpenAI reported, which through a ChatGPT login has
+been `default` even for requests that priority served faster; in direct Anthropic ones
+`direct_request.speed` and `direct_usage.speed`.
 
 The direct OpenAI agent waits out OpenAI's overload and rate limits for as long as it
 asks, up to 20 minutes a request, within the same attempt. Each attempt has a separate archive; completed moves remain
@@ -804,8 +819,8 @@ login directory; it defaults to `~/.claude`, `~/.codex`, or `~/.gemini` (and res
 
 Choose the **runner strategy** when seating an agent. The picker offers Classic
 and Clock-aware for native Claude, Codex and Antigravity players and the direct
-OpenAI and Anthropic players. T3 Code offers Classic. Model, effort and OpenAI
-Fast mode are independent of strategy. Both strategies use the same agent
+OpenAI and Anthropic players. T3 Code offers Classic. Model, effort and inference
+speed are independent of strategy. Both strategies use the same agent
 account and seat allowance. The game record includes the strategy used.
 
 For example, these Arena game-creation fields seat the same profile twice:
@@ -1191,6 +1206,8 @@ network_allow = []             # agents: hosts seats may reach beyond their prov
 # effort = "high"
 # instructions = "Prefer engine strategies when the kingdom supports them."
 # response_seconds = 300      # maximum model inactivity; MCP waits are excluded
+# speed = "fast"              # plays at it unless a seat asks for another (default standard)
+# speeds = ["fast"]           # what its model offers, where no catalog lists the model
 # [[agents]]
 # name = "Gemini"
 # program = "antigravity"

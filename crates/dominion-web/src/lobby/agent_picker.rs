@@ -39,11 +39,15 @@ pub fn AgentPicker(
     let strategy = options.strategy;
     let picked = value.as_ref().and_then(|v| house_choice(&models, v.name()));
     let clock_aware = picked.is_some_and(|(_, c)| c.supports_clock_aware);
-    let speed_choice = picked.filter(|(_, c)| c.supports_speed).map(|(_, c)| {
-        let fast = options
-            .speed
-            .map_or(c.fast_mode, |s| s == InferenceSpeed::Fast);
-        (c.agent.clone(), fast)
+    let speed_choice = picked.filter(|(_, c)| !c.speeds.is_empty()).map(|(_, c)| {
+        let default = match c.fast_mode {
+            true => InferenceSpeed::Fast,
+            false => InferenceSpeed::Standard,
+        };
+        let speeds: Vec<InferenceSpeed> = std::iter::once(InferenceSpeed::Standard)
+            .chain(c.speeds.iter().copied())
+            .collect();
+        (c.agent.clone(), options.speed.unwrap_or(default), speeds)
     });
     let selected = value.as_ref().map(|v| v.name().to_owned());
     let current = picked.map(|(m, _)| (m.program.clone(), m.model.clone()));
@@ -60,7 +64,7 @@ pub fn AgentPicker(
             .iter()
             .filter(|c| {
                 !c.fast_mode
-                    || !c.supports_speed
+                    || c.speeds.is_empty()
                     || !m
                         .choices
                         .iter()
@@ -68,14 +72,14 @@ pub fn AgentPicker(
             })
             .map(|c| {
                 let mut label = c.effort.as_deref().map_or(c.agent.clone(), effort_title);
-                if c.fast_mode && !c.supports_speed {
+                if c.fast_mode && c.speeds.is_empty() {
                     label.push_str(" · Fast");
                 }
                 (
                     c.agent.clone(),
                     label,
                     c.effort == current.effort
-                        && (current.supports_speed || c.fast_mode == current.fast_mode),
+                        && (!current.speeds.is_empty() || c.fast_mode == current.fast_mode),
                 )
             })
             .collect();
@@ -91,7 +95,7 @@ pub fn AgentPicker(
                 } else {
                     RunnerStrategy::Classic
                 },
-                speed: options.speed.filter(|_| c.supports_speed),
+                speed: options.speed.filter(|s| s.offered(&c.speeds)),
             },
         )
     };
@@ -141,19 +145,23 @@ pub fn AgentPicker(
                 }
             }
         }
-        if let Some((agent, fast)) = speed_choice {
+        if let Some((agent, current, speeds)) = speed_choice {
             select {
                 class: "{class} lb-effort-select",
                 title: "Inference speed",
                 aria_label: "Inference speed",
                 "data-action": "pick-speed",
                 disabled,
-                onchange: move |e| {
-                    let speed = if e.value() == "fast" { InferenceSpeed::Fast } else { InferenceSpeed::Standard };
-                    onpick.call(Some(AgentSelection::new(agent.clone(), LaunchOptions { speed: Some(speed), ..options })));
+                onchange: {
+                    let speeds = speeds.clone();
+                    move |e: Event<FormData>| {
+                        let speed = speeds.iter().copied().find(|s| s.label().to_lowercase() == e.value());
+                        onpick.call(Some(AgentSelection::new(agent.clone(), LaunchOptions { speed, ..options })));
+                    }
                 },
-                option { value: "standard", selected: !fast, "Standard" }
-                option { value: "fast", selected: fast, "Fast" }
+                for speed in speeds.iter().copied() {
+                    option { key: "{speed.label()}", value: "{speed.label().to_lowercase()}", selected: speed == current, "{speed.label()}" }
+                }
             }
         }
         if clock_aware && let Some(agent) = selected {
