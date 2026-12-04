@@ -421,8 +421,12 @@ pub async fn play(
     archive: &mut Archive,
     stop: CancellationToken,
 ) -> Result<(), String> {
-    if job.options.speed.is_some() {
-        return Err("T3 Code seats do not offer selectable inference speed".into());
+    if job
+        .options
+        .speed
+        .is_some_and(|s| s != dominion_protocol::lobby::InferenceSpeed::Standard)
+    {
+        return Err("T3 Code seats play only at standard speed".into());
     }
     if !job.options.strategy.is_classic() {
         return Err("T3 Code seats require the classic runner strategy".into());

@@ -2,6 +2,7 @@ use super::{Sandbox, antigravity, claude, codex, instructions, sandbox};
 use crate::archive::Archive;
 use crate::codex_usage::UsageLog;
 use crate::runner::{AgentSpec, Program};
+use dominion_protocol::lobby::InferenceSpeed;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -532,7 +533,11 @@ impl Harness {
                 if let Some(log) = &mut self.usage
                     && event["type"] == "turn.completed"
                 {
-                    let tier = if spec.fast_mode { "fast" } else { "default" };
+                    let tier = match spec.speed() {
+                        InferenceSpeed::Standard => "default",
+                        InferenceSpeed::Fast => "fast",
+                        InferenceSpeed::Ultrafast => "ultrafast",
+                    };
                     log.record(&event["usage"], tier);
                 }
                 events.push(event);

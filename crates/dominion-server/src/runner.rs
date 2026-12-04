@@ -3,8 +3,8 @@
 
 use crate::house::{FromRunner, Job, Offer, ToRunner};
 pub use clock_guard::ClockGuardSettings;
-use dominion_protocol::lobby::AgentSetup;
 pub use dominion_protocol::lobby::RunnerStrategy;
+use dominion_protocol::lobby::{AgentSetup, InferenceSpeed};
 pub(crate) mod analyst;
 pub(crate) mod aside;
 pub(crate) mod clock_guard;
@@ -113,9 +113,18 @@ pub struct AgentSpec {
     pub args: Vec<String>,
     pub about: Option<String>,
     pub instructions: Option<String>,
-    /// Request the priority service tier for a direct OpenAI or native Codex seat.
+    /// Legacy: `speed = "fast"`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast_mode: bool,
+    /// The speed it plays at unless a seat asks for another (default standard); one of
+    /// its model's `speeds`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<InferenceSpeed>,
+    /// The speeds its model offers beyond standard. A catalog's model comes with those its
+    /// provider lists, and so does a profile of it; a direct Anthropic model with those of
+    /// `catalog::anthropic_speeds`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<InferenceSpeed>,
     /// Optional concurrent Antigravity analysis of the public opening in clocked games.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_analyst: Option<OpeningAnalyst>,
@@ -152,8 +161,12 @@ pub struct AgentSpec {
 }
 
 impl Program {
-    pub(crate) fn supports_speed(self) -> bool {
-        matches!(self, Self::OpenAi | Self::Codex)
+    /// Whether it can ask for a speed other than standard, for the models that have one.
+    pub(crate) fn selects_speed(self) -> bool {
+        matches!(
+            self,
+            Self::OpenAi | Self::Codex | Self::Claude | Self::Anthropic
+        )
     }
 
     pub(crate) fn supports_clock_aware(self) -> bool {
@@ -168,15 +181,26 @@ impl AgentSpec {
     ) -> Result<Self, String> {
         let mut spec = self.clone();
         if let Some(speed) = options.speed {
-            if !spec.program.supports_speed() {
+            if !speed.offered(&spec.speeds) {
                 return Err(format!(
-                    "{} does not support selectable inference speed",
-                    spec.name
+                    "{} does not offer {} inference",
+                    spec.name,
+                    speed.label()
                 ));
             }
-            spec.fast_mode = speed == dominion_protocol::lobby::InferenceSpeed::Fast;
+            spec.speed = Some(speed);
+            spec.fast_mode = false;
         }
         Ok(spec)
+    }
+
+    /// The speed it plays at.
+    pub fn speed(&self) -> InferenceSpeed {
+        match (self.speed, self.fast_mode) {
+            (Some(speed), _) => speed,
+            (None, true) => InferenceSpeed::Fast,
+            (None, false) => InferenceSpeed::Standard,
+        }
     }
 
     /// What plays it: "Claude Code, claude-opus-5-5, high effort".
@@ -192,8 +216,14 @@ impl AgentSpec {
         if self.name.trim().is_empty() || self.name.trim() != self.name {
             return Err("agent name must be nonempty without surrounding whitespace".into());
         }
-        if self.fast_mode && !self.program.supports_speed() {
-            return Err(format!("{}: fast_mode requires openai or codex", self.name));
+        if self.speed() != InferenceSpeed::Standard && !self.program.selects_speed() {
+            return Err(format!(
+                "{}: a speed requires openai, codex, claude or anthropic",
+                self.name
+            ));
+        }
+        if self.fast_mode && self.speed.is_some() {
+            return Err(format!("{}: give speed or fast_mode, not both", self.name));
         }
         if let Some(analyst) = &self.opening_analyst
             && (self.program != Program::Antigravity
@@ -272,6 +302,8 @@ pub fn default_agents() -> Vec<AgentSpec> {
         instructions: None,
         effort: None,
         fast_mode: false,
+        speed: None,
+        speeds: vec![],
         response_seconds: None,
         history_turns: None,
         opening_analyst: None,
@@ -717,9 +749,9 @@ async fn setup(
     AgentSetup {
         agent: spec.name.clone(),
         runner_strategy: options.strategy,
-        speed: options.speed.or(spec
-            .fast_mode
-            .then_some(dominion_protocol::lobby::InferenceSpeed::Fast)),
+        speed: options
+            .speed
+            .or(Some(spec.speed()).filter(|s| *s != InferenceSpeed::Standard)),
         program: spec.program.label().into(),
         model: spec.model.clone(),
         model_name: None,

@@ -707,13 +707,31 @@ pub enum RunnerStrategy {
     ClockAware,
 }
 
-/// The inference service level requested for this seat's player.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The inference service level requested for this seat's player. Every agent plays at
+/// standard; each model offers whichever others its provider has for it
+/// (`HouseChoice::speeds`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum InferenceSpeed {
     Standard,
     Fast,
+    Ultrafast,
+}
+
+impl InferenceSpeed {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Fast => "Fast",
+            Self::Ultrafast => "Ultrafast",
+        }
+    }
+
+    /// Whether an agent whose model offers `speeds` (beyond standard) may play at it.
+    pub fn offered(self, speeds: &[InferenceSpeed]) -> bool {
+        self == Self::Standard || speeds.contains(&self)
+    }
 }
 
 /// Omitted speed inherits the named profile's default, including legacy Fast profiles.
@@ -795,8 +813,9 @@ impl RunnerStrategy {
 pub struct HouseChoice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_clock_aware: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub supports_speed: bool,
+    /// The speeds its model offers beyond standard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<InferenceSpeed>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast_mode: bool,
     /// Its reasoning effort; none where the model has none to choose.

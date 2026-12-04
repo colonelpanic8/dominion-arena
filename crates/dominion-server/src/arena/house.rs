@@ -126,8 +126,13 @@ impl House {
         let model = self
             .offer_named(agent)
             .and_then(|offer| offer.model.as_ref());
-        if options.speed.is_some() && !model.is_some_and(|m| m.supports_speed) {
-            return super::bad(format!("{agent} does not offer selectable inference speed"));
+        if let Some(speed) = options.speed
+            && !speed.offered(model.map_or(&[], |m| &m.speeds))
+        {
+            return super::bad(format!(
+                "{agent} does not offer {} inference",
+                speed.label()
+            ));
         }
         if options.strategy.is_classic() || model.is_some_and(|m| m.supports_clock_aware) {
             Ok(())
@@ -148,7 +153,11 @@ impl House {
         for offer in self.runner.iter().flat_map(|r| &r.offers) {
             let choice = HouseChoice {
                 supports_clock_aware: offer.model.as_ref().is_some_and(|m| m.supports_clock_aware),
-                supports_speed: offer.model.as_ref().is_some_and(|m| m.supports_speed),
+                speeds: offer
+                    .model
+                    .as_ref()
+                    .map(|m| m.speeds.clone())
+                    .unwrap_or_default(),
                 fast_mode: offer.model.as_ref().is_some_and(|m| m.fast_mode),
                 effort: offer.model.as_ref().and_then(|m| m.effort.clone()),
                 agent: offer.name.clone(),
@@ -522,7 +531,7 @@ impl Arena {
                         o.name.eq_ignore_ascii_case(&j.agent)
                             && o.model.as_ref().is_some_and(|m| {
                                 (j.options.strategy.is_classic() || m.supports_clock_aware)
-                                    && (j.options.speed.is_none() || m.supports_speed)
+                                    && j.options.speed.is_none_or(|s| s.offered(&m.speeds))
                             })
                     })
             })

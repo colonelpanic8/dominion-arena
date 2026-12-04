@@ -595,8 +595,8 @@ pub(crate) async fn respond(
     body["store"] = json!(false);
     body["stream"] = json!(true);
     body["prompt_cache_key"] = json!(session.id);
-    if spec.fast_mode {
-        body["service_tier"] = json!("priority");
+    if let Some(tier) = crate::catalog::openai_service_tier(spec.speed()) {
+        body["service_tier"] = json!(tier);
     }
     let (items, usage) = session.respond(&body).await?;
     archive.record("direct_usage", usage)?;
@@ -617,8 +617,8 @@ pub(crate) async fn analyze(
     if let Some(effort) = &spec.effort {
         body["reasoning"] = json!({"effort":effort});
     }
-    if spec.fast_mode {
-        body["service_tier"] = json!("priority");
+    if let Some(tier) = crate::catalog::openai_service_tier(spec.speed()) {
+        body["service_tier"] = json!(tier);
     }
     let (items, usage) = session.respond(&body).await?;
     archive.record("direct_usage", usage)?;
@@ -732,8 +732,8 @@ async fn converse(
             "include": ["reasoning.encrypted_content"],
             "prompt_cache_key": session.id,
         });
-        if spec.fast_mode {
-            body["service_tier"] = json!("priority");
+        if let Some(tier) = crate::catalog::openai_service_tier(spec.speed()) {
+            body["service_tier"] = json!(tier);
         }
         archive.record(
             "direct_request",
