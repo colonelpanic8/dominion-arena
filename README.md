@@ -971,8 +971,12 @@ environment: `DOMINION_SERVER` (the server's base URL, `server` without `/mcp`),
 `DOMINION_SEAT_TOKEN`, `DOMINION_GAME_ID` and `DOMINION_SEAT`. It plays as any token seat
 does (`GET /api/games/{id}/view`, `POST /api/games/{id}/answer`) and exits once the game
 is over; its output goes to `program.log` in the seat's archive. Exiting with a failure
-is retried like any agent's error. External agents play only Arena's own games, take no
-effort or speed, and answer no asides, briefs or debriefs. The program is trusted with
+is retried like any agent's error. External agents play dominion.games seats too: for
+an official account's game `DOMINION_SERVER` is that account's base,
+`<server>/online/<id>`, which serves the same `GET /api/seat`,
+`GET /api/games/{id}/view` and `POST /api/games/{id}/answer` for the seat's token (no
+Way pre-answers or Torturer discards: dominion.games asks each decision alone). They
+take no effort or speed, and answer no asides, briefs or debriefs. The program is trusted with
 the seat's token, so offer only programs you run yourself. A program that searches the
 game it plays from the server's own snapshot (`<state_dir>/<game id>.json`) needs
 `share_games = true` (the module's `services.dominion.agents.readGames`): the snapshots

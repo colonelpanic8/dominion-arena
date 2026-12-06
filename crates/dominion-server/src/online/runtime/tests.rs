@@ -3383,3 +3383,124 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
     assert!(!file.exists());
     stop.cancel();
 }
+
+/// An external program plays the account's seat with its job's token through the same
+/// routes as an Arena token seat, under `/online/<id>`; no other token gets in.
+#[tokio::test]
+async fn an_external_program_plays_the_official_seat_with_its_jobs_token() {
+    let (_directory, runtime) = active_runtime();
+    let (_publish, updates) = watch::channel(runtime.update.clone());
+    let (tx, requests) = mpsc::channel(16);
+    let mut requests = without_levels(requests);
+    let client = Client { tx, updates };
+    let view = client.current().view().unwrap().unwrap();
+    let game = view.game.id.clone().unwrap();
+    let decision = view.decision.clone().unwrap();
+    let arena = crate::arena::Arena::open(Arc::new(crate::hub::Hub::default()), Default::default())
+        .unwrap();
+    arena.set_official_job(
+        crate::online::LEGACY_ID,
+        Some(crate::house::Job {
+            options: Default::default(),
+            official: true,
+            official_account: Some(crate::online::LEGACY_ID.into()),
+            transcript: true,
+            configuration: None,
+            agent: "fixture-program".into(),
+            brief: None,
+            debrief: None,
+            game_id: game.clone(),
+            seat: view.seat.unwrap(),
+            name: "fixture-42".into(),
+            token: "program-token".into(),
+            attached: false,
+        }),
+    );
+    let hosted = crate::online::Hosted::new(
+        client,
+        crate::online::LEGACY_ID.into(),
+        "fixture-42".into(),
+        "program-owner".into(),
+    );
+    let stop = tokio_util::sync::CancellationToken::new();
+    let router = crate::online::router(
+        &[hosted],
+        &[],
+        arena,
+        vec!["127.0.0.1".into()],
+        None,
+        stop.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!(
+        "http://{}/online/{}/api",
+        listener.local_addr().unwrap(),
+        crate::online::LEGACY_ID
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let http = reqwest::Client::new();
+    let get = |path: String, token: &str| http.get(format!("{base}{path}")).bearer_auth(token);
+
+    let seat: dominion_protocol::api::SeatInfo = get("/seat".into(), "program-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (seat.game_id.as_str(), seat.seat),
+        (game.as_str(), view.seat.unwrap())
+    );
+    for (path, token) in [
+        ("/seat".to_string(), "other-token"),
+        (format!("/games/{game}/view"), "other-token"),
+    ] {
+        let status = get(path, token).send().await.unwrap().status();
+        assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    }
+    let status = get("/games/dominion.games:0/view".into(), "program-token")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+
+    let shown: dominion_protocol::api::SeatView =
+        get(format!("/games/{game}/view"), "program-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    assert_eq!(shown.deciding, view.seat);
+    assert_eq!(
+        shown.view.decision.as_ref().map(|d| &d.id),
+        Some(&decision.id)
+    );
+
+    let backend = tokio::spawn(async move {
+        match requests.recv().await.unwrap() {
+            Request::Answer(answer, None, reply) => {
+                reply.send(Ok(())).unwrap();
+                answer
+            }
+            _ => panic!("expected an answer"),
+        }
+    });
+    let response = http
+        .post(format!("{base}/games/{game}/answer"))
+        .bearer_auth("program-token")
+        .json(&serde_json::json!({"decision": decision.id, "indices": [0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let answered = backend.await.unwrap();
+    assert_eq!(
+        (answered.decision, answered.indices),
+        (decision.id, Some(vec![0]))
+    );
+    stop.cancel();
+}
