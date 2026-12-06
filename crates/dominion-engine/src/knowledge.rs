@@ -36,6 +36,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Cards of some identities, by identity.
 pub type CardCount = BTreeMap<Card, u32>;
 
+/// One group of cards a viewer can't tell apart, for [`Knowledge::from_groups`].
+#[derive(Clone, Debug)]
+pub struct KnowledgeGroup {
+    pub cards: Vec<CardId>,
+    /// Whether the viewer knows the exact multiset of these cards' printed identities.
+    pub known: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Knowledge {
     /// Each card's zone and printed identity, as of the trace consumed so far.
@@ -190,6 +198,82 @@ impl Knowledge {
             face_up: HashSet::new(),
             ordering: vec![],
         }
+    }
+
+    /// Builds a [`Knowledge`] directly for a mid-game [`Game`] from each player's groups
+    /// of indistinguishable cards. Marked cards (Stash, Shadows) and any unassigned card
+    /// become singletons; every card currently visible to a player is observed.
+    pub fn from_groups(game: &Game, per_player: &[Vec<KnowledgeGroup>]) -> Knowledge {
+        let total = game.cards.len();
+        let zone = game.zones.clone();
+        let is = game.cards.clone();
+        let mut members: HashMap<Zone, Vec<CardId>> = HashMap::new();
+        for (i, &z) in zone.iter().enumerate() {
+            members.entry(z).or_default().push(CardId(i as u32));
+        }
+
+        let n = game.num_players();
+        let mut minds = Vec::with_capacity(n);
+        for v in 0..n {
+            let mut mind = Mind::default();
+            let mut assigned = vec![false; total];
+            if let Some(groups) = per_player.get(v) {
+                for kg in groups {
+                    let mut group_cards = Vec::with_capacity(kg.cards.len());
+                    for &c in &kg.cards {
+                        let idx = c.index();
+                        if idx >= total || assigned[idx] {
+                            continue;
+                        }
+                        if marked(is[idx]) {
+                            assigned[idx] = true;
+                            mind.new_group(vec![c], Some(CardCount::from([(is[idx], 1)])));
+                        } else {
+                            assigned[idx] = true;
+                            group_cards.push(c);
+                        }
+                    }
+                    if !group_cards.is_empty() {
+                        let ids = kg.known.then(|| {
+                            let mut counts = CardCount::new();
+                            for &c in &group_cards {
+                                *counts.entry(is[c.index()]).or_default() += 1;
+                            }
+                            counts
+                        });
+                        mind.new_group(group_cards, ids);
+                    }
+                }
+            }
+            for i in 0..total {
+                if !assigned[i] {
+                    let id = CardId(i as u32);
+                    let secret_hidden = matches!(zone[i], Zone::Pile(pid) if game.pile(pid).hidden)
+                        && !marked(is[i]);
+                    let ids = (!secret_hidden).then(|| CardCount::from([(is[i], 1)]));
+                    mind.new_group(vec![id], ids);
+                }
+            }
+            minds.push(mind);
+        }
+
+        let mut k = Knowledge {
+            zone,
+            is,
+            members,
+            minds,
+            watcher: None,
+            created_in: None,
+            held: vec![0; total],
+            sets: 0,
+            joining: None,
+            shown: None,
+            face_up: HashSet::new(),
+            ordering: vec![],
+        };
+        k.observe(game);
+        k.minds_mut().for_each(|(_, mind)| mind.reduce());
+        k
     }
 
     /// Also keeps what someone watching without a seat knows.

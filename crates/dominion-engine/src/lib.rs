@@ -19,6 +19,7 @@ mod game;
 mod ids;
 mod journal;
 mod knowledge;
+pub mod position;
 mod scribe;
 mod setup;
 mod trace;
@@ -45,7 +46,13 @@ pub use journal::{
     EffectEnd, EffectState, Gauge, PileProps, Spot, Step, TokenAt, TokenKind, TurnKind, TurnLimits,
     Verb, table_note,
 };
-pub use knowledge::{CardCount, GroupView, Knowledge, KnownCards, UncertainCards, ZoneKnowledge};
+pub use knowledge::{
+    CardCount, GroupView, Knowledge, KnowledgeGroup, KnownCards, UncertainCards, ZoneKnowledge,
+};
+pub use position::{
+    ExtraTurnPosition, LastingPosition, PilePosition, PlacedCards, PlacedPlayer, PlayerPosition,
+    Position, PositionError,
+};
 pub use setup::{
     ANY_SLOT_KIND, DEFAULT_SLOTS, DealRules, GameConfig, KINGDOM_PILES, LandscapeSlot, SLOT_KINDS,
     SetupError,

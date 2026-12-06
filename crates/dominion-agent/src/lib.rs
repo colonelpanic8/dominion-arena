@@ -8,6 +8,7 @@
 //! language models. The JSON Schema is vendored at `protocol/agent-view.schema.json`.
 
 pub mod events;
+mod from_view;
 mod project;
 pub mod recording;
 pub mod replay;
@@ -16,6 +17,7 @@ pub mod text;
 pub mod turns;
 
 pub use dominion_protocol::view::*;
+pub use from_view::FromViewError;
 pub use project::WAY_HINT;
 pub use table::{AnswerError, Answered, RECORDING_VERSION, Table, Unreplayed, WayChoice};
 

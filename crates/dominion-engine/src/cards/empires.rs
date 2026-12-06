@@ -27,7 +27,7 @@ pub(crate) struct State {
     /// Obelisk's chosen pile.
     obelisk: Option<PileId>,
     /// Someone has gained a Province (Mountain Pass).
-    province_gained: bool,
+    pub(crate) province_gained: bool,
 }
 
 pub(crate) struct Rules;

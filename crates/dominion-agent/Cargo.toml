@@ -10,6 +10,7 @@ repository.workspace = true
 ciborium = "0.2"
 dominion-engine = { path = "../dominion-engine" }
 dominion-protocol = { path = "../dominion-protocol" }
+rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -17,7 +18,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 jsonschema = { version = "0.61.1", default-features = false }
-rand.workspace = true
 rand_chacha.workspace = true
 
 [lints]

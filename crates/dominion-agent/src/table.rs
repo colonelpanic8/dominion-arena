@@ -364,6 +364,35 @@ impl Table {
         Ok(table)
     }
 
+    /// Wraps an already-constructed mid-game [`Game`] and [`Knowledge`] (from
+    /// [`Table::from_view`]).
+    pub(crate) fn from_parts(
+        id: String,
+        game: Game,
+        knowledge: Knowledge,
+        names: Vec<String>,
+    ) -> Table {
+        let n = game.num_players();
+        Table {
+            id,
+            game,
+            knowledge,
+            names,
+            seq: 1,
+            log_from: vec![0; n],
+            ways: vec![],
+            undone_by: vec![],
+            undone_answers: vec![],
+            undos_seen: vec![0; n],
+            history: vec![],
+            complete: false,
+            sealed: true,
+            recording: None,
+            unwritten: vec![],
+            fault: None,
+        }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

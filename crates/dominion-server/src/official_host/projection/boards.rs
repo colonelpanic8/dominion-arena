@@ -245,3 +245,84 @@ fn both_producers_piles_and_landscapes_are_drawn_alike() {
         );
     }
 }
+
+#[test]
+fn table_from_view_reconstructs_official_reducer_views() {
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    let mut std_rng = StdRng::seed_from_u64(777);
+    let mut reconstructed = 0usize;
+    let mut unsupported = 0usize;
+    let mut failures = Vec::new();
+
+    for seed in 1..=6u64 {
+        let mut config = GameConfig::random(
+            2,
+            &[Set::Base, Set::Intrigue, Set::Prosperity, Set::Seaside],
+            seed,
+        );
+        config.turn_limit = Some(12);
+        let Ok(mut table) = Table::new("g", config, vec!["Seat1".into(), "Seat2".into()]) else {
+            continue;
+        };
+        let mut step_rng = Rng(seed * 7919 + 17);
+        for step in 0..80 {
+            let Some(seat) = table.deciding() else {
+                break;
+            };
+            let arena_view = table.view_from(seat, table.game().log().len());
+            if arena_view
+                .decision
+                .as_ref()
+                .is_some_and(|d| d.kind == "turn")
+                && let Ok((official_view, _)) = reduced(&table, seat.0, step + 1)
+            {
+                match Table::from_view(&official_view, &mut std_rng) {
+                    Ok(mut t0) => {
+                        let t1 = Table::from_view(&official_view, &mut std_rng)
+                            .expect("second determinization");
+                        let mut v0 = t0.view_from(seat, t0.game().log().len());
+                        let mut v1 = t1.view_from(seat, t1.game().log().len());
+                        v0.since_last_decision.clear();
+                        v1.since_last_decision.clear();
+                        if let Some(d) = &mut v0.decision {
+                            d.id.clear();
+                        }
+                        if let Some(d) = &mut v1.decision {
+                            d.id.clear();
+                        }
+                        assert_eq!(
+                            v0, v1,
+                            "two official worlds disagreed on seed {seed} step {step}"
+                        );
+                        assert_eq!(v0.turn.phase, arena_view.turn.phase);
+                        // Step forward once in the reconstructed table.
+                        let d = v0.decision.as_ref().unwrap();
+                        let ans =
+                            Answer::indices(t0.decision_id().unwrap(), vec![d.options[0].index]);
+                        t0.answer(seat, &ans).expect("answer in official world");
+                        reconstructed += 1;
+                    }
+                    Err(dominion_agent::FromViewError::Unsupported(_)) => {
+                        unsupported += 1;
+                    }
+                    Err(e) => {
+                        failures.push(format!("seed {seed} step {step}: {e}"));
+                    }
+                }
+            }
+            answer(&mut table, &mut step_rng);
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "unexpected official from_view errors (reconstructed={reconstructed}, unsupported={unsupported}):\n{}",
+        failures.join("\n")
+    );
+    assert!(
+        reconstructed > 40,
+        "expected many reconstructed official decisions, got {reconstructed} (unsupported={unsupported})"
+    );
+}
