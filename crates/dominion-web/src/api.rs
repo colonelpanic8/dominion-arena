@@ -832,6 +832,11 @@ pub async fn online_undo(account: Option<&str>) -> Result<()> {
 pub async fn online_cancel_undo(account: Option<&str>) -> Result<()> {
     imp::send_empty("DELETE", &online_path(account, "undo"), None, None::<&()>).await
 }
+/// Allows or refuses an opponent's undo request on dominion.games for the held seat.
+pub async fn online_answer_undo(account: Option<&str>, allow: bool) -> Result<()> {
+    let path = if allow { "undo/allow" } else { "undo/refuse" };
+    imp::send_empty("POST", &online_path(account, path), None, None::<&()>).await
+}
 pub async fn online_manage_action(
     account: Option<&str>,
     action: &str,

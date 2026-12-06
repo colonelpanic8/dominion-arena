@@ -115,7 +115,7 @@ pub fn UndoNotice(#[props(default)] style: String) -> Element {
     };
     let undo = st.undo.clone();
     let busy = st.answering;
-    let seat = view.seat;
+    let seat = view.seat.filter(|_| !view.spectating);
     if let Some(r) = undo.request {
         let what = answers(r.answers);
         let waiting = names(view, &r.waiting);

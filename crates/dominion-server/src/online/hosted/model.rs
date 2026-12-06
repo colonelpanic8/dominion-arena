@@ -107,6 +107,12 @@ impl Hosted {
         }
     }
 
+    /// Whether a person currently holds the account's seat in running game `game`.
+    pub(super) fn held_by_person(&self, game: &str) -> bool {
+        let model = crate::hub::lock(&self.model);
+        model.game == game && model.control.controller.is_some()
+    }
+
     /// How game `game`'s seat was shared, for its record.
     pub(super) fn shared(&self, game: &str) -> Shared {
         let model = crate::hub::lock(&self.model);
@@ -339,31 +345,57 @@ pub(super) async fn model_action(
     {
         return refused(e);
     }
+    if matches!(req.action, ModelAction::Release)
+        && web.hosted.client.current().undo.incoming.is_some()
+        && let Err(e) = web.hosted.client.answer_undo(true).await
+    {
+        eprintln!(
+            "dominion: official account {}: allowing opponent undo on release: {e}",
+            web.hosted.id
+        );
+    }
     axum::Json(model_status(&web, &who)).into_response()
+}
+
+enum HolderUndo {
+    Ask,
+    Cancel,
+    Answer(bool),
 }
 
 /// Whoever holds the account's seat asks dominion.games to take back its last answer.
 pub(super) async fn undo(State(web): State<Web>, headers: HeaderMap) -> Response {
-    holder_undo(&web, &headers, false).await
+    holder_undo(&web, &headers, HolderUndo::Ask).await
 }
 
 /// Whoever holds the account's seat withdraws its undo request.
 pub(super) async fn cancel_undo(State(web): State<Web>, headers: HeaderMap) -> Response {
-    holder_undo(&web, &headers, true).await
+    holder_undo(&web, &headers, HolderUndo::Cancel).await
 }
 
-async fn holder_undo(web: &Web, headers: &HeaderMap, cancel: bool) -> Response {
+/// Whoever holds the account's seat allows an opponent's pending undo request.
+pub(super) async fn allow_undo(State(web): State<Web>, headers: HeaderMap) -> Response {
+    holder_undo(&web, &headers, HolderUndo::Answer(true)).await
+}
+
+/// Whoever holds the account's seat refuses an opponent's pending undo request.
+pub(super) async fn refuse_undo(State(web): State<Web>, headers: HeaderMap) -> Response {
+    holder_undo(&web, &headers, HolderUndo::Answer(false)).await
+}
+
+async fn holder_undo(web: &Web, headers: &HeaderMap, action: HolderUndo) -> Response {
     let who = match model_user(web, headers) {
         Ok(user) => user,
         Err(e) => return e.into_response(),
     };
     let _guard = web.hosted.control.lock().await;
     if !model_status(web, &who).iter().any(|s| s.holding) {
-        return refused("Hold the seat to take back its answers");
+        return refused("Hold the seat to manage undos");
     }
-    let done = match cancel {
-        false => web.hosted.client.undo().await,
-        true => web.hosted.client.cancel_undo().await,
+    let done = match action {
+        HolderUndo::Ask => web.hosted.client.undo().await,
+        HolderUndo::Cancel => web.hosted.client.cancel_undo().await,
+        HolderUndo::Answer(allow) => web.hosted.client.answer_undo(allow).await,
     };
     match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

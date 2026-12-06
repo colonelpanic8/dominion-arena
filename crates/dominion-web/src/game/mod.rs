@@ -137,8 +137,10 @@ pub fn use_card_types(game: GameCtx) {
 #[derive(Clone, Copy)]
 pub struct Powers {
     pub resign: Callback<()>,
-    /// Takes back the held seat's last answer, and withdraws that request.
+    /// Takes back the held seat's last answer, withdraws that request, or answers an
+    /// opponent's undo request.
     pub undo: Callback<()>,
+    pub answer_undo: Callback<bool>,
     pub cancel_undo: Callback<()>,
     pub may_resign: Memo<bool>,
     pub standby: Memo<Option<Standby>>,
@@ -149,6 +151,7 @@ pub fn use_no_powers() -> Powers {
     Powers {
         resign: use_callback(|()| {}),
         undo: use_callback(|()| {}),
+        answer_undo: use_callback(|_| {}),
         cancel_undo: use_callback(|()| {}),
         may_resign: use_memo(|| false),
         standby: use_memo(|| None),
@@ -184,7 +187,7 @@ pub fn use_watched_game(
         submit_torturer_discard: None,
         undo: powers.undo,
         undo_to: None,
-        answer_undo: Callback::new(|_| {}),
+        answer_undo: powers.answer_undo,
         cancel_undo: powers.cancel_undo,
         resign: powers.resign,
         resigning,

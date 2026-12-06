@@ -30,7 +30,7 @@ use dominion_protocol::api::{
 };
 use dominion_protocol::lobby::{GameMeta, OfficialAccount, OfficialGame, SeatLevel, UserKind};
 pub(crate) use model::Shared;
-use model::{OfficialModel, cancel_undo, model_action, model_seats, undo};
+use model::{OfficialModel, allow_undo, cancel_undo, model_action, model_seats, refuse_undo, undo};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -386,12 +386,19 @@ impl Hosted {
             // The seat that played the game in progress when the server stopped.
             let mut resume = web.hosted.kept_job();
             loop {
-                {
+                let grant_undo = {
                     let _guard = web.hosted.control.lock().await;
                     let update = updates.borrow_and_update().clone();
                     web.ask_levels(&update);
                     web.publish(&update);
                     follow(&web, &update, &mut resume);
+                    should_auto_grant_undo(&web, &update)
+                };
+                if grant_undo && let Err(e) = web.hosted.client.answer_undo(true).await {
+                    eprintln!(
+                        "dominion: official account {}: allowing opponent undo: {e}",
+                        web.hosted.id
+                    );
                 }
                 tokio::select! {_=lifecycle_stop.cancelled()=>break,changed=updates.changed()=>if changed.is_err(){break;}}
             }
@@ -416,6 +423,8 @@ impl Hosted {
             .route("/reconnect", post(reconnect))
             .route("/resign", post(resign))
             .route("/undo", post(undo).delete(cancel_undo))
+            .route("/undo/allow", post(allow_undo))
+            .route("/undo/refuse", post(refuse_undo))
             .route("/chat", post(say))
             .route("/transcript", post(publish_transcript))
             .with_state(Web {
@@ -489,7 +498,11 @@ async fn authorize(State(access): State<Access>, request: Request, next: Next) -
                 .official_job(&access.id)
                 .is_some_and(|job| !job.token.is_empty() && job.token == token)
         });
-    let model = path.starts_with("/api/online/") && path.ends_with("/model");
+    let model = path.starts_with("/api/online/")
+        && (path.ends_with("/model")
+            || path.ends_with("/undo")
+            || path.ends_with("/undo/allow")
+            || path.ends_with("/undo/refuse"));
     let program = program::is_program_path(path, &access.id);
     if !model
         && !program
@@ -562,8 +575,23 @@ async fn no_cache(request: Request, next: Next) -> Response {
     );
     r
 }
-/// The table's undo setting, the account's request waiting on the others and whether its
-/// last was refused, for `view`.
+/// Maps an official `Metagame.player` value to a 0-based seat index.
+fn incoming_seat(reducer: &dominion_online::reducer::Reducer, player: i32) -> u8 {
+    if let Ok(state) = reducer.state() {
+        if let Ok(index) = usize::try_from(player)
+            && index < state.players.len()
+        {
+            return index as u8;
+        }
+        if let Some(index) = state.players.iter().position(|p| p.player_id == player) {
+            return index as u8;
+        }
+    }
+    u8::try_from(player).unwrap_or(0)
+}
+
+/// The table's undo setting, any request waiting (an opponent's or the account's own)
+/// and whether the account's last was refused, for `view`.
 fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState {
     use dominion_protocol::lobby::UndoRule;
     let rule = match update.undo.setting {
@@ -572,14 +600,22 @@ fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState
         _ => UndoRule::Free,
     };
     let others = || view.opponents.iter().map(|p| p.index).collect::<Vec<_>>();
-    let request = (update.undo.asked)
-        .filter(|_| rule == UndoRule::Ask)
-        .zip(view.seat)
-        .map(|(decision, by)| UndoRequest {
-            by,
-            answers: update.reducer.decisions_from(decision),
-            waiting: others(),
-        });
+    let request = if let Some(inc) = update.undo.incoming {
+        Some(UndoRequest {
+            by: incoming_seat(&update.reducer, inc.player),
+            answers: update.reducer.decisions_from(inc.decision).max(1),
+            waiting: view.seat.into_iter().collect(),
+        })
+    } else {
+        (update.undo.asked)
+            .filter(|_| rule == UndoRule::Ask)
+            .zip(view.seat)
+            .map(|(decision, by)| UndoRequest {
+                by,
+                answers: update.reducer.decisions_from(decision),
+                waiting: others(),
+            })
+    };
     // dominion.games doesn't say who refused: in a game of two, the other player.
     let refused_by = match others().as_slice() {
         [other] if update.undo.refused => Some(*other),
@@ -590,6 +626,19 @@ fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState
         request,
         refused_by,
     }
+}
+
+/// Whether an incoming opponent undo request should be allowed automatically: an agent
+/// holds the account's seat (no person has taken it over), matching Arena's server agents.
+fn should_auto_grant_undo(web: &Web, update: &Update) -> bool {
+    if update.undo.incoming.is_none() || !update.reducer.running {
+        return false;
+    }
+    let Some(game) = update.view().ok().flatten().and_then(|v| v.game.id) else {
+        return false;
+    };
+    let agent_present = web.job().is_some_and(|j| j.game_id == game);
+    agent_present && !web.hosted.held_by_person(&game)
 }
 /// What anyone may watch: the account's view without its decision.
 fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObservation {

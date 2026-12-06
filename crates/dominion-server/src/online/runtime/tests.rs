@@ -1731,16 +1731,30 @@ fn human_matching_requires_explicit_search_and_checks_roster_rating_and_snapshot
         assert!(runtime.process(Message::TableDetails(foreign)).is_err());
         runtime
             .process(Message::Metagame {
-                kind: 0,
-                player: 99,
+                kind: UNDO_REQUEST,
+                player: 1,
                 decision: 7,
             })
             .unwrap();
-        let bytes = runtime.outbox.pop().unwrap();
-        let mut reader = Reader::new(&bytes);
-        assert_eq!(reader.int().unwrap(), 42);
-        assert_eq!(reader.int().unwrap(), 99);
-        assert_eq!(reader.int().unwrap(), 7);
+        assert!(
+            runtime.outbox.is_empty(),
+            "incoming undo is not auto-denied"
+        );
+        assert_eq!(
+            runtime.update.undo.incoming,
+            Some(IncomingUndo {
+                player: 1,
+                decision: 7,
+            })
+        );
+        runtime
+            .process(Message::Metagame {
+                kind: UNDO_REQUEST_CANCELLED,
+                player: 1,
+                decision: 7,
+            })
+            .unwrap();
+        assert_eq!(runtime.update.undo.incoming, None);
     }
 }
 #[test]
@@ -2745,6 +2759,42 @@ async fn connected(
     };
     (directory, runtime, fake)
 }
+#[tokio::test]
+async fn answering_an_incoming_undo_sends_granted_or_denied() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_dir, mut runtime, mut fake) = connected(&listener, 42).await;
+    runtime.human = Some(HumanTable {
+        table: human_table(true),
+        mode: OnlineMode::Rated,
+        owner: 42,
+        paired: false,
+    });
+    for (allow, opcode) in [(true, 41), (false, 42)] {
+        runtime
+            .process(Message::Metagame {
+                kind: UNDO_REQUEST,
+                player: 1,
+                decision: 7,
+            })
+            .unwrap();
+        assert!(runtime.outbox.is_empty());
+        assert_eq!(
+            runtime.update.undo.incoming,
+            Some(IncomingUndo {
+                player: 1,
+                decision: 7,
+            })
+        );
+        let (res, payload) = tokio::join!(runtime.answer_undo(allow), fake.expect(opcode));
+        res.unwrap();
+        assert_eq!(runtime.update.undo.incoming, None);
+        let mut reader = Reader::new(&payload);
+        assert_eq!(reader.int().unwrap(), 1);
+        assert_eq!(reader.int().unwrap(), 7);
+        reader.finish().unwrap();
+    }
+}
+
 /// The table a fake server makes of a new-table request's rules, hosted by 42.
 fn requested_table(rules: &[u8]) -> TableDetails {
     let mut reader = Reader::new(rules);

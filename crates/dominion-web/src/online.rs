@@ -113,19 +113,29 @@ fn use_running(owned: Option<String>) -> Running {
     }
 }
 
-/// Takes back the last answer of the account's seat held here, or with `true` withdraws
-/// that request: dominion.games' answer comes with the game's next view.
-fn use_undo(account: Signal<Option<String>>, mut state: Signal<GameState>) -> Callback<bool> {
-    use_callback(move |cancel: bool| {
+#[derive(Clone, Copy)]
+enum OnlineUndo {
+    Ask,
+    Cancel,
+    Answer(bool),
+}
+
+/// Manages undos for the account's seat held here (take back, withdraw, allow/refuse):
+/// dominion.games' answer comes with the game's next view.
+fn use_undo(account: Signal<Option<String>>, mut state: Signal<GameState>) -> Callback<OnlineUndo> {
+    use_callback(move |action: OnlineUndo| {
         if state.peek().answering {
             return;
         }
         state.write().answering = true;
         spawn(async move {
             let account = account.peek().clone();
-            let result = match cancel {
-                false => api::online_undo(account.as_deref()).await,
-                true => api::online_cancel_undo(account.as_deref()).await,
+            let result = match action {
+                OnlineUndo::Ask => api::online_undo(account.as_deref()).await,
+                OnlineUndo::Cancel => api::online_cancel_undo(account.as_deref()).await,
+                OnlineUndo::Answer(allow) => {
+                    api::online_answer_undo(account.as_deref(), allow).await
+                }
             };
             let mut st = state.write();
             st.answering = false;
@@ -138,7 +148,7 @@ fn use_undo(account: Signal<Option<String>>, mut state: Signal<GameState>) -> Ca
 
 /// What the owner of the account may do with its running game besides look, and whoever
 /// holds its seat: `undo`.
-fn use_powers(running: Running, undo: Callback<bool>) -> Powers {
+fn use_powers(running: Running, undo: Callback<OnlineUndo>) -> Powers {
     let management = running.management;
     let stop = use_callback(move |()| running.act.call(Upkeep::Pause));
     let start = use_callback(move |()| {
@@ -149,8 +159,9 @@ fn use_powers(running: Running, undo: Callback<bool>) -> Powers {
     });
     Powers {
         resign: use_callback(move |()| running.act.call(Upkeep::Resign)),
-        undo: use_callback(move |()| undo.call(false)),
-        cancel_undo: use_callback(move |()| undo.call(true)),
+        undo: use_callback(move |()| undo.call(OnlineUndo::Ask)),
+        answer_undo: use_callback(move |allow: bool| undo.call(OnlineUndo::Answer(allow))),
+        cancel_undo: use_callback(move |()| undo.call(OnlineUndo::Cancel)),
         may_resign: use_memo(move || {
             (management.read().as_ref()).is_some_and(|m| m.running && m.game.is_some())
         }),

@@ -153,7 +153,16 @@ pub(crate) struct Update {
     pub paired: bool,
     pub undo: OfficialUndo,
 }
-/// Taking back the account's answers on dominion.games.
+/// An opponent's undo request waiting for this account to grant or refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IncomingUndo {
+    /// The official `Metagame.player` value (echoed back in Granted/Denied).
+    pub player: i32,
+    /// The decision index the opponent asked to go back to.
+    pub decision: i32,
+}
+
+/// Taking back answers on dominion.games.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OfficialUndo {
     /// The table's undo setting, as its rules say: never (0), ask (1) or always (2).
@@ -162,6 +171,8 @@ pub(crate) struct OfficialUndo {
     pub asked: Option<i32>,
     /// The account's last request was refused.
     pub refused: bool,
+    /// An opponent's undo request waiting for this account to grant or refuse.
+    pub incoming: Option<IncomingUndo>,
 }
 /// What has been said at the account's table, its last lines; a table it joins starts it
 /// afresh.
@@ -229,7 +240,10 @@ impl TableChat {
 impl Update {
     /// The decision the account may ask to go back to now: that of its last answer.
     pub fn undo_target(&self) -> Option<i32> {
-        if self.undo.setting == Some(UNDO_NEVER) || self.undo.asked.is_some() {
+        if self.undo.setting == Some(UNDO_NEVER)
+            || self.undo.asked.is_some()
+            || self.undo.incoming.is_some()
+        {
             return None;
         }
         self.reducer.undo_target(self.mode == OnlineMode::Rated)
@@ -388,6 +402,8 @@ enum Request {
     Undo(oneshot::Sender<Result<(), String>>),
     /// Withdraws the account's undo request.
     CancelUndo(oneshot::Sender<Result<(), String>>),
+    /// Allows (`true`) or refuses (`false`) an opponent's pending undo request.
+    AnswerUndo(bool, oneshot::Sender<Result<(), String>>),
     /// Says a line at the account's table.
     Say(String, oneshot::Sender<Result<(), String>>),
     Disconnect(oneshot::Sender<Result<(), String>>),
@@ -664,6 +680,10 @@ impl Client {
                         let result = runtime.cancel_undo().await;
                         (result, reply, false)
                     }
+                    Request::AnswerUndo(allow, reply) => {
+                        let result = runtime.answer_undo(allow).await;
+                        (result, reply, false)
+                    }
                     Request::Say(text, reply) => {
                         let result = runtime.say(text).await;
                         (result, reply, false)
@@ -807,6 +827,10 @@ impl Client {
     /// Withdraws the account's undo request waiting on the other players.
     pub async fn cancel_undo(&self) -> Result<(), String> {
         self.call(Request::CancelUndo).await
+    }
+    /// Allows (`true`) or refuses (`false`) an opponent's pending undo request.
+    pub async fn answer_undo(&self, allow: bool) -> Result<(), String> {
+        self.call(|r| Request::AnswerUndo(allow, r)).await
     }
     /// Says `text` at the account's table on dominion.games, as the account.
     pub async fn say(&self, text: String) -> Result<(), String> {
@@ -1152,6 +1176,7 @@ impl Runtime {
                     self.update.undo.asked
                 );
                 self.update.undo.asked = None;
+                self.update.undo.incoming = None;
             }
             Message::Failed(f) if self.pairing.is_some() && f.reason != "SERVER_IS_DOWN" => {
                 if let Some(pairing) = &mut self.pairing {
@@ -1269,6 +1294,7 @@ impl Runtime {
                 }
                 self.recorder.snapshot(reducer, recorded);
                 self.update.undo.asked = None;
+                self.update.undo.incoming = None;
                 self.needs_snapshot = false;
                 self.request_game = false;
                 self.resuming = false;
@@ -1319,6 +1345,11 @@ impl Runtime {
                 let reducer = &self.update.reducer;
                 if (self.update.undo.asked).is_some_and(|d| reducer.decisions_from(d) == 0) {
                     self.update.undo.asked = None;
+                }
+                if (self.update.undo.incoming)
+                    .is_some_and(|i| reducer.decisions_from(i.decision) == 0)
+                {
+                    self.update.undo.incoming = None;
                 }
             }
             // Details of a table other than ours are not ours: the official client ignores them too.
@@ -1548,6 +1579,14 @@ impl Runtime {
                     self.update.undo.asked = None;
                     self.update.undo.refused = kind == UNDO_REQUEST_DENIED;
                 }
+                if self
+                    .update
+                    .undo
+                    .incoming
+                    .is_some_and(|i| i.player == player)
+                {
+                    self.update.undo.incoming = None;
+                }
             }
             Message::Metagame {
                 kind,
@@ -1555,14 +1594,7 @@ impl Runtime {
                 decision,
             } if self.human.is_some() => {
                 if kind == UNDO_REQUEST {
-                    self.outbox.push(
-                        dominion_online::transport::outgoing::Command::UndoRequestDenied {
-                            player,
-                            decision,
-                        }
-                        .encode()
-                        .map_err(|e| e.to_string())?,
-                    );
+                    self.update.undo.incoming = Some(IncomingUndo { player, decision });
                 }
             }
             Message::Metagame { .. } => {
@@ -1866,6 +1898,23 @@ impl Runtime {
         }
         .encode()
         .map_err(|e| e.to_string())?;
+        self.send(bytes).await
+    }
+    async fn answer_undo(&mut self, allow: bool) -> Result<(), String> {
+        let incoming = (self.update.undo.incoming.take())
+            .ok_or("REFUSED: no opponent undo request is waiting")?;
+        let command = if allow {
+            dominion_online::transport::outgoing::Command::UndoRequestGranted {
+                player: incoming.player,
+                decision: incoming.decision,
+            }
+        } else {
+            dominion_online::transport::outgoing::Command::UndoRequestDenied {
+                player: incoming.player,
+                decision: incoming.decision,
+            }
+        };
+        let bytes = command.encode().map_err(|e| e.to_string())?;
         self.send(bytes).await
     }
     async fn new_game(&mut self, options: NewGame) -> Result<(), String> {

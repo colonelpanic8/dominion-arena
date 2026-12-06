@@ -209,7 +209,9 @@ only after confirmation, including the snapshot roster check. A completed result
 authorizes leaving only its own table, never a subsequently assigned table. It
 never joins or takes over an unrelated human table. Spectators can be present at public
 matches, but the adapter uses only its own playing seat's legal view. Opponent
-undo requests are declined automatically. The account's own undo
+undo requests are granted automatically while an agent holds the seat (matching
+Arena's server agents); when a person holds the seat, they are surfaced to allow
+or refuse (`POST /api/online/{id}/undo/allow` and `/refuse`). The account's own undo
 (`POST /api/online/{id}/undo`, `DELETE` to withdraw, for whoever holds its seat) asks
 the server, as the official client does, to go back to the decision of its last
 answer that was its own choice: not autoplayed, not one answered for it because it had
