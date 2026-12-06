@@ -381,6 +381,14 @@ async fn onlookers_can_watch_without_an_account() {
         server.register("Bo").await,
         server.register("Cy").await,
     );
+    // Base alone: no landscapes, and nothing reveals or redraws a hand before turn 1.
+    for player in [&ada, &bo] {
+        let allowed = "/api/settings/allowed-cards";
+        (server
+            .call(Method::PUT, allowed, Some(player), json!(["Base"]))
+            .await)
+            .ok();
+    }
     server
         .post("/api/automatch", Some(&ada), Value::Null)
         .await
