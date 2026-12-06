@@ -49,13 +49,24 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(dir.join(".lock"))?;
-        lock.try_lock().map_err(|e| match e {
-            fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                "another dominion server is using this directory",
-            ),
-            fs::TryLockError::Error(e) => e,
-        })?;
+        // The lock belongs to the open file, which a child process being spawned holds
+        // until it execs: a lock let go of in this process may stay held for a moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ResourceBusy,
+                        "another dominion server is using this directory",
+                    ));
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
         // Fail now rather than at the first save.
         let probe = dir.join(".probe.tmp");
         fs::write(&probe, b"")?;
