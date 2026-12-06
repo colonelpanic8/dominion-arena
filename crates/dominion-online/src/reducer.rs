@@ -1229,6 +1229,12 @@ impl Reducer {
                 }
             }
         }
+        let decision = self
+            .question
+            .as_ref()
+            .zip(self.open_id.as_deref())
+            .map(|(q, id)| q.project(self, id, seat))
+            .transpose()?;
         let turn_player = u8::try_from(state.turn.owner_id)
             .ok()
             .filter(|i| (*i as usize) < state.players.len());
@@ -1241,7 +1247,7 @@ impl Reducer {
             active_player: turn_player.map(|p| self.player_name(p as i32)),
             your_turn: seat.is_some()
                 && (seat == turn_player || seat.map(i32::from) == Some(state.turn.controller_id)),
-            phase: None,
+            phase: decision.as_ref().and_then(|d| d.phase.clone()),
             extra: (state.turn.turn_type > 1)
                 .then(|| self.catalog.label("ExtraTurnTypes", state.turn.turn_type))
                 .flatten(),
@@ -1260,12 +1266,6 @@ impl Reducer {
             })
             .map(|s| self.player(s))
             .collect::<Result<Vec<_>>>()?;
-        let decision = self
-            .question
-            .as_ref()
-            .zip(self.open_id.as_deref())
-            .map(|(q, id)| q.project(self, id, seat))
-            .transpose()?;
         Ok(view::AgentView {
             schema: view::SCHEMA.into(),
             game: view::GameInfo {
@@ -2255,6 +2255,12 @@ impl QuestionContext for Reducer {
     }
     fn enum_label(&self, catalog: &str, ordinal: i32) -> Option<String> {
         self.catalog.label(catalog, ordinal)
+    }
+    fn enum_key(&self, catalog: &str, ordinal: i32) -> Option<&str> {
+        usize::try_from(ordinal)
+            .ok()
+            .and_then(|i| self.catalog.enums.get(catalog)?.get(i))
+            .map(String::as_str)
     }
     fn story_text(&self, story: &Story) -> Option<String> {
         if let Some(context) = &story.context {

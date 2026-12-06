@@ -36,6 +36,60 @@ const TREASURY_TOPDECK: u8 = 0;
 const EMBARGO_CURSE: u8 = 0;
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Astrolabe
+            | Card::Caravan
+            | Card::FishingVillage
+            | Card::Lighthouse
+            | Card::MerchantShip
+            | Card::Monkey
+            | Card::Pirate
+            | Card::SeaWitch
+            | Card::Tactician
+            | Card::TidePools
+            | Card::Wharf
+                if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::Corsair if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::duration(Scratch {
+                    n: super::others_mask(g, spec.owner),
+                    ..Scratch::default()
+                }))
+            }
+            Card::Sailor if set_aside.is_empty() => {
+                if spec.until == Some(Until::EndOfTurn) {
+                    Some(super::ReconstructedLasting::end_of_turn(Scratch::default()))
+                } else {
+                    Some(super::ReconstructedLasting::duration(Scratch::default()))
+                }
+            }
+            Card::Haven if set_aside.len() == 1 && spec.until != Some(Until::EndOfTurn) => Some(
+                super::ReconstructedLasting::duration_pick(set_aside[0], Scratch::default()),
+            ),
+            Card::Blockade if set_aside.len() == 1 && spec.until != Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::duration_pick_face_up(
+                    set_aside[0],
+                    Scratch {
+                        n: super::others_mask(g, spec.owner),
+                        ..Scratch::default()
+                    },
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn run(g: &mut Game, f: &mut CardFrame, input: Input) -> Option<Flow> {
         Some(match (f.card, f.hook) {
             (c, Hook::Ability(START)) if c.is(Types::DURATION) => start(g, f, input),

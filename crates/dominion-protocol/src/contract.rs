@@ -1,10 +1,10 @@
-//! What every producer of a view holds to beyond its JSON Schema: the names zones and
-//! landscape kinds go by, how piles out of the Supply and face-down ones are given,
-//! counts that add up (a zone's `order` too), decisions whose groups can be told
-//! apart, notes that count only tokens, and table extras that say no more than the
-//! view. The table and the agents read a view by these, whoever made it: the
-//! engine's projection and the dominion.games reducer both test theirs against
-//! [`violations`].
+//! What every producer of a view holds to beyond its JSON Schema: the names zones,
+//! phases and landscape kinds go by, how piles out of the Supply and face-down ones are
+//! given, counts that add up (a zone's `order` too), decisions whose groups can be told
+//! apart (and whose `phase` and `alternatives` are consistent with the turn and groups),
+//! notes that count only tokens, and table extras that say no more than the view. The
+//! table and the agents read a view by these, whoever made it: the engine's projection
+//! and the dominion.games reducer both test theirs against [`violations`].
 
 use crate::api::TableExtras;
 use crate::{AgentDecision, AgentView, CardCount, PileKind, PlayerView, SetupRole};
@@ -30,6 +30,13 @@ pub const LANDSCAPE_KINDS: [&str; 9] = [
     "event", "landmark", "project", "way", "ally", "trait", "prophecy", "study", "other",
 ];
 
+/// Valid turn and decision phase names (`#/$defs/phase` in the schema).
+///
+/// Every producer sets `decision.phase` on phase-level turn decisions (`action`, `buy`,
+/// `night`, `cleanup`) and leaves it `None` on card-sourced or mid-effect decisions;
+/// whenever `decision.phase` is `Some(p)`, `turn.phase` must also be `Some(p)`.
+pub const PHASES: [&str; 6] = ["start", "action", "buy", "night", "cleanup", "end"];
+
 fn is_zone(name: &str) -> bool {
     COMMON_ZONES.contains(&name) || OTHER_ZONES.contains(&name)
 }
@@ -49,7 +56,10 @@ fn in_order(z: &crate::ZoneView) -> bool {
 }
 
 /// What a decision gets wrong, in words. An agent tells a decision's groups apart only
-/// by their prompts, so no two are the same, and every option is in one of its groups.
+/// by their prompts, so no two are the same, every option is in one of its groups,
+/// `phase` (when present) is a valid phase on a non-card-sourced decision, and
+/// `alternatives` (when present) lists at least two non-empty combinations of existing
+/// groups.
 pub fn decision_violations(d: &AgentDecision) -> Vec<String> {
     let mut out = vec![];
     let mut prompts = BTreeSet::new();
@@ -61,6 +71,34 @@ pub fn decision_violations(d: &AgentDecision) -> Vec<String> {
     for o in &d.options {
         if !d.groups.is_empty() && d.groups.iter().all(|g| g.group != o.group) {
             out.push(format!("option {} is in no group", o.index));
+        }
+    }
+    if let Some(phase) = d.phase.as_deref() {
+        if !PHASES.contains(&phase) {
+            out.push(format!("decision has unknown phase {phase:?}"));
+        }
+        if d.source.is_some() {
+            out.push(format!(
+                "decision has phase {phase:?} and card source {:?}",
+                d.source
+            ));
+        }
+    } else if d.kind == "turn" {
+        out.push("turn decision has no phase".into());
+    }
+    if !d.alternatives.is_empty() {
+        if d.alternatives.len() < 2 {
+            out.push("decision lists fewer than two alternatives".into());
+        }
+        for alt in &d.alternatives {
+            if alt.is_empty() {
+                out.push("decision has an empty alternative".into());
+            }
+            for &g in alt {
+                if d.groups.iter().all(|dg| dg.group != g) {
+                    out.push(format!("decision alternative names unknown group {g}"));
+                }
+            }
         }
     }
     out
@@ -210,8 +248,21 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
             out.push(format!("option {} is in {z:?}", o.index));
         }
     }
+    if let Some(phase) = view.turn.phase.as_deref()
+        && !PHASES.contains(&phase)
+    {
+        out.push(format!("turn has unknown phase {phase:?}"));
+    }
     if let Some(d) = &view.decision {
         out.extend(decision_violations(d));
+        if let Some(phase) = d.phase.as_deref()
+            && view.turn.phase.as_deref() != Some(phase)
+        {
+            out.push(format!(
+                "decision has phase {phase:?} but turn has phase {:?}",
+                view.turn.phase
+            ));
+        }
     }
     let Some(table) = table else { return out };
     if table.players.len() != players.len() {
@@ -320,4 +371,81 @@ pub fn violations(view: &AgentView, table: Option<&TableExtras>) -> Vec<String> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AgentOption, DecisionGroup};
+
+    fn base_decision() -> AgentDecision {
+        AgentDecision {
+            id: "d1".into(),
+            player: Some(0),
+            prompt: "Buy".into(),
+            kind: "choose".into(),
+            purpose: "either".into(),
+            source: None,
+            phase: Some("buy".into()),
+            ordered: false,
+            name_any: false,
+            min: None,
+            max: None,
+            groups: vec![
+                DecisionGroup {
+                    group: 0,
+                    kind: "cards".into(),
+                    prompt: "Buy".into(),
+                    min: 0,
+                    max: 1,
+                },
+                DecisionGroup {
+                    group: 1,
+                    kind: "cards".into(),
+                    prompt: "Play Treasures".into(),
+                    min: 0,
+                    max: 1,
+                },
+            ],
+            alternatives: vec![vec![0], vec![1]],
+            options: vec![AgentOption {
+                index: 0,
+                group: 0,
+                action: "buy".into(),
+                label: "Buy Silver".into(),
+                card: Some("Silver".into()),
+                zone: None,
+                cost: None,
+                value: None,
+                player: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn decision_contract_enforces_phase_and_alternatives() {
+        let ok = base_decision();
+        assert!(decision_violations(&ok).is_empty());
+
+        let mut bad_phase = ok.clone();
+        bad_phase.phase = Some("bogus".into());
+        assert!(!decision_violations(&bad_phase).is_empty());
+
+        let mut sourced_phase = ok.clone();
+        sourced_phase.source = Some("Cellar".into());
+        assert!(!decision_violations(&sourced_phase).is_empty());
+
+        let mut turn_without_phase = ok.clone();
+        turn_without_phase.kind = "turn".into();
+        turn_without_phase.phase = None;
+        assert!(!decision_violations(&turn_without_phase).is_empty());
+
+        let mut bad_alt = ok.clone();
+        bad_alt.alternatives = vec![vec![0], vec![99]];
+        assert!(!decision_violations(&bad_alt).is_empty());
+
+        let mut single_alt = ok;
+        single_alt.alternatives = vec![vec![0]];
+        assert!(!decision_violations(&single_alt).is_empty());
+    }
 }

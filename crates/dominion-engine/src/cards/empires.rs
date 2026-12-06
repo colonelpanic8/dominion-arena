@@ -96,6 +96,32 @@ impl SetRules for Rules {
         (l.card == Card::Archive).then_some(Until::Removed)
     }
 
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Enchantress if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::duration(Scratch {
+                    n: super::others_mask(g, spec.owner),
+                    ..Scratch::default()
+                }))
+            }
+            Card::Archive if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), Scratch::default()),
+            ),
+            Card::Groundskeeper if set_aside.is_empty() && spec.until == Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::end_of_turn(Scratch::default()))
+            }
+            _ => None,
+        }
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         let s = &g.ext.empires;
         for &(card, vp) in &s.landmark_vp {

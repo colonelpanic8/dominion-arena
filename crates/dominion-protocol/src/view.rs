@@ -498,7 +498,21 @@ pub struct AgentDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<u32>,
     pub groups: Vec<DecisionGroup>,
+    /// Valid combinations of group numbers that may be answered together when a
+    /// compound decision offers mutually exclusive alternatives (e.g. `[[0], [1, 2]]`).
+    /// Empty when all groups belong to one answer (including single-group decisions).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<Vec<u32>>,
     pub options: Vec<AgentOption>,
+}
+
+impl AgentDecision {
+    /// Whether this decision offers mutually exclusive group alternatives (e.g. a
+    /// compound OR question where answering options from different alternatives is
+    /// rejected).
+    pub fn is_mutually_exclusive(&self) -> bool {
+        self.alternatives.len() > 1
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

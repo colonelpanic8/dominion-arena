@@ -46,19 +46,57 @@ fn reply(result: Result<impl serde::Serialize, Refused>) -> Response {
     }
 }
 
-/// The job whose token the request carries, playing game `game` if given.
-fn job(web: &Web, headers: &HeaderMap, game: Option<&str>) -> Result<crate::house::Job, Refused> {
+enum SeatJob {
+    Active(crate::house::Job),
+    Finished {
+        job: crate::house::Job,
+        final_view: Option<Box<SeatView>>,
+    },
+}
+
+impl SeatJob {
+    fn info(self) -> SeatInfo {
+        let job = match self {
+            SeatJob::Active(job) | SeatJob::Finished { job, .. } => job,
+        };
+        SeatInfo {
+            game_id: job.game_id,
+            seat: job.seat,
+            name: job.name,
+        }
+    }
+}
+
+/// The job whose token the request carries (active, or recently finished so an external
+/// program can read its final `running: false` view), playing game `game` if given.
+fn seat_job(web: &Web, headers: &HeaderMap, game: Option<&str>) -> Result<SeatJob, Refused> {
     let token = crate::http::bearer(headers)
         .ok_or_else(|| Refused(StatusCode::UNAUTHORIZED, "missing seat token".into()))?;
-    let job = (web.job())
+    let found = if let Some(job) = web
+        .job()
         .filter(|j| !j.token.is_empty() && j.token == token)
-        .ok_or_else(|| Refused(StatusCode::UNAUTHORIZED, "unknown seat token".into()))?;
+    {
+        SeatJob::Active(job)
+    } else if let Some((job, final_view)) = web.closing_job(token) {
+        SeatJob::Finished {
+            job,
+            final_view: final_view.map(Box::new),
+        }
+    } else {
+        return Err(Refused(
+            StatusCode::UNAUTHORIZED,
+            "unknown seat token".into(),
+        ));
+    };
+    let job_game = match &found {
+        SeatJob::Active(j) | SeatJob::Finished { job: j, .. } => j.game_id.as_str(),
+    };
     match game {
-        Some(game) if game != job.game_id => Err(Refused(
+        Some(game) if game != job_game => Err(Refused(
             StatusCode::NOT_FOUND,
-            format!("this seat plays game {}, not {game}", job.game_id),
+            format!("this seat plays game {job_game}, not {game}"),
         )),
-        _ => Ok(job),
+        _ => Ok(found),
     }
 }
 
@@ -76,15 +114,26 @@ fn current(web: &Web) -> Result<SeatView, Refused> {
 }
 
 async fn seat(State(web): State<Web>, headers: HeaderMap) -> Response {
-    reply(job(&web, &headers, None).map(|job| SeatInfo {
-        game_id: job.game_id,
-        seat: job.seat,
-        name: job.name,
-    }))
+    reply(seat_job(&web, &headers, None).map(SeatJob::info))
 }
 
 async fn view(State(web): State<Web>, Path(id): Path<String>, headers: HeaderMap) -> Response {
-    reply(job(&web, &headers, Some(&id)).and_then(|_| current(&web)))
+    reply(
+        seat_job(&web, &headers, Some(&id)).and_then(|found| match found {
+            SeatJob::Active(_) => current(&web),
+            SeatJob::Finished { job, final_view } => {
+                if let Ok(live) = current(&web)
+                    && !live.view.game.running
+                    && live.view.game.id.as_deref() == Some(job.game_id.as_str())
+                {
+                    return Ok(live);
+                }
+                final_view.map(|v| *v).ok_or_else(|| {
+                    Refused(StatusCode::NOT_FOUND, "NO_GAME: no official game".into())
+                })
+            }
+        }),
+    )
 }
 
 async fn answer(
@@ -93,8 +142,12 @@ async fn answer(
     headers: HeaderMap,
     axum::Json(req): axum::Json<AnswerRequest>,
 ) -> Response {
-    if let Err(refused) = job(&web, &headers, Some(&id)) {
-        return refused.into_response();
+    match seat_job(&web, &headers, Some(&id)) {
+        Ok(SeatJob::Active(_)) => {}
+        Ok(SeatJob::Finished { .. }) => {
+            return Refused(StatusCode::CONFLICT, "the game is over".into()).into_response();
+        }
+        Err(refused) => return refused.into_response(),
     }
     if req.way.is_some() || req.torturer_discard.is_some() {
         return Refused(

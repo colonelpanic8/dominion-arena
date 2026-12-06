@@ -17,7 +17,7 @@ pub mod text;
 pub mod turns;
 
 pub use dominion_protocol::view::*;
-pub use from_view::FromViewError;
+pub use from_view::{Determinizer, FromViewError, map_answer_to_view};
 pub use project::WAY_HINT;
 pub use table::{AnswerError, Answered, RECORDING_VERSION, Table, Unreplayed, WayChoice};
 

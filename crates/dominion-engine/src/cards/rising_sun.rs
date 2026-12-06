@@ -60,6 +60,22 @@ impl SetRules for Rules {
         (l.card == Card::Samurai).then_some(Until::Removed)
     }
 
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if matches!(spec.card, Card::Riverboat | Card::Samurai)
+            && set_aside.is_empty()
+            && spec.count.is_none()
+            && spec.until != Some(Until::EndOfTurn)
+        {
+            return Some(super::ReconstructedLasting::duration(Scratch::default()));
+        }
+        None
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         if let Some(c) = g.ext.rising_sun.riverboat {
             out.push(

@@ -127,6 +127,7 @@ pub(crate) fn torturer_choice(
                 min: count,
                 max: count,
             }],
+            alternatives: vec![],
             options,
             ..decision.clone()
         },

@@ -278,10 +278,25 @@ fn table_from_view_reconstructs_official_reducer_views() {
                 .is_some_and(|d| d.kind == "turn")
                 && let Ok((official_view, _)) = reduced(&table, seat.0, step + 1)
             {
-                match Table::from_view(&official_view, &mut std_rng) {
-                    Ok(mut t0) => {
-                        let t1 = Table::from_view(&official_view, &mut std_rng)
-                            .expect("second determinization");
+                assert_eq!(
+                    official_view.turn.phase, arena_view.turn.phase,
+                    "official reducer turn.phase diverged on seed {seed} step {step}"
+                );
+                assert_eq!(
+                    official_view
+                        .decision
+                        .as_ref()
+                        .and_then(|d| d.phase.as_deref()),
+                    arena_view
+                        .decision
+                        .as_ref()
+                        .and_then(|d| d.phase.as_deref()),
+                    "official reducer decision.phase diverged on seed {seed} step {step}"
+                );
+                match dominion_agent::Determinizer::from_view(&official_view) {
+                    Ok(det) => {
+                        let mut t0 = det.sample(&mut std_rng).expect("first determinization");
+                        let t1 = det.sample(&mut std_rng).expect("second determinization");
                         let mut v0 = t0.view_from(seat, t0.game().log().len());
                         let mut v1 = t1.view_from(seat, t1.game().log().len());
                         v0.since_last_decision.clear();

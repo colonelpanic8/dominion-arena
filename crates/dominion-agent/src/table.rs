@@ -409,6 +409,22 @@ impl Table {
         &self.knowledge
     }
 
+    /// Returns a determinized copy of this table for `seat`: hidden card identities are
+    /// permuted uniformly within `seat`'s indistinguishable knowledge pools, other
+    /// viewers' minds are resynced to the permuted cards, and the game's RNG is reseeded
+    /// from `rng`. Recording and history are cleared on the returned copy.
+    pub fn determinize(&self, seat: PlayerId, rng: &mut impl rand::Rng) -> Table {
+        let mut out = self.clone();
+        out.recording = None;
+        out.unwritten.clear();
+        out.history.clear();
+        out.complete = false;
+        out.sealed = true;
+        out.game.stop_journal();
+        out.knowledge.determinize(&mut out.game, seat, rng);
+        out
+    }
+
     /// How many answers have been undone: the log may have changed behind any earlier
     /// count.
     pub fn undos(&self) -> u64 {

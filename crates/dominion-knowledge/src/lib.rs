@@ -928,6 +928,69 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
             .sort_by(|a, b| (&a.zones, &a.candidates).cmp(&(&b.zones, &b.candidates)));
         out
     }
+
+    /// Pools of indistinguishable card instances for determinization: each standalone
+    /// group with at least two cards, and each family's groups pooled together.
+    pub fn pools(&self) -> Vec<Vec<I>> {
+        let mut by_family: BTreeMap<usize, Vec<I>> = BTreeMap::new();
+        let mut out = Vec::new();
+        for group in &self.groups {
+            if group.cards.is_empty() {
+                continue;
+            }
+            if let Some(f) = group.family {
+                by_family
+                    .entry(f)
+                    .or_default()
+                    .extend_from_slice(&group.cards);
+            } else if group.cards.len() >= 2 {
+                out.push(group.cards.clone());
+            }
+        }
+        out.extend(by_family.into_values().filter(|p| p.len() >= 2));
+        out
+    }
+
+    /// Recomputes every known group and family multiset from `is`, preserving which
+    /// cards are grouped together. Used after permuting hidden identities for another
+    /// viewer so this mind stays consistent with the underlying cards.
+    pub fn recount(&mut self, is: &[C]) {
+        for group in &mut self.groups {
+            if group.family.is_none() && group.ids.is_some() && !group.cards.is_empty() {
+                let mut counts = Counts::new();
+                for &c in &group.cards {
+                    if let Some(&card) = is.get(c.index()) {
+                        *counts.entry(card).or_default() += 1;
+                    }
+                }
+                group.ids = Some(counts);
+                group.extra = 0;
+            }
+        }
+        for family in &mut self.families {
+            if family.groups.is_empty() || family.ids.is_none() {
+                continue;
+            }
+            let mut counts = Counts::new();
+            let mut total = 0usize;
+            for &g in &family.groups {
+                for &c in &self.groups[g].cards {
+                    if let Some(&card) = is.get(c.index()) {
+                        *counts.entry(card).or_default() += 1;
+                        total += 1;
+                    }
+                }
+            }
+            family.ids = Some(counts.clone());
+            for &g in &family.groups {
+                let group = &mut self.groups[g];
+                if group.ids.is_some() {
+                    group.ids = Some(counts.clone());
+                    group.extra = total.saturating_sub(group.cards.len()) as u32;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

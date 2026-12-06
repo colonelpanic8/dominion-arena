@@ -50,8 +50,9 @@ pub use knowledge::{
     CardCount, GroupView, Knowledge, KnowledgeGroup, KnownCards, UncertainCards, ZoneKnowledge,
 };
 pub use position::{
-    ExtraTurnPosition, LastingPosition, PilePosition, PlacedCards, PlacedPlayer, PlayerPosition,
-    Position, PositionError,
+    BasePosition, ExtraTurnPosition, LastingSpec, PilePosition, PlacedCards, PlacedPlayer,
+    PlayerMeta, PlayerPosition, PlayerZones, Position, PositionError, PositionTemplate,
+    SampledCards,
 };
 pub use setup::{
     ANY_SLOT_KIND, DEFAULT_SLOTS, DealRules, GameConfig, KINGDOM_PILES, LandscapeSlot, SLOT_KINDS,

@@ -641,6 +641,7 @@ mod tests {
                 min,
                 max,
             }],
+            alternatives: vec![],
             options: vec![],
         }
     }

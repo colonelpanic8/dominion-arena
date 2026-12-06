@@ -112,6 +112,29 @@ pub(crate) trait SetRules {
         None
     }
 
+    /// Reconstructs a lasting effect observed in an external view (`spec`), given an
+    /// unclaimed `source` copy of `spec.card` in `spec.owner`'s `in_play` and unclaimed
+    /// `set_aside` cards matching `spec.cards`. Returns `None` if unsupported.
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<ReconstructedLasting> {
+        None
+    }
+
+    /// Infers a simple `Until::EndOfTurn` lasting effect from an `in_play` copy of `card`
+    /// on the active player's turn when a view producer omits EndOfTurn lastings.
+    fn infer_turn_lasting(
+        g: &Game,
+        card: Card,
+        owner: PlayerId,
+        source: CardId,
+    ) -> Option<ReconstructedLasting> {
+        None
+    }
+
     /// Whether `p` may play `id` from their hand now.
     fn can_play(g: &Game, p: PlayerId, id: CardId) -> bool {
         true
@@ -181,6 +204,81 @@ pub(crate) struct Bonus {
     pub plus: Plus,
     pub coins: u32,
     pub potions: u32,
+}
+
+/// A lasting effect reconstructed from an external view by its set's [`SetRules`].
+#[derive(Clone, Debug)]
+pub(crate) struct ReconstructedLasting {
+    pub until: Until,
+    /// Keep the claimed `source` copy of `card` in `owner`'s `in_play` (Duration card).
+    pub keeps_source: bool,
+    /// Cards held in `owner`'s `set_aside` for this effect (`Lasting::holds`).
+    pub holds: Vec<CardId>,
+    /// Whether `holds` are face-up (publicly visible in `set_aside`, e.g. Blockade, Cargo Ship).
+    pub face_up_holds: bool,
+    pub data: Scratch,
+}
+
+impl ReconstructedLasting {
+    pub(crate) fn duration(data: Scratch) -> Self {
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: vec![],
+            face_up_holds: false,
+            data,
+        }
+    }
+
+    pub(crate) fn duration_pick(card: CardId, mut data: Scratch) -> Self {
+        data.pick = Some(card);
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: vec![card],
+            face_up_holds: false,
+            data,
+        }
+    }
+
+    pub(crate) fn duration_pick_face_up(card: CardId, mut data: Scratch) -> Self {
+        data.pick = Some(card);
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: vec![card],
+            face_up_holds: true,
+            data,
+        }
+    }
+
+    pub(crate) fn duration_cards(cards: Vec<CardId>, mut data: Scratch) -> Self {
+        data.cards = cards.clone();
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: cards,
+            face_up_holds: false,
+            data,
+        }
+    }
+
+    pub(crate) fn end_of_turn(data: Scratch) -> Self {
+        Self {
+            until: Until::EndOfTurn,
+            keeps_source: false,
+            holds: vec![],
+            face_up_holds: false,
+            data,
+        }
+    }
+}
+
+/// Bitmask of all seats other than `owner`, for attack Duration target masks.
+pub(crate) fn others_mask(g: &Game, owner: PlayerId) -> i32 {
+    (0..g.num_players())
+        .filter(|&i| i != owner.index())
+        .fold(0, |m, i| m | (1 << i))
 }
 
 macro_rules! sets {
@@ -298,6 +396,28 @@ macro_rules! sets {
         pub(crate) fn lasting_tokens(l: &Lasting) -> Option<u32> {
             match l.card.set() {
                 $(Set::$set => <$module::Rules as SetRules>::lasting_tokens(l),)*
+            }
+        }
+
+        pub(crate) fn reconstruct_lasting(
+            g: &Game,
+            spec: &crate::position::LastingSpec,
+            source: Option<CardId>,
+            set_aside: &[CardId],
+        ) -> Option<ReconstructedLasting> {
+            match spec.card.set() {
+                $(Set::$set => <$module::Rules as SetRules>::reconstruct_lasting(g, spec, source, set_aside),)*
+            }
+        }
+
+        pub(crate) fn infer_turn_lasting(
+            g: &Game,
+            card: Card,
+            owner: PlayerId,
+            source: CardId,
+        ) -> Option<ReconstructedLasting> {
+            match card.set() {
+                $(Set::$set => <$module::Rules as SetRules>::infer_turn_lasting(g, card, owner, source),)*
             }
         }
 

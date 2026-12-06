@@ -26,6 +26,31 @@ const TALISMAN_COPY: u8 = 0;
 const GOONS_VP: u8 = 0;
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.card == Card::Quarry
+            && spec.until == Some(Until::EndOfTurn)
+            && set_aside.is_empty()
+            && spec.count.is_none()
+        {
+            return Some(super::ReconstructedLasting::end_of_turn(Scratch::default()));
+        }
+        None
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        (card == Card::Quarry).then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         if setup::in_game(g, |c| c == Card::TradeRoute) {
             out.push(Note::new(Card::TradeRoute).count(g.trade_route_mat() as i32));

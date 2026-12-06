@@ -691,6 +691,7 @@ mod tests {
             min: None,
             max: None,
             groups: vec![],
+            alternatives: vec![],
             options,
         }
     }

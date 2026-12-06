@@ -83,6 +83,27 @@ const STARTS: &[Card] = &[
 ];
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() || !set_aside.is_empty() || spec.until == Some(Until::EndOfTurn) {
+            return None;
+        }
+        match spec.card {
+            Card::Barge | Card::Mastermind | Card::VillageGreen => {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::Gatekeeper => Some(super::ReconstructedLasting::duration(Scratch {
+                n: super::others_mask(g, spec.owner),
+                ..Scratch::default()
+            })),
+            _ => None,
+        }
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         let s = &g.ext.menagerie;
         if let Some(c) = s.mouse {

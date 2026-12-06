@@ -107,6 +107,68 @@ impl SetRules for Rules {
         (l.card == Card::Garrison && l.until == Until::Removed).then_some(l.data.n as u32)
     }
 
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        match spec.card {
+            Card::Conjurer | Card::Importer | Card::Stronghold
+                if set_aside.is_empty()
+                    && spec.count.is_none()
+                    && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::Highwayman | Card::Warlord
+                if set_aside.is_empty()
+                    && spec.count.is_none()
+                    && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch {
+                    n: super::others_mask(g, spec.owner),
+                    ..Scratch::default()
+                }))
+            }
+            Card::Garrison if set_aside.is_empty() => {
+                if let Some(n) = spec.count
+                    && spec.until != Some(Until::EndOfTurn)
+                {
+                    Some(super::ReconstructedLasting::duration(Scratch {
+                        n,
+                        ..Scratch::default()
+                    }))
+                } else if spec.count.is_none() && spec.until == Some(Until::EndOfTurn) {
+                    Some(super::ReconstructedLasting::end_of_turn(Scratch {
+                        cards: source.into_iter().collect(),
+                        ..Scratch::default()
+                    }))
+                } else {
+                    None
+                }
+            }
+            Card::Contract
+                if set_aside.len() == 1
+                    && spec.count.is_none()
+                    && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration_pick_face_up(
+                    set_aside[0],
+                    Scratch::default(),
+                ))
+            }
+            Card::Galleria | Card::Guildmaster
+                if set_aside.is_empty()
+                    && spec.count.is_none()
+                    && spec.until == Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::end_of_turn(Scratch::default()))
+            }
+            _ => None,
+        }
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         let t = g.turn();
         if t.extra == Some(Card::Voyage) && g.turn_player() == Some(t.player) {

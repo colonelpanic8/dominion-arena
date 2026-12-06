@@ -538,6 +538,16 @@
           "items": { "$ref": "#/$defs/group" },
           "minItems": 1
         },
+        "alternatives": {
+          "description": "Valid combinations of group numbers that may be answered together when a compound decision offers mutually exclusive alternatives; absent when all groups belong to one answer.",
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/count" }
+          }
+        },
         "options": {
           "type": "array",
           "items": { "$ref": "#/$defs/option" }

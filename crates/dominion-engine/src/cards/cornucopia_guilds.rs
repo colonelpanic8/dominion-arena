@@ -49,6 +49,34 @@ impl SetRules for Rules {
         (l.card == Card::Joust).then_some(Until::EndOfTurn)
     }
 
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if matches!(
+            spec.card,
+            Card::MerchantGuild | Card::Princess | Card::Renown
+        ) && spec.until == Some(Until::EndOfTurn)
+            && set_aside.is_empty()
+            && spec.count.is_none()
+        {
+            return Some(super::ReconstructedLasting::end_of_turn(Scratch::default()));
+        }
+        None
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        (card == Card::Princess)
+            .then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         let s = &g.ext.cornucopia_guilds;
         if let Some(pile) = s.bane {

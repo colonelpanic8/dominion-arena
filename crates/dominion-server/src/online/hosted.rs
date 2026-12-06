@@ -72,10 +72,12 @@ pub struct Hosted {
     model_file: Option<PathBuf>,
 }
 
-/// A finished seat may still be uploading the tail of its own transcript.
+/// A finished seat may still be uploading the tail of its own transcript or reading its
+/// final game-over view.
 struct ClosingTranscript {
     job: crate::house::Job,
     log_end: Option<usize>,
+    final_view: Option<SeatView>,
     expires: std::time::Instant,
 }
 
@@ -755,6 +757,18 @@ impl Web {
     fn job(&self) -> Option<crate::house::Job> {
         self.access.arena.official_job(&self.hosted.id)
     }
+    fn closing_job(&self, token: &str) -> Option<(crate::house::Job, Option<SeatView>)> {
+        if token.is_empty() {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        let closing = crate::hub::lock(&self.hosted.closing_transcripts);
+        closing
+            .iter()
+            .rev()
+            .find(|c| c.job.token == token && c.expires > now)
+            .map(|c| (c.job.clone(), c.final_view.clone()))
+    }
     fn set_job(&self, job: Option<crate::house::Job>) {
         self.hosted.save_job(job.as_ref());
         self.access.arena.set_official_job(&self.hosted.id, job);
@@ -1123,10 +1137,19 @@ fn follow(web: &Web, update: &Update, resume: &mut Option<crate::house::Job>) {
             && let Some(job) = web.job().filter(|j| !j.game_id.is_empty())
         {
             let now = std::time::Instant::now();
+            let final_view = seat_view(update, web.hosted.levels(update))
+                .filter(|s| s.view.game.id.as_deref() == Some(job.game_id.as_str()))
+                .map(|mut s| {
+                    s.view.game.running = false;
+                    s.view.decision = None;
+                    s.deciding = None;
+                    s
+                });
             let mut closing = crate::hub::lock(&web.hosted.closing_transcripts);
             closing.retain(|c| c.expires > now);
             closing.push(ClosingTranscript {
                 log_end: transcript_log_end(update, &job.game_id),
+                final_view,
                 job,
                 expires: now + Duration::from_secs(300),
             });

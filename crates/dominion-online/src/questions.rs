@@ -722,6 +722,10 @@ pub trait QuestionContext {
     fn enum_label(&self, _catalog: &str, _ordinal: i32) -> Option<String> {
         None
     }
+    /// The upstream catalog enum key (e.g. `"GAME_ACTION_PHASE"` in `"QuestionIds"`).
+    fn enum_key(&self, _catalog: &str, _ordinal: i32) -> Option<&str> {
+        None
+    }
     fn story_text(&self, _story: &Story) -> Option<String> {
         None
     }
@@ -1016,6 +1020,86 @@ fn purpose(q: &Question) -> &'static str {
         _ => "other",
     }
 }
+fn story_phase(key: &str) -> Option<&'static str> {
+    match key {
+        "GAME_ACTION_PHASE" | "GAME_MAY_PLAY_ACTION" | "GAME_USE_VILLAGER" => Some("action"),
+        "GAME_BUY_PHASE"
+        | "GAME_BUY_PHASE_NONCARDS"
+        | "GAME_MAY_BUY"
+        | "GAME_MAY_START_BUYING"
+        | "GAME_MAY_BUY_NONCARDS"
+        | "GAME_MAY_START_BUYING_NONCARDS"
+        | "GAME_MAY_PLAY_TREASURES"
+        | "GAME_PLAY_ALL_TREASURES"
+        | "GAME_USE_COFFERS" => Some("buy"),
+        "WHAT_NIGHT_TO_PLAY" => Some("night"),
+        "GAME_CLEANUP_PHASE" => Some("cleanup"),
+        _ => None,
+    }
+}
+
+/// The turn phase of a phase-level decision, read directly from upstream wire ordinals
+/// (`QuestionIds`, `QuestionTypes`, `DeclineButtonIds`, `GameButtons`), or `None` for
+/// card-sourced and mid-effect decisions.
+fn question_phase(q: &Question, c: &impl QuestionContext) -> Option<&'static str> {
+    if q.description.association >= 0 {
+        return None;
+    }
+    if matches!(
+        q.kind,
+        QuestionKind::Number { .. } | QuestionKind::Name | QuestionKind::Delayed { .. }
+    ) {
+        return None;
+    }
+    for story in [&q.description.story, &q.description.short_story] {
+        if let Some(key) = c.enum_key("QuestionIds", story.question_id)
+            && let Some(phase) = story_phase(key)
+        {
+            return Some(phase);
+        }
+    }
+    match q.description.question_type {
+        9 => return Some("buy"),
+        35 => return Some("cleanup"),
+        39 => return Some("action"),
+        _ => {}
+    }
+    match &q.kind {
+        QuestionKind::Choice {
+            decline, elements, ..
+        } => {
+            if *decline >= 0
+                && let Some(key) = c.enum_key("DeclineButtonIds", *decline)
+            {
+                match key {
+                    "END_ACTION_PHASE" => return Some("action"),
+                    "END_BUY_PHASE" | "DONE_PLAYING_TREASURES" => return Some("buy"),
+                    "END_NIGHT_PHASE" => return Some("night"),
+                    _ => {}
+                }
+            }
+            if let QuestionElements::Buttons(buttons) = elements {
+                for &btn in buttons {
+                    match btn {
+                        0 | 4 => return Some("buy"),
+                        1 => return Some("action"),
+                        _ => {}
+                    }
+                }
+            }
+            None
+        }
+        QuestionKind::Complex(children) => {
+            let and = q.description.question_type == 19;
+            children
+                .iter()
+                .filter(|child| !(and && child.hidden()))
+                .find_map(|child| question_phase(child, c))
+        }
+        _ => None,
+    }
+}
+
 impl Question {
     /// `id` must identify this opening of the decision, including reconnect/undo
     /// epoch. The caller retires it after sending; server indices may be reused.
@@ -1041,12 +1125,13 @@ impl Question {
                 kind: "choose".into(),
                 purpose: purpose(self).into(),
                 source: c.card_name(self.description.association),
-                phase: None,
+                phase: question_phase(self, c).map(String::from),
                 ordered: false,
                 name_any: matches!(self.kind, QuestionKind::Name),
                 min: None,
                 max: None,
                 groups: vec![],
+                alternatives: vec![],
                 options: vec![],
             },
             leaves: vec![],
@@ -1057,6 +1142,14 @@ impl Question {
         if matches!(self.kind, QuestionKind::Complex(_)) {
             name_roles(&mut out);
             let alternatives = self.group_combinations(&out.leaves, &mut vec![])?;
+            let non_empty: Vec<Vec<u32>> = alternatives
+                .iter()
+                .filter(|a| !a.is_empty())
+                .map(|a| a.iter().map(|&g| g as u32).collect())
+                .collect();
+            if non_empty.len() > 1 {
+                out.decision.alternatives = non_empty;
+            }
             if let Some(text) = alternatives_text(&out.decision, &alternatives) {
                 out.decision.prompt.push(' ');
                 out.decision.prompt.push_str(&text);
@@ -2248,6 +2341,9 @@ mod tests {
         );
         let d = q.project(&Context, "d", None).unwrap();
         assert_eq!(d.groups.len(), 3, "{:?}", d.groups);
+        assert_eq!(d.phase.as_deref(), Some("buy"));
+        assert_eq!(d.alternatives, vec![vec![0], vec![1], vec![2]]);
+        assert!(d.is_mutually_exclusive());
         assert!(
             d.prompt.ends_with(
                 "Answer from one alternative only: (a) options 0-1; (b) options 2-4; (c) options 5-6."

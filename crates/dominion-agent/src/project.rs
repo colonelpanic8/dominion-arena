@@ -1055,6 +1055,7 @@ pub(crate) fn decision(
             min: min as u32,
             max: max as u32,
         }],
+        alternatives: vec![],
         options,
     };
     (decision, targets)

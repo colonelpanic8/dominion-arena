@@ -103,6 +103,51 @@ fn holds(card: Card) -> bool {
 }
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() || spec.until == Some(Until::EndOfTurn) {
+            return None;
+        }
+        match spec.card {
+            Card::Abundance
+            | Card::Amphora
+            | Card::BuriedTreasure
+            | Card::CabinBoy
+            | Card::Crew
+            | Card::EndlessChalice
+            | Card::Enlarge
+            | Card::Figurehead
+            | Card::Flagship
+            | Card::Gondola
+            | Card::Jewels
+            | Card::LandingParty
+            | Card::Longship
+            | Card::Quartermaster
+            | Card::Rope
+            | Card::SecludedShrine
+            | Card::Siren
+            | Card::Stowaway
+                if set_aside.is_empty() =>
+            {
+                Some(super::ReconstructedLasting::duration(stamped(g)))
+            }
+            Card::Frigate if set_aside.is_empty() => {
+                Some(super::ReconstructedLasting::duration(Scratch {
+                    n: super::others_mask(g, spec.owner),
+                    ..stamped(g)
+                }))
+            }
+            Card::Cage | Card::Grotto if !set_aside.is_empty() => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), stamped(g)),
+            ),
+            _ => None,
+        }
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         // A Trait on a pile Divine Wind removed still marks its cards, though agents see
         // only the piles in the game.

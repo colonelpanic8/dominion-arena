@@ -22,6 +22,32 @@ const DIPLOMAT_REACT: u8 = 0;
 const SECRET_CHAMBER_REACT: u8 = 0;
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if matches!(spec.card, Card::Bridge | Card::Coppersmith)
+            && spec.until == Some(Until::EndOfTurn)
+            && set_aside.is_empty()
+            && spec.count.is_none()
+        {
+            return Some(super::ReconstructedLasting::end_of_turn(Scratch::default()));
+        }
+        None
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        matches!(card, Card::Bridge | Card::Coppersmith)
+            .then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn run(g: &mut Game, f: &mut CardFrame, input: Input) -> Option<Flow> {
         Some(match (f.card, f.hook) {
             (Card::Diplomat, Hook::Ability(DIPLOMAT_REACT)) => diplomat_react(g, f, input),

@@ -1,5 +1,6 @@
 use dominion_agent::{
-    AgentDecision, AgentOption, AgentView, Answer, DecisionGroup, FromViewError, Table,
+    AgentDecision, AgentOption, AgentView, Answer, DecisionGroup, Determinizer, FromViewError,
+    Table, map_answer_to_view,
 };
 use dominion_engine::{Card, GameConfig, PlayerId, Set};
 use rand::SeedableRng;
@@ -260,9 +261,10 @@ fn reconstructs_official_style_multi_group_buy_and_action_views() {
     let mut view = table.view_from(seat, 0);
 
     // Mutate the Arena Buy-phase view into a dominion.games-style multi-group Buy decision:
-    // turn.phase = None, decision.phase = None, decision.kind = "choose", purpose = "either",
+    // turn.phase = Some("buy"), decision.phase = Some("buy"), decision.kind = "choose",
+    // purpose = "either", alternatives = [[0], [1], [2]],
     // group 0 = buyable cards + End Buys, group 1 = playable treasures, group 2 = Autoplay Treasures.
-    view.turn.phase = None;
+    view.turn.phase = Some("buy".into());
     view.decision = Some(AgentDecision {
         id: "q1".into(),
         player: Some(seat.0),
@@ -270,7 +272,7 @@ fn reconstructs_official_style_multi_group_buy_and_action_views() {
         kind: "choose".into(),
         purpose: "either".into(),
         source: None,
-        phase: None,
+        phase: Some("buy".into()),
         ordered: false,
         name_any: false,
         min: None,
@@ -298,6 +300,7 @@ fn reconstructs_official_style_multi_group_buy_and_action_views() {
                 max: 1,
             },
         ],
+        alternatives: vec![vec![0], vec![1], vec![2]],
         options: vec![
             AgentOption {
                 index: 0,
@@ -363,5 +366,238 @@ fn reconstructs_official_style_multi_group_buy_and_action_views() {
         rd.options
             .iter()
             .any(|o| o.action == "buy" && o.card.as_deref() == Some("Copper"))
+    );
+
+    // Verify `map_answer_to_view` maps engine options back to the official multi-group view.
+    let play_copper = rd
+        .options
+        .iter()
+        .find(|o| o.action == "play" && o.card.as_deref() == Some("Copper"))
+        .unwrap()
+        .index;
+    let buy_copper = rd
+        .options
+        .iter()
+        .find(|o| o.action == "buy" && o.card.as_deref() == Some("Copper"))
+        .unwrap()
+        .index;
+    let end_buys = rd
+        .options
+        .iter()
+        .find(|o| o.action == "end-phase")
+        .unwrap()
+        .index;
+    let official_d = view.decision.as_ref().unwrap();
+    assert_eq!(
+        map_answer_to_view(rd, official_d, &[play_copper]),
+        Some(vec![2])
+    );
+    assert_eq!(
+        map_answer_to_view(rd, official_d, &[buy_copper]),
+        Some(vec![0])
+    );
+    assert_eq!(
+        map_answer_to_view(rd, official_d, &[end_buys]),
+        Some(vec![1])
+    );
+}
+
+#[test]
+fn determinizer_samples_independently_and_table_determinize_preserves_view() {
+    let kingdom = vec![
+        Card::Village,
+        Card::Smithy,
+        Card::Market,
+        Card::Laboratory,
+        Card::Festival,
+        Card::Cellar,
+        Card::Moat,
+        Card::Workshop,
+        Card::Remodel,
+        Card::Mine,
+    ];
+    let mut config = GameConfig::new(2, kingdom, 77);
+    config.colonies = Some(false);
+    config.shelters = Some(false);
+    let mut table = Table::new("det", config, vec!["P1".into(), "P2".into()]).unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(999);
+
+    // Advance a few decisions so both players have mixed hidden cards.
+    for _ in 0..20 {
+        let Some(seat) = table.deciding() else {
+            break;
+        };
+        let view = table.view_from(seat, table.game().log().len());
+        let ans = pick_random_answer(&view, &mut rng);
+        table.answer(seat, &ans).unwrap();
+    }
+
+    // Wait for a turn decision.
+    while let Some(seat) = table.deciding() {
+        let view = table.view_from(seat, table.game().log().len());
+        if view.decision.as_ref().is_some_and(|d| d.kind == "turn") {
+            let det = Determinizer::from_view(&view).expect("Determinizer::from_view");
+            let w0 = det.sample(&mut rng).expect("sample 0");
+            let w1 = det.sample(&mut rng).expect("sample 1");
+            assert_eq!(
+                normalize_view(w0.view_from(seat, w0.game().log().len())),
+                normalize_view(w1.view_from(seat, w1.game().log().len()))
+            );
+
+            // `Table::determinize` preserves `seat`'s view and can play forward cleanly.
+            let mut d0 = table.determinize(seat, &mut rng);
+            assert_eq!(
+                normalize_view(d0.view_from(seat, d0.game().log().len())),
+                normalize_view(view.clone())
+            );
+            for _ in 0..10 {
+                let Some(s) = d0.deciding() else { break };
+                let dv = d0.view_from(s, d0.game().log().len());
+                let ans = pick_random_answer(&dv, &mut rng);
+                d0.answer(s, &ans).unwrap();
+            }
+            return;
+        }
+        let ans = pick_random_answer(&view, &mut rng);
+        table.answer(seat, &ans).unwrap();
+    }
+    panic!("never reached a turn decision");
+}
+
+#[test]
+fn shared_uncertain_cross_player_masquerade_reconstructs_cleanly() {
+    let kingdom = vec![
+        Card::Masquerade,
+        Card::Village,
+        Card::Smithy,
+        Card::Market,
+        Card::Laboratory,
+        Card::Festival,
+        Card::Cellar,
+        Card::Moat,
+        Card::Workshop,
+        Card::Remodel,
+    ];
+    let mut config = GameConfig::new(3, kingdom, 19);
+    config.colonies = Some(false);
+    config.shelters = Some(false);
+    let mut table =
+        Table::new("masq", config, vec!["P1".into(), "P2".into(), "P3".into()]).unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(31415);
+    let mut saw_shared = false;
+
+    for _ in 0..250 {
+        let Some(seat) = table.deciding() else {
+            break;
+        };
+        let view = table.view_from(seat, table.game().log().len());
+        if view.decision.as_ref().is_some_and(|d| d.kind == "turn")
+            && view
+                .uncertain
+                .iter()
+                .any(|u| u.zones.iter().any(|zr| zr.player.is_some()))
+        {
+            saw_shared = true;
+            let det = Determinizer::from_view(&view).expect("Masquerade shared uncertain");
+            let mut s0 = det.sample(&mut rng).expect("sample Masquerade world 0");
+            let s1 = det.sample(&mut rng).expect("sample Masquerade world 1");
+            let mut v0 = normalize_view(s0.view_from(seat, s0.game().log().len()));
+            let mut v1 = normalize_view(s1.view_from(seat, s1.game().log().len()));
+            let orig = normalize_view(view.clone());
+            // When Victory/Curse cards move between opponents in a cross-player group,
+            // each opponent's exact VP varies by sample while every other view field agrees.
+            for p in v0.opponents.iter_mut().chain(v1.opponents.iter_mut()) {
+                p.vp = None;
+            }
+            assert_eq!(v0, v1, "two Masquerade worlds disagreed");
+            assert_eq!(v0.you, orig.you);
+            assert!(!v0.uncertain.is_empty());
+            for (got, exp) in v0.opponents.iter().zip(&orig.opponents) {
+                assert_eq!(got.hand.count, exp.hand.count);
+                assert_eq!(got.deck.count, exp.deck.count);
+                assert_eq!(got.discard.count, exp.discard.count);
+                assert_eq!(got.in_play, exp.in_play);
+            }
+            let d = v0.decision.as_ref().unwrap();
+            let ans = Answer::indices(s0.decision_id().unwrap(), vec![d.options[0].index]);
+            s0.answer(seat, &ans).unwrap();
+            break;
+        }
+        // Bias toward buying & playing Masquerade so a cross-player pass happens quickly.
+        let d = view.decision.as_ref().unwrap();
+        let masq_opt = d.options.iter().find(|o| {
+            matches!(o.action.as_str(), "buy" | "play") && o.card.as_deref() == Some("Masquerade")
+        });
+        let ans = match masq_opt {
+            Some(o) => Answer::indices(d.id.clone(), vec![o.index]),
+            None => pick_random_answer(&view, &mut rng),
+        };
+        table.answer(seat, &ans).unwrap();
+    }
+
+    assert!(
+        saw_shared,
+        "expected 3-player Masquerade game to produce a cross-player SharedUncertain"
+    );
+}
+
+#[test]
+fn set_aside_duration_haven_round_trips_through_determinizer() {
+    let kingdom = vec![
+        Card::Haven,
+        Card::Village,
+        Card::Smithy,
+        Card::Market,
+        Card::Laboratory,
+        Card::Festival,
+        Card::Cellar,
+        Card::Moat,
+        Card::Workshop,
+        Card::Remodel,
+    ];
+    let mut config = GameConfig::new(2, kingdom, 11);
+    config.colonies = Some(false);
+    config.shelters = Some(false);
+    let mut table = Table::new("haven", config, vec!["P1".into(), "P2".into()]).unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(27182);
+    let mut saw_haven = false;
+
+    for _ in 0..200 {
+        let Some(seat) = table.deciding() else {
+            break;
+        };
+        let view = table.view_from(seat, table.game().log().len());
+        if view.decision.as_ref().is_some_and(|d| d.kind == "turn")
+            && view
+                .lasting
+                .iter()
+                .any(|l| l.card == "Haven" && l.owner == seat.0 && l.cards.len() >= 2)
+        {
+            saw_haven = true;
+            let det = Determinizer::from_view(&view).expect("Haven set-aside Determinizer");
+            let sampled = det.sample(&mut rng).expect("Haven sample");
+            let mut sv = normalize_view(sampled.view_from(seat, sampled.game().log().len()));
+            let mut orig = normalize_view(view.clone());
+            for l in sv.lasting.iter_mut().chain(orig.lasting.iter_mut()) {
+                l.cards.sort();
+            }
+            assert_eq!(sv.lasting, orig.lasting);
+            assert_eq!(sv.you, orig.you);
+            break;
+        }
+        let d = view.decision.as_ref().unwrap();
+        let haven_opt = d.options.iter().find(|o| {
+            matches!(o.action.as_str(), "buy" | "play") && o.card.as_deref() == Some("Haven")
+        });
+        let ans = match haven_opt {
+            Some(o) => Answer::indices(d.id.clone(), vec![o.index]),
+            None => pick_random_answer(&view, &mut rng),
+        };
+        table.answer(seat, &ans).unwrap();
+    }
+
+    assert!(
+        saw_haven,
+        "expected game to reach Haven set-aside lasting state"
     );
 }

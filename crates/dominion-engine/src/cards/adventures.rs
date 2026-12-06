@@ -72,6 +72,53 @@ fn call_does(card: Card) -> &'static str {
 }
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Amulet | Card::CaravanGuard | Card::Champion | Card::Dungeon | Card::Hireling
+                if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::BridgeTroll if set_aside.is_empty() => {
+                if spec.until == Some(Until::EndOfTurn) {
+                    Some(super::ReconstructedLasting::end_of_turn(Scratch::default()))
+                } else {
+                    Some(super::ReconstructedLasting::duration(Scratch::default()))
+                }
+            }
+            Card::HauntedWoods | Card::SwampHag
+                if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch {
+                    i: super::others_mask(g, spec.owner) as usize,
+                    ..Scratch::default()
+                }))
+            }
+            Card::Gear if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), Scratch::default()),
+            ),
+            _ => None,
+        }
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        (card == Card::BridgeTroll)
+            .then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         for &(p, c) in &g.ext.adventures.inherited {
             if let Some(c) = c {

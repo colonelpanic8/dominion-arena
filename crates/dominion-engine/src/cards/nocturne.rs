@@ -110,6 +110,34 @@ impl SetRules for Rules {
         }
     }
 
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Cobbler | Card::DenOfSin | Card::GhostTown | Card::Guardian | Card::Raider
+                if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::Crypt if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), Scratch::default()),
+            ),
+            Card::Ghost if set_aside.len() == 1 && spec.until != Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::duration_pick_face_up(
+                    set_aside[0],
+                    Scratch::default(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         for &boon in &g.ext.nocturne.druid {
             out.push(

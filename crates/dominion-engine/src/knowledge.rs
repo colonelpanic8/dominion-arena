@@ -276,6 +276,41 @@ impl Knowledge {
         k
     }
 
+    /// Permutes hidden card identities uniformly within `seat`'s indistinguishable
+    /// knowledge pools in both `game` and `self`, resyncs every other viewer's mind to
+    /// the permuted cards, and reseeds `game`'s RNG from `rng`.
+    pub fn determinize(&mut self, game: &mut Game, seat: PlayerId, rng: &mut impl rand::Rng) {
+        use rand::SeedableRng;
+        use rand::seq::SliceRandom;
+        use rand_chacha::ChaCha8Rng;
+
+        let Some(mind) = self.minds.get(seat.index()) else {
+            return;
+        };
+        let pools = mind.pools();
+        for ids in pools {
+            let mut identities: Vec<Card> = ids.iter().map(|&c| game.cards[c.index()]).collect();
+            identities.shuffle(rng);
+            for (&c, identity) in ids.iter().zip(identities) {
+                game.cards[c.index()] = identity;
+                if c.index() < self.is.len() {
+                    self.is[c.index()] = identity;
+                }
+            }
+        }
+        for (i, mind) in self.minds.iter_mut().enumerate() {
+            if i != seat.index() {
+                mind.recount(&self.is);
+            }
+        }
+        if let Some(watcher) = &mut self.watcher {
+            watcher.recount(&self.is);
+        }
+        game.rng = ChaCha8Rng::seed_from_u64(rng.random());
+        self.observe(game);
+        self.minds_mut().for_each(|(_, mind)| mind.reduce());
+    }
+
     /// Also keeps what someone watching without a seat knows.
     pub fn with_watcher(players: usize) -> Knowledge {
         Knowledge {

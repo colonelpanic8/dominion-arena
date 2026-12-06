@@ -18,6 +18,50 @@ const MOAT_REACT: u8 = 0;
 const MERCHANT_SILVER: u8 = 0;
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<crate::CardId>,
+        set_aside: &[crate::CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.card == Card::Merchant
+            && spec.until == Some(Until::EndOfTurn)
+            && set_aside.is_empty()
+            && spec.count.is_none()
+        {
+            let silvers = g.players.get(spec.owner.index()).map_or(0, |p| {
+                p.in_play
+                    .iter()
+                    .filter(|&&id| g.card(id) == Card::Silver)
+                    .count() as i32
+            });
+            return Some(super::ReconstructedLasting::end_of_turn(Scratch {
+                n: silvers,
+                ..Scratch::default()
+            }));
+        }
+        None
+    }
+
+    fn infer_turn_lasting(
+        g: &Game,
+        card: Card,
+        owner: PlayerId,
+        _source: crate::CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        if card == Card::Merchant {
+            let silvers = g.players[owner.index()]
+                .in_play
+                .iter()
+                .filter(|&&id| g.card(id) == Card::Silver)
+                .count();
+            if silvers == 0 {
+                return Some(super::ReconstructedLasting::end_of_turn(Scratch::default()));
+            }
+        }
+        None
+    }
+
     fn run(g: &mut Game, f: &mut CardFrame, input: Input) -> Option<Flow> {
         Some(match (f.card, f.hook) {
             (Card::Moat, Hook::Ability(MOAT_REACT)) => {

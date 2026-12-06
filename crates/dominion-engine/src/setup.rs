@@ -244,6 +244,16 @@ pub(crate) fn victory_pile_size(players: usize) -> usize {
     if players == 2 { 8 } else { 12 }
 }
 
+/// Number of copies the Province pile starts with.
+pub(crate) fn province_pile_size(players: usize) -> usize {
+    match players {
+        2 => 8,
+        3 | 4 => 12,
+        5 => 15,
+        _ => 18,
+    }
+}
+
 /// Builds the starting position without running anything.
 pub(crate) fn build(config: GameConfig) -> Result<Game, SetupError> {
     build_with(config, None)
@@ -359,12 +369,7 @@ pub(crate) fn build_with(
 
     let n = n as usize;
     let victory = victory_pile_size(n);
-    let provinces = match n {
-        2 => 8,
-        3 | 4 => 12,
-        5 => 15,
-        _ => 18,
-    };
+    let provinces = province_pile_size(n);
     // Five and six players use two sets of base Treasures.
     let sets = if n > 4 { 2 } else { 1 };
     let mut basics = vec![

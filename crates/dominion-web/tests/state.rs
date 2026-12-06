@@ -682,6 +682,7 @@ fn groups_bound_their_own_picks() {
         min: Some(1),
         max: Some(3),
         groups: vec![group(0, 1, 1), group(1, 0, 2)],
+        alternatives: vec![],
         options: vec![
             option(0, 0),
             option(1, 0),
