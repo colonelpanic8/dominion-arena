@@ -1,5 +1,6 @@
 mod feed;
 mod model;
+mod program;
 use super::recordings::{Refused, Replays};
 use super::{
     Client, mcp,
@@ -395,6 +396,12 @@ impl Hosted {
             // A game still running keeps its job on disk for the next start.
             web.access.arena.set_official_job(&web.hosted.id, None);
         });
+        let program = program::routes(Web {
+            hosted: self.clone(),
+            access: auth.clone(),
+            peers: peers.clone(),
+            stop: stop.clone(),
+        });
         let api = Router::new()
             .route("/view", get(snapshot))
             .route("/events", get(events))
@@ -416,6 +423,7 @@ impl Hosted {
                 stop,
             });
         let mut router = Router::new()
+            .nest(&format!("/online/{}", self.id), program)
             .nest(&format!("/api/online/{}", self.id), api.clone())
             .route_service(&format!("/mcp/online/{}", self.id), service.clone());
         if primary {
@@ -480,7 +488,9 @@ async fn authorize(State(access): State<Access>, request: Request, next: Next) -
                 .is_some_and(|job| !job.token.is_empty() && job.token == token)
         });
     let model = path.starts_with("/api/online/") && path.ends_with("/model");
+    let program = program::is_program_path(path, &access.id);
     if !model
+        && !program
         && !transcript
         && !watching
         && !runner
@@ -581,12 +591,26 @@ fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState
 }
 /// What anyone may watch: the account's view without its decision.
 fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObservation {
+    let game = seat_view(&update, ratings).map(|mut seat| {
+        seat.view.decision = None;
+        seat.view.spectating = true;
+        seat
+    });
+    OnlineObservation {
+        connected: update.connected,
+        error: update.error,
+        game,
+        chat: update.chat.lines,
+        log_tail: None,
+    }
+}
+/// The account's game as its seat sees it, its decision included.
+fn seat_view(update: &Update, ratings: Vec<Option<SeatLevel>>) -> Option<SeatView> {
     let now = crate::hub::now_ms();
     let (clock, _) = update.clock_observation_at(now, Some(std::time::Instant::now()));
-    let game = update.reducer.view().ok().map(|mut view| {
-        let deciding = view.decision.take().and(view.seat);
-        view.spectating = true;
-        let undo = undo_state(&update, &view);
+    update.reducer.view().ok().map(|view| {
+        let deciding = view.decision.as_ref().and(view.seat);
+        let undo = undo_state(update, &view);
         SeatView {
             view,
             version: update.reducer.revision,
@@ -607,14 +631,7 @@ fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObserva
             },
             replay: None,
         }
-    });
-    OnlineObservation {
-        connected: update.connected,
-        error: update.error,
-        game,
-        chat: update.chat.lines,
-        log_tail: None,
-    }
+    })
 }
 #[derive(Clone)]
 struct Web {
