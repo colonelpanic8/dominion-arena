@@ -34,6 +34,7 @@ async fn keeps_the_contract(seat: &impl PlaySeat) {
         shown: &shown,
         clock_cues: true,
         note_cues: false,
+        prompts_seen: None,
     };
     let state = play.observation(true);
     assert!(!failed(&state), "{}", text(&state));
@@ -176,6 +177,7 @@ async fn an_official_seat_keeps_the_contract() {
         shown: &shown,
         clock_cues: true,
         note_cues: false,
+        prompts_seen: None,
     }
     .step(StepParams {
         token: None,
@@ -260,6 +262,7 @@ async fn an_arena_buy_says_it_ends_treasure_plays() {
         shown: &shown,
         clock_cues: false,
         note_cues: false,
+        prompts_seen: None,
     };
     let state = play.observation(true);
     let said = text(&state);

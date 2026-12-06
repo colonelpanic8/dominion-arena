@@ -554,7 +554,9 @@ agent picked on the Automatch tab. While you hold the seat:
   default), once a turn when a buy is offered, or at every decision.
 - The line under the notes asks it anything about the game: your question joins the
   notes, marked as yours, the model answers it in a note under it, and the tab says the
-  model is writing until it has.
+  model is writing until it has. Sending another message while it is still writing
+  steers the in-flight reply (aborting and restarting direct API calls, or intercepting
+  a stale `advise`) so one up-to-date note addresses everything you said.
 - The switch gives the model the seat and takes it back. The model has followed the
   game throughout, so it picks up on the current position. While it holds the seat the
   table offers you no decisions and says so over the play area, and the seat counts as
@@ -575,14 +577,18 @@ and more"). A T3 Code agent can't be attached.
 
 **A model's own seat.** The Arena game host or linked dominion.games account owner can
 tell a model's seat something from the line of the Seat tab, and admins can on either
-backend. The model receives it with its next game observation, and the tab lists what
-it was told.
+backend. The model is steered right away if it is deciding (direct API agents interrupt
+and re-run their in-flight turn; lookup tools append new instructions immediately; `step`
+and `play_treasures` are intercepted before committing unless the clock is in low time)
+or receives it with its next game observation, and the tab lists what it was told.
 
 While the model plays, the same line also **asks** it things on the side: why it made a
 move, what it plans, what it makes of an idea of yours. The question never reaches the
 model at the table, which plays on at its own pace and is told nothing. The server's
 runner answers it beside the game, and the answer appears under the question in the tab
-("Answering on the side…" until it has). For one of the server's direct API agents
+("Answering on the side…" until it has). Sending another message while it is answering
+steers the in-flight side reply—cancelling the current call and answering all pending
+messages together. For one of the server's direct API agents
 (`openai`, `anthropic`) the question is put to a copy of the player's own conversation
 as of its last request, so it answers from all it has seen and thought, mostly out of
 the prompt cache. For a CLI agent (Claude Code, Codex, Antigravity) a fresh

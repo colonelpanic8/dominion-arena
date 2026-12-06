@@ -452,7 +452,10 @@ fn Asides(
     busy: bool,
     tell: Callback<String>,
 ) -> Element {
-    let count = asides.iter().filter(|a| a.answer.is_some()).count() + asides.len();
+    let answering = asides.iter().any(Asked::is_open);
+    let count = asides.iter().filter(|a| a.answer.is_some()).count()
+        + asides.len()
+        + usize::from(answering);
     use_effect(use_reactive!(|count| {
         let _ = count;
         document::eval(
@@ -463,6 +466,7 @@ fn Asides(
         ol { id: "seat-asides", class: "model-notes", "data-asides": "{asides.len()}",
             for a in asides.iter() {
                 li { key: "q{a.id}", class: "model-note", "data-asked": "1",
+                    "data-steered": a.steered.then_some("1"),
                     span { class: "model-note-when",
                         "Asked · "
                         if let Some(turn) = a.turn { "Turn {turn} " }
@@ -471,8 +475,6 @@ fn Asides(
                 }
                 if let Some(answer) = &a.answer {
                     li { class: "model-note", "data-answer": "{a.id}", "{answer}" }
-                } else {
-                    li { class: "model-note-none", "data-writing": "1", "Answering on the side…" }
                 }
                 if let Some(suggestion) = &a.suggestion {
                     li { class: "model-note model-suggest", "data-suggestion": "{a.id}",
@@ -482,7 +484,7 @@ fn Asides(
                             span { class: "model-note-when", "Told" }
                         } else {
                             button { class: "link", "data-action": "tell-suggestion", disabled: busy,
-                                title: "It reaches {model} with its next decision",
+                                title: "Steers {model} right away if it's deciding, or with its next decision",
                                 onclick: {
                                     let text = suggestion.clone();
                                     move |_| tell.call(text.clone())
@@ -492,6 +494,9 @@ fn Asides(
                         }
                     }
                 }
+            }
+            if answering {
+                li { class: "model-note-none", "data-writing": "1", "Answering on the side…" }
             }
         }
     }
@@ -532,10 +537,13 @@ pub fn SeatPane() -> Element {
     let whose = if current.own { "your" } else { "this" };
     // Its model plays the seat and answers questions on the side.
     let aside = now == At::Model && current.aside;
+    let aside_answering = aside && current.asides.iter().any(Asked::is_open);
+    let advising_writing =
+        !current.attach && current.holding && awaited(&current.notes, current.requested);
     let say = match (now, current.attach, &stopped) {
         (At::Model, ..) if aside => None,
         (At::Model, ..) => Some(format!(
-            "{model} is playing {whose} seat. What you write reaches it with its next decision."
+            "{model} is playing {whose} seat. What you write steers it right away if it's deciding, or reaches it with its next decision."
         )),
         (At::Person, ..) => Some(format!(
             "A person is playing this seat. {model} answers what you write in a note for them."
@@ -711,7 +719,17 @@ pub fn SeatPane() -> Element {
                     input {
                         class: "game-chat-input",
                         "data-action": "prompt-model",
-                        placeholder: if current.holding { format!("Ask {model} about the game…") } else if aside { format!("Ask {model} about its game, or tell it something…") } else { format!("Tell {model} what to consider…") },
+                        placeholder: if advising_writing {
+                            format!("Steer {model}'s reply…")
+                        } else if current.holding {
+                            format!("Ask {model} about the game…")
+                        } else if aside_answering {
+                            format!("Steer the reply, or tell {model} something…")
+                        } else if aside {
+                            format!("Ask {model} about its game, or tell it something…")
+                        } else {
+                            format!("Tell {model} what to consider…")
+                        },
                         maxlength: "2000",
                         value: "{draft}",
                         oninput: move |e| draft.set(e.value()),
@@ -723,15 +741,31 @@ pub fn SeatPane() -> Element {
                     }
                     if aside {
                         button { class: "primary", "data-action": "ask-aside", disabled: busy || draft.read().trim().is_empty(),
-                            title: "Answered on the side: {model} plays on and isn't told",
+                            title: if aside_answering {
+                                "Steers the in-flight side answer with your new message".to_string()
+                            } else {
+                                format!("Answered on the side: {model} plays on and isn't told")
+                            },
                             onclick: move |_| send(true),
-                            "Ask"
+                            if aside_answering { "Steer" } else { "Ask" }
                         }
                     }
                     button { "data-action": "send-prompt", disabled: busy || draft.read().trim().is_empty(),
-                        title: if current.holding { "" } else { "It reaches the model with its next decision" },
+                        title: if advising_writing {
+                            format!("Steers the reply {model} is writing")
+                        } else if current.holding {
+                            String::new()
+                        } else {
+                            format!("Steers {model} right away if it's deciding, or with its next decision")
+                        },
                         onclick: move |_| send(false),
-                        if current.holding { "Ask" } else { "Tell" }
+                        if advising_writing {
+                            "Steer"
+                        } else if current.holding {
+                            "Ask"
+                        } else {
+                            "Tell"
+                        }
                     }
                 }
             }

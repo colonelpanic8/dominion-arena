@@ -13,6 +13,35 @@ use crate::usage::Tally;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+pub(crate) const CANCELLED: &str = "cancelled";
+const DEFAULT_BODY_LIMIT: usize = 64 * 1024 * 1024;
+
+pub(crate) fn read_body_cancellable(
+    body: &mut ureq::Body,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    use std::io::Read;
+    let mut reader = body.as_reader();
+    let mut bytes = Vec::new();
+    let mut buf = [0_u8; 8192];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if bytes.len().saturating_add(n) > limit {
+            return Err("response exceeded size limit".into());
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
 
 const CHATGPT_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 const API_URL: &str = "https://api.openai.com/v1/responses";
@@ -113,11 +142,24 @@ impl Session {
 
     /// One model turn: its output items, and the usage it reports.
     async fn respond(&mut self, body: &Value) -> Result<(Vec<Value>, Value), String> {
+        self.respond_cancellable(body, &CancellationToken::new())
+            .await
+    }
+
+    /// One model turn, aborting promptly when `cancel` is triggered.
+    async fn respond_cancellable(
+        &mut self,
+        body: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<Value>, Value), String> {
         let mut refreshed = false;
         let mut delay = Duration::from_secs(2);
         let mut attempt = 0;
         let mut waited = Duration::ZERO;
         loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
             attempt += 1;
             let (url, headers) = match &self.auth {
                 Auth::ApiKey(key) => (API_URL, vec![("Authorization", format!("Bearer {key}"))]),
@@ -137,7 +179,11 @@ impl Session {
             };
             let agent = self.agent.clone();
             let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-            let reply = tokio::task::spawn_blocking(move || {
+            let blocking_cancel = cancel.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                if blocking_cancel.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
                 let mut request = agent
                     .post(url)
                     .header("Content-Type", "application/json")
@@ -149,19 +195,25 @@ impl Session {
                     .send(payload.as_slice())
                     .map_err(|e| e.to_string())?;
                 let status = reply.status().as_u16();
-                let text = reply
-                    .body_mut()
-                    .read_to_string()
-                    .map_err(|e| e.to_string())?;
+                let text =
+                    read_body_cancellable(reply.body_mut(), DEFAULT_BODY_LIMIT, &blocking_cancel)?;
                 Ok::<_, String>((status, text))
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+            });
+            let reply = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CANCELLED.into()),
+                res = handle => res.map_err(|e| e.to_string())?,
+            };
             let (status, text) = match reply {
                 Ok(reply) => reply,
+                Err(_) if cancel.is_cancelled() => return Err(CANCELLED.into()),
                 Err(e) if attempt < 5 => {
                     eprintln!("dominion agents: OpenAI request failed ({e}); retrying");
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(CANCELLED.into()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
                     delay *= 2;
                     continue;
                 }
@@ -181,7 +233,11 @@ impl Session {
                     "dominion agents: OpenAI is overloaded; retrying in {} seconds",
                     wait.as_secs()
                 );
-                tokio::time::sleep(wait).await;
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(CANCELLED.into()),
+                    () = tokio::time::sleep(wait) => {}
+                }
                 waited += wait;
                 continue;
             }
@@ -198,7 +254,11 @@ impl Session {
                     return Err(format!("OpenAI: HTTP 401: {}", snippet(&text)));
                 }
                 429 | 500..=599 if attempt < 6 => {
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(CANCELLED.into()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
                     delay *= 2;
                 }
                 _ => return Err(format!("OpenAI: HTTP {status}: {}", snippet(&text))),
@@ -644,13 +704,14 @@ pub(crate) async fn aside(
     body: &Value,
     prompt: &str,
     archive: &mut Archive,
+    cancel: &CancellationToken,
 ) -> Result<String, String> {
     let mut session = Session::new(spec)?;
     let mut body = body.clone();
     let no_conversation = "the player has no conversation yet";
     (body["input"].as_array_mut().ok_or(no_conversation)?).push(user_message(prompt));
     for _ in 0..3 {
-        let (items, usage) = session.respond(&body).await?;
+        let (items, usage) = session.respond_cancellable(&body, cancel).await?;
         archive.record("direct_usage", usage)?;
         let refused: Vec<Value> = (items.iter())
             .filter(|i| i["type"] == "function_call")
@@ -698,6 +759,7 @@ async fn converse(
         guidance,
         clocked,
         advice,
+        mut seen_prompts,
     } = opening;
     let playbook = sandbox.playbook.as_deref();
     let mut instructions = direct_instructions(playbook, clocked)?;
@@ -714,6 +776,7 @@ async fn converse(
     let mut over = false;
     let mut debrief = crate::harness::debrief_request(job).filter(|_| !job.official);
     let mut asked = false;
+    let mut steer_rx = seat.asides.prompts();
     loop {
         let mut reasoning = json!({"summary": "detailed"});
         if let Some(effort) = &spec.effort {
@@ -742,7 +805,21 @@ async fn converse(
         let body = std::sync::Arc::new(body);
         seat.asides
             .keep(crate::runner::aside::Fork::OpenAi(body.clone()));
-        let (items, usage) = session.respond(&body).await?;
+        let cancel = CancellationToken::new();
+        let (items, usage) = tokio::select! {
+            biased;
+            state = crate::runner::aside::wait_for_prompt(&mut steer_rx, seen_prompts), if !over => {
+                cancel.cancel();
+                let fresh = &state.prompts[seen_prompts..];
+                let steer = crate::runner::aside::steer_message(fresh, state.advising);
+                archive.record("direct_steer", json!({"prompts": fresh, "advising": state.advising}))?;
+                give(archive, &mut input, user_message(&steer))?;
+                seen_prompts = state.prompts.len();
+                client.note_prompts_seen(seen_prompts);
+                continue;
+            }
+            reply = session.respond_cancellable(&body, &cancel) => reply?,
+        };
         let size = usage["input_tokens"].as_u64().unwrap_or(0);
         let cached = (usage["input_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0);
         tally.request(
@@ -852,6 +929,10 @@ async fn converse(
                             Err(error) => return Err(error),
                         };
                         advice.deliver(&mut reply);
+                        if !reply.model_prompts.is_empty() {
+                            seen_prompts = seen_prompts.max(reply.model_prompts.len());
+                            client.note_prompts_seen(seen_prompts);
+                        }
                         if reply.game_over() {
                             over = true;
                         }
@@ -870,6 +951,20 @@ async fn converse(
                 &mut input,
                 json!({"type": "function_call_output", "call_id": item["call_id"], "output": output}),
             )?;
+        }
+        if !over {
+            let state = steer_rx.borrow().clone();
+            if state.prompts.len() > seen_prompts {
+                let fresh = &state.prompts[seen_prompts..];
+                let steer = crate::runner::aside::steer_message(fresh, state.advising);
+                archive.record(
+                    "direct_steer",
+                    json!({"prompts": fresh, "advising": state.advising}),
+                )?;
+                give(archive, &mut input, user_message(&steer))?;
+                seen_prompts = state.prompts.len();
+                client.note_prompts_seen(seen_prompts);
+            }
         }
         let pruned = prune(&mut input, &mut game_results, keep, size, limit);
         if !pruned.is_empty() {

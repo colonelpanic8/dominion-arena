@@ -236,6 +236,7 @@ pub struct Session {
     presentation: Arc<Mutex<play::Presentation>>,
     clock_cues: bool,
     note_cues: bool,
+    prompts_seen: Option<usize>,
 }
 
 const NO_GAME: &str = "call new_game (Arena has token seats, no automatic bots)";
@@ -278,15 +279,15 @@ impl PlaySeat for ArenaSeat<'_> {
         (self.hub.play_treasures(&self.seat, decision)).map_err(|e| format!("REJECTED: {e}"))
     }
 
-    fn advise(&self, text: &str) -> Result<(), String> {
-        (self.hub.advise(&self.seat, text)).map_err(|e| format!("REFUSED: {e}"))
+    fn advise(&self, text: &str, seen_prompts: Option<usize>) -> Result<(), String> {
+        (self.hub.advise(&self.seat, text, seen_prompts)).map_err(|e| format!("REFUSED: {e}"))
     }
 
     fn note(&self, from: &str, text: &str) -> Result<(), String> {
         (self.hub.helper_note(&self.seat, from, text)).map_err(|e| format!("REFUSED: {e}"))
     }
 
-    fn asides(&self) -> Result<Vec<dominion_protocol::api::Aside>, String> {
+    fn asides(&self) -> Result<crate::model_control::BesideState, String> {
         (self.hub.asides(&self.seat)).map_err(|e| format!("REFUSED: {e}"))
     }
 
@@ -326,6 +327,7 @@ impl Session {
             max_wait: max_wait.min(MAX_WAIT),
             clock_cues: false,
             note_cues: false,
+            prompts_seen: None,
             presentation: Arc::new(Mutex::new(play::Presentation::default())),
         }
     }
@@ -483,6 +485,7 @@ impl Session {
             shown: &self.presentation,
             clock_cues: self.clock_cues,
             note_cues: self.note_cues,
+            prompts_seen: self.prompts_seen,
         }
     }
 
@@ -1359,6 +1362,7 @@ impl ServerHandler for Session {
         let session = Self {
             clock_cues: play::show_clock_cues(&context.meta),
             note_cues: play::show_note_cues(&context.meta),
+            prompts_seen: play::prompts_seen(&context.meta),
             ..self.clone()
         };
         let router = Self::tool_router();

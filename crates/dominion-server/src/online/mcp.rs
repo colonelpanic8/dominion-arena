@@ -18,6 +18,7 @@ pub struct Session {
     presentation: Arc<Mutex<play::Presentation>>,
     clock_cues: bool,
     note_cues: bool,
+    prompts_seen: Option<usize>,
 }
 
 const MANAGED: &str = "Manage this connection through the Arena official-game controls";
@@ -29,6 +30,7 @@ impl Session {
             managed: None,
             clock_cues: false,
             note_cues: false,
+            prompts_seen: None,
             presentation: Arc::new(Mutex::new(play::Presentation::default())),
         }
     }
@@ -60,6 +62,7 @@ impl Session {
             shown: &self.presentation,
             clock_cues: self.clock_cues,
             note_cues: self.note_cues,
+            prompts_seen: self.prompts_seen,
         }
     }
 }
@@ -133,10 +136,10 @@ impl PlaySeat for Session {
         self.client.wait(left.as_secs()).await.map(drop)
     }
 
-    fn advise(&self, text: &str) -> Result<(), String> {
+    fn advise(&self, text: &str, seen_prompts: Option<usize>) -> Result<(), String> {
         let view = self.client.current().view()?;
         match (&self.managed, view) {
-            (Some((hosted, _)), Some(view)) => hosted.write(&view, None, text),
+            (Some((hosted, _)), Some(view)) => hosted.write(&view, None, text, seen_prompts),
             _ => Err("REFUSED: nobody holds this seat for you to advise".into()),
         }
     }
@@ -144,12 +147,12 @@ impl PlaySeat for Session {
     fn note(&self, from: &str, text: &str) -> Result<(), String> {
         let view = self.client.current().view()?;
         match (&self.managed, view) {
-            (Some((hosted, _)), Some(view)) => hosted.write(&view, Some(from), text),
+            (Some((hosted, _)), Some(view)) => hosted.write(&view, Some(from), text, None),
             _ => Err("REFUSED: this seat keeps no notes".into()),
         }
     }
 
-    fn asides(&self) -> Result<Vec<dominion_protocol::api::Aside>, String> {
+    fn asides(&self) -> Result<crate::model_control::BesideState, String> {
         let view = self.client.current().view()?;
         match (&self.managed, view) {
             (Some((hosted, _)), Some(view)) => hosted.asides(&view),
@@ -288,6 +291,7 @@ impl ServerHandler for Session {
         let session = Self {
             clock_cues: play::show_clock_cues(&context.meta),
             note_cues: play::show_note_cues(&context.meta),
+            prompts_seen: play::prompts_seen(&context.meta),
             ..self.clone()
         };
         Self::tool_router()

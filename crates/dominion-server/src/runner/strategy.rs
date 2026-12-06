@@ -142,6 +142,8 @@ pub(super) async fn run(
     {
         message.push_str(&format!("\n\n{facts}"));
     }
+    let seen_prompts = view.model_prompts.len();
+    client.note_prompts_seen(seen_prompts);
     provider
         .play_player(
             seat,
@@ -151,6 +153,7 @@ pub(super) async fn run(
                 guidance,
                 clocked,
                 advice,
+                seen_prompts,
             },
         )
         .await

@@ -136,18 +136,19 @@ impl Hosted {
         view: &dominion_protocol::AgentView,
         from: Option<&str>,
         text: &str,
+        seen_prompts: Option<usize>,
     ) -> Result<(), String> {
         let mut seat = self.seat(view).ok_or("REFUSED: no game is running")?;
-        model_control::write(&mut seat, from, text, crate::hub::now_ms())
+        model_control::write(&mut seat, from, text, crate::hub::now_ms(), seen_prompts)
             .map_err(|e| format!("REFUSED: {e}"))
     }
 
-    /// What the account's model was asked on the side in the running game `view` shows,
-    /// for whatever runs it.
+    /// What the account's model was asked on the side and told at the table in the running
+    /// game `view` shows, for whatever runs it.
     pub(in crate::online) fn asides(
         &self,
         view: &dominion_protocol::AgentView,
-    ) -> Result<Vec<dominion_protocol::api::Aside>, String> {
+    ) -> Result<model_control::BesideState, String> {
         let mut seat = self.seat(view).ok_or("REFUSED: no game is running")?;
         model_control::asides(&mut seat).map_err(|e| format!("REFUSED: {e}"))
     }

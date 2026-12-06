@@ -318,20 +318,22 @@ impl Hub {
     }
 
     /// Keeps what `seat`'s model wrote for the person holding the seat.
-    pub(crate) fn advise(&self, seat: &Seat, text: &str) -> Result<(), HubError> {
-        self.write_note(seat, None, text)
+    pub(crate) fn advise(
+        &self,
+        seat: &Seat,
+        text: &str,
+        seen_prompts: Option<usize>,
+    ) -> Result<(), HubError> {
+        self.write_note(seat, None, text, seen_prompts)
     }
 
     /// Keeps what `from`, an analyst working beside `seat`'s model, wrote.
     pub(crate) fn helper_note(&self, seat: &Seat, from: &str, text: &str) -> Result<(), HubError> {
-        self.write_note(seat, Some(from), text)
+        self.write_note(seat, Some(from), text, None)
     }
 
-    /// What `seat`'s model was asked on the side, for whatever runs it.
-    pub(crate) fn asides(
-        &self,
-        seat: &Seat,
-    ) -> Result<Vec<dominion_protocol::api::Aside>, HubError> {
+    /// What `seat`'s model was asked on the side and told at the table, for whatever runs it.
+    pub(crate) fn asides(&self, seat: &Seat) -> Result<model_control::BesideState, HubError> {
         self.beside(seat, |shared| model_control::asides(shared))
     }
 
@@ -370,7 +372,13 @@ impl Hub {
         })
     }
 
-    fn write_note(&self, seat: &Seat, from: Option<&str>, text: &str) -> Result<(), HubError> {
+    fn write_note(
+        &self,
+        seat: &Seat,
+        from: Option<&str>,
+        text: &str,
+        seen_prompts: Option<usize>,
+    ) -> Result<(), HubError> {
         let game = self.game(&seat.game)?;
         let mut table = lock(&game.table);
         if table.is_over() || game.party(seat) != model_control::Party::Model {
@@ -385,7 +393,7 @@ impl Hub {
             table: &mut table,
             i: seat.seat.index(),
         };
-        model_control::write(&mut shared, from, text, now_ms())
+        model_control::write(&mut shared, from, text, now_ms(), seen_prompts)
     }
 }
 
@@ -525,6 +533,7 @@ mod tests {
             shown: &presentation,
             clock_cues: false,
             note_cues: false,
+            prompts_seen: None,
         };
         let listed = |result: rmcp::model::CallToolResult| -> Vec<dominion_protocol::api::Aside> {
             assert_ne!(result.is_error, Some(true), "{result:?}");
@@ -729,8 +738,8 @@ mod tests {
             .unwrap();
         assert!(hub.wait(&model, soon).await.unwrap());
         assert_eq!(advising(&model), Some(Advising { wanted: true }));
-        assert!(hub.advise(&person, "Buy Village.").is_err());
-        hub.advise(&model, "Buy Village.").unwrap();
+        assert!(hub.advise(&person, "Buy Village.", None).is_err());
+        hub.advise(&model, "Buy Village.", None).unwrap();
         let listed = hub.model_seats(&id, who, None, true).unwrap().remove(0);
         assert_eq!(listed.notes[0].text, "Buy Village.");
         assert_eq!(listed.notes[0].decision.as_ref(), Some(&decision.id));
@@ -741,7 +750,7 @@ mod tests {
         };
         hub.model_action(&id, who, None, &request(ask)).unwrap();
         assert_eq!(advising(&model), Some(Advising { wanted: true }));
-        hub.advise(&model, "Village draws.").unwrap();
+        hub.advise(&model, "Village draws.", None).unwrap();
         let said = hub
             .model_seats(&id, who, None, true)
             .unwrap()
@@ -773,11 +782,192 @@ mod tests {
         hub.answer_with(&model, &answer, None).unwrap();
         hub.model_action(&id, who, None, &request(ModelAction::Take))
             .unwrap();
-        assert!(hub.advise(&model, "Now play Village.").is_ok());
+        assert!(hub.advise(&model, "Now play Village.", None).is_ok());
 
         hub.detach_model(&id, person.seat.0, who).unwrap();
         assert!(hub.find(&job.token).is_err() && hub.attached().is_empty());
         let left = hub.model_seats(&id, who, None, true).unwrap().remove(0);
         assert!(left.attach && left.own && left.agent.is_none());
+    }
+
+    #[tokio::test]
+    async fn steers_intercept_step_and_advise_and_attach_to_lookups() {
+        use crate::mcp::play::{AsideParams, LogParams, Play, Presentation, StepParams};
+        use rmcp::model::ContentBlock;
+        let hub = Hub::default();
+        let config = config(&NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let meta = Meta {
+            agents: vec![true, false],
+            ..Default::default()
+        };
+        let created = hub
+            .host(config, vec!["Model".into(), "Opponent".into()], meta)
+            .unwrap();
+        let id = created.game_id;
+        let model = hub.claim(&id, &created.seats[0].token).unwrap();
+        let seat = crate::mcp::ArenaSeat {
+            hub: &hub,
+            seat: model.clone(),
+            max_wait: Duration::from_secs(1),
+        };
+        let presentation = std::sync::Mutex::new(Presentation::default());
+        let make_play = |prompts_seen| Play {
+            seat: &seat,
+            shown: &presentation,
+            clock_cues: false,
+            note_cues: false,
+            prompts_seen,
+        };
+        let text_of = |r: &rmcp::model::CallToolResult| -> String {
+            r.content
+                .iter()
+                .filter_map(|c| match c {
+                    ContentBlock::Text(t) => Some(t.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let prompt = |text: &str| {
+            hub.model_action(
+                &id,
+                "admin",
+                Some(Standing::Hold),
+                &ModelRequest {
+                    game: id.clone(),
+                    seat: 0,
+                    action: ModelAction::Prompt { text: text.into() },
+                },
+            )
+            .unwrap();
+        };
+
+        // 1. Model observes decision d1, then receives a steer before calling step.
+        let initial = make_play(None).observation(true);
+        assert_ne!(initial.is_error, Some(true));
+        let d1 = hub.view(&model).unwrap().0.decision.unwrap();
+        prompt("Do not play Copper yet.");
+        let step_params = |decision: String, index: u32| StepParams {
+            token: None,
+            decision,
+            indices: Some(vec![i64::from(index)]),
+            name: None,
+            expect: None,
+            timeout_s: Some(0),
+            why: None,
+            plan: None,
+            standing: None,
+            read: None,
+        };
+        let steered = make_play(None)
+            .step(step_params(d1.id.clone(), d1.options[0].index))
+            .await;
+        assert_eq!(steered.is_error, Some(true));
+        let steered_text = text_of(&steered);
+        assert!(steered_text.starts_with("STEER:"), "{steered_text}");
+        assert!(
+            steered_text.contains("Do not play Copper yet."),
+            "{steered_text}"
+        );
+        // Decision was NOT applied.
+        assert_eq!(hub.view(&model).unwrap().0.decision.unwrap().id, d1.id);
+
+        // 2. Retrying step now succeeds because the prompt was delivered.
+        let played = make_play(None)
+            .step(step_params(d1.id.clone(), d1.options[0].index))
+            .await;
+        assert_ne!(played.is_error, Some(true), "{}", text_of(&played));
+
+        // 3. When runner already delivered prompt #2 directly (`prompts_seen: Some(2)`),
+        //    step is NOT intercepted.
+        let d2 = hub.view(&model).unwrap().0.decision.unwrap();
+        prompt("Already seen by direct runner.");
+        let direct = make_play(Some(2))
+            .step(step_params(d2.id.clone(), d2.options[0].index))
+            .await;
+        assert_ne!(direct.is_error, Some(true), "{}", text_of(&direct));
+
+        // 4. Lookup tool (`log`) delivers a newly arrived prompt immediately.
+        prompt("Check Village count.");
+        let log = make_play(None).log(&LogParams {
+            after: Some(0),
+            limit: Some(5),
+        });
+        assert_ne!(log.is_error, Some(true));
+        assert!(
+            text_of(&log).contains("Check Village count."),
+            "{}",
+            text_of(&log)
+        );
+        // aside also reports prompts and wakes immediately when after_prompt < len.
+        let aside = make_play(None)
+            .aside(&AsideParams {
+                after: Some(0),
+                after_prompt: Some(2),
+                timeout_s: Some(0),
+                ..Default::default()
+            })
+            .await;
+        let body = aside.structured_content.unwrap();
+        assert_eq!(body["prompts"].as_array().unwrap().len(), 3);
+        assert_eq!(body["advising"], false);
+
+        // 5. Advising steer: person takes seat, asks M1, model observes M1, person sends M2
+        //    before advise -> advise is intercepted with STEER and note is not posted.
+        hub.model_action(
+            &id,
+            "admin",
+            Some(Standing::Hold),
+            &ModelRequest {
+                game: id.clone(),
+                seat: 0,
+                action: ModelAction::Take,
+            },
+        )
+        .unwrap();
+        prompt("Should I buy Silver?");
+        let _ = make_play(None).observation(false);
+        prompt("Actually what about Village?");
+        let stale = make_play(None).advise("Buy Silver.", Some(0)).await;
+        assert_eq!(stale.is_error, Some(true));
+        let stale_text = text_of(&stale);
+        assert!(stale_text.starts_with("STEER:"), "{stale_text}");
+        assert!(
+            stale_text.contains("Actually what about Village?"),
+            "{stale_text}"
+        );
+        // Only the two user questions are in notes; the stale answer was NOT posted.
+        let seat_state = hub
+            .model_seats(&id, "admin", Some(Standing::Hold), true)
+            .unwrap()
+            .remove(0);
+        assert!(seat_state.notes.iter().all(|n| n.question));
+
+        // Revised advise succeeds and settles asked.
+        let ok = make_play(None)
+            .advise("Silver now, Village next shuffle.", Some(0))
+            .await;
+        assert_ne!(ok.is_error, Some(true), "{}", text_of(&ok));
+        let seat_state = hub
+            .model_seats(&id, "admin", Some(Standing::Hold), true)
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            seat_state.notes.last().unwrap().text,
+            "Silver now, Village next shuffle."
+        );
+        assert!(
+            !hub.play_observation(&model)
+                .unwrap()
+                .advising
+                .unwrap()
+                .wanted
+        );
     }
 }

@@ -122,6 +122,7 @@ pub(crate) struct PlayerOpening {
     pub guidance: String,
     pub clocked: bool,
     pub advice: Advice,
+    pub seen_prompts: usize,
 }
 
 pub(super) enum PlayerProvider {

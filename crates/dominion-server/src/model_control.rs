@@ -16,7 +16,7 @@ const MAX_NOTE_CHARS: usize = 4000;
 const MAX_FROM_CHARS: usize = 60;
 /// The most questions on the side kept for a seat, and the most waiting for an answer.
 const MAX_ASIDES: usize = 40;
-const MAX_OPEN_ASIDES: usize = 3;
+const MAX_OPEN_ASIDES: usize = 10;
 const MAX_SUGGESTION_CHARS: usize = 600;
 
 /// What someone may do with the model at a seat.
@@ -142,24 +142,38 @@ pub(crate) fn write(
     from: Option<&str>,
     text: &str,
     at: u64,
+    seen_prompts: Option<usize>,
 ) -> Result<(), HubError> {
     let (mut control, now) = (seat.control(), seat.moment());
     match from {
         Some(from) => control.helper_note(&now, from, text, at)?,
-        None => control.note(&now, text, at)?,
+        None => control.note(&now, text, at, seen_prompts)?,
     }
     seat.keep(control)
 }
 
-/// What `seat`'s model was asked on the side, for whatever runs it: asking for them says
-/// it answers them.
-pub(crate) fn asides(seat: &mut impl SharedSeat) -> Result<Vec<Aside>, HubError> {
+/// What whatever runs a seat's model beside the game needs to know: questions on the side,
+/// prompts directed at the seat, and whether a person currently holds the seat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BesideState {
+    pub asides: Vec<Aside>,
+    pub prompts: Vec<String>,
+    pub advising: bool,
+}
+
+/// What `seat`'s model was asked on the side and told at the table, for whatever runs it:
+/// asking for them says it answers side questions.
+pub(crate) fn asides(seat: &mut impl SharedSeat) -> Result<BesideState, HubError> {
     let mut control = seat.control();
     if !control.listening {
         control.listening = true;
         seat.keep(control.clone())?;
     }
-    Ok(control.asides)
+    Ok(BesideState {
+        asides: control.asides,
+        prompts: control.prompts,
+        advising: control.controller.is_some(),
+    })
 }
 
 /// Keeps the answer to question `id` put to `seat`'s model on the side.
@@ -240,7 +254,7 @@ impl ModelControl {
                         "This seat's model takes no questions on the side".into(),
                     ));
                 }
-                let open = self.asides.iter().filter(|a| a.answer.is_none()).count();
+                let open = self.asides.iter().filter(|a| a.is_open()).count();
                 if open >= MAX_OPEN_ASIDES {
                     return Err(HubError::Conflict(
                         "It is still answering what you asked: wait for it".into(),
@@ -363,8 +377,15 @@ impl ModelControl {
             && (self.asked || self.requested || self.advise != AdviseMode::Off)
     }
 
-    /// Keeps what the model wrote, as about the decision open at `now`.
-    pub fn note(&mut self, now: &Moment, text: &str, at: u64) -> Result<(), HubError> {
+    /// Keeps what the model wrote, as about the decision open at `now`. With `seen_prompts`,
+    /// keeps `asked` set if another message arrived after the prompts the model had seen.
+    pub fn note(
+        &mut self,
+        now: &Moment,
+        text: &str,
+        at: u64,
+        seen_prompts: Option<usize>,
+    ) -> Result<(), HubError> {
         let text = text.trim();
         if text.is_empty() {
             return Err(HubError::BadRequest("advise needs text".into()));
@@ -378,7 +399,8 @@ impl ModelControl {
             self.advised_turn = now.turn;
         }
         self.advised = now.decision.clone();
-        (self.requested, self.asked) = (false, false);
+        self.requested = false;
+        self.asked = seen_prompts.is_some_and(|seen| seen < self.prompts.len());
         self.keep(ModelNote {
             question: false,
             from: None,
@@ -437,6 +459,7 @@ impl ModelControl {
             question: text.trim().into(),
             answer: None,
             suggestion: None,
+            steered: false,
             turn: now.turn,
             at,
         });
@@ -445,6 +468,7 @@ impl ModelControl {
     }
 
     /// Keeps the answer to question `id`, and what it offers to tell the seat's player.
+    /// Earlier still-open questions are marked steered (folded into this answer).
     pub fn answer_aside(
         &mut self,
         id: u32,
@@ -455,12 +479,17 @@ impl ModelControl {
         if text.is_empty() {
             return Err(HubError::BadRequest("an answer needs text".into()));
         }
-        let open = (self.asides.iter_mut()).find(|a| a.id == id && a.answer.is_none());
-        let Some(aside) = open else {
+        let Some(pos) = self.asides.iter().position(|a| a.id == id && a.is_open()) else {
             return Err(HubError::Conflict(format!(
                 "no question {id} waits for an answer"
             )));
         };
+        for earlier in &mut self.asides[..pos] {
+            if earlier.is_open() {
+                earlier.steered = true;
+            }
+        }
+        let aside = &mut self.asides[pos];
         aside.answer = Some(text.chars().take(MAX_NOTE_CHARS).collect());
         aside.suggestion = suggestion
             .map(str::trim)
@@ -503,7 +532,7 @@ mod tests {
             ..ModelControl::default()
         };
         assert!(!control.wants_advice(&view(Some(("d1", "buy")), 1)));
-        assert!(control.note(&view(None, 1), "Buy Gold", 0).is_err());
+        assert!(control.note(&view(None, 1), "Buy Gold", 0, None).is_err());
         assert!(control.turn(Party::Model).is_ok());
     }
 
@@ -515,7 +544,7 @@ mod tests {
         (control.update("ann", Standing::Hold, &ModelAction::Request)).unwrap();
         assert!(!control.wants_advice(&view(None, 3)));
         assert!(control.wants_advice(&d1));
-        control.note(&d1, " Play Village first. ", 7).unwrap();
+        control.note(&d1, " Play Village first. ", 7, None).unwrap();
         assert!(!control.wants_advice(&d1));
         assert!(!control.wants_advice(&view(Some(("d2", "play")), 3)));
         assert_eq!(control.notes[0].text, "Play Village first.");
@@ -547,7 +576,7 @@ mod tests {
         assert!(!control.wants_advice(&view(Some(("d1", "play")), 2)));
         let buying = view(Some(("d2", "buy")), 2);
         assert!(control.wants_advice(&buying));
-        control.note(&buying, "Gold", 0).unwrap();
+        control.note(&buying, "Gold", 0, None).unwrap();
         assert!(!control.wants_advice(&view(Some(("d3", "buy")), 2)));
         assert!(control.wants_advice(&view(Some(("d9", "buy")), 3)));
     }
@@ -561,7 +590,7 @@ mod tests {
         control.update("ann", Standing::Hold, &ask).unwrap();
         assert!(control.wants_advice(&view(None, 4)));
         control
-            .note(&view(None, 4), "Not before turn 12.", 0)
+            .note(&view(None, 4), "Not before turn 12.", 0, None)
             .unwrap();
         assert!(!control.wants_advice(&view(None, 4)));
     }
@@ -602,5 +631,59 @@ mod tests {
         assert!(control.turn(Party::Person).is_err() && control.turn(Party::Model).is_ok());
         let seat = control.seat("ann", 0, "Ann".into());
         assert!(seat.own && !seat.holding && seat.notes.is_empty());
+    }
+
+    #[test]
+    fn answering_a_later_aside_marks_earlier_open_ones_steered() {
+        let mut control = ModelControl {
+            listening: true,
+            ..ModelControl::default()
+        };
+        let now = view(None, 3);
+        control.ask(&now, "Why Militia?", 1);
+        control.ask(&now, "Also why not Chapel?", 2);
+        control.ask(&now, "And next turn?", 3);
+        control
+            .answer_aside(2, "Militia slows them down; Chapel wasn't needed.", None)
+            .unwrap();
+        assert!(control.asides[0].steered && !control.asides[0].is_open());
+        assert!(control.asides[0].answer.is_none());
+        assert!(!control.asides[1].steered && !control.asides[1].is_open());
+        assert_eq!(
+            control.asides[1].answer.as_deref(),
+            Some("Militia slows them down; Chapel wasn't needed.")
+        );
+        assert!(control.asides[2].is_open());
+        assert!(control.answer_aside(1, "too late", None).is_err());
+    }
+
+    #[test]
+    fn a_note_written_before_seeing_a_followup_keeps_asked_set() {
+        let mut control = held();
+        let d1 = view(Some(("d1", "buy")), 4);
+        control
+            .update(
+                "ann",
+                Standing::Hold,
+                &ModelAction::Prompt {
+                    text: "Buy Duchy?".into(),
+                },
+            )
+            .unwrap();
+        control
+            .update(
+                "ann",
+                Standing::Hold,
+                &ModelAction::Prompt {
+                    text: "Wait, what about Gold?".into(),
+                },
+            )
+            .unwrap();
+        // Model only saw prompt #1 when it called advise: asked stays true for prompt #2.
+        control.note(&d1, "Duchy is fine.", 10, Some(1)).unwrap();
+        assert!(control.wants_advice(&view(None, 4)));
+        // Once it has seen both prompts, asked clears.
+        control.note(&d1, "Actually Gold.", 20, Some(2)).unwrap();
+        assert!(!control.wants_advice(&view(None, 4)));
     }
 }

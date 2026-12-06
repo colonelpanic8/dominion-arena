@@ -10,6 +10,7 @@ use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -46,6 +47,8 @@ pub struct Client {
     service: RunningService<RoleClient, ()>,
     clock_cues: bool,
     note_cues: bool,
+    /// Prompts already delivered to the model (by observations or mid-turn steers).
+    prompts_seen: Arc<AtomicUsize>,
 }
 
 impl Client {
@@ -67,6 +70,7 @@ impl Client {
             service,
             clock_cues: false,
             note_cues: false,
+            prompts_seen: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -79,6 +83,12 @@ impl Client {
     pub(crate) fn with_note_cues(mut self, enabled: bool) -> Self {
         self.note_cues = enabled;
         self
+    }
+
+    /// Notes that the model has seen at least `count` prompts, so subsequent tool calls
+    /// tell the server not to repeat them or reject steered actions.
+    pub(crate) fn note_prompts_seen(&self, count: usize) {
+        self.prompts_seen.fetch_max(count, Ordering::Relaxed);
     }
 
     pub async fn call(&self, tool: &'static str, args: Value) -> Result<Reply, CallError> {
@@ -99,6 +109,13 @@ impl Client {
                 .meta
                 .get_or_insert_with(Default::default)
                 .insert(crate::mcp::play::NOTE_CUES_META.into(), Value::Bool(true));
+        }
+        let seen = self.prompts_seen.load(Ordering::Relaxed);
+        if seen > 0 {
+            request
+                .meta
+                .get_or_insert_with(Default::default)
+                .insert(crate::mcp::play::PROMPTS_SEEN_META.into(), json!(seen));
         }
         let result = self.service.call_tool(request).await.map_err(|e| match e {
             ServiceError::McpError(e) => CallError::Refused(format!("{tool}: {}", e.message)),

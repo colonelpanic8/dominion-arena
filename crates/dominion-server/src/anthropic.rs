@@ -8,8 +8,8 @@
 
 use crate::archive::{Archive, call};
 use crate::openai::{
-    DEFAULT_KEEP_RESULTS, MAX_NUDGES, card_ratings, direct_instructions, list_files, playbook_call,
-    read_file, token, user_message,
+    CANCELLED, DEFAULT_KEEP_RESULTS, MAX_NUDGES, card_ratings, direct_instructions, list_files,
+    playbook_call, read_body_cancellable, read_file, token, user_message,
 };
 use crate::runner::AgentSpec;
 use crate::runner::aside::Fork;
@@ -18,6 +18,7 @@ use crate::usage::Tally;
 use dominion_protocol::lobby::InferenceSpeed;
 use serde_json::{Value, json};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const VERSION: &str = "2026-10-21";
@@ -58,15 +59,31 @@ impl Session {
     }
 
     async fn respond(&self, body: &Value) -> Result<Reply, String> {
+        self.respond_cancellable(body, &CancellationToken::new())
+            .await
+    }
+
+    async fn respond_cancellable(
+        &self,
+        body: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Reply, String> {
         let mut delay = Duration::from_secs(2);
         let mut attempt = 0;
         loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
             attempt += 1;
             let agent = self.agent.clone();
             let key = self.key.clone();
             let workspace = self.workspace.clone();
             let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-            let reply = tokio::task::spawn_blocking(move || {
+            let blocking_cancel = cancel.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                if blocking_cancel.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
                 let mut request = agent
                     .post(API_URL)
                     .header("Content-Type", "application/json")
@@ -81,21 +98,25 @@ impl Session {
                     .send(payload.as_slice())
                     .map_err(|e| e.to_string())?;
                 let status = reply.status().as_u16();
-                let text = reply
-                    .body_mut()
-                    .with_config()
-                    .limit(256 * 1024 * 1024)
-                    .read_to_string()
-                    .map_err(|e| e.to_string())?;
+                let text =
+                    read_body_cancellable(reply.body_mut(), 256 * 1024 * 1024, &blocking_cancel)?;
                 Ok::<_, String>((status, text))
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+            });
+            let reply = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CANCELLED.into()),
+                res = handle => res.map_err(|e| e.to_string())?,
+            };
             let (status, text) = match reply {
                 Ok(reply) => reply,
+                Err(_) if cancel.is_cancelled() => return Err(CANCELLED.into()),
                 Err(e) if attempt < 5 => {
                     eprintln!("dominion agents: Anthropic request failed ({e}); retrying");
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(CANCELLED.into()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
                     delay *= 2;
                     continue;
                 }
@@ -109,7 +130,11 @@ impl Session {
                 429 | 500..=599 if attempt < 6 => {}
                 _ => return Err(format!("Anthropic: HTTP {status}: {}", snippet(&text))),
             }
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CANCELLED.into()),
+                () = tokio::time::sleep(delay) => {}
+            }
             delay *= 2;
         }
     }
@@ -322,6 +347,7 @@ pub(crate) async fn aside(
     body: &Value,
     prompt: &str,
     archive: &mut Archive,
+    cancel: &CancellationToken,
 ) -> Result<String, String> {
     let session = Session::new(spec)?;
     let mut body = body.clone();
@@ -337,7 +363,7 @@ pub(crate) async fn aside(
         None => messages.push(json!({"role": "user", "content": [said]})),
     }
     for _ in 0..3 {
-        let reply = session.respond(&body).await?;
+        let reply = session.respond_cancellable(&body, cancel).await?;
         archive.record("direct_usage", reply.usage.clone())?;
         let refused: Vec<Value> = (reply.content.iter())
             .filter(|b| b["type"] == "tool_use")
@@ -400,6 +426,7 @@ async fn converse(
         guidance,
         clocked,
         advice,
+        mut seen_prompts,
     } = opening;
     let playbook = sandbox.playbook.as_deref();
     let mut instructions = direct_instructions(playbook, clocked)?;
@@ -424,6 +451,7 @@ async fn converse(
     let mut over = false;
     let mut debrief = crate::harness::debrief_request(job).filter(|_| !job.official);
     let mut asked = false;
+    let mut steer_rx = seat.asides.prompts();
     loop {
         let mut body = json!({
             "model": model,
@@ -449,7 +477,21 @@ async fn converse(
         )?;
         let body = std::sync::Arc::new(body);
         seat.asides.keep(Fork::Anthropic(body.clone()));
-        let reply = session.respond(&body).await?;
+        let cancel = CancellationToken::new();
+        let reply = tokio::select! {
+            biased;
+            state = crate::runner::aside::wait_for_prompt(&mut steer_rx, seen_prompts), if !over => {
+                cancel.cancel();
+                let fresh = &state.prompts[seen_prompts..];
+                let steer = crate::runner::aside::steer_message(fresh, state.advising);
+                archive.record("direct_steer", json!({"prompts": fresh, "advising": state.advising}))?;
+                say(archive, &mut messages, &steer)?;
+                seen_prompts = state.prompts.len();
+                client.note_prompts_seen(seen_prompts);
+                continue;
+            }
+            reply = session.respond_cancellable(&body, &cancel) => reply?,
+        };
         let count = |field: &str| reply.usage[field].as_u64().unwrap_or(0);
         tally.request(
             count("cache_read_input_tokens"),
@@ -578,6 +620,10 @@ async fn converse(
                             Err(error) => return Err(error),
                         };
                         advice.deliver(&mut reply);
+                        if !reply.model_prompts.is_empty() {
+                            seen_prompts = seen_prompts.max(reply.model_prompts.len());
+                            client.note_prompts_seen(seen_prompts);
+                        }
                         if reply.game_over() {
                             over = true;
                         }
@@ -599,14 +645,36 @@ async fn converse(
             );
         }
         messages.push(json!({"role": "user", "content": results}));
+        if !over {
+            let state = steer_rx.borrow().clone();
+            if state.prompts.len() > seen_prompts {
+                let fresh = &state.prompts[seen_prompts..];
+                let steer = crate::runner::aside::steer_message(fresh, state.advising);
+                archive.record(
+                    "direct_steer",
+                    json!({"prompts": fresh, "advising": state.advising}),
+                )?;
+                say(archive, &mut messages, &steer)?;
+                seen_prompts = state.prompts.len();
+                client.note_prompts_seen(seen_prompts);
+            }
+        }
     }
 }
 
-/// Adds a user message to the conversation, recorded as the direct OpenAI agent records
-/// its input.
+/// Adds a user message to the conversation, merging into the last user turn if one is
+/// already open (the Messages API requires alternating roles), recorded as the direct
+/// OpenAI agent records its input.
 fn say(archive: &mut Archive, messages: &mut Vec<Value>, text: &str) -> Result<(), String> {
     archive.record("direct_input", user_message(text))?;
-    messages.push(json!({"role": "user", "content": [{"type": "text", "text": text}]}));
+    let block = json!({"type": "text", "text": text});
+    let last = (messages.last_mut())
+        .filter(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_array_mut());
+    match last {
+        Some(content) => content.push(block),
+        None => messages.push(json!({"role": "user", "content": [block]})),
+    }
     Ok(())
 }
 
@@ -688,5 +756,21 @@ mod tests {
             edit["trigger"],
             json!({"type": "input_tokens", "value": 500_000})
         );
+    }
+
+    #[test]
+    fn consecutive_user_steers_merge_into_the_open_user_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut archive = Archive::open(&dir.path().join("attempt")).unwrap();
+        let mut messages = vec![json!({
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]
+        })];
+        say(&mut archive, &mut messages, "STEER: buy Lab").unwrap();
+        say(&mut archive, &mut messages, "STEER: actually Village").unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["content"].as_array().unwrap().len(), 3);
+        assert_eq!(messages[0]["content"][1]["text"], "STEER: buy Lab");
+        assert_eq!(messages[0]["content"][2]["text"], "STEER: actually Village");
     }
 }

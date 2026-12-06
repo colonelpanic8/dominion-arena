@@ -986,11 +986,21 @@ pub struct Aside {
     /// What the answer offers to tell the model playing the seat, for a person to send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// Answered together with a later message sent before this one was answered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steered: bool,
     /// The turn it was asked in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u32>,
     /// Milliseconds since the Unix epoch.
     pub at: u64,
+}
+
+impl Aside {
+    /// Whether this question is still waiting for an answer.
+    pub fn is_open(&self) -> bool {
+        self.answer.is_none() && !self.steered
+    }
 }
 
 /// When a model writes about the decisions of the person holding its seat.

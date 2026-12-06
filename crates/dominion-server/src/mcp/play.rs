@@ -55,6 +55,10 @@ pub struct AsideParams {
     /// What the answer offers to tell the model playing the seat; a person decides
     /// whether it is sent.
     pub suggest: Option<String>,
+    /// Wait for an open question with id greater than `after`.
+    pub after: Option<u32>,
+    /// Also wake up as soon as the seat has more than `after_prompt` prompts.
+    pub after_prompt: Option<usize>,
     /// Seconds to wait for a question with no answer (default 45, capped at 600).
     pub timeout_s: Option<u64>,
 }
@@ -550,7 +554,20 @@ pub(crate) const GAMEPLAY_INSTRUCTION: &str =
     "GAMEPLAY INSTRUCTION from the person directing this seat:";
 
 /// What heads something said to a seat's model by the person holding the seat.
-const QUESTION: &str = "FROM THE PERSON PLAYING THIS SEAT:";
+pub(crate) const QUESTION: &str = "FROM THE PERSON PLAYING THIS SEAT:";
+
+pub(crate) fn format_prompts(prompts: &[String], advising: bool) -> String {
+    let heading = if advising {
+        QUESTION
+    } else {
+        GAMEPLAY_INSTRUCTION
+    };
+    prompts
+        .iter()
+        .map(|prompt| format!("{heading}\n{prompt}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 /// What a seat's model is told while a person holds the seat.
 const ADVISING: &str = "ADVISING: a person holds this seat and answers its decisions; you answer \
                         nothing. No note is wanted now: call wait (timeout_s 300).";
@@ -569,6 +586,11 @@ pub(crate) const CLOCK_CUES_META: &str = "dominion.arena/clockCues";
 /// position is wanted with its next step. For a harness that keeps what its model says.
 pub(crate) const NOTE_CUES_META: &str = "dominion.arena/noteCues";
 
+/// Request metadata telling the server how many prompts the runner has already delivered
+/// directly to the model (e.g. via a mid-turn steer), so the server neither repeats them
+/// nor rejects the steered call.
+pub(crate) const PROMPTS_SEEN_META: &str = "dominion.arena/promptsSeen";
+
 pub(crate) fn show_note_cues(meta: &rmcp::model::RequestMetaObject) -> bool {
     meta.get(NOTE_CUES_META)
         .and_then(serde_json::Value::as_bool)
@@ -581,10 +603,51 @@ pub(crate) fn show_clock_cues(meta: &rmcp::model::RequestMetaObject) -> bool {
         == Some(true)
 }
 
+pub(crate) fn prompts_seen(meta: &rmcp::model::RequestMetaObject) -> Option<usize> {
+    meta.get(PROMPTS_SEEN_META)
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+}
+
 /// Urgent low-time threshold (milliseconds of bank + free time remaining).
 pub(crate) const LOW_TIME_MS: u64 = 15_000;
 /// Fast-play clock-pressure threshold (milliseconds of bank + free time remaining).
 pub(crate) const CLOCK_PRESSURE_MS: u64 = 60_000;
+
+/// Whether the observing seat's own clock is credibly running at or below `LOW_TIME_MS`.
+pub(crate) fn is_low_time(
+    view: &AgentView,
+    clock: Option<&ClockView>,
+    clock_info: Option<&ClockInfo>,
+) -> bool {
+    if !view.game.running {
+        return false;
+    }
+    let Some(seat) = view.seat else {
+        return false;
+    };
+    if view
+        .decision
+        .as_ref()
+        .is_none_or(|d| d.player.is_some_and(|p| p != seat))
+    {
+        return false;
+    }
+    if clock_info.is_some_and(|info| info.status != ClockStatus::Available) {
+        return false;
+    }
+    let Some(clock) = clock else {
+        return false;
+    };
+    if clock.running != Some(seat) {
+        return false;
+    }
+    let Some(&left) = clock.left.get(usize::from(seat)) else {
+        return false;
+    };
+    let free = clock.free.get(usize::from(seat)).copied().unwrap_or(0);
+    left.saturating_add(free) <= LOW_TIME_MS
+}
 
 /// One-line urgency cue placed immediately before `DECISION` when the observing seat's
 /// own clock is credibly running and low.
@@ -632,6 +695,49 @@ pub(crate) fn clock_cue(
 }
 
 impl Presentation {
+    /// Returns prompts not yet shown to `seat` in this session (accounting for `seen_meta`
+    /// delivered directly by the runner) and advances `prompt_count`. Returns empty for a
+    /// session that has never observed `seat` unless `seen_meta` is provided.
+    pub(crate) fn take_unseen_prompts(
+        &mut self,
+        seat: &crate::hub::Seat,
+        prompts: &[String],
+        seen_meta: Option<usize>,
+    ) -> Vec<String> {
+        if self.seat.as_ref() == Some(seat) {
+            if let Some(seen) = seen_meta {
+                self.prompt_count = self.prompt_count.max(seen);
+            }
+            if prompts.len() > self.prompt_count {
+                let fresh = prompts[self.prompt_count..].to_vec();
+                self.prompt_count = prompts.len();
+                return fresh;
+            }
+            return vec![];
+        }
+        if let Some(seen) = seen_meta
+            && prompts.len() > seen
+        {
+            self.prompt_count = prompts.len();
+            return prompts[seen..].to_vec();
+        }
+        vec![]
+    }
+
+    /// How many prompts this session has shown `seat`, if it has observed `seat` (or
+    /// `seen_meta` says how many the runner already delivered).
+    pub(crate) fn seen_prompt_count(
+        &self,
+        seat: &crate::hub::Seat,
+        seen_meta: Option<usize>,
+    ) -> Option<usize> {
+        if self.seat.as_ref() == Some(seat) {
+            Some(seen_meta.map_or(self.prompt_count, |s| self.prompt_count.max(s)))
+        } else {
+            seen_meta
+        }
+    }
+
     /// Takes note of what an answer just given said of the seat's plan and position,
     /// `turn` being the seat's own turn if it answered in one.
     pub fn noted(&mut self, plan: bool, read: bool, turn: Option<u32>) {
@@ -642,12 +748,24 @@ impl Presentation {
         }
     }
 
+    #[cfg(test)]
     pub fn render(
         &mut self,
         seat: &crate::hub::Seat,
         observation: &crate::hub::PlayObservation,
         full: bool,
         clock_cues: bool,
+    ) -> (String, Vec<GlossaryEntry>) {
+        self.render_with_seen(seat, observation, full, clock_cues, None)
+    }
+
+    pub fn render_with_seen(
+        &mut self,
+        seat: &crate::hub::Seat,
+        observation: &crate::hub::PlayObservation,
+        full: bool,
+        clock_cues: bool,
+        seen_meta: Option<usize>,
     ) -> (String, Vec<GlossaryEntry>) {
         let crate::hub::PlayObservation {
             view,
@@ -680,6 +798,9 @@ impl Presentation {
             self.previous = None;
             self.last_log = None;
             self.undos = undos;
+        }
+        if let Some(seen) = seen_meta {
+            self.prompt_count = self.prompt_count.max(seen);
         }
         let full = full || self.previous.is_none();
         let note = note.as_ref().map(|n| format!("{n}\n")).unwrap_or_default();
