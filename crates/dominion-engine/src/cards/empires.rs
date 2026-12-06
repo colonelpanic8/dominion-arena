@@ -1052,8 +1052,9 @@ fn take_from_discard(g: &mut Game, f: &mut CardFrame, input: Input, card: Card) 
             if let Some(c) = input.card()
                 && g.zone(c) == Zone::Discard(p)
             {
-                emit_revealed(g, p, &[c]);
+                // Only its owner follows which copy leaves the searched pile.
                 g.put_in_hand(c, p);
+                emit_revealed(g, p, &[c]);
             }
             Flow::done()
         }
