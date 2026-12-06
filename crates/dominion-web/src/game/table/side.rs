@@ -38,10 +38,19 @@ fn spans(spans: &[Span], short: &[String]) -> Element {
 }
 
 /// A log line, marked when the agent that made it said why, or said its plan or its
-/// read of the game with it: the mark opens what it said under the line.
+/// read of the game with it: the mark opens what it said under the line. When `undo_to`
+/// is set, offers a button to rewind to before this move.
 #[component]
-fn LogRow(line: LogLine, short: Vec<String>, notes: Vec<Note>) -> Element {
+fn LogRow(
+    line: LogLine,
+    short: Vec<String>,
+    notes: Vec<Note>,
+    #[props(default)] undo_to: Option<&'static str>,
+    #[props(default)] busy: bool,
+) -> Element {
+    let ctx = use_context::<TableCtx>();
     let l = &line;
+    let seq = l.seq;
     let pad = f64::from(l.depth) / (f64::from(l.depth) + 10.0) * 50.0;
     let mut open = use_signal(|| false);
     let hint = (notes.iter())
@@ -52,7 +61,7 @@ fn LogRow(line: LogLine, short: Vec<String>, notes: Vec<Note>) -> Element {
         li {
             class: "dt-log-line dt-log-{l.kind}",
             style: if l.depth > 0 { format!("padding-left:{pad:.1}%;") } else { String::new() },
-            "data-seq": "{l.seq}",
+            "data-seq": "{seq}",
             {spans(&l.spans, &short)}
             if !notes.is_empty() {
                 button {
@@ -63,6 +72,21 @@ fn LogRow(line: LogLine, short: Vec<String>, notes: Vec<Note>) -> Element {
                     title: "{hint}",
                     onclick: move |e| { e.stop_propagation(); open.toggle(); },
                     "✎"
+                }
+            }
+            if let Some(label) = undo_to {
+                button {
+                    class: "dt-log-undo",
+                    "data-action": "undo-to",
+                    "data-undo-seq": "{seq}",
+                    "aria-label": "{label}",
+                    title: "{label}",
+                    disabled: busy,
+                    onclick: move |e| {
+                        e.stop_propagation();
+                        ctx.undo_to(seq);
+                    },
+                    "↶"
                 }
             }
             if open() {
@@ -316,6 +340,18 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
             );
         }
     }));
+    let undo_state = use_memo(move || {
+        let has_seat = game.seat.read().is_some();
+        let st = game.state.read();
+        let undo_to = (game.undo_to.is_some()
+            && st
+                .view
+                .as_ref()
+                .is_some_and(|v| crate::game::can_undo_to_log(has_seat, v, st.can_undo, &st.undo)))
+        .then(|| crate::game::undo_to_title(st.undo.rule));
+        (undo_to, st.answering)
+    });
+    let (undo_to, busy) = undo_state();
     let turns = turns.read();
     let notes = game.notes.read();
     // Where each turn's lines end: at the next turn's first line, so that a note placed
@@ -374,7 +410,14 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
                                 if open {
                                     ol { class: "dt-log-body",
                                         for (l, said) in t.lines.iter().zip(said) {
-                                            LogRow { key: "{l.seq}", line: l.clone(), short: short.clone(), notes: said }
+                                            LogRow {
+                                                key: "{l.seq}",
+                                                line: l.clone(),
+                                                short: short.clone(),
+                                                notes: said,
+                                                undo_to,
+                                                busy,
+                                            }
                                         }
                                     }
                                 }

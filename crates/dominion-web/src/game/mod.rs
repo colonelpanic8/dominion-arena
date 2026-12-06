@@ -54,6 +54,9 @@ pub struct GameCtx {
     pub submit_torturer_discard: Option<Callback<(Answer, Vec<String>)>>,
     /// Asks to take back the shown seat's last answer.
     pub undo: Callback<()>,
+    /// Asks to take back the answer that led to a log entry (and every answer after it),
+    /// when the source supports rewinding to a log line.
+    pub undo_to: Option<Callback<usize>>,
     /// Allows (true) or refuses the undo waiting for the shown seat.
     pub answer_undo: Callback<bool>,
     /// Withdraws the shown seat's undo request.
@@ -180,6 +183,7 @@ pub fn use_watched_game(
         submit_way: Callback::new(move |(a, _): (Answer, String)| answer.call(a)),
         submit_torturer_discard: None,
         undo: powers.undo,
+        undo_to: None,
         answer_undo: Callback::new(|_| {}),
         cancel_undo: powers.cancel_undo,
         resign: powers.resign,
@@ -563,7 +567,7 @@ async fn send_resign(ctx: Live) {
     sent(ctx, Via::Seat(seat.token), result).await;
 }
 
-async fn send_undo(ctx: Live) {
+async fn send_undo(ctx: Live, log_seq: Option<usize>) {
     let Some(seat) = ctx.seat.peek().clone() else {
         return;
     };
@@ -573,7 +577,7 @@ async fn send_undo(ctx: Live) {
     }
     let game = ctx.game.peek().clone();
     state.write().answering = true;
-    let result = api::undo(&game, &seat.token).await;
+    let result = api::undo(&game, &seat.token, log_seq).await;
     sent(ctx, Via::Seat(seat.token), result).await;
 }
 
@@ -628,7 +632,7 @@ pub fn waiting_for(g: &GameSummary, held: &[HeldSeat]) -> Option<(u8, String)> {
 }
 
 pub use replay::ReplayPage;
-pub use undo::{UndoNotice, UndoRow, undo_title};
+pub use undo::{UndoNotice, UndoRow, can_undo_to_log, undo_title, undo_to_title};
 
 /// Says the game is waiting for a seat nobody has joined, with what to give its agent
 /// when this browser handed the seat out.
@@ -836,8 +840,11 @@ pub fn GamePage(id: String) -> Element {
             ));
         })),
         undo: Callback::new(move |()| {
-            spawn(send_undo(live));
+            spawn(send_undo(live, None));
         }),
+        undo_to: Some(Callback::new(move |seq: usize| {
+            spawn(send_undo(live, Some(seq)));
+        })),
         answer_undo: Callback::new(move |allow: bool| {
             spawn(send_answer_undo(live, Some(allow)));
         }),

@@ -47,11 +47,15 @@ pub fn PlainGame() -> Element {
             }
         };
     };
+    let has_seat = ctx.seat.read().is_some();
     let deciding = (*ctx.deciding.read()).map(|d| player_name(&view, d));
     let error = st.error.clone();
     let answering = st.answering;
     let can_undo = st.may_undo();
     let undo_title = super::undo_title(st.undo.rule);
+    let undo_to = (ctx.undo_to.is_some()
+        && super::can_undo_to_log(has_seat, &view, st.can_undo, &st.undo))
+    .then(|| super::undo_to_title(st.undo.rule));
     let log = st.log.clone();
     let game_meta = st.meta.clone();
     drop(st);
@@ -123,7 +127,7 @@ pub fn PlainGame() -> Element {
                         p { class: "muted", "The game is over." }
                     }
                 }
-                LogPanel { entries: log }
+                LogPanel { entries: log, undo_to, busy: answering }
                 if ctx.offers.read().chat || ctx.offers.read().transcript.is_some() {
                     section { class: "panel chat-panel",
                         super::model::Aside {}
@@ -593,8 +597,17 @@ pub fn PlainBoard(view: AgentView, #[props(default)] meta: GameMeta) -> Element 
 
 /// The log, newest at the bottom, kept scrolled to the end.
 #[component]
-pub fn LogPanel(entries: Vec<LogEntry>) -> Element {
+pub fn LogPanel(
+    entries: Vec<LogEntry>,
+    #[props(default)] undo_to: Option<&'static str>,
+    #[props(default)] busy: bool,
+) -> Element {
+    let ctx = use_game();
     let len = entries.len();
+    let first_turn = entries
+        .iter()
+        .find(|e| e.kind == "turn-start")
+        .map(|e| e.seq);
     use_effect(use_reactive!(|len| {
         let _ = len;
         document::eval(
@@ -606,7 +619,35 @@ pub fn LogPanel(entries: Vec<LogEntry>) -> Element {
             h3 { "Log" }
             ol { id: "game-log", class: "log",
                 for e in entries.iter() {
-                    li { key: "{e.seq}", class: "log-{e.kind}", "data-seq": "{e.seq}", "{e.text}" }
+                    {
+                        let seq = e.seq;
+                        let line_undo = undo_to.filter(|_| {
+                            e.kind != "turn-start"
+                                && first_turn.is_some_and(|start| seq > start)
+                        });
+                        rsx! {
+                            li { key: "{seq}", class: "log-{e.kind}", "data-seq": "{seq}",
+                                "{e.text}"
+                                if let Some(label) = line_undo {
+                                    button {
+                                        class: "log-undo",
+                                        "data-action": "undo-to",
+                                        "data-undo-seq": "{seq}",
+                                        "aria-label": "{label}",
+                                        title: "{label}",
+                                        disabled: busy,
+                                        onclick: move |ev| {
+                                            ev.stop_propagation();
+                                            if let Some(undo_to) = ctx.undo_to {
+                                                undo_to.call(seq);
+                                            }
+                                        },
+                                        "↶"
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

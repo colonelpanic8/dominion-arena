@@ -401,6 +401,27 @@ impl TableCtx {
         self.game.undo.call(());
     }
 
+    /// Takes back the answer that led to log entry `log_seq` and every answer after it,
+    /// stopping an Autoplay Treasures run.
+    pub fn undo_to(&self, log_seq: usize) {
+        let Some(undo_to) = self.game.undo_to else {
+            return;
+        };
+        let st = self.game.state.peek();
+        if st.answering
+            || st.view.as_ref().is_none_or(|v| {
+                !super::can_undo_to_log(self.game.seat.peek().is_some(), v, st.can_undo, &st.undo)
+            })
+        {
+            return;
+        }
+        drop(st);
+        let mut run = self.run;
+        run.set(None);
+        self.clear();
+        undo_to.call(log_seq);
+    }
+
     /// Picks every option a target in `places` stands for ("Select All").
     pub fn select_all(&self) {
         let Some(ui) = self.ui.peek().clone() else {

@@ -3,7 +3,7 @@
 use crate::platform::{self, encode};
 use dominion_protocol::api::{
     AnswerRequest, CardInfo, Change, Created, DealRequest, Dealt, GameSummary, NewGame, SeatInfo,
-    SeatView, WebSettings,
+    SeatView, UndoAsk, WebSettings,
 };
 use dominion_protocol::lobby::{
     BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
@@ -103,10 +103,14 @@ pub async fn answer(game: &str, token: &str, request: &AnswerRequest) -> Result<
     imp::post(&url, Some(token), request).await
 }
 
-/// Asks to take back the seat's last answer; the view returned has the whole log.
-pub async fn undo(game: &str, token: &str) -> Result<SeatView> {
+/// Asks to take back the seat's last answer, or with `log_seq` the answer that led to
+/// that log entry (and every answer after it); the view returned has the whole log.
+pub async fn undo(game: &str, token: &str, log_seq: Option<usize>) -> Result<SeatView> {
     let url = format!("/api/games/{}/undo", encode(game));
-    imp::send("POST", &url, Some(token), None::<&()>).await
+    match log_seq {
+        Some(seq) => imp::post(&url, Some(token), &UndoAsk { log_seq: Some(seq) }).await,
+        None => imp::send("POST", &url, Some(token), None::<&()>).await,
+    }
 }
 
 /// Allows or refuses the undo waiting for the seat.
