@@ -191,6 +191,9 @@ impl CatalogSpec {
             model: Some(id),
             command: self.command.clone(),
             args: vec![],
+            metadata_file: None,
+            model_name: None,
+            model_version: None,
             about: None,
             instructions: self.instructions.clone(),
             effort: own_effort,
@@ -588,8 +591,13 @@ pub fn offers(
             }
             None => OfferedModel {
                 program: profile.program.label().into(),
-                id: id.unwrap_or_default().into(),
-                name: id.unwrap_or(&profile.name).into(),
+                id: id.unwrap_or(&profile.name).into(),
+                name: profile
+                    .model_name
+                    .as_deref()
+                    .or(id)
+                    .unwrap_or(&profile.name)
+                    .into(),
                 effort: profile.effort.clone(),
                 fast_mode: false,
                 supports_clock_aware: profile.program.supports_clock_aware(),
@@ -1022,5 +1030,81 @@ mod tests {
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", "echo listed"]);
         assert_eq!(run(cmd, LIST_TIMEOUT).unwrap(), "listed\n");
+    }
+
+    #[test]
+    fn external_agents_keep_distinct_ids_and_read_live_metadata_file() {
+        let dir =
+            std::env::temp_dir().join(format!("dominion-arena-ext-meta-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let meta_path = dir.join("model.json");
+        std::fs::write(
+            &meta_path,
+            r#"{"model":"tactician/all_ppo_v2/iter_0110","modelName":"Tactician · all_ppo_v2 iter 110","version":"0eaecdd1"}"#,
+        )
+        .unwrap();
+
+        let base = AgentSpec {
+            program: Program::External,
+            model: None,
+            command: Some("/bin/true".into()),
+            ..catalog(Program::External).agent(&found("", "", &[]), None)
+        };
+        let tgg_search = AgentSpec {
+            name: "TGG Search".into(),
+            about: Some("TGG with search".into()),
+            ..base.clone()
+        };
+        let tgg_policy = AgentSpec {
+            name: "TGG Policy".into(),
+            about: Some("TGG alone".into()),
+            ..base.clone()
+        };
+        let tac_search = AgentSpec {
+            name: "Tactician Search".into(),
+            about: Some("Tactician with MCTS".into()),
+            metadata_file: Some(meta_path.clone()),
+            ..base.clone()
+        };
+        let tac_policy = AgentSpec {
+            name: "Tactician Policy".into(),
+            about: Some("Tactician alone".into()),
+            metadata_file: Some(meta_path.clone()),
+            ..base
+        };
+
+        assert!(tac_search.validate().is_ok());
+
+        let resolved: Vec<AgentSpec> = [tgg_search, tgg_policy, tac_search, tac_policy]
+            .iter()
+            .map(AgentSpec::with_external_metadata)
+            .collect();
+        let offered = offers(&resolved, &[]);
+
+        // External profiles without a model keep distinct model ids instead of collapsing.
+        let m0 = offered[0].1.model.as_ref().unwrap();
+        let m1 = offered[1].1.model.as_ref().unwrap();
+        assert_eq!(m0.id, "TGG Search");
+        assert_eq!(m1.id, "TGG Policy");
+
+        // External profiles sharing metadata_file pick up its model, display name, version,
+        // and append the checkpoint label to each profile's own `about`.
+        let m2 = offered[2].1.model.as_ref().unwrap();
+        let m3 = offered[3].1.model.as_ref().unwrap();
+        assert_eq!(m2.id, "tactician/all_ppo_v2/iter_0110");
+        assert_eq!(m2.name, "Tactician · all_ppo_v2 iter 110");
+        assert_eq!(m3.id, m2.id);
+        assert_eq!(m3.name, m2.name);
+        assert_eq!(
+            offered[2].1.about,
+            "Tactician with MCTS · Tactician · all_ppo_v2 iter 110 (0eaecdd1)"
+        );
+        assert_eq!(
+            offered[3].1.about,
+            "Tactician alone · Tactician · all_ppo_v2 iter 110 (0eaecdd1)"
+        );
+        assert_eq!(offered[2].0.model_version.as_deref(), Some("0eaecdd1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

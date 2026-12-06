@@ -30,6 +30,8 @@ const OFFICIAL_MAX_RETRY: Duration = Duration::from_secs(10);
 const SETTLED: Duration = Duration::from_secs(120);
 /// How often the providers' catalogs are read again.
 const REDISCOVER: Duration = Duration::from_secs(600);
+/// How often external agents' `metadata_file`s are checked for live updates.
+const METADATA_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +103,25 @@ fn default_opening_target() -> u32 {
     45
 }
 
+/// Dynamic metadata an external agent writes to its `metadata_file` (JSON) so upgrades
+/// surface in the lobby, player page and game history without restarting `dominion`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMetadata {
+    /// Short model / checkpoint identifier (e.g. `"tactician/all_ppo_v2/iter_0110"`).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Display name for the model / checkpoint (e.g. `"Tactician · all_ppo_v2 iter 110"`).
+    #[serde(default)]
+    pub model_name: Option<String>,
+    /// Optional full description overriding the profile's `about`.
+    #[serde(default)]
+    pub about: Option<String>,
+    /// Optional model / checkpoint version recorded in each game's `AgentSetup`.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSpec {
@@ -111,6 +132,16 @@ pub struct AgentSpec {
     /// external: the arguments `command` is started with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// external: optional JSON file supplying live metadata (`model`, `modelName`, `about`,
+    /// `version`), polled by the runner and re-read at each seat start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_file: Option<PathBuf>,
+    /// Resolved display name from `metadata_file` (not read from config TOML).
+    #[serde(skip)]
+    pub(crate) model_name: Option<String>,
+    /// Resolved version from `metadata_file` (not read from config TOML).
+    #[serde(skip)]
+    pub(crate) model_version: Option<String>,
     pub about: Option<String>,
     pub instructions: Option<String>,
     /// Legacy: `speed = "fast"`.
@@ -212,6 +243,60 @@ impl AgentSpec {
             parts.flatten().collect::<Vec<_>>().join(", ")
         })
     }
+    /// Applies live metadata from `metadata_file`, if configured and readable.
+    pub(crate) fn with_external_metadata(&self) -> Self {
+        let Some(path) = &self.metadata_file else {
+            return self.clone();
+        };
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(_) => return self.clone(),
+        };
+        let meta: ExternalMetadata = match serde_json::from_str(&raw) {
+            Ok(meta) => meta,
+            Err(e) => {
+                eprintln!("dominion agents: {}: {e}", path.display());
+                return self.clone();
+            }
+        };
+        self.apply_external_metadata(meta)
+    }
+
+    fn apply_external_metadata(&self, meta: ExternalMetadata) -> Self {
+        let non_empty =
+            |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let model = non_empty(meta.model);
+        let model_name = non_empty(meta.model_name);
+        let version = non_empty(meta.version);
+        let about_override = non_empty(meta.about);
+
+        let mut out = self.clone();
+        if let Some(m) = model.clone() {
+            out.model = Some(m);
+        }
+        out.model_name = model_name.clone();
+        out.model_version = version.clone();
+        out.about = match about_override {
+            Some(about) => Some(about),
+            None => {
+                let label = model_name.or(model);
+                let suffix = match (label, version) {
+                    (Some(l), Some(v)) => Some(format!("{l} ({v})")),
+                    (Some(l), None) => Some(l),
+                    (None, Some(v)) => Some(v),
+                    (None, None) => None,
+                };
+                match (out.about, suffix) {
+                    (Some(base), Some(suf)) => Some(format!("{base} · {suf}")),
+                    (Some(base), None) => Some(base),
+                    (None, Some(suf)) => Some(suf),
+                    (None, None) => None,
+                }
+            }
+        };
+        out
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() || self.name.trim() != self.name {
             return Err("agent name must be nonempty without surrounding whitespace".into());
@@ -242,6 +327,12 @@ impl AgentSpec {
         if !external && !self.args.is_empty() {
             return Err(format!(
                 "{}: args require program = \"external\"",
+                self.name
+            ));
+        }
+        if !external && self.metadata_file.is_some() {
+            return Err(format!(
+                "{}: metadata_file requires program = \"external\"",
                 self.name
             ));
         }
@@ -298,6 +389,9 @@ pub fn default_agents() -> Vec<AgentSpec> {
         model: model.map(String::from),
         command: None,
         args: vec![],
+        metadata_file: None,
+        model_name: None,
+        model_version: None,
         about: None,
         instructions: None,
         effort: None,
@@ -490,8 +584,9 @@ fn remember(known: &mut HashMap<String, AgentSpec>, offered: &[(AgentSpec, Offer
     offered.iter().map(|(_, offer)| offer.clone()).collect()
 }
 
-/// Reads the providers' catalogs now and every [`REDISCOVER`], and publishes what the
-/// runner offers when it changes. A catalog that can't be read keeps what it last listed.
+/// Reads the providers' catalogs now and every [`REDISCOVER`], and polls any external
+/// agents' `metadata_file`s every [`METADATA_POLL`], publishing what the runner offers
+/// whenever it changes. A catalog that can't be read keeps what it last listed.
 async fn discover(
     settings: Settings,
     offered: tokio::sync::watch::Sender<Vec<(AgentSpec, Offer)>>,
@@ -499,23 +594,34 @@ async fn discover(
 ) {
     let mut listed: Vec<Option<Vec<crate::catalog::Found>>> = vec![None; settings.catalogs.len()];
     let mut first = true;
+    let has_metadata_files = settings.agents.iter().any(|a| a.metadata_file.is_some());
+    let mut next_catalog_refresh = tokio::time::Instant::now();
     loop {
-        let catalogs = settings.catalogs.clone();
-        let read = tokio::task::spawn_blocking(move || {
-            catalogs.iter().map(|c| c.discover()).collect::<Vec<_>>()
-        })
-        .await
-        .unwrap_or_default();
-        for ((catalog, found), last) in settings.catalogs.iter().zip(read).zip(&mut listed) {
-            match found {
-                Ok(found) => *last = Some(found),
-                Err(e) => eprintln!("dominion agents: {:?} models: {e}", catalog.program),
+        let now = tokio::time::Instant::now();
+        if first || now >= next_catalog_refresh {
+            let catalogs = settings.catalogs.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                catalogs.iter().map(|c| c.discover()).collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for ((catalog, found), last) in settings.catalogs.iter().zip(read).zip(&mut listed) {
+                match found {
+                    Ok(found) => *last = Some(found),
+                    Err(e) => eprintln!("dominion agents: {:?} models: {e}", catalog.program),
+                }
             }
+            next_catalog_refresh = tokio::time::Instant::now() + REDISCOVER;
         }
+        let agents: Vec<AgentSpec> = settings
+            .agents
+            .iter()
+            .map(AgentSpec::with_external_metadata)
+            .collect();
         let catalogs: Vec<_> = (settings.catalogs.iter().cloned())
             .zip(listed.iter().map(|l| l.clone().unwrap_or_default()))
             .collect();
-        let offers = crate::catalog::offers(&settings.agents, &catalogs);
+        let offers = crate::catalog::offers(&agents, &catalogs);
         offered.send_if_modified(|old| {
             let same = old.len() == offers.len()
                 && old
@@ -527,9 +633,14 @@ async fn discover(
             }
             !same || std::mem::take(&mut first)
         });
+        let wait = if has_metadata_files {
+            METADATA_POLL
+        } else {
+            REDISCOVER
+        };
         tokio::select! {
             _ = stop.cancelled() => return,
-            () = tokio::time::sleep(REDISCOVER) => {},
+            () = tokio::time::sleep(wait) => {},
         }
     }
 }
@@ -733,10 +844,11 @@ async fn setup(
     sandbox: &crate::harness::Sandbox,
     options: dominion_protocol::lobby::LaunchOptions,
 ) -> AgentSetup {
+    let spec = spec.with_external_metadata();
     let dir = sandbox
         .playbook
         .clone()
-        .filter(|_| spec.program != Program::T3Code);
+        .filter(|_| spec.program != Program::T3Code && spec.program != Program::External);
     let playbook = match dir {
         None => None,
         Some(dir) => tokio::task::spawn_blocking(move || crate::harness::playbook(&dir))
@@ -754,9 +866,9 @@ async fn setup(
             .or(Some(spec.speed()).filter(|s| *s != InferenceSpeed::Standard)),
         program: spec.program.label().into(),
         model: spec.model.clone(),
-        model_name: None,
+        model_name: spec.model_name.clone(),
         effort: spec.effort.clone(),
-        version: crate::commit(),
+        version: spec.model_version.clone().or_else(crate::commit),
         playbook,
     }
 }

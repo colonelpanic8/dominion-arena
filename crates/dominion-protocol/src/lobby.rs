@@ -1229,6 +1229,9 @@ pub struct Profile {
     /// For one of the server's agents: what it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<SeatAgent>,
+    /// For one of the server's agents: its current description as offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// Their latest games, newest first.
     pub recent: Vec<PastGame>,
 }

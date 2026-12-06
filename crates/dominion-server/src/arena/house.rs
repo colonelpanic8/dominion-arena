@@ -122,6 +122,13 @@ impl House {
         (self.runner.as_ref()?.offers.iter()).find(|o| o.name.to_lowercase() == key)
     }
 
+    /// The description an agent is currently offered with, if it is offered.
+    pub(super) fn about_of(&self, name: &str) -> Option<String> {
+        self.offer_named(name)
+            .map(|o| o.about.clone())
+            .filter(|a| !a.trim().is_empty())
+    }
+
     pub(super) fn check_options(&self, agent: &str, options: lobby::LaunchOptions) -> Result<()> {
         let model = self
             .offer_named(agent)

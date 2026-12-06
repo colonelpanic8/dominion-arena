@@ -59,6 +59,7 @@ pub fn AgentPicker(
     }
     let models_for_pick = models.clone();
     let efforts = picked.and_then(|(m, current)| {
+        let has_effort = m.choices.iter().any(|c| c.effort.is_some());
         let choices: Vec<_> = m
             .choices
             .iter()
@@ -75,15 +76,16 @@ pub fn AgentPicker(
                 if c.fast_mode && c.speeds.is_empty() {
                     label.push_str(" · Fast");
                 }
-                (
-                    c.agent.clone(),
-                    label,
+                let selected = if c.effort.is_some() {
                     c.effort == current.effort
-                        && (!current.speeds.is_empty() || c.fast_mode == current.fast_mode),
-                )
+                        && (!current.speeds.is_empty() || c.fast_mode == current.fast_mode)
+                } else {
+                    c.agent == current.agent
+                };
+                (c.agent.clone(), label, selected)
             })
             .collect();
-        (choices.len() > 1).then_some(choices)
+        (choices.len() > 1).then_some((has_effort, choices))
     });
     let models_for_effort = models.clone();
     let select = move |c: &dominion_protocol::lobby::HouseChoice| {
@@ -133,11 +135,11 @@ pub fn AgentPicker(
                 }
             }
         }
-        if let Some(efforts) = efforts {
+        if let Some((has_effort, efforts)) = efforts {
             select {
                 class: "{class} lb-effort-select",
                 "data-action": "pick-effort",
-                title: "Reasoning effort",
+                title: if has_effort { "Reasoning effort" } else { "Variant" },
                 disabled,
                 onchange: move |e| onpick.call(house_choice(&models_for_effort, &e.value()).map(|(_, c)| select(c))),
                 for (name, label, is_selected) in efforts {

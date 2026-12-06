@@ -172,9 +172,17 @@ impl Arena {
             ..Ask::default()
         };
         let mut recent = self.history.find(&ask, u64::MAX, 20)?.games;
-        complete_agents(&mut recent, &lock(&self.state).house.setups());
-        let agent = matches!(user.login, Login::House)
-            .then(|| agent_of(&user, &lock(&self.state).house.setups(), &recent));
+        let (setups, about) = {
+            let state = lock(&self.state);
+            (
+                state.house.setups(),
+                matches!(user.login, Login::House)
+                    .then(|| state.house.about_of(&user.name))
+                    .flatten(),
+            )
+        };
+        complete_agents(&mut recent, &setups);
+        let agent = matches!(user.login, Login::House).then(|| agent_of(&user, &setups, &recent));
         Ok(Profile {
             user: self.user_ref(&user),
             rating: user.rating_info(self.skill_scale().as_ref()),
@@ -182,6 +190,7 @@ impl Arena {
             official_games: self.history.count(&user.id, Venue::Official)?,
             official_names: self.official_names(&user)?,
             agent,
+            about,
             recent,
         })
     }

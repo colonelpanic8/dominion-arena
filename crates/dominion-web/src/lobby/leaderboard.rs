@@ -261,6 +261,7 @@ fn ProfileCard(profile: Profile) -> Element {
         official_games,
         official_names,
         agent,
+        about,
         recent,
     } = profile;
     let line = rating_line(&recent, &user.name);
@@ -285,6 +286,9 @@ fn ProfileCard(profile: Profile) -> Element {
                 Face { user: Some(user.clone()), played_by: Some(played_by), size: "5vh" }
                 div { class: "lb-profile-lines",
                     span { "{what}" }
+                    if let Some(about) = about.as_deref().filter(|a| *a != what) {
+                        span { class: "lb-profile-sub", "{about}" }
+                    }
                     if !official_names.is_empty() {
                         span { class: "lb-profile-sub",
                             "On dominion.games as "

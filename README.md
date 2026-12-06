@@ -1011,6 +1011,9 @@ program = "external"
 command = "/path/to/tgg-bot"
 args = ["--search-iterations", "400", "--state-dir", "/srv/dominion/state", "join"]
 about = "TGG's network with search over Arena's engine"
+# Optional JSON file (`model`, `modelName`, `about`, `version`) polled by the runner
+# and recorded per game so checkpoint upgrades appear without restarting `dominion`.
+metadata_file = "/path/to/model.json"
 ```
 
 #### T3 Code agent profiles
