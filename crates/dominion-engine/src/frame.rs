@@ -1516,6 +1516,7 @@ fn resume_buy(
                 card: kind,
             });
             *index = g.log.len();
+            g.turn.bought_cards.push(kind);
             g.journal_opens(Some(top));
             spend_buy(g);
             // Paying some other way is part of buying it.
@@ -1539,7 +1540,6 @@ fn resume_buy(
             };
             let kind = g.card(top);
             pay_cost(g, p, cost);
-            g.turn.bought_cards.push(kind);
             *pc = 2;
             if kind.def().overpay {
                 return Flow::Call(Frame::overpay(p, top, *index));
