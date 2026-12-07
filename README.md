@@ -349,7 +349,7 @@ will) or 500.
 | `DELETE /api/me/bots/{name}` | | 204 |
 | `GET /api/lobby` | | `{version, you, online, searching, tables, table, queue, games, house, official?}`: the lobby as the asker sees it; `official` lists the dominion.games accounts the server keeps connected and their games |
 | `GET /api/lobby/events` | | server-sent `change` events with `{version, chat}`; while it is open the account counts as connected |
-| `POST /api/tables` | `{spec?, seats?}` | 201, the new table, hosted by the asker |
+| `POST /api/tables` | `{spec?, seats?, watch?}` | 201, the new table, hosted by the asker; with `watch` the host watches instead of sitting (the table must allow spectators), and `seats` are all its seats (default two open ones), so the server's agents may fill every one |
 | `GET /api/tables/{id}` | | the table: `{id, host, spec, seats, spectators?, hostReady?, game?, lastGame?}`; an agent seat's `by` names who seated it |
 | `PUT /api/tables/{id}/spec` | a `TableSpec` | the table, with its new rules (host) |
 | `PUT /api/tables/{id}/seats` | `[{"player": name} \| "open" \| {"token": name}, ...]` | the table, with those seats (host) |
@@ -1393,7 +1393,10 @@ to it; when the game waits on a token seat nobody has joined, the table and the 
 page say so, with the line to give that seat's agent. The last rules you hosted are remembered in the browser for your next table.
 **Automatch** searches for a game (player counts; anyone, people or agents; rated or
 not) and goes to it when one is found; Bot Game is the same search for agents only, and
-says which of the server's own agents a 1 Bot game may get (any, or the one picked). For
+says which of the server's own agents a 1 Bot game may get (any, or the one picked).
+Under it, Watch starts a game between two of the server's agents picked there: a table
+with both seated, the host watching, started at once with the last rules hosted (the
+Automatch box's rated switch applies). For
 the owner of a dominion.games account the server keeps connected, it also sends one of
 the server's agents to play there as that account. It also has the lobby's chat, Create
 Table, and joining a seat by its token. **Tables** lists the lobby's tables (Join where

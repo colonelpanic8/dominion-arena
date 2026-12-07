@@ -407,7 +407,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           signed-in account's card under the tabs, the Account tab's picture
     chat.rs               a chat channel (the lobby's, a table's)
     home.rs               Automatch: the search, Bot Game (a search for agents, with the
-                          server's agent to play when none answers), Create
+                          server's agent to play when none answers, or two of the
+                          server's agents to watch play each other), Create
                           Table, Join a Seat, the lobby's chat
     tables.rs             Tables: `listing` (pure) of the lobby's tables, the games
                           without one and the official accounts' running games, with

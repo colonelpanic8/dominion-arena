@@ -430,9 +430,14 @@ pub struct TableInfo {
 pub struct NewTable {
     #[serde(default)]
     pub spec: TableSpec,
-    /// The seats besides the host's (default: one open seat).
+    /// The seats besides the host's (default: one open seat), or with `watch` every seat
+    /// (default: two open seats).
     #[serde(default)]
     pub seats: Option<Vec<SeatEdit>>,
+    /// The host watches the table's game instead of sitting at it, so that agents may
+    /// fill every seat. The table must allow spectators.
+    #[serde(default)]
+    pub watch: bool,
 }
 
 /// One seat of `PUT /api/tables/{id}/seats`, which lists every seat in order: a seated

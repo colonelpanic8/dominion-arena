@@ -1,14 +1,15 @@
 //! The Automatch tab: dominion.games' landing tab. Searching for a game against whoever
-//! else is searching, Bot Game (a search for agents), the table starter, joining a seat
+//! else is searching, Bot Game (a search for agents, or two of the server's agents to
+//! watch), the table starter, joining a seat
 //! by its token, the lobby's chat, the sign-in panel while nobody is signed in, and for
 //! the owner of a dominion.games account, sending agents to play as it.
 
 use super::account::SignIn;
-use super::agent_picker::AgentPicker;
+use super::agent_picker::{AgentPicker, without};
 use super::chat::Chat;
 use super::{
     Fieldset, LobbyFrame, OptionRow, Switch, Tab, create_table, flash, now_ms, signed_in, store,
-    use_lobby, use_toast,
+    use_lobby, use_toast, watch_agents,
 };
 use crate::account::use_account;
 use crate::api;
@@ -16,7 +17,10 @@ use crate::app::Route;
 use crate::platform;
 use crate::session::{self, HeldSeat};
 use dioxus::prelude::*;
-use dominion_protocol::lobby::{House, MatchRequest, Opponents, QueueState, house_choice};
+use dominion_protocol::lobby::{
+    AgentSelection, House, HouseModel, LaunchOptions, MatchRequest, Opponents, QueueState,
+    house_choice,
+};
 
 #[component]
 pub fn AutomatchTab() -> Element {
@@ -239,6 +243,86 @@ fn Automatch() -> Element {
                         }),
                         if n == 1 { "1 Bot" } else { "{n} Bots" }
                     }
+                }
+            }
+            if house.left.is_some() && house.models.len() > 1 {
+                AgentMatch { models: house.models.clone(), left: house.left.unwrap_or(0), rated: r.rated }
+            }
+        }
+    }
+}
+
+/// The first agent `models` offers but those `taken`.
+fn first_agent(models: &[HouseModel], taken: &[String]) -> Option<AgentSelection> {
+    let models = without(models, taken);
+    let choice = models.first()?.default_choice()?;
+    Some(AgentSelection::new(
+        choice.agent.clone(),
+        LaunchOptions::default(),
+    ))
+}
+
+/// Two of the server's agents playing each other, watched: a table seating both, which
+/// starts at once.
+#[component]
+fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
+    let ctx = use_lobby();
+    let account = use_account();
+    let toast = use_toast();
+    let nav = navigator();
+    let mut picks = use_signal(|| [None::<AgentSelection>, None::<AgentSelection>]);
+    let mut busy = use_signal(|| false);
+    let offered = |p: &Option<AgentSelection>| {
+        p.clone()
+            .filter(|p| house_choice(&models, p.name()).is_some())
+    };
+    let [a, b] = picks();
+    let a = offered(&a).or_else(|| first_agent(&models, &[]));
+    let a_name: Vec<String> = a.iter().map(|a| a.name().to_owned()).collect();
+    let b = offered(&b)
+        .filter(|b| !a_name.iter().any(|a| a.eq_ignore_ascii_case(b.name())))
+        .or_else(|| first_agent(&models, &a_name));
+    let b_name: Vec<String> = b.iter().map(|b| b.name().to_owned()).collect();
+    let enough = left >= 2;
+    let ready = a.clone().zip(b.clone()).filter(|_| enough && !busy());
+    let blocked = ready.is_none();
+    rsx! {
+        div { class: "lb-agent-match",
+            p { class: "lb-note",
+                "Or watch two of the server's agents play each other"
+                if enough { " ({House::left_today(left)} for you):" } else { " (it takes 2 of your agent seats; you have {left} left today)." }
+            }
+            div { class: "lb-agent-match-row",
+                AgentPicker {
+                    models: without(&models, &b_name),
+                    value: a.clone(),
+                    class: "lb-agent-select",
+                    action: "match-agent-1",
+                    onpick: move |pick| picks.write()[0] = pick,
+                }
+                span { class: "lb-agent-match-vs", "vs" }
+                AgentPicker {
+                    models: without(&models, &a_name),
+                    value: b.clone(),
+                    class: "lb-agent-select",
+                    action: "match-agent-2",
+                    onpick: move |pick| picks.write()[1] = pick,
+                }
+                button {
+                    class: "lb-button lb-stone lb-agent-match-button",
+                    "data-action": "watch-agents",
+                    disabled: blocked,
+                    onclick: move |_| {
+                        let Some((a, b)) = ready.clone() else {
+                            return;
+                        };
+                        busy.set(true);
+                        spawn(async move {
+                            watch_agents(ctx, account, toast, nav, vec![a, b], rated).await;
+                            busy.set(false);
+                        });
+                    },
+                    "Watch"
                 }
             }
         }

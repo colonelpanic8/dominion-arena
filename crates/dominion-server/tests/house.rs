@@ -60,6 +60,7 @@ fn with_agent(agent: &str) -> NewTable {
     NewTable {
         spec: TableSpec::default(),
         seats: Some(vec![SeatEdit::Agent(agent.into())]),
+        watch: false,
     }
 }
 
@@ -139,7 +140,14 @@ fn game_between(arena: &Arena, host: &Ident, other: &Ident, rated: bool) -> Stri
         rated,
         ..TableSpec::default()
     };
-    let table = arena.new_table(host, &NewTable { spec, seats: None });
+    let table = arena.new_table(
+        host,
+        &NewTable {
+            spec,
+            seats: None,
+            watch: false,
+        },
+    );
     let table = table.unwrap();
     arena.join_table(other, &table.id, None).unwrap();
     arena.ready(other, &table.id, true).unwrap();
@@ -345,6 +353,54 @@ fn a_host_who_watches_their_table_starts_its_game_between_a_bot_and_an_agent() {
 }
 
 #[test]
+fn a_host_may_make_a_table_to_watch_with_agents_in_every_seat() {
+    let arena = arena(5);
+    let mut told = runner(&arena, &["Claude Opus", "Codex"], 2);
+    let ada = register(&arena, "Ada");
+    let agents = || {
+        Some(vec![
+            SeatEdit::Agent("Claude Opus".into()),
+            SeatEdit::Agent("Codex".into()),
+        ])
+    };
+    let unwatchable = NewTable {
+        spec: TableSpec {
+            watchable: false,
+            ..TableSpec::default()
+        },
+        seats: agents(),
+        watch: true,
+    };
+    assert!(matches!(
+        arena.new_table(&ada, &unwatchable),
+        Err(Error::BadRequest(_))
+    ));
+
+    let new = NewTable {
+        spec: TableSpec::default(),
+        seats: agents(),
+        watch: true,
+    };
+    let table = arena.new_table(&ada, &new).unwrap();
+    assert_eq!(table.seats.len(), 2);
+    assert!(table.seats.iter().all(|s| s.kind == SeatKind::Agent));
+    assert_eq!(table.spectators[0].name, "Ada");
+    let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    assert_eq!(jobs(&mut told).map(|j| j.len()), Some(2));
+    let meta = arena.hub.meta(&game).unwrap();
+    assert!(meta.agents.iter().all(|a| *a));
+    assert_eq!(arena.lobby(Some(&ada)).house.left, Some(3));
+
+    let open = NewTable {
+        watch: true,
+        ..NewTable::default()
+    };
+    let table = arena.new_table(&ada, &open).unwrap();
+    assert_eq!(table.seats.len(), 2);
+    assert!(table.seats.iter().all(|s| s.kind == SeatKind::Open));
+}
+
+#[test]
 fn anyone_at_a_table_may_seat_an_agent_and_it_counts_as_theirs() {
     let arena = arena(1);
     let _told = runner(&arena, &["Claude Opus", "Codex"], 4);
@@ -352,6 +408,7 @@ fn anyone_at_a_table_may_seat_an_agent_and_it_counts_as_theirs() {
     let new = NewTable {
         spec: TableSpec::default(),
         seats: Some(vec![SeatEdit::Open, SeatEdit::Open]),
+        watch: false,
     };
     let table = arena.new_table(&ada, &new).unwrap();
     arena.join_table(&bo, &table.id, Some(1)).unwrap();
@@ -554,6 +611,7 @@ fn an_agent_offered_on_demand_has_an_account_once_seated_and_after_its_runner_re
                 dominion_protocol::lobby::RunnerStrategy::ClockAware,
             ),
         )]),
+        watch: false,
     };
     assert!(arena.new_table(&ada, &selected("Opus High")).is_err());
     let table = arena.new_table(&ada, &selected("Opus 5.5 Max")).unwrap();
@@ -656,6 +714,7 @@ fn a_seat_may_ask_only_for_the_speeds_its_model_offers() {
                 ..LaunchOptions::default()
             },
         ))]),
+        watch: false,
     };
     assert!(matches!(
         arena.new_table(&ada, &seat("Terra High", Fast)),

@@ -29,7 +29,8 @@ use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use dominion_protocol::api::SeatToken;
 use dominion_protocol::lobby::{
-    Lobby, LobbyChange, Me, NewTable, QueueState, SeatEdit, TableInfo, TableSpec, UserKind, UserRef,
+    AgentSelection, Lobby, LobbyChange, Me, NewTable, QueueState, SeatEdit, TableInfo, TableSpec,
+    UserKind, UserRef,
 };
 use futures_util::StreamExt;
 use rules::TableRules;
@@ -492,17 +493,12 @@ pub async fn create_table(
     if ctx.table_now().is_some() {
         return true;
     }
-    let sets = ctx.sets.peek().clone();
-    let fresh = TableRules::new(&sets).spec(&sets).unwrap_or_default();
-    let last = store::rules().and_then(|r| r.spec(&sets).ok());
-    let spec = last.unwrap_or_else(|| fresh.clone());
-    let mut made = api::new_table(&NewTable { spec, seats: None }).await;
-    // Rules remembered from another server may name what this one doesn't have.
-    if made.as_ref().is_err_and(|e| e.status == 400) {
-        let spec = fresh;
-        made = api::new_table(&NewTable { spec, seats: None }).await;
-    }
-    match made {
+    match new_table(ctx, |spec| NewTable {
+        spec,
+        ..NewTable::default()
+    })
+    .await
+    {
         Ok(_) => {
             ctx.refresh().await;
             true
@@ -511,6 +507,59 @@ pub async fn create_table(
             flash(toast, e.message);
             false
         }
+    }
+}
+
+/// A new table with the last rules hosted here, else fresh ones.
+async fn new_table(
+    ctx: LobbyCtx,
+    new: impl Fn(TableSpec) -> NewTable,
+) -> Result<TableInfo, ApiError> {
+    let sets = ctx.sets.peek().clone();
+    let fresh = TableRules::new(&sets).spec(&sets).unwrap_or_default();
+    let Some(last) = store::rules().and_then(|r| r.spec(&sets).ok()) else {
+        return api::new_table(&new(fresh)).await;
+    };
+    let made = api::new_table(&new(last)).await;
+    // Rules remembered from another server may name what this one doesn't have.
+    match made {
+        Err(e) if e.status == 400 => api::new_table(&new(fresh)).await,
+        made => made,
+    }
+}
+
+/// Seats the server's agents `agents` at a new table this account watches, and starts
+/// its game; [`LobbyWatcher`] takes the account to it.
+pub async fn watch_agents(
+    ctx: LobbyCtx,
+    account: Account,
+    toast: Signal<Option<String>>,
+    nav: Navigator,
+    agents: Vec<AgentSelection>,
+    rated: bool,
+) {
+    if !signed_in(account, toast, nav).await {
+        return;
+    }
+    let seats: Vec<SeatEdit> = agents.into_iter().map(SeatEdit::Agent).collect();
+    let made = new_table(ctx, |spec| NewTable {
+        spec: TableSpec {
+            rated,
+            watchable: true,
+            ..spec
+        },
+        seats: Some(seats.clone()),
+        watch: true,
+    })
+    .await;
+    let started = match made {
+        Ok(table) => api::ready(&table.id, true).await,
+        Err(e) => return flash(toast, e.message),
+    };
+    ctx.refresh().await;
+    if let Err(e) = started {
+        flash(toast, e.message);
+        nav.push(Route::MyTable {});
     }
 }
 

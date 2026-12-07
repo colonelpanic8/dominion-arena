@@ -535,7 +535,14 @@ async fn native_start_runs_attached_capability_check_and_rule_edits_are_atomic()
     spec.timed = true;
     let table = server
         .arena
-        .new_table(&a, &NewTable { spec, seats: None })
+        .new_table(
+            &a,
+            &NewTable {
+                spec,
+                seats: None,
+                watch: false,
+            },
+        )
         .unwrap();
     server.arena.join_table(&b, &table.id, None).unwrap();
     server.arena.ready(&a, &table.id, true).unwrap();
@@ -602,6 +609,7 @@ async fn restart_resumes_owned_game_without_recreating_old_lobby_membership() {
             &NewTable {
                 spec: server.spec(),
                 seats: None,
+                watch: false,
             },
         )
         .unwrap();
@@ -639,6 +647,7 @@ async fn restart_resumes_owned_game_without_recreating_old_lobby_membership() {
             &NewTable {
                 spec: server.spec(),
                 seats: None,
+                watch: false,
             },
         )
         .unwrap();
@@ -773,7 +782,14 @@ async fn unsupported_game_attachment_rejects_once_and_keeps_commands_responsive(
     spec.randomize_order = false;
     let table = server
         .arena
-        .new_table(&a, &NewTable { spec, seats: None })
+        .new_table(
+            &a,
+            &NewTable {
+                spec,
+                seats: None,
+                watch: false,
+            },
+        )
         .unwrap();
     server.arena.join_table(&b, &table.id, None).unwrap();
     server.arena.ready(&a, &table.id, true).unwrap();
@@ -837,7 +853,14 @@ async fn a_table_with_a_card_their_client_lacks_is_refused_once_without_closing(
     spec.kingdom[0] = "Adventurer".into();
     let table = server
         .arena
-        .new_table(&a, &NewTable { spec, seats: None })
+        .new_table(
+            &a,
+            &NewTable {
+                spec,
+                seats: None,
+                watch: false,
+            },
+        )
         .unwrap();
     server.arena.join_table(&b, &table.id, None).unwrap();
     server.arena.ready(&a, &table.id, true).unwrap();
@@ -878,7 +901,14 @@ async fn an_account_without_a_seat_watches_a_running_game_and_leaves_it() {
     spec.randomize_order = false;
     let table = server
         .arena
-        .new_table(&a, &NewTable { spec, seats: None })
+        .new_table(
+            &a,
+            &NewTable {
+                spec,
+                seats: None,
+                watch: false,
+            },
+        )
         .unwrap();
     server.arena.join_table(&b, &table.id, None).unwrap();
     server.arena.ready(&a, &table.id, true).unwrap();
@@ -1002,6 +1032,7 @@ async fn retained_result_policy_is_independent_of_next_table_rules_and_leave_cle
             &NewTable {
                 spec: server.spec(),
                 seats: None,
+                watch: false,
             },
         )
         .unwrap();
