@@ -380,14 +380,24 @@ impl Arena {
     pub fn new_table(&self, ident: &Ident, new: &NewTable) -> Result<TableInfo> {
         limited(&self.limits.lobby, ident.user.clone(), "changes to tables")?;
         let host = self.user(&ident.user)?;
-        let edits = new.seats.as_deref().unwrap_or(&[SeatEdit::Open]);
+        let default: &[SeatEdit] = match new.watch {
+            true => &[SeatEdit::Open, SeatEdit::Open],
+            false => &[SeatEdit::Open],
+        };
+        let edits = new.seats.as_deref().unwrap_or(default);
+        if new.watch && !new.spec.watchable {
+            return bad("a table its host watches must allow spectators");
+        }
         self.summon_seated(&host, edits)?;
         let may = self.may_seat_agents(&host);
         let mut state = lock(&self.state);
-        let mut seats = vec![Seat::Player {
-            user: ident.user.clone(),
-            ready: false,
-        }];
+        let mut seats = vec![];
+        if !new.watch {
+            seats.push(Seat::Player {
+                user: ident.user.clone(),
+                ready: false,
+            });
+        }
         for seat in edits {
             seats.push(match seat {
                 SeatEdit::Open => Seat::Open,
@@ -410,7 +420,10 @@ impl Arena {
             host: ident.user.clone(),
             spec: new.spec.clone(),
             seats,
-            spectators: vec![],
+            spectators: match new.watch {
+                true => vec![ident.user.clone()],
+                false => vec![],
+            },
             host_ready: false,
             game: None,
             last_game: None,

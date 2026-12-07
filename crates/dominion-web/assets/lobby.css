@@ -486,6 +486,10 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-botmatch { margin-top: 2vh; margin-bottom: 1.5vh; border-bottom-width: .5vh; padding-bottom: 1vh; }
 .lb-botmatch-buttons { display: flex; justify-content: center; gap: 2vw; padding-top: 1vh; }
 .lb-botmatch-button { width: 7.5vw; height: 6vh; font-size: 2vh; }
+.lb-agent-match { padding-top: 1.5vh; }
+.lb-agent-match-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 1vh 1vw; }
+.lb-agent-match-vs { font-size: 1.8vh; }
+.lb-agent-match-button { width: 7.5vw; height: 4.5vh; font-size: 2vh; }
 .lb-table-start {
   display: flex;
   justify-content: center;

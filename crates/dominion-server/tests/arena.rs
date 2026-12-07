@@ -37,7 +37,16 @@ fn guest(arena: &Arena, name: &str) -> Ident {
 /// A table of `host`'s that `others` have joined, everyone ready: its game's id.
 fn start_table(arena: &Arena, spec: TableSpec, host: &Ident, others: &[&Ident]) -> String {
     let seats = Some(vec![SeatEdit::Open; others.len()]);
-    let table = arena.new_table(host, &NewTable { spec, seats }).unwrap();
+    let table = arena
+        .new_table(
+            host,
+            &NewTable {
+                spec,
+                seats,
+                watch: false,
+            },
+        )
+        .unwrap();
     for other in others {
         arena.join_table(other, &table.id, None).unwrap();
         arena.ready(other, &table.id, true).unwrap();
@@ -437,6 +446,7 @@ fn the_host_hands_out_the_tokens_of_token_seats() {
     let new = NewTable {
         spec: TableSpec::default(),
         seats: Some(vec![SeatEdit::Token("Robo".into()), SeatEdit::Open]),
+        watch: false,
     };
     let table = arena.new_table(&ada, &new).unwrap();
     arena.join_table(&bo, &table.id, None).unwrap();
