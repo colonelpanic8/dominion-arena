@@ -283,7 +283,8 @@ impl Hosted {
     }
 
     /// Logs in every account `dominion serve` keeps. An account that fails to log in is
-    /// reported and left out, unless none succeeds; a settings error stops them all.
+    /// reported and left out, even if none succeeds: dominion.games refusing this client
+    /// must not take Arena down. A settings error stops them all.
     pub async fn start_all(config: &Config) -> Result<Vec<Self>, String> {
         let accounts: Vec<_> = config
             .online_accounts()?
@@ -311,7 +312,6 @@ impl Hosted {
             owners.push(owner);
         }
         let mut hosted = Vec::new();
-        let mut errors = Vec::new();
         for (account, owner) in accounts.into_iter().zip(owners) {
             match super::start(config, &account).await {
                 Ok(client) => hosted.push(
@@ -323,14 +323,8 @@ impl Hosted {
                         .min_opponent_level(account.min_opponent_level)
                         .keep_job(account.state_dir.join("agent-job.json")),
                 ),
-                Err(e) => {
-                    eprintln!("dominion: official account {}: {e}", account.id);
-                    errors.push(format!("{}: {e}", account.id));
-                }
+                Err(e) => eprintln!("dominion: official account {}: not served: {e}", account.id),
             }
-        }
-        if hosted.is_empty() && !errors.is_empty() {
-            return Err(errors.join("; "));
         }
         Ok(hosted)
     }
