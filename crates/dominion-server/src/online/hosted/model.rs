@@ -306,13 +306,9 @@ pub(super) async fn model_action(
             "A model is attached to a seat of your own that has none",
         )),
         ModelAction::Attach { agent, options } => (web.access.arena)
-            .reserve_official(&web.hosted.owner, &web.hosted.id, agent, *options)
+            .reserve_official(&web.hosted.id, agent, *options)
             .map_err(|e| conflict(&e.to_string()))
-            .and_then(|reservation| {
-                assign(&web, agent.clone(), *options, true).map_err(|e| conflict(&e))?;
-                drop(reservation);
-                Ok(())
-            }),
+            .and_then(|()| assign(&web, agent.clone(), *options, true).map_err(|e| conflict(&e))),
         ModelAction::Detach if shown.own && present => {
             // Nobody else is at the seat: its player goes on playing it.
             let mut control = seat.control().detached();

@@ -1335,15 +1335,13 @@ async fn start_game(
     if start.mode == OnlineMode::Bots && !(1..=5).contains(&start.bots) {
         return refused("choose 1–5 server bots");
     }
-    let reservation = match web.access.arena.reserve_official(
-        &web.hosted.owner,
-        &web.hosted.id,
-        &start.agent,
-        start.options,
-    ) {
-        Ok(r) => r,
-        Err(e) => return refused(e),
-    };
+    if let Err(e) = web
+        .access
+        .arena
+        .reserve_official(&web.hosted.id, &start.agent, start.options)
+    {
+        return refused(e);
+    }
     if start.mode != OnlineMode::Bots {
         if !start.kingdom.is_empty() || !start.landscapes.is_empty() {
             return refused("public matchmaking does not accept required cards");
@@ -1390,7 +1388,6 @@ async fn start_game(
                 attached: start.hold,
             }));
         }
-        drop(reservation);
         return axum::Json(management(&web)).into_response();
     }
     let options = super::NewGame {
@@ -1405,7 +1402,6 @@ async fn start_game(
     if let Err(e) = assign(&web, start.agent, start.options, start.hold) {
         return refused(e);
     }
-    drop(reservation);
     axum::Json(management(&web)).into_response()
 }
 /// How long a game against another hosted account waits for that account's control.
@@ -1445,24 +1441,12 @@ async fn start_paired(
         return refused(format!("{} is busy", peer.hosted.account));
     };
     let arena = &web.access.arena;
-    let reservations = (
-        arena.reserve_official(
-            &web.hosted.owner,
-            &web.hosted.id,
-            &start.agent,
-            start.options,
-        ),
-        arena.reserve_official(
-            &peer.hosted.owner,
-            &peer.hosted.id,
-            &against.agent,
-            against.options,
-        ),
-    );
-    let (Ok(_host_seat), Ok(_peer_seat)) = reservations else {
-        let (a, b) = reservations;
-        return refused(a.err().or(b.err()).expect("a reservation failed"));
-    };
+    if let Err(e) = arena.reserve_official(&web.hosted.id, &start.agent, start.options) {
+        return refused(e);
+    }
+    if let Err(e) = arena.reserve_official(&peer.hosted.id, &against.agent, against.options) {
+        return refused(e);
+    }
     let (host, guest) = (web.hosted.client.current(), peer.hosted.client.current());
     // `pair` checks these too; here they name the account.
     for (update, account) in [(&host, &web.hosted.account), (&guest, &peer.hosted.account)] {
@@ -1500,19 +1484,16 @@ async fn attach_agent(
         strategy: body.strategy.unwrap_or(previous.strategy),
         speed: body.speed.or(previous.speed),
     };
-    let reservation = match web.access.arena.reserve_official(
-        &web.hosted.owner,
-        &web.hosted.id,
-        &body.agent,
-        options,
-    ) {
-        Ok(r) => r,
-        Err(e) => return refused(e),
-    };
+    if let Err(e) = web
+        .access
+        .arena
+        .reserve_official(&web.hosted.id, &body.agent, options)
+    {
+        return refused(e);
+    }
     if let Err(e) = assign(&web, body.agent, options, false) {
         return refused(e);
     }
-    drop(reservation);
     axum::Json(management(&web)).into_response()
 }
 async fn pause_agent(State(web): State<Web>) -> Response {

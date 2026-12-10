@@ -1,5 +1,5 @@
-//! The server's own agents: seated at tables and in searches of agents, within the
-//! runner's room and each player's day, with the runner told the seats they hold.
+//! The server's own agents: seated at tables and in searches of agents, within each
+//! player's day and account limits, with the runner told the seats they hold.
 
 use dominion_protocol::lobby::{
     Credentials, HistoryQuery, MatchRequest, NewTable, Opponents, PlayedBy, QueueState, SeatAgent,
@@ -32,7 +32,7 @@ fn register(arena: &Arena, name: &str) -> Ident {
     arena.identify(&token.unwrap()).unwrap()
 }
 
-fn runner(arena: &Arena, names: &[&str], capacity: u32) -> UnboundedReceiver<ToRunner> {
+fn runner(arena: &Arena, names: &[&str]) -> UnboundedReceiver<ToRunner> {
     let (send, told) = unbounded_channel();
     let offers = (names.iter())
         .map(|n| Offer {
@@ -41,7 +41,7 @@ fn runner(arena: &Arena, names: &[&str], capacity: u32) -> UnboundedReceiver<ToR
             ..Default::default()
         })
         .collect();
-    arena.runner_connected(offers, capacity, send);
+    arena.runner_connected(offers, send);
     told
 }
 
@@ -77,14 +77,11 @@ fn end(arena: &Arena, game: &str) {
 #[test]
 fn a_table_seats_an_agent_and_the_runner_is_told_its_seat_until_the_game_ends() {
     let arena = arena(5);
-    let mut told = runner(&arena, &["Claude Opus"], 2);
+    let mut told = runner(&arena, &["Claude Opus"]);
     assert_eq!(jobs(&mut told), Some(vec![]));
     let ada = register(&arena, "Ada");
     let house = arena.lobby(Some(&ada)).house;
-    assert_eq!(
-        (house.agents.len(), house.free, house.left),
-        (1, 2, Some(5))
-    );
+    assert_eq!((house.agents.len(), house.left), (1, Some(5)));
     assert_eq!(house.agents[0].user.kind, UserKind::Bot);
 
     let (_, token) = arena.guest(IP, Some("Gus")).unwrap();
@@ -116,10 +113,7 @@ fn a_table_seats_an_agent_and_the_runner_is_told_its_seat_until_the_game_ends() 
     let claimed = arena.hub.claim(&game, &job.token).unwrap();
     assert_eq!(arena.hub.seat_name(&claimed).unwrap(), "Claude Opus");
     let house = arena.lobby(Some(&ada)).house;
-    assert_eq!(
-        (house.free, house.left, house.agents[0].playing),
-        (1, Some(4), 1)
-    );
+    assert_eq!((house.left, house.agents[0].playing), (Some(4), 1));
     assert!(
         arena
             .hub
@@ -157,7 +151,7 @@ fn game_between(arena: &Arena, host: &Ident, other: &Ident, rated: bool) -> Stri
 #[test]
 fn a_player_attaches_an_agent_to_their_own_seat_and_the_runner_is_told_until_it_is_sent_away() {
     let arena = arena(5);
-    let mut told = runner(&arena, &["Claude Opus"], 2);
+    let mut told = runner(&arena, &["Claude Opus"]);
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
     let attach = |game: &str, who: &Ident, seat| {
         arena.attach_model(who, game, seat, "Claude Opus", Default::default())
@@ -199,7 +193,7 @@ fn only_the_accounts_granted_agents_seat_them() {
         ..Settings::default()
     };
     let arena = Arena::open(Arc::new(Hub::default()), settings).unwrap();
-    let mut told = runner(&arena, &["Claude Opus"], 2);
+    let mut told = runner(&arena, &["Claude Opus"]);
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
     let bot = |owner: &Ident, name: &str| {
         let key = arena.new_bot(owner, name).unwrap().key;
@@ -240,7 +234,7 @@ fn a_limited_account_and_its_bots_have_only_so_many_agent_games_at_once() {
         ..Settings::default()
     };
     let arena = Arena::open(Arc::new(Hub::default()), settings).unwrap();
-    let mut told = runner(&arena, &["Claude Opus"], 4);
+    let mut told = runner(&arena, &["Claude Opus"]);
     let (mastermind, bo) = (register(&arena, "Mastermind"), register(&arena, "Bo"));
     let bot = |owner: &Ident, name: &str| {
         let key = arena.new_bot(owner, name).unwrap().key;
@@ -291,7 +285,7 @@ fn an_agents_search_of_agents_gets_a_server_agent_within_its_accounts_limit() {
         ..Settings::default()
     };
     let arena = Arena::open(Arc::new(Hub::default()), settings).unwrap();
-    let _told = runner(&arena, &["Claude Opus"], 4);
+    let _told = runner(&arena, &["Claude Opus"]);
     let (mastermind, bo) = (register(&arena, "Mastermind"), register(&arena, "Bo"));
     let bot = |owner: &Ident, name: &str| {
         let key = arena.new_bot(owner, name).unwrap().key;
@@ -323,7 +317,7 @@ fn an_agents_search_of_agents_gets_a_server_agent_within_its_accounts_limit() {
 #[test]
 fn a_host_who_watches_their_table_starts_its_game_between_a_bot_and_an_agent() {
     let arena = arena(5);
-    let mut told = runner(&arena, &["Claude Opus"], 2);
+    let mut told = runner(&arena, &["Claude Opus"]);
     let ada = register(&arena, "Ada");
     let key = arena.new_bot(&ada, "Ada Bot").unwrap().key;
     let bot = arena.identify(&key).unwrap();
@@ -355,7 +349,7 @@ fn a_host_who_watches_their_table_starts_its_game_between_a_bot_and_an_agent() {
 #[test]
 fn a_host_may_make_a_table_to_watch_with_agents_in_every_seat() {
     let arena = arena(5);
-    let mut told = runner(&arena, &["Claude Opus", "Codex"], 2);
+    let mut told = runner(&arena, &["Claude Opus", "Codex"]);
     let ada = register(&arena, "Ada");
     let agents = || {
         Some(vec![
@@ -403,7 +397,7 @@ fn a_host_may_make_a_table_to_watch_with_agents_in_every_seat() {
 #[test]
 fn anyone_at_a_table_may_seat_an_agent_and_it_counts_as_theirs() {
     let arena = arena(1);
-    let _told = runner(&arena, &["Claude Opus", "Codex"], 4);
+    let _told = runner(&arena, &["Claude Opus", "Codex"]);
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
     let new = NewTable {
         spec: TableSpec::default(),
@@ -448,22 +442,18 @@ fn anyone_at_a_table_may_seat_an_agent_and_it_counts_as_theirs() {
 }
 
 #[test]
-fn agents_play_only_as_many_games_as_the_runner_has_room_for_and_players_have_seats_left() {
+fn agents_play_concurrently_without_global_cap_within_each_players_daily_limit() {
     let arena = arena(1);
-    let mut told = runner(&arena, &["Claude Opus", "Codex"], 1);
+    let mut told = runner(&arena, &["Claude Opus", "Codex"]);
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
     let first = arena.new_table(&ada, &with_agent("Claude Opus")).unwrap();
-    let game = arena.ready(&ada, &first.id, true).unwrap().game.unwrap();
+    let game_a = arena.ready(&ada, &first.id, true).unwrap().game.unwrap();
     let second = arena.new_table(&bo, &with_agent("Codex")).unwrap();
-    assert!(matches!(
-        arena.ready(&bo, &second.id, true),
-        Err(Error::Conflict(_))
-    ));
-    assert_eq!(arena.table(&second.id).unwrap().game, None);
-    end(&arena, &game);
-    jobs(&mut told);
-    let game = arena.ready(&bo, &second.id, true).unwrap().game.unwrap();
-    end(&arena, &game);
+    let game_b = arena.ready(&bo, &second.id, true).unwrap().game.unwrap();
+    assert_eq!(jobs(&mut told).unwrap().len(), 2);
+    end(&arena, &game_a);
+    end(&arena, &game_b);
+    assert_eq!(jobs(&mut told), Some(vec![]));
     // Ada filled her one seat of the day.
     arena.leave_table(&ada);
     let third = arena.new_table(&ada, &with_agent("Codex")).unwrap();
@@ -474,9 +464,29 @@ fn agents_play_only_as_many_games_as_the_runner_has_room_for_and_players_have_se
 }
 
 #[test]
+fn unlimited_concurrent_agent_games_run_and_legacy_runner_hello_is_accepted() {
+    let hello: dominion_server::house::FromRunner =
+        serde_json::from_str(r#"{"type":"hello","agents":[],"capacity":2}"#).unwrap();
+    assert_eq!(
+        hello,
+        dominion_server::house::FromRunner::Hello { agents: vec![] }
+    );
+
+    let arena = arena(0);
+    let mut told = runner(&arena, &["Opus", "Sol"]);
+    let ada = register(&arena, "Ada");
+    for _ in 0..4 {
+        arena
+            .create_game(Some(&ada), &agent_game(false, &[Some("Opus"), Some("Sol")]))
+            .unwrap();
+    }
+    assert_eq!(jobs(&mut told).unwrap().len(), 8);
+}
+
+#[test]
 fn a_search_of_agents_by_a_registered_player_gets_the_agent_it_asks_for() {
     let arena = arena(5);
-    let mut told = runner(&arena, &["Claude Opus", "Codex"], 2);
+    let mut told = runner(&arena, &["Claude Opus", "Codex"]);
     let ada = register(&arena, "Ada");
     let codex = MatchRequest {
         opponents: Opponents::Agents,
@@ -517,13 +527,13 @@ fn a_search_of_agents_by_a_registered_player_gets_the_agent_it_asks_for() {
 #[test]
 fn a_runner_that_comes_back_is_told_the_seats_its_agents_still_hold() {
     let arena = arena(5);
-    let mut first = runner(&arena, &["Claude Opus"], 2);
+    let mut first = runner(&arena, &["Claude Opus"]);
     let ada = register(&arena, "Ada");
     let table = arena.new_table(&ada, &with_agent("Claude Opus")).unwrap();
     let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
     assert_eq!(jobs(&mut first).unwrap().len(), 1);
     // The newer runner takes the place of the older one.
-    let mut second = runner(&arena, &["Claude Opus"], 2);
+    let mut second = runner(&arena, &["Claude Opus"]);
     let jobs_now = jobs(&mut second).unwrap();
     assert_eq!(jobs_now[0].game_id, game);
     assert!(first.try_recv().is_err());
@@ -533,7 +543,7 @@ fn a_runner_that_comes_back_is_told_the_seats_its_agents_still_hold() {
 fn an_agent_named_like_someone_elses_account_is_refused() {
     let arena = arena(5);
     register(&arena, "Codex");
-    let mut told = runner(&arena, &["Codex", "Claude Opus"], 2);
+    let mut told = runner(&arena, &["Codex", "Claude Opus"]);
     let mut refused = vec![];
     while let Ok(message) = told.try_recv() {
         if let ToRunner::Refused { agent, .. } = message {
@@ -549,7 +559,7 @@ fn an_agent_named_like_someone_elses_account_is_refused() {
 #[test]
 fn no_daily_limit_when_seats_per_day_is_zero() {
     let arena = arena(0);
-    let mut told = runner(&arena, &["Claude Opus"], 1);
+    let mut told = runner(&arena, &["Claude Opus"]);
     let ada = register(&arena, "Ada");
     assert_eq!(
         arena.lobby(Some(&ada)).house.left,
@@ -583,7 +593,7 @@ fn an_agent_offered_on_demand_has_an_account_once_seated_and_after_its_runner_re
     };
     let offers = vec![offer("Opus High", "high"), offer("Opus 5.5 Max", "max")];
     let (send, mut told) = unbounded_channel();
-    let runner = arena.runner_connected(offers.clone(), 2, send);
+    let runner = arena.runner_connected(offers.clone(), send);
     let ada = register(&arena, "Ada");
     let house = arena.lobby(Some(&ada)).house;
     let names: Vec<_> = house.agents.iter().map(|a| a.user.name.as_str()).collect();
@@ -629,14 +639,14 @@ fn an_agent_offered_on_demand_has_an_account_once_seated_and_after_its_runner_re
     // Offered again, it plays the game it holds a seat in.
     arena.runner_gone(runner);
     let (send, mut told) = unbounded_channel();
-    let runner = arena.runner_connected(offers, 2, send);
+    let runner = arena.runner_connected(offers, send);
     assert_eq!(job(&mut told), [("Opus 5.5 Max".into(), game.clone())]);
 
     // No longer offered, it can't be seated, but plays out the game it holds a seat in.
     arena.offers_changed(runner, vec![offer("Opus High", "high")]);
     assert_eq!(jobs(&mut told), None);
     let house = arena.lobby(Some(&ada)).house;
-    assert_eq!((house.models[0].choices.len(), house.free), (1, 1));
+    assert_eq!(house.models[0].choices.len(), 1);
     assert!(matches!(
         arena.new_table(&ada, &with_agent("Opus 5.5 Max")),
         Err(Error::BadRequest(_))
@@ -699,7 +709,7 @@ fn a_seat_may_ask_only_for_the_speeds_its_model_offers() {
         offer("Terra High", "gpt-6.1-terra", vec![]),
     ];
     let (send, mut told) = unbounded_channel();
-    let _runner = arena.runner_connected(offers, 4, send);
+    let _runner = arena.runner_connected(offers, send);
     let ada = register(&arena, "Ada");
     let speeds: Vec<_> = (arena.lobby(Some(&ada)).house.models.iter())
         .map(|m| m.choices[0].speeds.clone())
@@ -742,7 +752,7 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
         about: "OpenAI".into(),
         ..Default::default()
     };
-    let runner = arena.runner_connected(vec![bare], 1, send);
+    let runner = arena.runner_connected(vec![bare], send);
     let ada = register(&arena, "Ada");
     let table = arena.new_table(&ada, &with_agent("Sol High")).unwrap();
     let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
@@ -808,7 +818,6 @@ fn a_search_for_any_agent_gets_one_when_none_has_an_account_yet() {
     let (send, mut told) = unbounded_channel();
     arena.runner_connected(
         vec![offer("Opus 5.5 Low", "low"), offer("Opus 5.5 High", "high")],
-        2,
         send,
     );
     let ada = register(&arena, "Ada");
@@ -855,7 +864,7 @@ fn agent_game(rated: bool, agents: &[Option<&str>]) -> dominion_server::hub::New
 #[test]
 fn a_rated_game_has_a_different_server_agent_in_every_seat() {
     let arena = arena(0);
-    let _told = runner(&arena, &["Opus", "Sol"], 4);
+    let _told = runner(&arena, &["Opus", "Sol"]);
     let ada = register(&arena, "Ada");
     for agents in [
         &[Some("Opus"), None][..],
@@ -878,7 +887,7 @@ fn a_rated_game_has_a_different_server_agent_in_every_seat() {
 #[test]
 fn a_record_names_what_played_each_agent_seat_and_why_an_attempt_stopped() {
     let arena = arena(0);
-    let _told = runner(&arena, &["Opus", "Sol"], 4);
+    let _told = runner(&arena, &["Opus", "Sol"]);
     let ada = register(&arena, "Ada");
     let mixed = (arena.create_game(Some(&ada), &agent_game(false, &[Some("Opus"), None])))
         .unwrap()
@@ -936,7 +945,7 @@ fn a_record_names_what_played_each_agent_seat_and_why_an_attempt_stopped() {
 #[test]
 fn a_rated_game_an_agent_abandons_is_recorded_voided_and_moves_no_rating() {
     let arena = arena(0);
-    let _told = runner(&arena, &["Opus", "Sol"], 4);
+    let _told = runner(&arena, &["Opus", "Sol"]);
     let ada = register(&arena, "Ada");
     let game = (arena.create_game(Some(&ada), &agent_game(true, &[Some("Opus"), Some("Sol")])))
         .unwrap()

@@ -52,8 +52,8 @@ pub struct OfferedModel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum FromRunner {
-    /// The first line: the agents it offers, and how many seats it plays at once.
-    Hello { agents: Vec<Offer>, capacity: u32 },
+    /// The first line: the agents it offers.
+    Hello { agents: Vec<Offer> },
     /// The agents it offers now, in place of those it offered before.
     Offers { agents: Vec<Offer> },
     /// It started playing a job's seat afresh: a new conversation, kept in `archive`.
@@ -151,20 +151,17 @@ async fn serve_runner(arena: Arc<Arena>, stream: UnixStream, stop: CancellationT
         Ok(Some(line)) => serde_json::from_str::<FromRunner>(&line),
         _ => return,
     };
-    let Ok(FromRunner::Hello { agents, capacity }) = hello else {
+    let Ok(FromRunner::Hello { agents }) = hello else {
         let _ = write
             .write_all(b"{\"error\":\"the first line is a hello\"}\n")
             .await;
         return;
     };
     let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
-    eprintln!(
-        "dominion: an agent runner connected: {} ({capacity} at once)",
-        names.join(", ")
-    );
+    eprintln!("dominion: an agent runner connected: {}", names.join(", "));
     let (send, mut told) = mpsc::unbounded_channel();
     let arena2 = arena.clone();
-    let id = tokio::task::spawn_blocking(move || arena2.runner_connected(agents, capacity, send))
+    let id = tokio::task::spawn_blocking(move || arena2.runner_connected(agents, send))
         .await
         .expect("registering a runner");
     loop {

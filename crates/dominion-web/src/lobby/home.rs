@@ -212,7 +212,7 @@ fn Automatch() -> Element {
                         Some(left) => {
                             let left_today = House::left_today(left);
                             rsx! {
-                            "Or one of the server's own agents, which it starts for a 1 Bot game when no other agent answers ({house.free} free now, {left_today} for you): "
+                            "Or one of the server's own agents, which it starts for a 1 Bot game when no other agent answers ({left_today} for you): "
                             AgentPicker {
                                 models: house.models.clone(),
                                 value: opponent(),

@@ -658,8 +658,6 @@ pub struct House {
     /// Every agent the server can start, by model.
     #[serde(default)]
     pub models: Vec<HouseModel>,
-    /// How many more can play at once now.
-    pub free: u32,
     /// How many more agent seats you may fill today (`House::UNLIMITED` when the server
     /// sets no daily limit); none when you may not fill any (not signed in, a guest, a bot).
     #[serde(default, skip_serializing_if = "Option::is_none")]

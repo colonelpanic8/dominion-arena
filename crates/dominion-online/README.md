@@ -254,7 +254,7 @@ official name, whether it is the unprefixed one, connected, playing) to anyone.
 Only an account's own owner (or that owner's bot keys) can manage it or use its
 MCP endpoint; watching stays public. Each account has at most one assigned agent,
 and the runner's job for it carries the account id, so its revocable capability
-opens only that account's `/mcp/online/<id>`. The runner's capacity is shared.
+opens only that account's `/mcp/online/<id>`.
 At startup a settings error stops the server, but an account that fails to log in
 is reported and left out while the others are served (unless none logs in).
 

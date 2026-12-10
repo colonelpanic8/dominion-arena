@@ -230,7 +230,6 @@ async fn setup(fake: FakeT3) -> Harness {
             about: "T3 Code".into(),
             ..Default::default()
         }],
-        2,
         send,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -547,7 +546,7 @@ async fn http_creation_assigns_only_requested_seats_and_respects_privacy() {
 }
 
 #[tokio::test]
-async fn creation_checks_permissions_capacity_and_seat_assignments() {
+async fn creation_checks_permissions_daily_limit_and_seat_assignments() {
     let h = setup(FakeT3::default()).await;
     assert!(h.arena.create_game(None, &request()).is_err());
     let mut malformed = request();
@@ -556,6 +555,7 @@ async fn creation_checks_permissions_capacity_and_seat_assignments() {
     malformed.agents = vec![Some("Missing".into()), None];
     assert!(h.arena.create_game(Some(&h.who), &malformed).is_err());
     assert!(h.arena.hub.list().is_empty());
+    h.arena.create_game(Some(&h.who), &request()).unwrap();
     h.arena.create_game(Some(&h.who), &request()).unwrap();
     assert!(h.arena.create_game(Some(&h.who), &request()).is_err());
 }

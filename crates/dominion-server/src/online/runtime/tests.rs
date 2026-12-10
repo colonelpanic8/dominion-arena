@@ -804,7 +804,6 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
                 ..Default::default()
             })
             .into(),
-        1,
         offering,
     );
     let _ = jobs.recv().await.unwrap();
@@ -1237,7 +1236,6 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
     assert!(
         arena
             .reserve_official(
-                "observer-owner",
                 crate::online::LEGACY_ID,
                 "fixture-agent",
                 Default::default()
@@ -1460,7 +1458,6 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
             about: "fixture".into(),
             ..Default::default()
         }],
-        2,
         offering,
     );
     let stop = tokio_util::sync::CancellationToken::new();
@@ -3072,7 +3069,7 @@ async fn exercise_hosted_pair(host_loses_connection: bool) {
         }),
         ..Default::default()
     };
-    arena.runner_connected(vec![offer("agent-a"), offer("agent-b")], 2, offering);
+    arena.runner_connected(vec![offer("agent-a"), offer("agent-b")], offering);
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &hosted,
@@ -3312,7 +3309,6 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
             about: "fixture".into(),
             ..Default::default()
         }],
-        1,
         offering,
     );
     let stop = tokio_util::sync::CancellationToken::new();

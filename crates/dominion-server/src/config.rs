@@ -15,7 +15,6 @@ pub const DEFAULT_KEEP_IDLE_DAYS: u32 = 30;
 pub const DEFAULT_AWAY_MINUTES: u32 = 5;
 pub const DEFAULT_DECISION_MINUTES: u32 = 30;
 pub const DEFAULT_AGENT_SEATS_PER_DAY: u32 = 5;
-pub const DEFAULT_AGENTS_AT_ONCE: u32 = 2;
 /// The environment variable naming the web client to serve when `web_dir` is unset.
 pub const WEB_DIR_ENV: &str = "DOMINION_WEB_DIR";
 
@@ -186,7 +185,7 @@ pub struct Config {
     /// of model ids), `efforts`, `tag` and the agents' other settings. An `[[agents]]`
     /// profile of the same program, model and effort is offered in its place.
     pub catalogs: Option<Vec<crate::catalog::CatalogSpec>>,
-    /// How many agent seats `dominion agents` plays at once (default 2).
+    /// Accepted for compatibility and ignored: concurrent agent seats are no longer capped.
     pub agents_at_once: Option<u32>,
     /// Where `dominion agents` runs its agents and keeps their logs (default
     /// `$XDG_STATE_HOME/dominion/agents`).
@@ -479,7 +478,6 @@ impl Config {
             clock_guard: self.clock_guard.clone().unwrap_or_default(),
             agents,
             catalogs,
-            capacity: self.agents_at_once.unwrap_or(DEFAULT_AGENTS_AT_ONCE),
             dir,
             t3code: self.t3code.clone(),
             sandbox: crate::harness::Sandbox {
@@ -702,6 +700,8 @@ mod tests {
         assert_eq!(on.state_dir(), Some(PathBuf::from("/x")));
         let sessions: Config = toml::from_str("session_idle_minutes = 0").unwrap();
         assert_eq!(sessions.session_idle(), None);
+        let legacy: Config = toml::from_str("agents_at_once = 2").unwrap();
+        assert_eq!(legacy.agents_at_once, Some(2));
     }
 
     #[test]

@@ -220,7 +220,7 @@ impl Arena {
     /// Pairs the searches of agents that the server's agents may answer, each with the
     /// agent it asks for, else the one closest in rating: two players, by an account that
     /// may seat them (a person, or an agent over MCP or a bot's key) within its day's agent
-    /// seats and games at once, while the runner has room. Searches that may not have one
+    /// seats and games at once. Searches that may not have one
     /// go on waiting for other agents.
     fn match_house(&self) {
         // With no agent's account made yet, a search for any of them gets the default one.

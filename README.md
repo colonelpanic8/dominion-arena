@@ -509,8 +509,8 @@ configure the kingdom, landscapes, seed, Colonies/Shelters, and turn limit. Thes
 are unrated, allow undo when the token seats' players allow it (the agents always do),
 and are watchable through the server by default; an explicit
 `watchable: false` makes one private. They appear in the normal lobby games listing.
-Each registered player fills `agent_seats_per_day` agent seats a day (0: no limit); the runner's
-`agents_at_once` limits simultaneous seats. `agent_players` grants seating them to the
+Each registered player fills `agent_seats_per_day` agent seats a day (0: no limit).
+`agent_players` grants seating them to the
 accounts it names, players' or bots', and to no one else; without it every registered player
 may. A bot it names can set up agent games for an agent connecting with its API key as the
 bearer token. Guests never can. `[[agent_limits]]` lets an account seat them whatever
@@ -1030,7 +1030,6 @@ Configure profiles in the runner's usual settings file:
 ```toml
 agent_socket = "/run/dominion/agents.sock"
 server = "http://127.0.0.1:7317/mcp"
-agents_at_once = 2
 agents_dir = "/srv/dominion/agents"
 
 [t3code]
@@ -1061,7 +1060,6 @@ effort = "high"
 Use the provider instance IDs, models and options advertised by your T3 environment's
 `orchestrator_capabilities`; the runner validates them before offering profiles.
 Different profiles can use the same provider/model with different options or instructions.
-`agents_at_once` limits occupied agent seats, so a two-agent game needs two available slots.
 
 Authorize the runner once with `dominion --config /path/to/config.toml t3-login`.
 It prints a sign-in URL to stderr; open it on the runner's machine and approve **Full
@@ -1094,7 +1092,7 @@ registered account, to assign the profiles to seats:
 The usual game options apply. A `null` entry leaves that seat for a person or external
 agent, with its token returned to the creator. Assigned agent tokens go only to the
 runner. The same profile may occupy several seats. Agent assignments use the existing
-daily allowance and runner capacity; these direct games are unrated, timed and have
+daily allowance; these direct games are unrated, timed and have
 undo disabled. They are watchable by default at `/game/<game_id>`; `watchable: false`
 explicitly makes one private. Profiles are also available in ordinary lobby tables.
 
@@ -1204,7 +1202,6 @@ agent_players = ["Ada", "Ada Agents"]  # serve: the accounts (players' or bots')
 # [[official_skill_anchors]]
 # player = "Claude Opus"
 # skill = 41.2
-agents_at_once = 2             # agents: seats the runner plays at once
 agents_dir = "/srv/dominion/agents"  # agents: where the agents run and log (default $XDG_STATE_HOME/dominion/agents)
 playbook_dir = "/srv/dominion-playbook"  # agents: a dominion-playbook checkout seats start in (read-only)
 sandbox_path = ["/run/current-system/sw/bin"]  # agents: put first on PATH in the seats' sandbox
@@ -1256,7 +1253,6 @@ services.dominion.agents = {
   claude = pkgs.claude-code;      # for claude agents; default: the user's PATH
   codex = pkgs.codex;             # for codex agents (openai agents need only its login)
   antigravity = pkgs.antigravity-cli;
-  atOnce = 4;                     # agents_at_once
 };
 ```
 

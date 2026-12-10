@@ -4,7 +4,7 @@
 //! Each is an account of its own (`Login::House`), so it has a rating and records: made
 //! when the runner offers it, or for an agent offered `on_demand` (one for each model and
 //! effort the runner finds), when it is first seated. Registered players fill seats with
-//! them, a few a day each, as many at once as the runner allows.
+//! them, a few a day each.
 
 use super::{Arena, Error, Login, Result, State, User, conflict};
 use crate::house::{Job, Offer, ToRunner};
@@ -31,8 +31,6 @@ ADVISING again. Stop at GAME OVER.";
 pub(super) struct House {
     runner: Option<Runner>,
     next_runner: RunnerId,
-    /// Agent seats of games being set up, not yet among the jobs.
-    reserved: u32,
     /// The official-server job of each official account, by its id.
     official: BTreeMap<String, Job>,
     /// Games with agents being set up for an account `agent_limits` names, by its id.
@@ -49,7 +47,6 @@ pub(super) type Setups = HashMap<String, AgentSetup>;
 
 struct Runner {
     id: RunnerId,
-    capacity: u32,
     /// What it offers.
     offers: Vec<Offer>,
     /// The offers with an account.
@@ -232,7 +229,6 @@ impl Drop for Reservation<'_> {
         {
             let mut state = lock(&self.arena.state);
             let house = &mut state.house;
-            house.reserved = house.reserved.saturating_sub(self.seats);
             if let Some(account) = &self.limited
                 && let Some(n) = house.starting.get_mut(account)
             {
@@ -550,11 +546,10 @@ impl Arena {
         }
     }
 
-    /// A runner connected, offering `offers`, `capacity` at once; it replaces any other.
+    /// A runner connected, offering `offers`; it replaces any other.
     pub fn runner_connected(
         &self,
         offers: Vec<Offer>,
-        capacity: u32,
         send: UnboundedSender<ToRunner>,
     ) -> RunnerId {
         let (offers, agents) = self.admit(offers, &send);
@@ -565,7 +560,6 @@ impl Arena {
             house.next_runner += 1;
             house.runner = Some(Runner {
                 id: house.next_runner,
-                capacity,
                 offers,
                 agents,
                 retired: vec![],
@@ -716,7 +710,7 @@ impl Arena {
     }
 
     /// Keeps `seats` agent seats for a game `host` is setting up, if they may fill that
-    /// many today and the runner has room for them.
+    /// many today and the runner is connected.
     pub(super) fn reserve(&self, host: &str, seats: u32) -> Result<Reservation<'_>> {
         let reservation = |seats, limited| Reservation {
             arena: self,
@@ -744,16 +738,8 @@ impl Arena {
         };
         let per_day = self.settings.agent_seats_per_day;
         let mut state = lock(&self.state);
-        let Some(runner) = &state.house.runner else {
+        if state.house.runner.is_none() {
             return conflict("the server's agents aren't available now");
-        };
-        let busy =
-            self.jobs(&runner.playing(), &state.house.official).len() as u32 + state.house.reserved;
-        let capacity = runner.capacity;
-        if busy + seats > capacity {
-            return conflict(format!(
-                "the server's agents are busy ({busy} of {capacity} playing); try again when a game ends"
-            ));
         }
         let filled = state.house.filled_today(host);
         if per_day != 0 && filled + seats > per_day {
@@ -778,7 +764,6 @@ impl Arena {
             }
             None => None,
         };
-        state.house.reserved += seats;
         Ok(reservation(seats, limited))
     }
 
@@ -829,7 +814,6 @@ impl Arena {
             };
         };
         let jobs = self.jobs(&runner.playing(), &state.house.official);
-        let busy = jobs.len() as u32 + state.house.reserved;
         lobby::House {
             models: state.house.models(),
             agents: (runner.agents.iter())
@@ -841,7 +825,6 @@ impl Arena {
                     })
                 })
                 .collect(),
-            free: runner.capacity.saturating_sub(busy),
             left,
         }
     }
@@ -858,19 +841,18 @@ impl Arena {
             .collect();
         (names, state.house.models())
     }
-    /// Keeps a runner slot for official account `account`'s next game.
+    /// Checks that official account `account` may be assigned `agent` with `options`.
     pub(crate) fn reserve_official(
         &self,
-        owner: &str,
         account: &str,
         agent: &str,
         options: lobby::LaunchOptions,
-    ) -> Result<Reservation<'_>> {
+    ) -> Result<()> {
         self.summon(agent)?;
-        let mut state = lock(&self.state);
-        let Some(runner) = &state.house.runner else {
+        let state = lock(&self.state);
+        if state.house.runner.is_none() {
             return conflict("the agent runner is disconnected");
-        };
+        }
         if state.house.agent_named(agent).is_none() {
             return conflict("selected agent is unavailable");
         }
@@ -878,19 +860,7 @@ impl Arena {
         if state.house.official.contains_key(account) {
             return conflict("an agent is already assigned to this official account");
         }
-        let busy =
-            self.jobs(&runner.playing(), &state.house.official).len() as u32 + state.house.reserved;
-        if busy >= runner.capacity {
-            return conflict("the agent runner is at capacity");
-        }
-        state.house.reserved += 1;
-        Ok(Reservation {
-            arena: self,
-            host: owner.into(),
-            seats: 1,
-            limited: None,
-            kept: false,
-        })
+        Ok(())
     }
     pub(crate) fn official_job(&self, account: &str) -> Option<Job> {
         lock(&self.state).house.official.get(account).cloned()

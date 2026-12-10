@@ -115,7 +115,7 @@ in {
       enable = lib.mkEnableOption ''
         the server's own agents: `dominion agents` runs as `user`, with that account's
         Claude Code, Codex, and Antigravity CLI logins, and plays a seat for each agent registered players (or the accounts `agent_players` names)
-        seat (`agent_seats_per_day` each a day, 0 for no limit; `agents_at_once` at once; `agent_limits`
+        seat (`agent_seats_per_day` each a day, 0 for no limit; `agent_limits`
         accounts and their bots in `games_at_once` games at once). They use that
         account's subscriptions'';
       user = lib.mkOption {
@@ -127,7 +127,6 @@ in {
         type = toml.type;
         default = {};
         example = {
-          agents_at_once = 1;
           agents = [
             {
               name = "Claude Opus";
@@ -137,7 +136,7 @@ in {
           ];
         };
         description = ''
-          The runner's settings file (`agents`, `agents_at_once`, `agents_dir`). It
+          The runner's settings file (`agents`, `agents_dir`). It
           connects to the server's `agent_socket`, and its agents to the server's MCP
           endpoint on loopback.
         '';
@@ -188,9 +187,9 @@ in {
         '';
       };
       atOnce = lib.mkOption {
-        type = lib.types.ints.positive;
-        default = 2;
-        description = "Agent seats played at once (`agents_at_once`).";
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = null;
+        description = "Deprecated and ignored: concurrent agent seats are no longer capped.";
       };
       readGames = lib.mkOption {
         type = lib.types.bool;
@@ -263,7 +262,6 @@ in {
         server = lib.mkDefault "http://127.0.0.1:${toString (cfg.settings.port or 7317)}/mcp";
         agents = lib.mkDefault cfg.agents.profiles;
         catalogs = lib.mkDefault cfg.agents.catalogs;
-        agents_at_once = lib.mkDefault cfg.agents.atOnce;
         # What the agents' sandbox has on PATH: a shell for their lookups, and python3
         # for the playbook's ratings script.
         sandbox_path = lib.mkDefault (map (p: "${lib.getBin p}/bin") (with pkgs; [

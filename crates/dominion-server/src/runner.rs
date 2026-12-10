@@ -423,8 +423,6 @@ pub struct Settings {
     pub clock_guard: ClockGuardSettings,
     /// Providers whose models are each offered, at each effort.
     pub catalogs: Vec<crate::catalog::CatalogSpec>,
-    /// Agent seats played at once.
-    pub capacity: u32,
     /// Workspaces and durable archives.
     pub dir: PathBuf,
     pub t3code: Option<crate::t3::Settings>,
@@ -505,10 +503,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
             );
             let (read, mut write) = stream.into_split();
             let agents = remember(&mut known, &offers.borrow_and_update());
-            let hello = FromRunner::Hello {
-                agents,
-                capacity: settings.capacity,
-            };
+            let hello = FromRunner::Hello { agents };
             if send(&mut write, &hello).await.is_err() {
                 tokio::time::sleep(RECONNECT).await;
                 continue;
