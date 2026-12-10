@@ -225,7 +225,9 @@ export class Driver {
         await this.answer(d, [treasure.index]);
         continue;
       }
-      const debt = this.debts && d.decision.phase === 'buy' && opts.find((o) => o.action === 'pay-debt');
+      // All the Debt the $ covers, in one answer.
+      const debt = this.debts && d.decision.phase === 'buy'
+        && opts.filter((o) => o.action === 'pay-debt').sort((a, b) => b.value - a.value)[0];
       if (debt) {
         await this.answer(d, [debt.index]);
         continue;

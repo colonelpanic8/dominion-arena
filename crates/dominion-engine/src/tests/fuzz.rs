@@ -177,6 +177,11 @@ impl Biased {
             .filter(|m| matches!(m, Move::Play(_)))
             .collect();
         let has = |m: Move| moves.contains(&m);
+        let pays: Vec<Move> = moves
+            .iter()
+            .copied()
+            .filter(|m| matches!(m, Move::PayDebt(_)))
+            .collect();
         if !plays.is_empty() && rng.random_bool(0.96) {
             return *plays.choose(rng).unwrap();
         }
@@ -188,16 +193,16 @@ impl Biased {
                 if has(Move::Villager) && rng.random_bool(if stuck { 0.9 } else { 0.1 }) {
                     return Move::Villager;
                 }
-                if has(Move::PayDebt) && rng.random_bool(0.4) {
-                    return Move::PayDebt;
+                if !pays.is_empty() && rng.random_bool(0.4) {
+                    return *pays.choose(rng).unwrap();
                 }
             }
             Phase::Buy => {
                 if has(Move::Coffers) && rng.random_bool(0.55) {
                     return Move::Coffers;
                 }
-                if has(Move::PayDebt) && rng.random_bool(0.9) {
-                    return Move::PayDebt;
+                if !pays.is_empty() && rng.random_bool(0.9) {
+                    return *pays.choose(rng).unwrap();
                 }
                 let buys: Vec<(Move, f64)> = moves
                     .iter()
@@ -1522,7 +1527,7 @@ fn check_decision(g: &Game, d: &Decision, flags: &mut Flags) {
                     }
                     Move::Coffers => pl.coffers > 0,
                     Move::Villager => pl.villagers > 0 && *phase == Phase::Action,
-                    Move::PayDebt => pl.debt > 0 && t.coins > 0,
+                    Move::PayDebt(n) => n > 0 && n <= pl.debt && n <= t.coins,
                     Move::EndPhase => true,
                 };
                 if !ok {
@@ -1743,7 +1748,8 @@ fn invalid_responses(g: &Game, d: &Decision) -> Vec<Response> {
                 Move::BuyLandscape(Card::Copper),
                 Move::Coffers,
                 Move::Villager,
-                Move::PayDebt,
+                Move::PayDebt(1),
+                Move::PayDebt(g.player(g.turn().player).debt + 1),
             ] {
                 if !moves.contains(&m) {
                     out.push(Response::Move(m));

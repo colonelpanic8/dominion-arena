@@ -894,7 +894,11 @@ pub(crate) fn decision(
                     Move::Villager => {
                         option(i, "spend-villager", "Spend a Villager (+1 Action)".into())
                     }
-                    Move::PayDebt => option(i, "pay-debt", "Pay off 1 Debt with $1".into()),
+                    Move::PayDebt(n) => {
+                        let mut o = option(i, "pay-debt", format!("Pay off {n} Debt with ${n}"));
+                        o.value = Some(n as i32);
+                        o
+                    }
                     Move::EndPhase => {
                         option(i, "end-phase", format!("End your {} phase", phase_label))
                     }

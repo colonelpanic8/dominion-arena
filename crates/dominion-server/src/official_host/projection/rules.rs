@@ -893,7 +893,7 @@ fn resource_moves_potion_reaction_extra_turn_and_split_top_are_witnessed() {
     let options = assert_options(&game, &u);
     let (v, _) = options
         .iter()
-        .find(|(_, r)| *r == Response::Move(Move::PayDebt))
+        .find(|(_, r)| *r == Response::Move(Move::PayDebt(2)))
         .unwrap();
     scenarios.push(record("debt-move", &u, 0, v));
     let mut game = fixture(Card::Alchemist, 2);

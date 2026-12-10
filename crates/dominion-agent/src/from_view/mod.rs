@@ -271,7 +271,11 @@ pub fn map_answer_to_view(
                         .find(|o| o.action == "end-phase")
                 })
                 .or_else(|| view_decision.options.iter().find(|o| o.action == "decline")),
-            "spend-coffers" | "spend-villager" | "pay-debt" => {
+            "pay-debt" => view_decision
+                .options
+                .iter()
+                .find(|o| o.action == "pay-debt" && o.value == eo.value),
+            "spend-coffers" | "spend-villager" => {
                 view_decision.options.iter().find(|o| o.action == eo.action)
             }
             _ => view_decision

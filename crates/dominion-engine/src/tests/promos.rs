@@ -179,7 +179,7 @@ fn debt_can_be_paid_off_before_playing_black_market() {
     g.players[0].debt = 1;
     g.start();
     respond(&mut g, Response::Move(Move::Coffers));
-    respond(&mut g, Response::Move(Move::PayDebt));
+    respond(&mut g, Response::Move(Move::PayDebt(1)));
     play(&mut g, Card::BlackMarket);
     choose_kinds(&mut g, &[Card::Moat]);
     assert_eq!(g.count_owned(P0, Card::Moat), 1);

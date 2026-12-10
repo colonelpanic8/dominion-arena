@@ -273,7 +273,7 @@ enum SoloCommand {
     },
     /// Do steps in order, separated by `;`, stopping at the first that can't be done:
     /// `play A, B` · `treasures` (play every Treasure in hand) · `buy A, B` · `pay` (off
-    /// Debt) · `coffers N` · `villagers N` · `end` (the phase) · `next` (end the turn) ·
+    /// all the Debt your $ covers) or `pay N` · `coffers N` · `villagers N` · `end` (the phase) · `next` (end the turn) ·
     /// `pick A, B x2` or `pick none` (answer any question by card, option text or option
     /// number) · `name CARD`.
     Do {

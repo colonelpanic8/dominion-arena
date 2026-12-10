@@ -550,7 +550,7 @@ export const SCENARIOS = [
     name: 'debt-paid',
     about: 'Debt being paid off with $',
     spec: { kingdom: ['Engineer', 'City Quarter', 'Village', 'Smithy', 'Market', 'Moat', 'Militia', 'Cellar', 'Festival', 'Laboratory'] },
-    steps: ['turns 2 Silver', 'turn Engineer', 'turn Silver', 'act', 'pick Pay off', 'pick Pay off'],
+    steps: ['turns 2 Silver', 'turn Engineer', 'turn Silver', 'act', 'pick Pay off 2 Debt'],
   },
   {
     name: 'provinces-end',

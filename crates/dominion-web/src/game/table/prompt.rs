@@ -64,6 +64,8 @@ const STACKED_WINDOWS: [&str; 25] = [
 
 /// Number decisions with more values than this get a slider instead of a button each.
 const MAX_NUMBER_BUTTONS: usize = 6;
+/// dominion.games' number picker is 35vh wide, as tall as a button.
+const SLIDER_WIDTH: f64 = 35.0;
 
 fn discard_reaction_preview(t: &Target) -> bool {
     if t.action != "trigger" {
@@ -200,15 +202,15 @@ pub fn StatusBar(
             .map(|(i, _)| i)
     });
     let (end_label, end_look) = wording::end_phase(s.phase.as_deref());
-    // Spending Coffers or a Villager, or paying off Debt: a click on its counter.
+    // Spending Coffers or a Villager: a click on its counter. Debt is paid off with the
+    // slider among the buttons, as dominion.games asks how much.
     let spend = |kind: &str| {
         let action = counter_action(kind)?;
         let u = ui.as_ref()?;
         (0..u.spots.len())
             .find(|&i| u.spots[i] == Spot::Button && u.inter.targets[i].action == action)
     };
-    let (spend_villager, spend_debt, spend_coffers) =
-        (spend("villagers"), spend("debt"), spend("coffers"));
+    let (spend_villager, spend_coffers) = (spend("villagers"), spend("coffers"));
     let local = Rect::new(
         g.end_button.x - g.status.x,
         g.end_button.y - g.status.y,
@@ -230,7 +232,7 @@ pub fn StatusBar(
                     span { class: "dt-counter dt-icon dt-potion", title: "Potions", if potions > 1 { "{potions}" } }
                 }
                 if debt > 0 {
-                    SpendCounter { kind: "debt", title: "Debt", n: debt, target: spend_debt }
+                    SpendCounter { kind: "debt", title: "Debt", n: debt, target: None }
                 }
                 if coffers > 0 {
                     SpendCounter { kind: "coffers", title: "Coffers", n: coffers, target: spend_coffers }
@@ -323,10 +325,13 @@ fn counter_action(kind: &str) -> Option<&'static str> {
     match kind {
         "coffers" => Some("spend-coffers"),
         "villagers" => Some("spend-villager"),
-        "debt" => Some("pay-debt"),
         _ => None,
     }
 }
+
+/// The options not shown as buttons of their own: those its counters answer, and Debt to
+/// pay off, which the slider answers.
+const OFF_THE_ROW: [&str; 3] = ["spend-coffers", "spend-villager", "pay-debt"];
 
 /// A token counter in the status bar; clicking it spends one where that is offered.
 #[component]
@@ -346,6 +351,127 @@ fn SpendCounter(kind: &'static str, title: &'static str, n: u32, target: Option<
                 }
             },
             "{n}"
+        }
+    }
+}
+
+/// A number to pick, as dominion.games asks one (its `NumericButtonView`).
+#[derive(Clone, Debug, PartialEq)]
+struct Slider {
+    /// Each value's target, least first.
+    targets: Vec<usize>,
+    /// What the button says to send each.
+    labels: Vec<String>,
+    /// The words at the track's ends.
+    ends: (String, String),
+    /// The value picked at first.
+    default: usize,
+}
+
+/// dominion.games' number picker: a track from the least value to the most with a tick
+/// for each, the knob on the one picked (dragged, or a click on the track), and the
+/// button at its right end sending it. Its proportions are theirs, of its box.
+#[component]
+fn NumberSlider(slider: Slider, rect: Rect, busy: bool) -> Element {
+    let ctx = use_table();
+    let mut pick = use_signal(|| slider.default);
+    let mut dragging = use_signal(|| false);
+    let n = slider.targets.len();
+    let at = pick().min(n.saturating_sub(1));
+    let (w, h) = (rect.w, rect.h);
+    let (left, right) = (0.05 * w, 0.9 * w - 1.5 * h);
+    let x = move |k: usize| {
+        if n <= 1 {
+            (left + right) / 2.0
+        } else {
+            left + k as f64 * (right - left) / (n - 1) as f64
+        }
+    };
+    // The value nearest a point on the track, as theirs rounds it.
+    let nearest = move |px: f64| {
+        if n <= 1 {
+            return 0;
+        }
+        let steps = 2.0 * (n - 1) as f64;
+        let l = ((px - left) / (right - left) * steps).clamp(0.0, steps);
+        (((l + 1.0) / 2.0).floor() as usize).min(n - 1)
+    };
+    let go = Rect::new(0.99 * w - 1.47 * h, 0.065 * h, 1.47 * h, 0.87 * h);
+    let chosen = slider.targets.get(at).copied();
+    let label = slider.labels.get(at).cloned().unwrap_or_default();
+    let line = 0.05 * h;
+    let knob = 0.28 * h;
+    let ends = [
+        (left, slider.ends.0.clone()),
+        (right, slider.ends.1.clone()),
+    ];
+    rsx! {
+        div {
+            class: "dt-slider",
+            style: "{rect.style()}border-width:{h / 60.0:.2}px;",
+            "data-target-group": "number",
+            "data-options": "{n}",
+            div {
+                class: "dt-slider-pad",
+                style: "width:{go.x:.1}px;",
+                onpointerdown: move |e| {
+                    e.stop_propagation();
+                    dragging.set(true);
+                    pick.set(nearest(e.element_coordinates().x));
+                },
+                onpointermove: move |e| {
+                    if dragging() {
+                        pick.set(nearest(e.element_coordinates().x));
+                    }
+                },
+                onpointerup: move |_| dragging.set(false),
+                onpointerleave: move |_| dragging.set(false),
+                onclick: move |e| e.stop_propagation(),
+            }
+            div {
+                class: "dt-slider-line dt-slider-done",
+                style: "left:{left:.1}px;width:{x(at) - left:.1}px;top:{0.5 * h - line / 2.0:.1}px;height:{line:.1}px;",
+            }
+            div {
+                class: "dt-slider-line",
+                style: "left:{x(at):.1}px;width:{right - x(at):.1}px;top:{0.5 * h - line / 2.0:.1}px;height:{line:.1}px;",
+            }
+            for (k, tall) in (0..n).map(|k| (k, if k == at { 0.2 * h } else { 0.1 * h })) {
+                div {
+                    key: "{k}",
+                    class: "dt-slider-tick",
+                    class: if k < at { "dt-slider-tick-done" },
+                    class: if k == at { "dt-slider-tick-on" },
+                    style: "left:{x(k) - line / 2.0:.1}px;width:{line:.1}px;top:{0.55 * h:.1}px;height:{tall:.1}px;",
+                }
+            }
+            for (k, (cx, end)) in ends.into_iter().enumerate() {
+                span {
+                    key: "e{k}",
+                    class: "dt-slider-end",
+                    style: "left:{cx - 0.04 * w:.1}px;width:{0.08 * w:.1}px;top:{0.22 * h:.1}px;height:{0.24 * h:.1}px;font-size:{0.26 * h:.1}px;",
+                    "{end}"
+                }
+            }
+            div {
+                class: "dt-slider-knob",
+                class: if dragging() { "dt-slider-knob-held" },
+                style: "left:{x(at) - knob / 2.0:.1}px;top:{0.5 * h - knob / 2.0:.1}px;width:{knob:.1}px;height:{knob:.1}px;border-width:{line:.1}px;",
+            }
+            button {
+                class: "dt-slider-go",
+                style: "{go.style()}border-width:{0.03 * h:.2}px;font-size:{0.36 * h:.1}px;",
+                disabled: busy || chosen.is_none(),
+                "data-target": chosen.map(|i| i.to_string()),
+                "data-options": chosen.map(|_| "1"),
+                onclick: move |e| {
+                    e.stop_propagation();
+                    if let Some(i) = chosen {
+                        ctx.act(i);
+                    }
+                },
+                "{label}"
+            }
         }
     }
 }
@@ -371,6 +497,8 @@ enum Act {
     Confirm,
     Decline,
     GainCurse,
+    /// The number picker.
+    Slider,
 }
 
 #[component]
@@ -386,7 +514,6 @@ pub fn Buttons(
     let ctx = use_table();
     let assets = use_assets();
     let cards = use_cards();
-    let mut number = use_signal(|| 0usize);
     let Some(u) = ui else {
         return rsx! {};
     };
@@ -396,11 +523,7 @@ pub fn Buttons(
     let main: Vec<usize> = (0..u.spots.len())
         .filter(|&i| u.spots[i] == Spot::Button && u.inter.targets[i].action != "end-phase")
         .filter(|&i| by_cards != Some(u.inter.targets[i].label.as_str()))
-        .filter(|&i| {
-            !["coffers", "villagers", "debt"]
-                .iter()
-                .any(|k| counter_action(k) == Some(u.inter.targets[i].action.as_str()))
-        })
+        .filter(|&i| !OFF_THE_ROW.contains(&u.inter.targets[i].action.as_str()))
         .collect();
     // dominion.games lists abilities by the ids of their cards, which follow its list
     // of cards.
@@ -411,7 +534,50 @@ pub fn Buttons(
     let numbers = main.len() > MAX_NUMBER_BUTTONS
         && main.iter().all(|&i| u.inter.targets[i].action == "number");
     let picks = sel.picks().len();
+    let value = |i: usize| -> Option<i32> {
+        let o = *u.inter.targets[i].options.first()?;
+        d.options.iter().find(|x| x.index == o)?.value
+    };
+    // Debt to pay off, as dominion.games asks it: how much, the most preset.
+    let mut debt: Vec<(i32, usize)> = (0..u.spots.len())
+        .filter(|&i| u.spots[i] == Spot::Button && u.inter.targets[i].action == "pay-debt")
+        .filter_map(|i| Some((value(i)?, i)))
+        .collect();
+    debt.sort();
+    let slider = if !debt.is_empty() {
+        let ends = (debt[0].0.to_string(), debt[debt.len() - 1].0.to_string());
+        Some(Slider {
+            labels: debt.iter().map(|(v, _)| format!("{v} Debt")).collect(),
+            default: debt.len() - 1,
+            targets: debt.iter().map(|&(_, i)| i).collect(),
+            ends,
+        })
+    } else if numbers {
+        let end = |i: usize| value(i).map(|v| v.to_string()).unwrap_or_default();
+        Some(Slider {
+            labels: main
+                .iter()
+                .map(|&i| u.inter.targets[i].label.clone())
+                .collect(),
+            default: 0,
+            ends: (end(main[0]), end(main[main.len() - 1])),
+            targets: main.clone(),
+        })
+    } else {
+        None
+    };
     let mut row: Vec<Btn> = vec![];
+    // dominion.games sorts its number picker before the other buttons.
+    if slider.is_some() {
+        row.push(Btn {
+            label: String::new(),
+            icon: None,
+            count: None,
+            disabled: busy,
+            on: false,
+            what: Act::Slider,
+        });
+    }
     let both: Vec<u32> = d.options.iter().take(2).map(|o| o.index).collect();
     if let Some((label, icon)) = wording::shortcut(d)
         && Selection::new(both.clone()).is_legal(d)
@@ -543,7 +709,9 @@ pub fn Buttons(
     }
     let (bw, bh) = g.button;
     let width = |b: &Btn| {
-        if b.icon.is_some() || b.count.is_some() {
+        if b.what == Act::Slider {
+            SLIDER_WIDTH * g.vh
+        } else if b.icon.is_some() || b.count.is_some() {
             bw * 4.0 / 3.0
         } else {
             bw
@@ -571,14 +739,20 @@ pub fn Buttons(
     let side_w = 21.0 * g.vh;
     let side_h = side_w * 5.0 / 12.0;
     let below_side = g.side_top + side.len() as f64 * (side_h + g.vh);
-    // With abilities to choose from, or five buttons or more, every button joins the
-    // column at the right.
+    // With abilities to choose from, or five buttons or more, every button but the number
+    // picker joins the column at the right.
     if !side.is_empty() || row.len() >= 5 {
         rows.clear();
+        let mut k = 0;
         for (i, b) in row.iter().enumerate() {
+            if b.what == Act::Slider {
+                rows.push(vec![i]);
+                continue;
+            }
             let w = width(b);
-            let y = below_side + i as f64 * (bh + g.vh);
+            let y = below_side + k as f64 * (bh + g.vh);
             placed.push((i, Rect::new(g.side_right - w, y, w, bh)));
+            k += 1;
         }
     }
     for (ri, r) in rows.iter().enumerate() {
@@ -595,14 +769,13 @@ pub fn Buttons(
     let undo = (!u.click_answers && picks > 0)
         .then(|| Rect::new(69.0 * g.vw, 60.5 * g.vh, 14.0 * g.vh, 5.0 * g.vh));
     let refuse = assets.file_url("images/buttons/refuse.png");
-    let slider = numbers.then(|| {
-        let w = 35.0 * g.vh;
-        Rect::new(g.buttons_cx - w / 2.0, g.buttons_bottom - bh, w, bh)
-    });
     let m = crate::card::measure::measurer(assets.fonts);
     rsx! {
         for (i, r) in placed.iter() {
-            {
+            if row[*i].what == Act::Slider && let Some(s) = slider.clone() {
+                NumberSlider { key: "slider-{d.id}", slider: s, rect: *r, busy }
+            } else {
+                {
                 let b = row[*i].clone();
                 let what = b.what.clone();
                 let icon_url = b.icon.and_then(|k| {
@@ -634,7 +807,7 @@ pub fn Buttons(
                     Act::Decline => Some("decline"),
                     Act::GainCurse => Some("gain-curse"),
                     Act::Options(_) => Some("shortcut"),
-                    Act::Target(_) => None,
+                    Act::Target(_) | Act::Slider => None,
                 };
                 rsx! {
                     button {
@@ -657,6 +830,7 @@ pub fn Buttons(
                                 Act::Decline => ctx.decline(),
                                 Act::GainCurse => ctx.gain_torturer_curse(),
                                 Act::Options(o) => ctx.answer_options(o.clone()),
+                                Act::Slider => {}
                             }
                         },
                         span { class: "dt-btn-label",
@@ -676,39 +850,6 @@ pub fn Buttons(
                         }
                     }
                 }
-            }
-        }
-        if let Some(r) = slider {
-            {
-                let values: Vec<usize> = main.clone();
-                let n = values.len();
-                let pick = number().min(n.saturating_sub(1));
-                let chosen = values.get(pick).copied();
-                let label = chosen.map(|i| u.inter.targets[i].label.clone()).unwrap_or_default();
-                rsx! {
-                    div { class: "dt-slider", style: "{r.style()}",
-                        "data-target-group": "number",
-                        "data-options": "{n}",
-                        input {
-                            r#type: "range",
-                            min: "0",
-                            max: "{n.saturating_sub(1)}",
-                            value: "{pick}",
-                            oninput: move |e| number.set(e.value().parse().unwrap_or(0)),
-                        }
-                        button {
-                            class: "dt-btn dt-slider-go",
-                            disabled: busy || chosen.is_none(),
-                            "data-target": chosen.map(|i| i.to_string()),
-                            onclick: move |e| {
-                                e.stop_propagation();
-                                if let Some(i) = chosen {
-                                    ctx.act(i);
-                                }
-                            },
-                            "{label}"
-                        }
-                    }
                 }
             }
         }

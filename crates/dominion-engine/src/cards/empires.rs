@@ -2,7 +2,7 @@
 //! Landmarks.
 //!
 //! Debt is generic (`Player::debt`, taken when a card or Event with Debt in its cost is
-//! bought, paid with `Move::PayDebt`). VP and Debt tokens on piles are `Pile::vp_tokens`
+//! bought, paid with `Move::PayDebt`, any amount the $ covers at once). VP and Debt tokens on piles are `Pile::vp_tokens`
 //! and `Pile::debt_tokens`; VP tokens on Landmarks are this set's [`State`]. Durations
 //! (Archive, Enchantress) and Donate resolve from a lasting effect at the start of their
 //! owner's next turn. Overlord plays a card where it sits in the Supply, so every "this"
