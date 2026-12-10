@@ -1,0 +1,359 @@
+//! Advanced Dominion statistics: global meta, card analytics, board-conditional buy and
+//! win rates, and player/agent playstyle comparisons.
+
+use crate::lobby::{SeatAgent, UserRef, Venue};
+use serde::{Deserialize, Serialize};
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+/// Filters for `/api/stats`, `/api/users/{name}/stats`, and `/api/dominion.games/{name}/stats`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<Venue>,
+    /// Rated games only (never voided).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rated: bool,
+    /// Restrict to games with this exact number of players (e.g. 2, 3, 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub players: Option<u8>,
+    /// Restrict card & overview stats to boards with this derived board tag
+    /// (`trashing`, `plus-buy`, `village`, `curser`, `colonies`, `shelters`, `landscapes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_tag: Option<String>,
+    /// Restrict to boards containing this card or landscape (case-insensitive exact match).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_card: Option<String>,
+}
+
+/// Outcome, pacing, and turn-order stats derivable from finished game records (both Arena
+/// and dominion.games).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameShapeStats {
+    /// Total non-voided games matching the filter.
+    pub games: u32,
+    /// Games that finished normally (not resigned/abandoned/timeout): used for turn length
+    /// and VP differential averages so early resignations do not skew them.
+    pub decided_games: u32,
+    /// For player stats: wins, losses, ties. Zero in global overview.
+    #[serde(default)]
+    pub wins: u32,
+    #[serde(default)]
+    pub losses: u32,
+    #[serde(default)]
+    pub ties: u32,
+    /// End-condition counts.
+    pub three_pile_games: u32,
+    #[serde(default)]
+    pub three_pile_wins: u32,
+    #[serde(default)]
+    pub three_pile_losses: u32,
+    pub province_endings: u32,
+    pub colony_endings: u32,
+    pub resign_endings: u32,
+    pub timeout_endings: u32,
+    pub other_endings: u32,
+    /// Turn-count averages across `decided_games` (for global: mean of seat turns; for a
+    /// player: that player's turns).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_turns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_win_turns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_loss_turns: Option<f64>,
+    /// VP averages across `decided_games`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_vp: Option<f64>,
+    /// For a player: average `my_vp - best_opponent_vp`. For global: average winning margin
+    /// `winner_vp - runner_up_vp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_vp_diff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_win_margin: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_loss_margin: Option<f64>,
+    /// Decided games where `|vp_diff| <= 6` (within one Province).
+    pub close_games: u32,
+    #[serde(default)]
+    pub close_wins: u32,
+    /// First-player advantage in 2-player games (decided or resigned, non-tied wins).
+    /// Global: seat 0 wins vs seat 1 wins across all 2p games.
+    /// Player: games & wins when seated 1st vs seated 2nd.
+    pub first_seat_games: u32,
+    pub first_seat_wins: u32,
+    pub second_seat_games: u32,
+    pub second_seat_wins: u32,
+    /// Resignation split (player stats only).
+    #[serde(default)]
+    pub resigned_by_self: u32,
+    #[serde(default)]
+    pub resigned_by_opponent: u32,
+}
+
+/// Share of purchases belonging to a card type or category.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeShare {
+    /// E.g. `"Action"`, `"Treasure"`, `"Victory"`, `"Attack"`, `"Duration"`, `"Reaction"`,
+    /// `"Night"`, `"Landscape"`.
+    pub label: String,
+    /// Total purchases matching this type across detailed games/seats.
+    pub count: u64,
+    /// Average purchases of this type per seat-game.
+    pub per_game: f64,
+    /// Fraction of all purchased cards/landscapes that carry this type (0.0..=1.0). Note
+    /// that multi-type cards (e.g. Action-Attack) contribute to each of their types.
+    pub share: f64,
+}
+
+/// Playstyle & deck-construction metrics computed from recorded game logs (`game_stats`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaystyleStats {
+    /// Number of games (or player-seats, globally) with detailed activity data.
+    pub detailed_games: u32,
+    /// Total seat-games aggregated (equals `detailed_games` for a player; sum of seats
+    /// across detailed games globally).
+    pub seat_games: u32,
+    /// Average Kingdom cards purchased per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kingdom_bought_per_game: Option<f64>,
+    /// Average distinct Kingdom piles purchased per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distinct_kingdom_piles_per_game: Option<f64>,
+    /// Average total cards + landscapes purchased per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bought_per_game: Option<f64>,
+    /// Average total cards gained (bought + non-buy gains) per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_gained_per_game: Option<f64>,
+    /// Share of purchases that are Kingdom cards (vs. Basic Supply / Landscapes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kingdom_buy_share: Option<f64>,
+    /// Average Silver + Gold purchased per seat-game (Big Money indicator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silver_gold_per_game: Option<f64>,
+    /// Average Basic Treasures (Copper, Silver, Gold, Platinum) purchased per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_treasures_per_game: Option<f64>,
+    /// Average Action cards purchased per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions_bought_per_game: Option<f64>,
+    /// Ratio of Action cards purchased to Silver+Gold purchased (`actions / silver_gold`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_to_money_ratio: Option<f64>,
+    /// Average own cards trashed per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_per_game: Option<f64>,
+    /// Average starting junk (Copper, Estate, Curse, Ruins, Shelters) trashed per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junk_trashed_per_game: Option<f64>,
+    /// Average final deck size at game end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_deck_size: Option<f64>,
+    /// Average shuffles per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shuffles_per_game: Option<f64>,
+    /// Average Action cards played per turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions_played_per_turn: Option<f64>,
+    /// Average peak Actions played in a single turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_peak_actions_turn: Option<f64>,
+    /// Average turns with >= 2 buys per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_buy_turns_per_game: Option<f64>,
+    /// Fraction of detailed seat-games with at least one megaturn (>= 18 VP gained in one turn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub megaturn_rate: Option<f64>,
+    /// Average turn of first Province or Colony gained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_first_province_turn: Option<f64>,
+    /// Average turn of first Duchy gained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_first_duchy_turn: Option<f64>,
+    /// Fraction of detailed seat-games (on boards with buyable landscapes) where at least
+    /// one landscape was bought, or a Way was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landscape_use_rate: Option<f64>,
+    /// Purchase breakdown by card type.
+    #[serde(default)]
+    pub type_shares: Vec<TypeShare>,
+}
+
+/// Global meta statistics for a single card or landscape across matching boards.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardStat {
+    pub card: String,
+    /// `"Card"`, `"Event"`, `"Project"`, `"Way"`, `"Landmark"`, ...
+    pub kind: String,
+    pub set: String,
+    pub cost: String,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub basic: bool,
+    /// Whether players can actively buy or invoke this entry (Cards, Events, Projects, Ways).
+    /// False for passive landscapes (Landmarks, Allies, Traits, Prophecies, Studies).
+    #[serde(default)]
+    pub buyable: bool,
+    /// Matching games where this card/landscape was on the board.
+    pub board_games: u32,
+    /// Of `board_games`, how many have detailed activity data.
+    pub detailed_board_games: u32,
+    /// How many of `board_games` ended with this pile empty.
+    pub emptied_games: u32,
+    /// Average turns (decided games) when this card is on the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_game_turns: Option<f64>,
+    /// Fraction of `board_games` that ended by 3-pile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub three_pile_rate: Option<f64>,
+    /// Fraction of player-seats (in detailed games) that bought >= 1 copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bought_seat_rate: Option<f64>,
+    /// Fraction of player-seats (in detailed games) that gained >= 1 copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gained_seat_rate: Option<f64>,
+    /// Average copies bought per seat when on the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_bought: Option<f64>,
+    /// Average copies gained per seat when on the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_gained: Option<f64>,
+    /// Fraction of seats that bought this card in their opening (turns 1-2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_rate: Option<f64>,
+    /// Win rate among seats that bought >= 1 copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_rate_when_bought: Option<f64>,
+    /// Win rate among seats that bought 0 copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_rate_when_skipped: Option<f64>,
+    /// Number of seats that bought >= 1 copy (sample size for `win_rate_when_bought`).
+    #[serde(default)]
+    pub bought_seats: u32,
+    /// Rating-adjusted performance when buying/using >= 1 copy in 2p rated games:
+    /// average `(actual_score - expected_score)` from pre-game ratings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_lift_when_bought: Option<f64>,
+    #[serde(default)]
+    pub rating_lift_games: u32,
+    /// In 2-player detailed games where one seat gained strictly more copies than the other,
+    /// how often the seat with more copies won.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_copies_win_rate: Option<f64>,
+    #[serde(default)]
+    pub more_copies_games: u32,
+}
+
+/// A single player's tendency and performance with a card compared to the global field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerCardStat {
+    pub card: String,
+    pub kind: String,
+    pub set: String,
+    pub cost: String,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub basic: bool,
+    #[serde(default)]
+    pub buyable: bool,
+    /// Detailed games of this player where this card was on the board.
+    pub board_games: u32,
+    /// How many of those games this player bought >= 1 copy.
+    pub bought_games: u32,
+    /// `bought_games / board_games`.
+    pub bought_rate: f64,
+    /// Global `bought_seat_rate` for this card under the same filters, for delta comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_bought_rate: Option<f64>,
+    /// Average copies this player bought when on the board.
+    pub avg_bought: f64,
+    /// Average copies this player gained when on the board.
+    pub avg_gained: f64,
+    /// Fraction of `board_games` where this player opened with it (turns 1-2).
+    pub opening_rate: f64,
+    /// Player's win rate in games where they bought >= 1 copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_rate_when_bought: Option<f64>,
+    /// Player's win rate in games where this card was on the board (bought or not).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_win_rate: Option<f64>,
+}
+
+/// One row of the cross-player / cross-model playstyle comparison table.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerComparisonRow {
+    pub user: UserRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<SeatAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f64>,
+    pub games: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub ties: u32,
+    pub win_rate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub three_pile_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_turns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_vp_diff: Option<f64>,
+    pub detailed_games: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kingdom_bought_per_game: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silver_gold_per_game: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions_bought_per_game: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_per_game: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions_played_per_turn: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_first_province_turn: Option<f64>,
+}
+
+/// Available board tag filter with its label and how many games match it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardTagInfo {
+    pub id: String,
+    pub label: String,
+    pub games: u32,
+}
+
+/// `GET /api/stats`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalStats {
+    pub overview: GameShapeStats,
+    pub playstyle: PlaystyleStats,
+    pub players: Vec<PlayerComparisonRow>,
+    pub cards: Vec<CardStat>,
+    pub board_tags: Vec<BoardTagInfo>,
+}
+
+/// `GET /api/users/{name}/stats` and `GET /api/dominion.games/{name}/stats`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerStats {
+    pub name: String,
+    pub overview: GameShapeStats,
+    pub playstyle: PlaystyleStats,
+    /// Global playstyle under the same venue/rated/players filter, for side-by-side baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_playstyle: Option<PlaystyleStats>,
+    pub cards: Vec<PlayerCardStat>,
+    pub board_tags: Vec<BoardTagInfo>,
+}

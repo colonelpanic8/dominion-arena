@@ -28,6 +28,13 @@ const VENUES: [(Option<Venue>, &str); 3] = [
     (Some(Venue::Official), "dominion.games"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MainPane {
+    Game,
+    Rivals,
+    Stats,
+}
+
 fn sheet(shown: Option<PastGame>, side: Option<String>) -> Element {
     match shown {
         Some(g) => rsx! { Sheet { key: "{g.id}", game: g, side } },
@@ -80,9 +87,8 @@ pub fn GameBrowser(
     let mut picked = use_signal(|| None::<String>);
     let mut more = use_signal(Vec::<PastGame>::new);
     let mut more_next = use_signal(|| None::<Option<u64>>);
-    // A player's page only: Head to head in place of the sheet, with filters of its own,
-    // and the opponent a pick there narrows the games to (key, name).
-    let mut rivals = use_signal(|| false);
+    // A player's page only: right pane tab, with opponent filter state.
+    let mut main_pane = use_signal(|| MainPane::Game);
     let mut rivals_venue = use_signal(|| None::<Venue>);
     let mut rivals_rated = use_signal(|| true);
     let mut who = use_signal(String::new);
@@ -245,7 +251,7 @@ pub fn GameBrowser(
                                             let id = g.id.clone();
                                             move |_| {
                                                 picked.set(Some(id.clone()));
-                                                rivals.set(false);
+                                                main_pane.set(MainPane::Game);
                                             }
                                         },
                                     }
@@ -263,54 +269,95 @@ pub fn GameBrowser(
                     class: "lb-history-main",
                     after_title: rsx! {
                         PaneTabs {
-                            tabs: vec!["Game".to_string(), "Head to head".to_string()],
-                            on: usize::from(rivals()),
-                            onpick: move |i| rivals.set(i == 1),
+                            tabs: vec!["Game".to_string(), "Head to head".to_string(), "Stats".to_string()],
+                            on: match main_pane() {
+                                MainPane::Game => 0,
+                                MainPane::Rivals => 1,
+                                MainPane::Stats => 2,
+                            },
+                            onpick: move |i| main_pane.set(match i {
+                                1 => MainPane::Rivals,
+                                2 => MainPane::Stats,
+                                _ => MainPane::Game,
+                            }),
                         }
                     },
-                    if rivals() {
-                        div { class: "lb-history-filters",
-                            div { class: "lb-multibutton",
-                                for (v, label) in VENUES {
-                                    Oval {
-                                        key: "{label}",
-                                        active: rivals_venue() == v,
-                                        "data-venue": "{label}",
-                                        onclick: move |_| rivals_venue.set(v),
-                                        "{label}"
+                    match main_pane() {
+                        MainPane::Rivals => rsx! {
+                            div { class: "lb-history-filters",
+                                div { class: "lb-multibutton",
+                                    for (v, label) in VENUES {
+                                        Oval {
+                                            key: "{label}",
+                                            active: rivals_venue() == v,
+                                            "data-venue": "{label}",
+                                            onclick: move |_| rivals_venue.set(v),
+                                            "{label}"
+                                        }
                                     }
                                 }
+                                label { class: "lb-history-rated",
+                                    super::Switch { on: rivals_rated(), onclick: move |_| rivals_rated.toggle() }
+                                    "Rated"
+                                }
+                                input {
+                                    class: "lb-input lb-history-search",
+                                    r#type: "search",
+                                    placeholder: "Opponent",
+                                    "aria-label": "Find an opponent",
+                                    value: "{who}",
+                                    oninput: move |e| who.set(e.value()),
+                                }
                             }
-                            label { class: "lb-history-rated",
-                                super::Switch { on: rivals_rated(), onclick: move |_| rivals_rated.toggle() }
-                                "Rated"
+                            Rivals {
+                                name,
+                                venue: rivals_venue(),
+                                rated: rivals_rated(),
+                                who: who(),
+                                onpick: move |m: Matchup| {
+                                    vs.set(Some((m.key, m.seat.name)));
+                                    venue.set(rivals_venue());
+                                    rated.set(rivals_rated());
+                                    text.set(String::new());
+                                    picked.set(None);
+                                    main_pane.set(MainPane::Game);
+                                    on_games.set(true);
+                                },
                             }
-                            input {
-                                class: "lb-input lb-history-search",
-                                r#type: "search",
-                                placeholder: "Opponent",
-                                "aria-label": "Find an opponent",
-                                value: "{who}",
-                                oninput: move |e| who.set(e.value()),
+                        },
+                        MainPane::Stats => rsx! {
+                            super::stats::PlayerStatsPane {
+                                name,
+                                initial_venue: venue(),
+                                initial_rated: rated(),
                             }
+                        },
+                        MainPane::Game => sheet(shown, user.clone()),
+                    }
+                }
+            } else if let Some(name) = player.clone() {
+                Fieldset {
+                    class: "lb-history-main",
+                    after_title: rsx! {
+                        PaneTabs {
+                            tabs: vec!["Game".to_string(), "Stats".to_string()],
+                            on: usize::from(main_pane() == MainPane::Stats),
+                            onpick: move |i| main_pane.set(if i == 1 {
+                                MainPane::Stats
+                            } else {
+                                MainPane::Game
+                            }),
                         }
-                        Rivals {
+                    },
+                    if main_pane() == MainPane::Stats {
+                        super::stats::PlayerStatsPane {
                             name,
-                            venue: rivals_venue(),
-                            rated: rivals_rated(),
-                            who: who(),
-                            onpick: move |m: Matchup| {
-                                vs.set(Some((m.key, m.seat.name)));
-                                venue.set(rivals_venue());
-                                rated.set(rivals_rated());
-                                text.set(String::new());
-                                picked.set(None);
-                                rivals.set(false);
-                                on_games.set(true);
-                            },
+                            official: true,
+                            initial_venue: Some(Venue::Official),
+                            initial_rated: rated(),
                         }
                     } else {
-                        {sheet(shown, user.clone())}
+                        {sheet(shown, None)}
                     }
                 }
             } else {
@@ -324,7 +371,7 @@ pub fn GameBrowser(
 /// narrows the games to those against them.
 /// Tabs in a fieldset's title, in place of its title.
 #[component]
-fn PaneTabs(tabs: Vec<String>, on: usize, onpick: EventHandler<usize>) -> Element {
+pub(super) fn PaneTabs(tabs: Vec<String>, on: usize, onpick: EventHandler<usize>) -> Element {
     rsx! {
         span { class: "lb-pane-tabs", role: "tablist",
             for (i, label) in tabs.into_iter().enumerate() {

@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS game_players (
     game TEXT NOT NULL REFERENCES games (id) ON DELETE CASCADE,
     PRIMARY KEY (user, ended, game)
 ) WITHOUT ROWID;
+-- Per-game activity extracted from engine logs for advanced stats.
+CREATE TABLE IF NOT EXISTS game_stats (
+    game TEXT PRIMARY KEY REFERENCES games (id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    stats TEXT NOT NULL
+) WITHOUT ROWID;
 ";
 
 fn venue_name(venue: Venue) -> &'static str {
@@ -244,7 +250,7 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 9;
+const SCHEMA_VERSION: i32 = 10;
 
 const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
                     rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties, \
@@ -1169,6 +1175,91 @@ pub(super) fn add_record(
         )?;
     }
     Ok(())
+}
+
+/// Stores extracted [`crate::stats::GameActivity`] for `game_id` inside an open transaction.
+pub(super) fn set_game_stats_in(
+    tx: &Transaction<'_>,
+    game_id: &str,
+    version: i32,
+    activity: &crate::stats::GameActivity,
+) -> Result<()> {
+    let json = serde_json::to_string(activity).map_err(|e| Error::Storage(e.to_string()))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO game_stats (game, version, stats) VALUES (?1, ?2, ?3)",
+        params![game_id, version, json],
+    )?;
+    Ok(())
+}
+
+impl Db {
+    /// Stores extracted [`crate::stats::GameActivity`] for `game_id`.
+    pub fn set_game_stats(
+        &self,
+        game_id: &str,
+        version: i32,
+        activity: &crate::stats::GameActivity,
+    ) -> Result<()> {
+        self.transaction(|tx| set_game_stats_in(tx, game_id, version, activity))
+    }
+
+    /// Records that `game_id`'s snapshot was missing or unreadable at `version`, so startup
+    /// indexing does not retry it on every server restart.
+    pub fn mark_game_stats_skipped(&self, game_id: &str, version: i32) -> Result<()> {
+        self.transaction(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO game_stats (game, version, stats) VALUES (?1, ?2, '')",
+                params![game_id, version],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Cached [`crate::stats::GameActivity`] rows at exact `version`, keyed by game id.
+    /// Reads raw JSON strings under the SQLite lock and parses them only after releasing it.
+    pub fn game_stats_map(
+        &self,
+        version: i32,
+    ) -> Result<HashMap<String, crate::stats::GameActivity>> {
+        let raw: Vec<(String, String)> = {
+            let conn = lock(&self.conn);
+            let mut query = conn.prepare_cached(
+                "SELECT game, stats FROM game_stats WHERE version = ?1 AND stats != ''",
+            )?;
+            let rows = query.query_map([version], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut map = HashMap::with_capacity(raw.len());
+        for (id, json) in raw {
+            if let Ok(act) = serde_json::from_str(&json) {
+                map.insert(id, act);
+            }
+        }
+        Ok(map)
+    }
+
+    /// Arena game ids whose cached `game_stats` row is absent or older than `version`.
+    pub fn arena_games_needing_stats(&self, version: i32) -> Result<Vec<String>> {
+        let conn = lock(&self.conn);
+        let mut query = conn.prepare_cached(
+            "SELECT g.id FROM games g \
+             LEFT JOIN game_stats s ON s.game = g.id \
+             WHERE g.venue = 'arena' AND (s.game IS NULL OR s.version < ?1) \
+             ORDER BY g.ended DESC",
+        )?;
+        let rows = query.query_map([version], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every account in the database.
+    pub fn all_users(&self) -> Result<Vec<User>> {
+        let conn = lock(&self.conn);
+        let mut query = conn.prepare_cached(&format!("SELECT {USER} FROM users"))?;
+        let rows = query.query_map([], read_user)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 #[cfg(test)]

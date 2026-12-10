@@ -27,6 +27,8 @@ pub enum Route {
     Cardlists {},
     #[route("/leaderboard")]
     Leaderboard {},
+    #[route("/stats")]
+    Stats {},
     #[route("/history")]
     History {},
     #[route("/account")]
@@ -157,6 +159,11 @@ fn Cardlists() -> Element {
 #[component]
 fn Leaderboard() -> Element {
     rsx! { crate::lobby::LeaderboardTab {} }
+}
+
+#[component]
+fn Stats() -> Element {
+    rsx! { crate::lobby::StatsTab {} }
 }
 
 #[component]

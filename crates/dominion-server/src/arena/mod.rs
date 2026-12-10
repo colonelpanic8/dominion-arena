@@ -284,6 +284,7 @@ struct Limits {
     deal: Limiter<IpAddr>,
     chat: Limiter<String>,
     lobby: Limiter<String>,
+    stats: Limiter<IpAddr>,
 }
 
 impl Default for Limits {
@@ -298,6 +299,7 @@ impl Default for Limits {
             deal: Limiter::new(60, minutes(1)),
             chat: Limiter::new(8, Duration::from_secs(10)),
             lobby: Limiter::new(60, minutes(1)),
+            stats: Limiter::new(60, minutes(1)),
         }
     }
 }
@@ -331,6 +333,10 @@ pub struct Arena {
     /// Draining for a restart: official accounts start no new games (`dominion games
     /// drain`).
     draining: std::sync::atomic::AtomicBool,
+    /// Bumped whenever finished games or cached `game_stats` change.
+    stats_generation: std::sync::atomic::AtomicU64,
+    /// Cached snapshot of finished games (via `history`) + `game_stats` for fast stats queries.
+    stats_cache: Mutex<Option<records::StatsCache>>,
 }
 
 pub(crate) type StartCheck = dyn Fn(&dominion_engine::GameConfig, &crate::hub::Meta) -> std::result::Result<(), String>
@@ -408,6 +414,8 @@ impl Arena {
             swept: Mutex::new(None),
             draining: Default::default(),
             start_checks: Mutex::default(),
+            stats_generation: std::sync::atomic::AtomicU64::new(0),
+            stats_cache: Mutex::new(None),
         });
         let (on_end, users, ratings, announce) = (
             Arc::downgrade(&arena),
@@ -438,6 +446,20 @@ impl Arena {
         arena.restore_model_hosts().map_err(failed)?;
         for ended in hub.unrecorded() {
             arena.record(ended);
+        }
+        if store.is_some() {
+            let indexer = Arc::downgrade(&arena);
+            let _ = std::thread::Builder::new()
+                .name("stats-index".into())
+                .spawn(move || {
+                    if let Some(arena) = indexer.upgrade() {
+                        match arena.index_game_stats() {
+                            Ok(0) => {}
+                            Ok(n) => eprintln!("dominion: indexed advanced stats for {n} games"),
+                            Err(e) => eprintln!("dominion: indexing game stats: {e}"),
+                        }
+                    }
+                });
         }
         Ok(arena)
     }

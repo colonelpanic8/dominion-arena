@@ -26,6 +26,7 @@ use dominion_protocol::lobby::{
     NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready, Say,
     SeatEdit, TableInfo, TableSpec,
 };
+use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -127,9 +128,12 @@ pub fn router(
         .route("/users/{name}", get(profile))
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
+        .route("/users/{name}/stats", get(player_stats))
         .route("/leaderboard", get(leaderboard))
+        .route("/stats", get(global_stats))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
+        .route("/dominion.games/{name}/stats", get(official_player_stats))
         .fallback(|| async { Error::new(StatusCode::NOT_FOUND, "no such route") })
         .method_not_allowed_fallback(|| async {
             Error::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
@@ -1730,4 +1734,46 @@ async fn history(State(api): State<Api>, q: Queried<HistoryQuery>) -> Json<Histo
     let q = query(q)?;
     let arena = api.arena.clone();
     Ok(axum::Json(blocking(move || arena.history(&q)).await?))
+}
+
+async fn global_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Json<GlobalStats> {
+    api.arena.may_stats(api.ip(&headers, peer(info)))?;
+    let q = query(q)?;
+    let arena = api.arena.clone();
+    Ok(axum::Json(blocking(move || arena.global_stats(&q)).await?))
+}
+
+async fn player_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    q: Queried<StatsQuery>,
+) -> Json<PlayerStats> {
+    api.arena.may_stats(api.ip(&headers, peer(info)))?;
+    let q = query(q)?;
+    let arena = api.arena.clone();
+    Ok(axum::Json(
+        blocking(move || arena.player_stats(&name, &q)).await?,
+    ))
+}
+
+async fn official_player_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    q: Queried<StatsQuery>,
+) -> Json<PlayerStats> {
+    api.arena.may_stats(api.ip(&headers, peer(info)))?;
+    let q = query(q)?;
+    let arena = api.arena.clone();
+    Ok(axum::Json(
+        blocking(move || arena.official_player_stats(&name, &q)).await?,
+    ))
 }

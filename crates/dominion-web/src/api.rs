@@ -11,6 +11,7 @@ use dominion_protocol::lobby::{
     NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer, Profile, QueueStatus,
     Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
+use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use std::fmt;
 
 /// A failed call: the HTTP status (0 when the server couldn't be reached or answered
@@ -429,6 +430,73 @@ pub async fn head_to_head(name: &str, q: &HeadToHeadQuery) -> Result<HeadToHead>
         url.push_str("rated=true");
     }
     imp::get(url.trim_end_matches(['?', '&']), None).await
+}
+
+fn stats_query_string(q: &StatsQuery) -> String {
+    let mut parts = vec![];
+    match q.venue {
+        Some(Venue::Arena) => parts.push("venue=arena".to_string()),
+        Some(Venue::Official) => parts.push("venue=official".to_string()),
+        None => {}
+    }
+    if q.rated {
+        parts.push("rated=true".to_string());
+    }
+    if let Some(p) = q.players {
+        parts.push(format!("players={p}"));
+    }
+    if let Some(tag) = q
+        .board_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        parts.push(format!("boardTag={}", encode(tag)));
+    }
+    if let Some(card) = q
+        .with_card
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        parts.push(format!("withCard={}", encode(card)));
+    }
+    parts.join("&")
+}
+
+/// Global advanced statistics, card meta, and player/agent comparisons.
+pub async fn global_stats(q: &StatsQuery) -> Result<GlobalStats> {
+    let qs = stats_query_string(q);
+    let url = if qs.is_empty() {
+        "/api/stats".to_string()
+    } else {
+        format!("/api/stats?{qs}")
+    };
+    imp::get(&url, None).await
+}
+
+/// Advanced statistics for an Arena account.
+pub async fn player_stats(name: &str, q: &StatsQuery) -> Result<PlayerStats> {
+    let qs = stats_query_string(q);
+    let base = format!("/api/users/{}/stats", encode(name));
+    let url = if qs.is_empty() {
+        base
+    } else {
+        format!("{base}?{qs}")
+    };
+    imp::get(&url, None).await
+}
+
+/// Advanced statistics for a dominion.games player.
+pub async fn official_player_stats(name: &str, q: &StatsQuery) -> Result<PlayerStats> {
+    let qs = stats_query_string(q);
+    let base = format!("/api/dominion.games/{}/stats", encode(name));
+    let url = if qs.is_empty() {
+        base
+    } else {
+        format!("{base}?{qs}")
+    };
+    imp::get(&url, None).await
 }
 
 #[cfg_attr(not(all(feature = "web", target_arch = "wasm32")), allow(dead_code))]

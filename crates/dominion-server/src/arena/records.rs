@@ -12,8 +12,9 @@ use dominion_protocol::lobby::{
     Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind,
     Venue,
 };
+use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// The most rating deviation an anchor may have here to count, and the least spread of
@@ -33,7 +34,10 @@ impl Arena {
             return;
         }
         match self.write_record(ended) {
-            Ok(()) => self.hub.set_recorded(&id),
+            Ok(()) => {
+                self.hub.set_recorded(&id);
+                self.invalidate_stats();
+            }
             Err(e) => eprintln!("dominion: recording game {id}: {e}"),
         }
         self.bump();
@@ -47,6 +51,7 @@ impl Arena {
             info,
             setup,
             emptied,
+            activity,
         } = ended;
         let Some(result) = info.result else {
             return Ok(());
@@ -140,7 +145,11 @@ impl Arena {
             let users: Vec<Option<String>> = (accounts.iter())
                 .map(|u| u.as_ref().map(|u| u.id.clone()))
                 .collect();
-            db::add_record(tx, Venue::Arena, &record, &users)
+            db::add_record(tx, Venue::Arena, &record, &users)?;
+            if let Some(act) = &activity {
+                db::set_game_stats_in(tx, &record.game_id, crate::stats::STATS_VERSION, act)?;
+            }
+            Ok(())
         })
     }
 
@@ -375,6 +384,140 @@ impl Arena {
         }
         Ok(Leaderboard { players })
     }
+
+    /// Rate-limits stats requests per client IP.
+    pub fn may_stats(&self, ip: std::net::IpAddr) -> Result<()> {
+        super::limited(&self.limits.stats, ip, "stats requests")
+    }
+
+    /// Marks cached stats data stale after a game is recorded, voided, rated, or indexed.
+    pub(super) fn invalidate_stats(&self) {
+        self.stats_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Loads (or returns the cached) history read-model snapshot and current-version
+    /// `game_stats` map. Reads finished games strictly through `self.history`.
+    fn stats_snapshot(&self) -> Result<(Arc<Vec<PastGame>>, Arc<ActivityMap>)> {
+        let generation = self
+            .stats_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        if let Some(cached) = lock(&self.stats_cache).as_ref()
+            && cached.generation == generation
+        {
+            return Ok((cached.games.clone(), cached.activities.clone()));
+        }
+        let mut games = self.history.all(&Ask::default())?;
+        let setups = lock(&self.state).house.setups();
+        complete_agents(&mut games, &setups);
+        let activities = self.db.game_stats_map(crate::stats::STATS_VERSION)?;
+        let games = Arc::new(games);
+        let activities = Arc::new(activities);
+        if self
+            .stats_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            == generation
+        {
+            *lock(&self.stats_cache) = Some(StatsCache {
+                generation,
+                games: games.clone(),
+                activities: activities.clone(),
+            });
+        }
+        Ok((games, activities))
+    }
+
+    /// Indexes per-game activity in `game_stats` for any finished Arena game on disk whose
+    /// stats row is missing or older than [`crate::stats::STATS_VERSION`]. Missing or
+    /// unreadable snapshots are marked skipped at this version so startup does not retry
+    /// them forever. Returns how many games were indexed.
+    pub fn index_game_stats(&self) -> Result<usize> {
+        let ids = self
+            .db
+            .arena_games_needing_stats(crate::stats::STATS_VERSION)?;
+        let mut indexed = 0;
+        for id in ids {
+            match self.hub.game_activity(&id) {
+                Some(activity) => {
+                    self.db
+                        .set_game_stats(&id, crate::stats::STATS_VERSION, &activity)?;
+                    indexed += 1;
+                }
+                None => {
+                    self.db
+                        .mark_game_stats_skipped(&id, crate::stats::STATS_VERSION)?;
+                }
+            }
+        }
+        if indexed > 0 {
+            self.invalidate_stats();
+        }
+        Ok(indexed)
+    }
+
+    /// Global advanced statistics, card meta, and player/agent comparisons.
+    pub fn global_stats(&self, q: &StatsQuery) -> Result<GlobalStats> {
+        let (games, activities) = self.stats_snapshot()?;
+        let users = self.db.all_users()?;
+        let setups = lock(&self.state).house.setups();
+        let mut by_key: HashMap<
+            String,
+            (
+                dominion_protocol::lobby::UserRef,
+                Option<SeatAgent>,
+                Option<f64>,
+            ),
+        > = HashMap::with_capacity(users.len());
+        for u in &users {
+            let key = u.name.to_ascii_lowercase();
+            let agent = matches!(u.login, Login::House).then(|| agent_of(u, &setups, &[]));
+            let rating = (u.rated_games > 0).then_some(u.rating.rating);
+            by_key.insert(key, (self.user_ref(u), agent, rating));
+        }
+        Ok(crate::stats::compute_global(&games, &activities, q, |k| {
+            by_key.get(k).cloned()
+        }))
+    }
+
+    /// Advanced statistics for Arena account `name`.
+    pub fn player_stats(&self, name: &str, q: &StatsQuery) -> Result<PlayerStats> {
+        let user = self.named(name)?;
+        let (games, activities) = self.stats_snapshot()?;
+        Ok(crate::stats::compute_player(
+            &user.name,
+            false,
+            &games,
+            &activities,
+            q,
+        ))
+    }
+
+    /// Advanced statistics for dominion.games player `name`.
+    pub fn official_player_stats(&self, name: &str, q: &StatsQuery) -> Result<PlayerStats> {
+        let (games, activities) = self.stats_snapshot()?;
+        let stats = crate::stats::compute_player(name, true, &games, &activities, q);
+        if stats.overview.games == 0 {
+            let has_any = games.iter().any(|g| {
+                g.venue == Venue::Official
+                    && g.players.iter().any(|p| p.name.eq_ignore_ascii_case(name))
+            });
+            if !has_any {
+                return Err(Error::NotFound(format!(
+                    "no game here has {name} on dominion.games"
+                )));
+            }
+        }
+        Ok(stats)
+    }
+}
+
+type ActivityMap = HashMap<String, crate::stats::GameActivity>;
+
+/// Cached history & activity snapshot shared across concurrent stats queries.
+pub(super) struct StatsCache {
+    generation: u64,
+    games: Arc<Vec<PastGame>>,
+    activities: Arc<ActivityMap>,
 }
 
 /// What one of the server's agents is: as it is offered now, else as it played its latest

@@ -123,7 +123,10 @@ impl Arena {
         };
         if let (Some((game, started, agent, owner)), Some(result)) = (finished, result) {
             match self.record_official(&game, result, started, agent, &owner, shared) {
-                Ok(true) => self.bump(),
+                Ok(true) => {
+                    self.invalidate_stats();
+                    self.bump();
+                }
                 Ok(false) => {}
                 Err(e) => eprintln!("dominion: recording an official game: {e}"),
             }
@@ -158,6 +161,7 @@ impl Arena {
             explained += 1;
         }
         if explained > 0 {
+            self.invalidate_stats();
             self.bump();
         }
         Ok(explained)

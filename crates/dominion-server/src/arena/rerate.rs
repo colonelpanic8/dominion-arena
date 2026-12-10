@@ -131,6 +131,7 @@ impl Arena {
             for id in games {
                 self.hub.void(id, at);
             }
+            self.invalidate_stats();
             self.bump();
         }
         Ok(voided)
@@ -289,6 +290,7 @@ impl Arena {
                 self.hub
                     .rate(id, owners.get(id).map(Vec::as_slice).unwrap_or_default());
             }
+            self.invalidate_stats();
             self.bump();
         }
         Ok(rerated)

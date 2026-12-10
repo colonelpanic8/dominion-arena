@@ -27,6 +27,7 @@ pub mod rating;
 pub mod runner;
 pub mod setup_cards;
 pub mod solo;
+pub mod stats;
 pub mod steps;
 pub mod store;
 pub mod t3;

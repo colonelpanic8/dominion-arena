@@ -61,6 +61,8 @@ crates/dominion-protocol/ serde types of agent-view@2, the HTTP API (`api`; acco
                           convention goes here before either producer or the client relies
                           on it
   src/events.rs           serde types of events@1 and `Table`, the fold of a stream
+  src/stats.rs            advanced Dominion statistics types (`StatsQuery`, `GlobalStats`,
+                          `PlayerStats`, `GameShapeStats`, `PlaystyleStats`, `CardStat`)
 crates/dominion-agent/    the dominion/agent-view@2 protocol: Table, projection, text
   src/events.rs           `Recorder`: a game's events@1 stream from the engine's journal
   src/table.rs            `Table`: a hosted game, its answers (for undo) and, made with
@@ -168,6 +170,9 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
   src/t3.rs               T3 MCP client bridge: per-seat conversations, game tool calls,
                           OAuth sign-in
   src/solo.rs             `dominion solo`: a game kept in a file, its other seats idle
+  src/stats.rs            per-game `GameActivity` extraction from `dominion_engine::Game` and
+                          aggregation over the history read model (`PastGame`) for `/api/stats`,
+                          `/api/users/{name}/stats` and `/api/dominion.games/{name}/stats`
   src/bench/              `dominion bench`: dominion-bench's benchmarks (README
                           "Benchmarks"), asking models through the harnesses and direct
                           agents above (`backend.rs`); a CLI answer whose shape is set
@@ -235,6 +240,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
     measure.rs            text widths: canvas in the browser, an estimate natively
   assets/cards.css        card styles (cqw units; images through --dc-* variables)
   src/gallery.rs          /gallery: every card through the renderer, with filters
+  src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
+                          and the Stats pane tab on players' profile pages
   src/online.rs           an official account's game watched at /online/<id>: a source
                           of `GameCtx` for the same `GameShell`, giving its owner the
                           game's connection (`RunningRows`, in the Game tab), resigning

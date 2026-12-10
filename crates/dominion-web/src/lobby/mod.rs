@@ -16,6 +16,7 @@ mod online_board;
 pub mod rules;
 pub mod seat_link;
 mod selector;
+mod stats;
 pub mod store;
 pub mod tables;
 pub mod who;
@@ -41,6 +42,7 @@ pub use history::HistoryTab;
 pub use home::AutomatchTab;
 pub use leaderboard::{LeaderboardTab, OfficialPlayerPage, UserPage};
 pub use my_table::MyTableTab;
+pub use stats::StatsTab;
 pub use tables::TablesTab;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub enum Tab {
     Tables,
     Cardlists,
     Leaderboard,
+    Stats,
     History,
     Account,
 }
@@ -731,6 +734,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
         Tab::Tables => "lb-window lb-tables",
         Tab::Cardlists => "lb-window lb-cardlists",
         Tab::Leaderboard => "lb-window lb-leaderboard",
+        Tab::Stats => "lb-window lb-stats-window",
         Tab::History => "lb-window lb-history-window",
         Tab::Account => "lb-window lb-account",
     };
@@ -755,6 +759,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
             "Leaderboard",
             Route::Leaderboard {},
         ),
+        (Tab::Stats, "stats", "Stats", Route::Stats {}),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
     ];

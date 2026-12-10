@@ -1049,3 +1049,92 @@ fn an_account_has_a_picture_only_when_it_is_an_image_and_others_see_its_version(
     assert_eq!(arena.clear_avatar(&ada).unwrap().user.avatar, None);
     assert!(matches!(arena.avatar("Ada"), Err(Error::NotFound(_))));
 }
+
+#[test]
+fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_store() {
+    use dominion_protocol::stats::StatsQuery;
+
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Arc::new(Hub::open(dir.path(), Duration::from_secs(3600)).unwrap().0);
+    let arena = Arena::open(hub, Settings::default()).unwrap();
+    let ada = register(&arena, "Ada");
+    let bob = register(&arena, "Bob");
+
+    let spec = TableSpec {
+        kingdom: vec![
+            "Village".into(),
+            "Smithy".into(),
+            "Chapel".into(),
+            "Market".into(),
+            "Moat".into(),
+            "Cellar".into(),
+            "Workshop".into(),
+            "Militia".into(),
+            "Mine".into(),
+            "Festival".into(),
+        ],
+        turn_limit: Some(4),
+        rated: true,
+        randomize_order: false,
+        ..TableSpec::default()
+    };
+    let game = start_table(&arena, spec, &ada, &[&bob]);
+    play_out(&arena, &game);
+
+    let global = arena.global_stats(&StatsQuery::default()).unwrap();
+    assert_eq!(global.overview.games, 1);
+    // Turn-limit games are classified as "other" and excluded from decided turn/VP averages.
+    assert_eq!(global.overview.decided_games, 0);
+    assert_eq!(global.overview.other_endings, 1);
+    assert_eq!(global.playstyle.detailed_games, 1);
+    assert_eq!(global.playstyle.seat_games, 2);
+    assert_eq!(global.players.len(), 2);
+    assert!(
+        global
+            .cards
+            .iter()
+            .any(|c| c.card == "Village" && c.detailed_board_games == 1)
+    );
+    assert!(
+        global
+            .board_tags
+            .iter()
+            .any(|t| t.id == "trashing" && t.games == 1)
+    );
+
+    let with_chapel = arena
+        .global_stats(&StatsQuery {
+            with_card: Some("Chapel".into()),
+            ..StatsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(with_chapel.overview.games, 1);
+
+    let with_witch = arena
+        .global_stats(&StatsQuery {
+            with_card: Some("Witch".into()),
+            ..StatsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(with_witch.overview.games, 0);
+
+    let ada_stats = arena.player_stats("Ada", &StatsQuery::default()).unwrap();
+    assert_eq!(ada_stats.overview.games, 1);
+    assert_eq!(ada_stats.playstyle.detailed_games, 1);
+    assert!(ada_stats.field_playstyle.is_some());
+    assert!(ada_stats.cards.iter().any(|c| c.card == "Village"));
+
+    // Simulate a legacy DB without cached game_stats, then verify index_game_stats rebuilds it.
+    drop(arena);
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("dominion.sqlite")).unwrap();
+        conn.execute("DELETE FROM game_stats", []).unwrap();
+    }
+    let hub2 = Arc::new(Hub::open(dir.path(), Duration::from_secs(3600)).unwrap().0);
+    let arena2 = Arena::open(hub2, Settings::default()).unwrap();
+    let _ = arena2.index_game_stats().unwrap();
+    assert_eq!(arena2.index_game_stats().unwrap(), 0);
+    let rebuilt = arena2.global_stats(&StatsQuery::default()).unwrap();
+    assert_eq!(rebuilt.playstyle.detailed_games, 1);
+    assert_eq!(rebuilt.playstyle.seat_games, 2);
+}

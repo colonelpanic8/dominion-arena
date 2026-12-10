@@ -287,6 +287,8 @@ pub struct Ended {
     pub setup: Vec<String>,
     /// The Supply piles empty when it ended.
     pub emptied: Vec<String>,
+    /// Per-seat activity extracted from the game log for advanced statistics.
+    pub activity: Option<crate::stats::GameActivity>,
 }
 
 /// When the deciding seat of a timed game forfeits. Zero is never.
@@ -1804,6 +1806,31 @@ impl Hub {
             .map(|game| lock(&game.table).game().config().clone())
     }
 
+    /// Extracts [`crate::stats::GameActivity`] for game `id` from memory or its saved
+    /// snapshot (`<id>.json` or `expired/<id>.json`), without polluting the archive cache.
+    pub fn game_activity(&self, id: &str) -> Option<crate::stats::GameActivity> {
+        if let Ok(game) = self.game(id) {
+            return Some(crate::stats::extract(lock(&game.table).game()));
+        }
+        let store = self.store.as_ref()?;
+        if id_number(id).is_none_or(|n| format!("g{n}") != id) {
+            return None;
+        }
+        let candidates = [
+            store.dir().join(format!("{id}.json")),
+            store.expired_dir().join(format!("{id}.json")),
+        ];
+        for path in candidates {
+            if !path.exists() {
+                continue;
+            }
+            if let Ok((table, _, _)) = load(&path, id) {
+                return Some(crate::stats::extract(table.game()));
+            }
+        }
+        None
+    }
+
     /// The seat `token` claims in game `id`.
     pub fn claim(&self, id: &str, token: &str) -> Result<Seat, HubError> {
         let index = lock(&self.index);
@@ -2594,6 +2621,7 @@ impl Hub {
                 setup: crate::setup_cards::setup_cards(&view),
                 emptied: crate::setup_cards::emptied(&view),
                 info: view.game,
+                activity: Some(crate::stats::extract(table.game())),
             }
         });
         game.since.store(now, Ordering::Relaxed);
@@ -3058,6 +3086,7 @@ impl Hub {
                         setup: crate::setup_cards::setup_cards(&view),
                         emptied: crate::setup_cards::emptied(&view),
                         info: view.game,
+                        activity: Some(crate::stats::extract(table.game())),
                     }
                 })
             })
