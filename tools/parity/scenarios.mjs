@@ -541,6 +541,16 @@ export const SCENARIOS = [
     steps: ['turns 8 Baker, Silver', 'act', 'pick Spend a Coffers'],
   },
   {
+    name: 'coffers-several',
+    about: 'several Coffers in the Buy phase: the counter spends one, our slider more (theirs has none)',
+    spec: { kingdom: ['Baker', 'Candlestick Maker', 'Village', 'Smithy', 'Market', 'Moat', 'Militia', 'Cellar', 'Festival', 'Laboratory'] },
+    steps: [
+      'turns 6 Baker, Silver',
+      (d) => d.until((x) => x.name === 'Alice' && x.view.you.tokens?.coffers > 2, ['Baker', 'Silver']),
+      'act',
+    ],
+  },
+  {
     name: 'debt-owed',
     about: 'Debt owed in the Buy phase: buying blocked until it is paid',
     spec: { kingdom: ['Engineer', 'City Quarter', 'Village', 'Smithy', 'Market', 'Moat', 'Militia', 'Cellar', 'Festival', 'Laboratory'] },

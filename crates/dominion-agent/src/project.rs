@@ -890,7 +890,15 @@ pub(crate) fn decision(
                         o.cost = Some(cost(c));
                         o
                     }
-                    Move::Coffers => option(i, "spend-coffers", "Spend a Coffers (+$1)".into()),
+                    Move::Coffers(n) => {
+                        let label = match n {
+                            1 => "Spend a Coffers (+$1)".into(),
+                            n => format!("Spend {n} Coffers (+${n})"),
+                        };
+                        let mut o = option(i, "spend-coffers", label);
+                        o.value = Some(n as i32);
+                        o
+                    }
                     Move::Villager => {
                         option(i, "spend-villager", "Spend a Villager (+1 Action)".into())
                     }

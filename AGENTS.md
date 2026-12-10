@@ -527,7 +527,8 @@ them.
   (`StartCleanup`, `DiscardFromPlay` for each player with cards in play to discard,
   discard everything not kept by a Lasting, draw
   `turn.cleanup_draw`, `EndTurn`, `Until::EndOfTurn` lastings expire). Spending Coffers
-  and paying off Debt (`Move::PayDebt(n)`, one move for each amount the $ covers) are
+  (`Move::Coffers(n)`, one move for each amount) and paying off Debt (`Move::PayDebt(n)`,
+  one move for each amount the $ covers) are
   moves in the Action, Buy and Night phases alike (outside the Buy
   phase, offered only where they could matter: `push_token_moves`); Black Market asks for
   both between revealing its cards and selling one. Extra turns queue

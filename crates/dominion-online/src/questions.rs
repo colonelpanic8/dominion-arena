@@ -897,7 +897,7 @@ fn element_options(
                         format!("unlabelled game button {id}"),
                     )?,
                     None,
-                    None,
+                    (id == 4).then_some(1),
                 ))
             })
             .collect::<Result<_>>()?,

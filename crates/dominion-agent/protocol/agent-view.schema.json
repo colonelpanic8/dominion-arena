@@ -483,7 +483,7 @@
         },
         "cost": { "$ref": "#/$defs/cost" },
         "value": {
-          "description": "The number for `number` options, the Debt paid off for `pay-debt` options, the mode's position for `mode` options.",
+          "description": "The number for `number` options, the Debt paid off for `pay-debt` options, the Coffers spent for `spend-coffers` options, the mode's position for `mode` options.",
           "type": "integer"
         },
         "player": { "$ref": "#/$defs/seat" }

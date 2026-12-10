@@ -558,7 +558,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-slider-end { display: flex; align-items: center; justify-content: center; color: #aaa; font-family: var(--title); line-height: 1; white-space: nowrap; }
 .dt-slider-knob { border-radius: 50%; background: #2d3750; border-style: solid; border-color: #fff; }
 .dt-slider-knob-held { background: #2dcd32; }
-.dt-slider-go { display: flex; align-items: center; justify-content: center; padding: 0 2%; background: #141414; border-radius: 0; border-style: solid; border-color: #fff; color: #fff; font-family: var(--title); line-height: 1; white-space: nowrap; overflow: hidden; cursor: pointer; z-index: 2; }
+.dt-slider-go { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 2%; background: #141414; border-radius: 0; border-style: solid; border-color: #fff; color: #fff; font-family: var(--title); line-height: 1; white-space: nowrap; overflow: hidden; cursor: pointer; z-index: 2; }
 .dt-slider-go:hover:not(:disabled) { background: #41c850; }
 .dt-slider-go:disabled { color: #777; cursor: default; }
 .dt-tray-show { z-index: 14000; }
