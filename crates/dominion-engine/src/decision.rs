@@ -35,6 +35,7 @@ pub struct Decision {
 
 /// Something a player can do in one of their turn's phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "SavedMove")]
 pub enum Move {
     /// Play a card from hand (an Action in the Action phase, a Treasure in the Buy phase,
     /// a Night card in the Night phase).
@@ -47,9 +48,50 @@ pub enum Move {
     Coffers,
     /// Spend a Villager for +1 Action.
     Villager,
-    /// Pay off one Debt with $1.
-    PayDebt,
+    /// Pay off this much Debt with as many $. A turn offers every amount it may.
+    PayDebt(u32),
     EndPhase,
+}
+
+/// A `Move` as saved, including the bare `PayDebt` (one Debt) of games saved before Debt
+/// was paid off in amounts.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedMove {
+    Move(MoveRepr),
+    Bare(BareMove),
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "Move")]
+enum MoveRepr {
+    Play(CardId),
+    Buy(PileId),
+    BuyLandscape(Card),
+    Coffers,
+    Villager,
+    PayDebt(u32),
+    EndPhase,
+}
+
+#[derive(Deserialize)]
+enum BareMove {
+    PayDebt,
+}
+
+impl From<SavedMove> for Move {
+    fn from(m: SavedMove) -> Move {
+        match m {
+            SavedMove::Move(MoveRepr::Play(c)) => Move::Play(c),
+            SavedMove::Move(MoveRepr::Buy(p)) => Move::Buy(p),
+            SavedMove::Move(MoveRepr::BuyLandscape(c)) => Move::BuyLandscape(c),
+            SavedMove::Move(MoveRepr::Coffers) => Move::Coffers,
+            SavedMove::Move(MoveRepr::Villager) => Move::Villager,
+            SavedMove::Move(MoveRepr::PayDebt(n)) => Move::PayDebt(n),
+            SavedMove::Move(MoveRepr::EndPhase) => Move::EndPhase,
+            SavedMove::Bare(BareMove::PayDebt) => Move::PayDebt(1),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

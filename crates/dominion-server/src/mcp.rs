@@ -182,7 +182,8 @@ pub struct WaitGameParams {
 pub struct StepsParams {
     pub token: Option<String>,
     /// Steps separated by `;`: `play A, B x2` (`play A as Way of X` for a Way), `treasures`
-    /// (play every Treasure in hand), `buy A, B`, `pay` (off Debt), `coffers N`,
+    /// (play every Treasure in hand), `buy A, B`, `pay` (off all the Debt your $
+    /// covers) or `pay N`, `coffers N`,
     /// `villagers N`, `end` (the phase), `next` (end the turn), `pick A, B` or `pick none`
     /// (answer any question by card name, option text or option number), `name CARD`.
     pub steps: String,

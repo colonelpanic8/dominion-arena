@@ -109,6 +109,8 @@ enum AnswerPlan {
         max: i32,
         reverse: bool,
     },
+    /// Their amount of Debt to pay off, one of ours in `1..=max`.
+    Repay(i32),
     Constant(Response),
     Or(Vec<AnswerPlan>),
     /// A COMPLEX_AND of the card being played and the Way to play it with, each part
@@ -243,6 +245,10 @@ impl AnswerPlan {
                     values[0]
                 })
             }
+            Self::Repay(max) => match values {
+                [n] if (1..=*max).contains(n) => Response::Move(Move::PayDebt(*n as u32)),
+                _ => return Err(M("Debt to pay off outside range")),
+            },
             Self::Way(ways) => match values {
                 [1, 0, 0] => Response::option(Opt::No),
                 [1, 0, 1, way] => Response::option(*position(ways, *way)?),
@@ -969,6 +975,7 @@ pub(super) fn prepare(
             let mut buys = vec![];
             let mut landscapes = vec![];
             let mut resources = vec![];
+            let mut repay = 0;
             let mut seen = std::collections::HashSet::new();
             for &m in moves {
                 if !seen.insert(m) {
@@ -984,7 +991,8 @@ pub(super) fn prepare(
                         m,
                     )),
                     Move::BuyLandscape(card) => landscapes.push((c.card(card)?, m)),
-                    Move::Coffers | Move::Villager | Move::PayDebt => resources.push(m),
+                    Move::Coffers | Move::Villager => resources.push(m),
+                    Move::PayDebt(n) => repay = repay.max(n),
                     Move::EndPhase => {}
                 }
             }
@@ -1063,11 +1071,31 @@ pub(super) fn prepare(
                     });
                 }
             }
+            // Their Debt is paid off as an amount, offered beside everything else.
+            if repay > 0 {
+                let max = i32::try_from(repay)
+                    .map_err(|_| ProjectionError::Inconsistent("Debt out of range"))?;
+                if (1..=repay).any(|n| !moves.contains(&Move::PayDebt(n))) {
+                    return Err(ProjectionError::Inconsistent(
+                        "Debt amounts not all offered",
+                    ));
+                }
+                children.push(Question {
+                    index: 0,
+                    description: description(c, "HOW_MUCH_REPAY", "GAME_REPAY_HOW_MUCH", -1)?,
+                    kind: QuestionKind::Number {
+                        min: 1,
+                        max,
+                        default: max,
+                        decline: -1,
+                    },
+                });
+                plans.push(AnswerPlan::Repay(max));
+            }
             for m in resources {
                 let (story, button) = match m {
                     Move::Coffers => ("GAME_USE_COFFERS", "USE_COFFERS"),
-                    Move::Villager => ("GAME_USE_VILLAGER", "USE_VILLAGER"),
-                    _ => ("GAME_PAY_OFF_DEBT", "PAY_OFF_DEBT"),
+                    _ => ("GAME_USE_VILLAGER", "USE_VILLAGER"),
                 };
                 children.push(choice(
                     description(c, "BUTTON", story, -1)?,

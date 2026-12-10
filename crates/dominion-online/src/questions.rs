@@ -517,6 +517,14 @@ impl Question {
             _ => return None,
         })
     }
+    /// The turn's own "how much Debt to pay off", which a turn's moves name as the
+    /// engine does (`pay-debt`), not a card's.
+    fn turn_repay(&self, c: &impl QuestionContext) -> bool {
+        self.description.association < 0
+            && self.description.question_type == 11
+            && c.enum_key("QuestionIds", self.description.story.question_id)
+                == Some("GAME_REPAY_HOW_MUCH")
+    }
     /// Only beside other parts of an AND answer: under an OR, even a choice of nothing
     /// is a branch to take (Torturer's discard of no cards rather than a Curse).
     fn has_shown_leaf(&self, under_and: bool) -> bool {
@@ -1307,14 +1315,22 @@ impl Question {
                         "number question range exceeds option limit".into(),
                     ));
                 }
+                let repay = self.turn_repay(c);
                 for value in *min..=*max {
-                    let label = self
-                        .number_label(value)
-                        .unwrap_or_else(|| value.to_string());
-                    add(
-                        option("number", label, None, Some(value)),
-                        Target::Number(value),
-                    );
+                    let o = if repay {
+                        option(
+                            "pay-debt",
+                            format!("Pay off {value} Debt with ${value}"),
+                            None,
+                            Some(value),
+                        )
+                    } else {
+                        let label = self
+                            .number_label(value)
+                            .unwrap_or_else(|| value.to_string());
+                        option("number", label, None, Some(value))
+                    };
+                    add(o, Target::Number(value));
                 }
                 *decline
             }

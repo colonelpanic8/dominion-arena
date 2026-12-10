@@ -230,11 +230,16 @@ fn buying_a_debt_card_takes_debt_that_blocks_buying_until_paid() {
     buy(&mut g, Card::Overlord);
     assert_eq!(g.player(P0).debt, 8);
     assert!(!moves(&g).iter().any(|m| matches!(m, Move::Buy(_))));
-    for _ in 0..5 {
-        respond(&mut g, Response::Move(Move::PayDebt));
-    }
-    assert_eq!(g.player(P0).debt, 3);
-    assert_eq!(moves(&g), [Move::PayDebt, Move::EndPhase]);
+    assert_eq!(
+        moves(&g),
+        (1..=6)
+            .map(Move::PayDebt)
+            .chain([Move::EndPhase])
+            .collect::<Vec<_>>()
+    );
+    respond(&mut g, Response::Move(Move::PayDebt(5)));
+    assert_eq!((g.player(P0).debt, g.turn().coins), (3, 1));
+    assert_eq!(moves(&g), [Move::PayDebt(1), Move::EndPhase]);
 }
 
 // ---- Kingdom cards ----

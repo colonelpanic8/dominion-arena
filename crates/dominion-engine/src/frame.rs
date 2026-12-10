@@ -1098,8 +1098,9 @@ fn push_token_moves(g: &Game, p: PlayerId, moves: &mut Vec<Move>) {
     if pl.coffers > 0 && playable {
         moves.push(Move::Coffers);
     }
-    if pl.debt > 0 && g.turn.coins > 0 && (playable || g.turn.phase == Phase::Night) {
-        moves.push(Move::PayDebt);
+    if playable || g.turn.phase == Phase::Night {
+        let most = pl.debt.min(g.turn.coins);
+        moves.extend((1..=most).map(Move::PayDebt));
     }
 }
 
@@ -1108,9 +1109,9 @@ fn spend_coffers(g: &mut Game, p: PlayerId) {
     g.add_coins(p, 1);
 }
 
-fn pay_debt(g: &mut Game, p: PlayerId) {
-    g.players[p.index()].debt -= 1;
-    g.turn.coins -= 1;
+fn pay_debt(g: &mut Game, p: PlayerId, n: u32) {
+    g.players[p.index()].debt -= n;
+    g.turn.coins -= n;
 }
 
 fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flow {
@@ -1159,7 +1160,7 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                     }
                 }
                 Input::Response(Response::Move(Move::Coffers)) => spend_coffers(g, p),
-                Input::Response(Response::Move(Move::PayDebt)) => pay_debt(g, p),
+                Input::Response(Response::Move(Move::PayDebt(n))) => pay_debt(g, p, n),
                 Input::Response(Response::Move(Move::EndPhase)) => {
                     g.set_phase(Phase::Buy);
                     *pc = 3;
@@ -1212,7 +1213,7 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                         });
                     }
                     Move::Coffers => spend_coffers(g, p),
-                    Move::PayDebt => pay_debt(g, p),
+                    Move::PayDebt(n) => pay_debt(g, p, n),
                     Move::EndPhase => {
                         *pc = 4;
                         return Flow::Call(Frame::window(Occasion::EndBuyPhase { player: p }));
@@ -1252,7 +1253,7 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                     return Flow::Call(Frame::play(p, c, true, vec![]));
                 }
                 Input::Response(Response::Move(Move::Coffers)) => spend_coffers(g, p),
-                Input::Response(Response::Move(Move::PayDebt)) => pay_debt(g, p),
+                Input::Response(Response::Move(Move::PayDebt(n))) => pay_debt(g, p, n),
                 Input::Response(Response::Move(Move::EndPhase)) => {
                     g.set_phase(Phase::Cleanup);
                     *pc = 6;

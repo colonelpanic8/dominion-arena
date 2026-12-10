@@ -43,8 +43,8 @@ pub(crate) enum Step {
     Play(String, Option<String>),
     Buy(String),
     Treasures,
-    /// Pay off all the Debt the turn's $ covers.
-    Pay,
+    /// Pay off this much Debt, or all the turn's $ covers.
+    Pay(Option<u32>),
     /// A token move (`spend-coffers`, `spend-villager`), this many times.
     Spend(&'static str, usize),
     End,
@@ -76,7 +76,13 @@ pub(crate) fn parse(steps: &str) -> Result<Vec<(String, Step)>, String> {
             })?,
             "buy" => each(Step::Buy)?,
             "treasures" if rest.is_empty() => vec![Step::Treasures],
-            "pay" if rest.is_empty() => vec![Step::Pay],
+            "pay" => vec![Step::Pay(match rest {
+                "" | "all" => None,
+                n => Some(
+                    n.parse()
+                        .map_err(|_| format!("{raw:?}: {n:?} is not a number"))?,
+                ),
+            })],
             "coffers" | "villagers" => {
                 let n = match rest {
                     "" => 1,
@@ -394,20 +400,36 @@ impl Runner {
                 };
                 // Nothing can be bought with Debt unpaid.
                 let mut paid = self.clone();
-                if paid.act(&Step::Pay).is_ok() && paid.turn().is_some_and(|d| buy(&d).is_some()) {
+                if paid.act(&Step::Pay(None)).is_ok()
+                    && paid.turn().is_some_and(|d| buy(&d).is_some())
+                {
                     *self = paid;
                     return self.make_move(&what, buy);
                 }
                 Err(refused)
             }
-            Step::Pay => {
+            Step::Pay(amount) => {
+                // One answer pays off any amount: the option worth `amount`, else the most.
                 let pay = |d: &AgentDecision| {
-                    let o = d.options.iter().find(|o| o.action == "pay-debt")?;
+                    let pays = d
+                        .options
+                        .iter()
+                        .filter(|o| o.action == "pay-debt" && o.value.is_some_and(|v| v > 0));
+                    let o = match amount {
+                        Some(n) => pays.into_iter().find(|o| o.value == Some(*n as i32)),
+                        None => pays.max_by_key(|o| o.value),
+                    }?;
                     Some(o.index)
                 };
-                self.make_move("paying off Debt", pay)?;
-                while let Some(i) = self.turn().and_then(|d| pay(&d)) {
-                    self.answer(vec![i])?;
+                let what = match amount {
+                    Some(n) => format!("paying off {n} Debt"),
+                    None => "paying off Debt".into(),
+                };
+                self.make_move(&what, pay)?;
+                if amount.is_none() {
+                    while let Some(i) = self.turn().and_then(|d| pay(&d)) {
+                        self.answer(vec![i])?;
+                    }
                 }
                 Ok(())
             }
