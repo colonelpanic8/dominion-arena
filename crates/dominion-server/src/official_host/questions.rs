@@ -991,7 +991,9 @@ pub(super) fn prepare(
                         m,
                     )),
                     Move::BuyLandscape(card) => landscapes.push((c.card(card)?, m)),
-                    Move::Coffers | Move::Villager => resources.push(m),
+                    // Their client spends one Coffers a click.
+                    Move::Coffers(1) | Move::Villager => resources.push(m),
+                    Move::Coffers(_) => {}
                     Move::PayDebt(n) => repay = repay.max(n),
                     Move::EndPhase => {}
                 }
@@ -1094,7 +1096,7 @@ pub(super) fn prepare(
             }
             for m in resources {
                 let (story, button) = match m {
-                    Move::Coffers => ("GAME_USE_COFFERS", "USE_COFFERS"),
+                    Move::Coffers(_) => ("GAME_USE_COFFERS", "USE_COFFERS"),
                     _ => ("GAME_USE_VILLAGER", "USE_VILLAGER"),
                 };
                 children.push(choice(

@@ -182,6 +182,11 @@ impl Biased {
             .copied()
             .filter(|m| matches!(m, Move::PayDebt(_)))
             .collect();
+        let spends: Vec<Move> = moves
+            .iter()
+            .copied()
+            .filter(|m| matches!(m, Move::Coffers(_)))
+            .collect();
         if !plays.is_empty() && rng.random_bool(0.96) {
             return *plays.choose(rng).unwrap();
         }
@@ -198,8 +203,8 @@ impl Biased {
                 }
             }
             Phase::Buy => {
-                if has(Move::Coffers) && rng.random_bool(0.55) {
-                    return Move::Coffers;
+                if !spends.is_empty() && rng.random_bool(0.55) {
+                    return *spends.choose(rng).unwrap();
                 }
                 if !pays.is_empty() && rng.random_bool(0.9) {
                     return *pays.choose(rng).unwrap();
@@ -1525,7 +1530,7 @@ fn check_decision(g: &Game, d: &Decision, flags: &mut Flags) {
                     Move::BuyLandscape(l) => {
                         g.has_landscape(l) && *phase == Phase::Buy && pl.debt == 0
                     }
-                    Move::Coffers => pl.coffers > 0,
+                    Move::Coffers(n) => n > 0 && n <= pl.coffers,
                     Move::Villager => pl.villagers > 0 && *phase == Phase::Action,
                     Move::PayDebt(n) => n > 0 && n <= pl.debt && n <= t.coins,
                     Move::EndPhase => true,
@@ -1746,7 +1751,8 @@ fn invalid_responses(g: &Game, d: &Decision) -> Vec<Response> {
                 Move::Play(no_card),
                 Move::Buy(no_pile),
                 Move::BuyLandscape(Card::Copper),
-                Move::Coffers,
+                Move::Coffers(1),
+                Move::Coffers(g.player(g.turn().player).coffers + 1),
                 Move::Villager,
                 Move::PayDebt(1),
                 Move::PayDebt(g.player(g.turn().player).debt + 1),

@@ -275,9 +275,11 @@ pub fn map_answer_to_view(
                 .options
                 .iter()
                 .find(|o| o.action == "pay-debt" && o.value == eo.value),
-            "spend-coffers" | "spend-villager" => {
-                view_decision.options.iter().find(|o| o.action == eo.action)
-            }
+            // dominion.games spends one Coffers a click, with no amount.
+            "spend-coffers" => view_decision.options.iter().find(|o| {
+                o.action == "spend-coffers" && o.value.unwrap_or(1) == eo.value.unwrap_or(1)
+            }),
+            "spend-villager" => view_decision.options.iter().find(|o| o.action == eo.action),
             _ => view_decision
                 .options
                 .iter()

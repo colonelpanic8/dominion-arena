@@ -438,11 +438,20 @@ impl Runner {
                     "spend-coffers" => "spending Coffers",
                     _ => "spending a Villager",
                 };
-                for _ in 0..*n {
+                // The option worth all that is left (the engine's Coffers) is one answer; one
+                // with no amount (dominion.games' Coffers, a Villager) is one each.
+                let mut left = *n as i32;
+                while left > 0 {
+                    let took = std::cell::Cell::new(1);
                     self.make_move(what, |d| {
-                        let o = d.options.iter().find(|o| o.action == *action)?;
+                        let mine = || d.options.iter().filter(|o| o.action == *action);
+                        let o = mine()
+                            .find(|o| o.value == Some(left))
+                            .or_else(|| mine().find(|o| o.value.unwrap_or(1) == 1))?;
+                        took.set(o.value.unwrap_or(1));
                         Some(o.index)
                     })?;
+                    left -= took.get();
                 }
                 Ok(())
             }

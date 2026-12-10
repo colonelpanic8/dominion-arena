@@ -44,8 +44,8 @@ pub enum Move {
     Buy(PileId),
     /// Buy an Event or Project.
     BuyLandscape(Card),
-    /// Spend a Coffers token for +$1.
-    Coffers,
+    /// Spend this many Coffers for +$1 each. A turn offers every amount it may.
+    Coffers(u32),
     /// Spend a Villager for +1 Action.
     Villager,
     /// Pay off this much Debt with as many $. A turn offers every amount it may.
@@ -53,8 +53,8 @@ pub enum Move {
     EndPhase,
 }
 
-/// A `Move` as saved, including the bare `PayDebt` (one Debt) of games saved before Debt
-/// was paid off in amounts.
+/// A `Move` as saved, including the bare `PayDebt` and `Coffers` (one each) of games saved
+/// before they were spent in amounts.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum SavedMove {
@@ -68,7 +68,7 @@ enum MoveRepr {
     Play(CardId),
     Buy(PileId),
     BuyLandscape(Card),
-    Coffers,
+    Coffers(u32),
     Villager,
     PayDebt(u32),
     EndPhase,
@@ -76,6 +76,7 @@ enum MoveRepr {
 
 #[derive(Deserialize)]
 enum BareMove {
+    Coffers,
     PayDebt,
 }
 
@@ -85,10 +86,11 @@ impl From<SavedMove> for Move {
             SavedMove::Move(MoveRepr::Play(c)) => Move::Play(c),
             SavedMove::Move(MoveRepr::Buy(p)) => Move::Buy(p),
             SavedMove::Move(MoveRepr::BuyLandscape(c)) => Move::BuyLandscape(c),
-            SavedMove::Move(MoveRepr::Coffers) => Move::Coffers,
+            SavedMove::Move(MoveRepr::Coffers(n)) => Move::Coffers(n),
             SavedMove::Move(MoveRepr::Villager) => Move::Villager,
             SavedMove::Move(MoveRepr::PayDebt(n)) => Move::PayDebt(n),
             SavedMove::Move(MoveRepr::EndPhase) => Move::EndPhase,
+            SavedMove::Bare(BareMove::Coffers) => Move::Coffers(1),
             SavedMove::Bare(BareMove::PayDebt) => Move::PayDebt(1),
         }
     }
