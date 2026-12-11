@@ -390,7 +390,9 @@ The server can host strangers. Anyone may register an account (a name and a pass
 kept as an argon2 hash), play as a guest (a name, or `Guest <number>`, and no password:
 the browser or agent that made it holds its only session), and, once registered, make up
 to five bots: accounts of their own for agents, which sign in with an API key
-(`dk_...`). Names are 2 to 20 letters, digits, spaces, `_`, `-` and `.`, each one
+(`dk_...`). The configuration can declare bots too (`[[bots]]`: a name, its owner and a
+file holding its key), for automation whose key lives in a secret store: each start
+makes one its owner's if no account has its name, and gives it that key. Names are 2 to 20 letters, digits, spaces, `_`, `-` and `.`, each one
 person's, whatever its case. `registration = false` and `guests = false` close either
 door. A guest who registers keeps their account and its games. Sessions last sixty days
 unused (a guest's thirty, after which the guest is forgotten once its games are over).
@@ -1206,6 +1208,11 @@ agent_players = ["Ada", "Ada Agents"]  # serve: the accounts (players' or bots')
 # [[agent_limits]]
 # player = "Bo"
 # games_at_once = 1
+# serve: a bot made for a registered account and keyed from a file (`dk_...`), each start
+# [[bots]]
+# name = "Ada Matches"
+# owner = "Ada"
+# key_file = "/run/credentials/dominion.service/ada-matches-key"
 # serve: players rated here and on dominion.games, with their skill (mu) there
 # [[official_skill_anchors]]
 # player = "Claude Opus"

@@ -102,11 +102,24 @@ pub struct Settings {
     /// Accounts that may seat the server's agents, `agent_players` or not, in only so many
     /// games at once.
     pub agent_limits: Vec<AgentLimit>,
+    /// Bots the configuration declares, with their API keys.
+    pub bots: Vec<DeclaredBot>,
     /// Players rated here and on dominion.games, which ratings are read off on its scale.
     pub skill_anchors: Vec<SkillAnchor>,
     /// Every lobby table's game is dealt with this seed (none: a random one). For
     /// reproducible tests, such as tools/parity.
     pub table_seed: Option<u64>,
+}
+
+/// A bot the configuration declares (`[[bots]]`): made for `owner`, a registered
+/// account, if there is no account of its name, and given the API key in `key_file`
+/// (`dk_...`) each time the server starts, so the key can live in a secret store.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredBot {
+    pub name: String,
+    pub owner: String,
+    pub key_file: std::path::PathBuf,
 }
 
 /// An account that may seat the server's agents in only so many games at once.
@@ -143,6 +156,7 @@ impl Default for Settings {
             agent_seats_per_day: 5,
             agent_players: None,
             agent_limits: vec![],
+            bots: vec![],
             skill_anchors: vec![],
             table_seed: None,
         }
@@ -444,6 +458,11 @@ impl Arena {
             },
         );
         arena.restore_model_hosts().map_err(failed)?;
+        for bot in &arena.settings.bots {
+            if let Err(e) = arena.declare_bot(bot) {
+                eprintln!("dominion: bot {}: {e}", bot.name);
+            }
+        }
         for ended in hub.unrecorded() {
             arena.record(ended);
         }
