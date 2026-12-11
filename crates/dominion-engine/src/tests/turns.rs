@@ -251,6 +251,26 @@ fn extra_turns_are_taken_between_fleet_turns_but_not_after_the_last() {
     play(&mut g, Card::Outpost);
     end_turn(&mut g);
     assert!(g.outcome().is_some());
+    // Neither turn after P0's first counts: each is logged as the card that gave it.
+    let starts: Vec<_> = (g.log().iter())
+        .filter_map(|e| match e {
+            Event::TurnStart {
+                player,
+                number,
+                extra,
+                ..
+            } => Some((*player, *number, *extra)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (P0, 1, None),
+            (P0, 1, Some(Card::Outpost)),
+            (P1, 0, Some(Card::Fleet)),
+        ]
+    );
 }
 
 #[test]

@@ -297,6 +297,7 @@ fn the_tables_tab_offers_what_each_line_allows() {
     let progress = Progress {
         player: 1,
         turn: 4,
+        extra: None,
         phase: "buy".into(),
         seats: vec![],
     };

@@ -132,7 +132,7 @@ pub fn extract(game: &Game) -> GameActivity {
 
     for event in game.log() {
         match event {
-            LogEvent::TurnStart { player, turn } => {
+            LogEvent::TurnStart { player, turn, .. } => {
                 flush_turn(
                     turn_owner,
                     &mut turn_actions,

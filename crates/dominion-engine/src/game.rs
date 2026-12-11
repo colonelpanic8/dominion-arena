@@ -950,6 +950,12 @@ impl Game {
         &self.turn
     }
 
+    /// What gave the turn in progress, if it is no regular turn: the card of an extra
+    /// turn, or Fleet for a turn of the round after the game's end.
+    pub fn turn_given_by(&self) -> Option<Card> {
+        (self.turn.extra).or_else(|| self.ending.is_some().then_some(Card::Fleet))
+    }
+
     /// Whose turn is in progress. No one's between turns and once the game is over, when
     /// "during your turns" and "this turn" effects apply to nobody (scoring).
     pub(crate) fn turn_player(&self) -> Option<PlayerId> {

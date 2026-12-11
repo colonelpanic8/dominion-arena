@@ -167,7 +167,10 @@ pub fn ReplayPage(id: String) -> Element {
             .get(usize::from(t.player))
             .cloned()
             .unwrap_or_default();
-        Some(format!("Turn {}: {name}", t.turn))
+        Some(match &t.extra {
+            Some(card) => format!("Turn {}: {name} [{card}]", t.turn),
+            None => format!("Turn {}: {name}", t.turn),
+        })
     });
     let steps = r.as_ref().map_or(0, |r| r.steps);
     // A dominion.games game was recorded as one seat saw it, and isn't hosted here.
@@ -270,6 +273,7 @@ mod tests {
             step,
             player: 0,
             turn,
+            extra: None,
         };
         let r = Replay {
             step: 0,

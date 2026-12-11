@@ -545,6 +545,7 @@ pub fn log_lines(entries: &[LogEntry], names: &[String], cards: &CardDb) -> Vec<
                 if let Some(p) = e.player {
                     spans.push(Span::FullPlayer(p, seat_name(names, p)));
                 }
+                // What gave an extra turn, which has the number of the turn before it.
                 if let Some(card) = &e.card {
                     text(&mut spans, " [");
                     spans.push(Span::Card(card.clone()));
@@ -1137,6 +1138,28 @@ mod tests {
         assert_eq!(
             text(&[("Copper", 2), ("Silver", 1), ("Estate", 1)]),
             "2 Coppers, a Silver, and an Estate"
+        );
+    }
+
+    #[test]
+    fn an_extra_turn_is_headed_by_what_gave_it() {
+        let start = |seq, card: Option<&str>| LogEntry {
+            seq,
+            kind: "turn-start".into(),
+            player: Some(1),
+            card: card.map(String::from),
+            text: "Neon starts turn 16".into(),
+        };
+        let names = ["Fable".to_string(), "Neon".to_string()];
+        let lines = log_lines(
+            &[start(0, None), start(1, Some("Seize the Day"))],
+            &names,
+            &CardDb::default(),
+        );
+        let headers: Vec<String> = lines.iter().map(|l| l.text(&names)).collect();
+        assert_eq!(
+            headers,
+            ["Turn 16 - Neon", "Turn 16 - Neon [Seize the Day]"]
         );
     }
 }
