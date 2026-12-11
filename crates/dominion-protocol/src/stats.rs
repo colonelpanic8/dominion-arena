@@ -325,12 +325,60 @@ pub struct PlayerComparisonRow {
 }
 
 /// Available board tag filter with its label and how many games match it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardTagInfo {
     pub id: String,
     pub label: String,
     pub games: u32,
+    /// For player stats: the player's score rate (ties shared) in those games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_rate: Option<f64>,
+}
+
+/// A player's games and score rate (ties shared) under one choice of a filter, the
+/// query's other filters applied.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterRecord {
+    pub games: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_rate: Option<f64>,
+}
+
+/// A player's record under each choice of the venue, player-count and rated filters, so
+/// a filter can show what picking it would give.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterRecords {
+    /// Keyed by venue; `None` is every venue. Empty for a dominion.games player.
+    #[serde(default)]
+    pub venues: Vec<(Option<Venue>, FilterRecord)>,
+    /// Keyed by player count; `None` is any count.
+    #[serde(default)]
+    pub players: Vec<(Option<u8>, FilterRecord)>,
+    /// Rated games only.
+    #[serde(default)]
+    pub rated: FilterRecord,
+    /// Every board, the board-tag filter cleared.
+    #[serde(default)]
+    pub all_boards: FilterRecord,
+}
+
+impl FilterRecords {
+    pub fn venue(&self, venue: Option<Venue>) -> Option<&FilterRecord> {
+        self.venues
+            .iter()
+            .find(|(v, _)| *v == venue)
+            .map(|(_, r)| r)
+    }
+
+    pub fn players(&self, players: Option<u8>) -> Option<&FilterRecord> {
+        self.players
+            .iter()
+            .find(|(n, _)| *n == players)
+            .map(|(_, r)| r)
+    }
 }
 
 /// `GET /api/stats`.
@@ -356,4 +404,6 @@ pub struct PlayerStats {
     pub field_playstyle: Option<PlaystyleStats>,
     pub cards: Vec<PlayerCardStat>,
     pub board_tags: Vec<BoardTagInfo>,
+    #[serde(default)]
+    pub filters: FilterRecords,
 }

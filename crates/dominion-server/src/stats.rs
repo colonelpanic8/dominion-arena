@@ -5,8 +5,8 @@
 use dominion_engine::{Card, Counter, Event as LogEvent, Game, Kind, PlayerId, TrashedFrom, Types};
 use dominion_protocol::lobby::{PastGame, PastPlayer, PlayedBy, SeatAgent, UserRef, Venue};
 use dominion_protocol::stats::{
-    BoardTagInfo, CardStat, GameShapeStats, GlobalStats, PlayerCardStat, PlayerComparisonRow,
-    PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
+    BoardTagInfo, CardStat, FilterRecord, FilterRecords, GameShapeStats, GlobalStats,
+    PlayerCardStat, PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1393,8 +1393,67 @@ fn count_board_tags<'a>(games: impl Iterator<Item = &'a PastGame>) -> Vec<BoardT
             id: (*id).to_string(),
             label: (*label).to_string(),
             games: counts.get(id).copied().unwrap_or(0),
+            win_rate: None,
         })
         .collect()
+}
+
+/// The record of the seat `seat_of` picks in each of `games` that `query` admits.
+fn filter_record<'a>(
+    games: &[&'a PastGame],
+    seat_of: impl Fn(&'a PastGame) -> Option<&'a PastPlayer>,
+    query: &StatsQuery,
+) -> FilterRecord {
+    let mut games_n = 0u32;
+    let mut score = 0.0;
+    for &game in games {
+        if !admits_base(game, query) || !admits_board_tag(game, query) {
+            continue;
+        }
+        let Some(me) = seat_of(game) else { continue };
+        games_n += 1;
+        score += seat_outcome(&game.players, me).1;
+    }
+    FilterRecord {
+        games: games_n,
+        win_rate: mean(score, games_n),
+    }
+}
+
+/// A player's record under each choice of the venue, player-count, rated and board-tag
+/// filters, the query's other filters kept.
+fn filter_records<'a>(
+    games: &[&'a PastGame],
+    seat_of: impl Fn(&'a PastGame) -> Option<&'a PastPlayer> + Copy,
+    query: &StatsQuery,
+    official: bool,
+    board_tags: &mut [BoardTagInfo],
+) -> FilterRecords {
+    let with = |change: &dyn Fn(&mut StatsQuery)| {
+        let mut q = query.clone();
+        change(&mut q);
+        filter_record(games, seat_of, &q)
+    };
+    for tag in board_tags.iter_mut() {
+        tag.win_rate = with(&|q| q.board_tag = Some(tag.id.clone())).win_rate;
+    }
+    let venues = if official {
+        Vec::new()
+    } else {
+        [None, Some(Venue::Arena), Some(Venue::Official)]
+            .into_iter()
+            .map(|v| (v, with(&|q| q.venue = v)))
+            .collect()
+    };
+    FilterRecords {
+        venues,
+        players: [None, Some(2), Some(3), Some(4)]
+            .into_iter()
+            .map(|n| (n, with(&|q| q.players = n)))
+            .collect(),
+        rated: with(&|q| q.rated = true),
+        all_boards: with(&|q| q.board_tag = None),
+    }
 }
 
 /// Computes [`GlobalStats`] over `PastGame`s from the history read model plus cached
@@ -1564,7 +1623,18 @@ pub fn compute_player(
         .copied()
         .filter(|g| g.players.iter().any(matches_player))
         .collect();
-    let board_tags = count_board_tags(player_base.iter().copied());
+    let mut board_tags = count_board_tags(player_base.iter().copied());
+    let player_games: Vec<&PastGame> = games
+        .iter()
+        .filter(|g| g.players.iter().any(matches_player))
+        .collect();
+    let filters = filter_records(
+        &player_games,
+        |g| g.players.iter().find(|p| matches_player(p)),
+        &effective,
+        official,
+        &mut board_tags,
+    );
 
     // Global baseline strictly excluding this player's own seats.
     let mut field_playstyle = PlaystyleAcc::default();
@@ -1684,6 +1754,7 @@ pub fn compute_player(
         field_playstyle: (field.detailed_games > 0).then_some(field),
         cards: card_rows,
         board_tags,
+        filters,
     }
 }
 
@@ -1901,6 +1972,64 @@ mod tests {
             let total_gained: u32 = s.gained.values().sum();
             assert!(total_gained >= total_bought);
         }
+    }
+
+    #[test]
+    fn player_filter_records_vary_one_filter_and_keep_the_others() {
+        let g1 = base_game(
+            "g1",
+            "provinces-gone",
+            &["Province"],
+            vec![
+                seat_player(0, "Ada", 40, 1, 15, false, None),
+                seat_player(1, "Bob", 30, 2, 15, false, None),
+            ],
+        );
+        let mut g2 = base_game(
+            "g2",
+            "provinces-gone",
+            &["Province"],
+            vec![
+                seat_player(0, "Ada", 20, 2, 15, false, None),
+                seat_player(1, "Bob", 30, 1, 15, false, None),
+            ],
+        );
+        g2.kingdom[4] = "Festival".into();
+        g2.rated = false;
+        let mut g3 = base_game(
+            "g3",
+            "provinces-gone",
+            &["Province"],
+            vec![
+                seat_player(0, "Ada", 40, 1, 15, false, None),
+                seat_player(1, "Bob", 30, 2, 15, false, None),
+                seat_player(2, "Cara", 20, 3, 15, false, None),
+            ],
+        );
+        g3.venue = Venue::Official;
+        let games = vec![g1, g2, g3];
+        let query = StatsQuery {
+            players: Some(2),
+            board_tag: Some("curser".into()),
+            ..StatsQuery::default()
+        };
+        let ada = compute_player("Ada", false, &games, &HashMap::new(), &query);
+        let f = &ada.filters;
+
+        assert_eq!(f.all_boards.games, 2);
+        approx(f.all_boards.win_rate, 0.5);
+        let curser = ada.board_tags.iter().find(|t| t.id == "curser").unwrap();
+        assert_eq!(curser.games, 1);
+        approx(curser.win_rate, 1.0);
+        let any_count = f.players(None).unwrap();
+        assert_eq!(any_count.games, 2);
+        approx(any_count.win_rate, 1.0);
+        assert_eq!(f.players(Some(3)).unwrap().games, 1);
+        assert_eq!(f.rated.games, 1);
+        let official = f.venue(Some(Venue::Official)).unwrap();
+        assert_eq!(official.games, 0);
+        assert_eq!(official.win_rate, None);
+        assert_eq!(ada.overview.games, 1);
     }
 
     #[test]

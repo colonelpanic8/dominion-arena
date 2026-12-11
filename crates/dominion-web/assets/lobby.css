@@ -1993,3 +1993,22 @@ a.lb-h2h-name:hover { text-decoration: underline; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.lb-stats-tag-wr {
+  margin-left: .5vh;
+  font: 1.25vh var(--num);
+  color: var(--text-soft);
+}
+.lb-stats-drill-head {
+  display: flex;
+  align-items: center;
+  gap: 1.5vh;
+  padding: 1vh 1.5vh;
+  border-bottom: var(--rule-dashed);
+  flex-shrink: 0;
+}
+.lb-stats-drill-head .lb-stats-who { flex: 1; }
+.lb-stats-drill-name { font-size: 2.2vh; }
+.lb-stats-drill-rating {
+  font: 2.4vh var(--num);
+  color: var(--gold);
+}
