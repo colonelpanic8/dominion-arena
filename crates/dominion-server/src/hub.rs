@@ -1333,6 +1333,7 @@ fn result_summary(table: &Table, meta: &Meta, joined: Vec<bool>) -> GameSummary 
                 _ => None,
             })
             .collect(),
+        started: (meta.started > 0).then_some(meta.started),
         progress: progress(table, watchable),
     }
 }

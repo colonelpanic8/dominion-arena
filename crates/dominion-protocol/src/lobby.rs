@@ -636,6 +636,9 @@ pub struct OfficialGame {
     /// a bot or an unrated player).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<Option<f64>>,
+    /// When the game was first seen running, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
 }
 
 /// The id under which this server keeps dominion.games game `game`: its record and its

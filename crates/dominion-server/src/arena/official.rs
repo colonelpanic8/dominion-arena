@@ -93,6 +93,13 @@ impl Arena {
                 if let Some(job) = job.filter(|j| &j.game_id == game) {
                     entry.played_by = Some((game.clone(), job.agent, job.options));
                 }
+                if let Some(g) = info.game.as_mut() {
+                    g.started = entry
+                        .started
+                        .as_ref()
+                        .filter(|(s, _)| s == game)
+                        .map(|(_, at)| *at);
+                }
             }
             info.agent = None;
             let changed = entry.info != info;
@@ -327,6 +334,7 @@ mod tests {
             others: vec!["Colony".into()],
             emptied: vec![],
             levels: vec![Some(41.25), None],
+            started: None,
         };
         let mut info = OfficialAccount {
             id: "main".into(),
@@ -338,7 +346,13 @@ mod tests {
             game: Some(game),
         };
         arena.set_official(info.clone(), None, Default::default());
-        assert_eq!(arena.lobby(None).official, [info.clone()]);
+        let listed = arena.lobby(None).official;
+        assert_eq!(listed.len(), 1);
+        let started = listed[0].game.as_ref().and_then(|g| g.started);
+        assert!(started.is_some());
+        let mut expected = info.clone();
+        expected.game.as_mut().unwrap().started = started;
+        assert_eq!(listed, [expected]);
 
         info.game.as_mut().unwrap().running = false;
         let player = |index: u8, name: &str, rank: u32| ResultPlayer {

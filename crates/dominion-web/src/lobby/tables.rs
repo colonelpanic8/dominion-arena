@@ -6,6 +6,7 @@
 
 use super::home::TableStarter;
 use super::rules::TableStatus;
+use super::store;
 use super::who::{Face, agent_title};
 use super::{LobbyFrame, Oval, Tab, join_table, use_lobby, use_toast};
 use crate::account::use_account;
@@ -20,6 +21,8 @@ use dominion_protocol::api::{GameSummary, Progress};
 use dominion_protocol::lobby::{
     Lobby, PlayedBy, SeatAgent, SeatKind, Source, TableSpec, UserKind, UserRef,
 };
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 const REFRESH_MS: u32 = 3000;
 
@@ -119,10 +122,233 @@ pub struct Line {
     pub action: Action,
     /// The official account whose dominion.games game this is.
     pub official: Option<String>,
+    /// When its running game started, in milliseconds since the Unix epoch.
+    pub started: Option<u64>,
     /// Where its running game stands.
     pub progress: Option<Progress>,
     /// The seat its running game waits for.
     pub deciding: Option<u8>,
+}
+
+/// How the Tables tab orders its lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TableSort {
+    #[default]
+    Default,
+    Turn,
+    Vp,
+    Started,
+    Rating,
+    Players,
+    Status,
+}
+
+impl TableSort {
+    pub const ALL: [TableSort; 7] = [
+        TableSort::Default,
+        TableSort::Turn,
+        TableSort::Vp,
+        TableSort::Started,
+        TableSort::Rating,
+        TableSort::Players,
+        TableSort::Status,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TableSort::Default => "default",
+            TableSort::Turn => "turn",
+            TableSort::Vp => "vp",
+            TableSort::Started => "started",
+            TableSort::Rating => "rating",
+            TableSort::Players => "players",
+            TableSort::Status => "status",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TableSort> {
+        TableSort::ALL.into_iter().find(|s| s.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TableSort::Default => "Default",
+            TableSort::Turn => "Turn",
+            TableSort::Vp => "VP",
+            TableSort::Started => "Started",
+            TableSort::Rating => "Rating",
+            TableSort::Players => "Players",
+            TableSort::Status => "Status",
+        }
+    }
+
+    /// Natural starting direction when picked.
+    pub fn default_ascending(self) -> bool {
+        matches!(
+            self,
+            TableSort::Default | TableSort::Players | TableSort::Status
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TablesOrder {
+    pub by: TableSort,
+    pub ascending: bool,
+}
+
+impl Default for TablesOrder {
+    fn default() -> Self {
+        Self::for_key(TableSort::Default)
+    }
+}
+
+impl TablesOrder {
+    pub fn for_key(by: TableSort) -> Self {
+        Self {
+            by,
+            ascending: by.default_ascending(),
+        }
+    }
+
+    pub fn flip(self) -> Self {
+        Self {
+            by: self.by,
+            ascending: !self.ascending,
+        }
+    }
+
+    fn direction_title(self) -> &'static str {
+        match (self.by, self.ascending) {
+            (TableSort::Default, true) => "Tables first, A–Z — click to reverse",
+            (TableSort::Default, false) => "Reversed — click for default order",
+            (TableSort::Turn, false) => "Furthest along first — click for earliest first",
+            (TableSort::Turn, true) => "Earliest first — click for furthest along first",
+            (TableSort::Vp, false) => "Highest VP first — click for lowest first",
+            (TableSort::Vp, true) => "Lowest VP first — click for highest first",
+            (TableSort::Started, false) => "Newest first — click for oldest first",
+            (TableSort::Started, true) => "Oldest first — click for newest first",
+            (TableSort::Rating, false) => "Highest rated first — click for lowest first",
+            (TableSort::Rating, true) => "Lowest rated first — click for highest first",
+            (TableSort::Players, true) => "Fewest players first — click for most first",
+            (TableSort::Players, false) => "Most players first — click for fewest first",
+            (TableSort::Status, true) => "New first — click to reverse",
+            (TableSort::Status, false) => "Post-game first — click to reverse",
+        }
+    }
+}
+
+fn phase_rank(phase: &str) -> u8 {
+    match phase {
+        "start" => 0,
+        "action" => 1,
+        "buy" => 2,
+        "night" => 3,
+        "cleanup" => 4,
+        "end" => 5,
+        _ => 6,
+    }
+}
+
+fn progress_key(line: &Line) -> Option<(u32, u8, bool, u8)> {
+    line.progress
+        .as_ref()
+        .map(|p| (p.turn, p.player, p.extra.is_some(), phase_rank(&p.phase)))
+}
+
+fn vp_key(line: &Line) -> Option<(i32, i32)> {
+    let seats = &line.progress.as_ref()?.seats;
+    let max = seats.iter().map(|s| s.vp).max()?;
+    let total: i32 = seats.iter().map(|s| s.vp).sum();
+    Some((max, total))
+}
+
+fn rating_key(line: &Line) -> Option<(i64, usize, i32)> {
+    let mut sum = 0i64;
+    let mut count = 0usize;
+    let mut max = i32::MIN;
+    for r in line
+        .seats
+        .iter()
+        .filter_map(|s| s.user.as_ref().and_then(|u| u.rating))
+    {
+        sum += i64::from(r);
+        count += 1;
+        max = max.max(r);
+    }
+    (count > 0).then_some((sum, count, max))
+}
+
+fn cmp_opt<T>(
+    a: Option<T>,
+    b: Option<T>,
+    ascending: bool,
+    cmp: impl FnOnce(&T, &T) -> Ordering,
+) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let ord = cmp(&a, &b);
+            if ascending { ord } else { ord.reverse() }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn status_rank(status: TableStatus) -> u8 {
+    match status {
+        TableStatus::New => 0,
+        TableStatus::Running => 1,
+        TableStatus::PostGame => 2,
+    }
+}
+
+fn default_tiebreak(a: &Line, b: &Line) -> Ordering {
+    a.table
+        .is_none()
+        .cmp(&b.table.is_none())
+        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        .then_with(|| a.key().cmp(&b.key()))
+}
+
+/// Orders the Tables tab's lines according to `order`. Lines missing the chosen key (for
+/// example, non-running tables when sorting by turn, VP, started time or rating) always
+/// sort after lines that have it.
+pub fn sort_lines(lines: &mut [Line], order: TablesOrder) {
+    lines.sort_by(|a, b| {
+        let primary = match order.by {
+            TableSort::Default => {
+                let ord = default_tiebreak(a, b);
+                return if order.ascending { ord } else { ord.reverse() };
+            }
+            TableSort::Turn => cmp_opt(progress_key(a), progress_key(b), order.ascending, Ord::cmp),
+            TableSort::Vp => cmp_opt(vp_key(a), vp_key(b), order.ascending, Ord::cmp)
+                .then_with(|| cmp_opt(progress_key(a), progress_key(b), order.ascending, Ord::cmp)),
+            TableSort::Started => cmp_opt(a.started, b.started, order.ascending, Ord::cmp),
+            TableSort::Rating => cmp_opt(
+                rating_key(a),
+                rating_key(b),
+                order.ascending,
+                |&(sa, ca, ma), &(sb, cb, mb)| {
+                    (sa * cb as i64)
+                        .cmp(&(sb * ca as i64))
+                        .then_with(|| ma.cmp(&mb))
+                },
+            ),
+            TableSort::Players => {
+                let ord = a.seats.len().cmp(&b.seats.len());
+                if order.ascending { ord } else { ord.reverse() }
+            }
+            TableSort::Status => {
+                let ord = status_rank(a.status).cmp(&status_rank(b.status));
+                let ord = if order.ascending { ord } else { ord.reverse() };
+                ord.then_with(|| cmp_opt(progress_key(a), progress_key(b), false, Ord::cmp))
+            }
+        };
+        primary.then_with(|| default_tiebreak(a, b))
+    });
 }
 
 impl Line {
@@ -237,6 +463,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             note: spec_note(&t.spec),
             action,
             official: None,
+            started: summary.and_then(|g| g.started),
             progress: summary.and_then(|g| g.progress.clone()),
             deciding: summary.and_then(|g| g.deciding),
         });
@@ -277,6 +504,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
                 Action::None
             },
             official: None,
+            started: g.started,
             progress: g.progress.clone(),
             deciding: g.deciding,
         });
@@ -308,6 +536,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             note: format!("As {} · {rated}", a.account),
             action: Action::Watch,
             official: Some(a.id.clone()),
+            started: g.started,
             progress: None,
             deciding: None,
         });
@@ -342,7 +571,7 @@ pub fn TablesTab() -> Element {
     let mut host = use_signal(String::new);
     let mut players = use_signal(|| [true; 3]);
     let mut statuses = use_signal(|| [true; 3]);
-    let mut sort = use_signal(|| 0u8);
+    let mut sort = use_signal(store::tables_sort);
     let mut peek = use_signal(|| None::<Peek>);
 
     let held = session::all();
@@ -370,22 +599,15 @@ pub fn TablesTab() -> Element {
             .unwrap_or(0)];
         l.title.to_lowercase().starts_with(&prefix) && size && status
     });
-    match sort() {
-        1 => lines.sort_by(|a, b| {
-            a.seats
-                .len()
-                .cmp(&b.seats.len())
-                .then(a.title.cmp(&b.title))
-        }),
-        2 => lines.sort_by(|a, b| {
-            b.seats
-                .len()
-                .cmp(&a.seats.len())
-                .then(a.title.cmp(&b.title))
-        }),
-        _ => lines.sort_by_key(|l| (l.table.is_none(), l.title.to_lowercase())),
-    }
-    let sort_class = ["lb-sorter", "lb-sorter sort-up", "lb-sorter sort-down"][sort() as usize];
+    let order = sort();
+    sort_lines(&mut lines, order);
+    let sort_class = if order == TablesOrder::default() {
+        "lb-sorter"
+    } else if order.ascending {
+        "lb-sorter sort-up"
+    } else {
+        "lb-sorter sort-down"
+    };
     let empty = lines.is_empty();
     let peeked = lines.clone();
     rsx! {
@@ -409,7 +631,38 @@ pub fn TablesTab() -> Element {
                             });
                         },
                     }
-                    div { class: sort_class, title: "Sort", onclick: move |_| sort.set((sort() + 1) % 3) }
+                    div { class: "lb-sort-control",
+                        select {
+                            class: "lb-sort-select",
+                            "aria-label": "Sort tables by",
+                            title: "Sort by",
+                            value: "{order.by.key()}",
+                            onchange: move |e| {
+                                if let Some(by) = TableSort::from_key(&e.value()) {
+                                    let next = TablesOrder::for_key(by);
+                                    sort.set(next);
+                                    store::set_tables_sort(next);
+                                }
+                            },
+                            for kind in TableSort::ALL {
+                                option {
+                                    key: "{kind.key()}",
+                                    value: "{kind.key()}",
+                                    selected: order.by == kind,
+                                    "{kind.label()}"
+                                }
+                            }
+                        }
+                        div {
+                            class: sort_class,
+                            title: "{order.direction_title()}",
+                            onclick: move |_| {
+                                let next = order.flip();
+                                sort.set(next);
+                                store::set_tables_sort(next);
+                            },
+                        }
+                    }
                     for (i, label) in ["2P", "3P", "4P+"].into_iter().enumerate() {
                         Oval {
                             key: "{label}",
