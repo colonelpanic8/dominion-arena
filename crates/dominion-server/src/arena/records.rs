@@ -270,12 +270,11 @@ impl Arena {
                         level,
                     });
             }
-            let Some(account) = &seat.account else {
+            if seat.account.is_none() {
                 continue;
-            };
-            let same = |s: &&mut Sitter| {
-                (s.seat.account.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(account))
-            };
+            }
+            let who = history::player_key(seat);
+            let same = |s: &&mut Sitter| history::player_key(&s.seat) == who;
             let sitter = match played_by.iter_mut().find(same) {
                 Some(s) => s,
                 None => {
@@ -326,6 +325,7 @@ impl Arena {
             voided: q.voided,
             text: q.q.as_deref(),
             vs: q.vs.as_deref(),
+            vs_model: q.vs_model.as_deref(),
             player: q.player.as_deref(),
         };
         let before = q.before.unwrap_or(u64::MAX);

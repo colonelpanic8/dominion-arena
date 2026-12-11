@@ -1456,6 +1456,9 @@ fn filter_records<'a>(
     }
 }
 
+/// One comparison row's tallies, and what played it.
+type PlayerAcc = (ShapeAcc, PlaystyleAcc, Option<SeatAgent>);
+
 /// Computes [`GlobalStats`] over `PastGame`s from the history read model plus cached
 /// [`GameActivity`] keyed by `game.id`.
 pub fn compute_global(
@@ -1470,8 +1473,8 @@ pub fn compute_global(
     let mut overview = ShapeAcc::default();
     let mut playstyle = PlaystyleAcc::default();
     let mut cards: HashMap<String, CardAcc> = HashMap::new();
-    let mut by_player: HashMap<String, (ShapeAcc, PlaystyleAcc, Option<SeatAgent>)> =
-        HashMap::new();
+    // Per account, and for an agent account per model it played under.
+    let mut by_player: HashMap<(String, Option<String>), PlayerAcc> = HashMap::new();
 
     for game in base.into_iter().filter(|g| admits_board_tag(g, query)) {
         let activity = activities.get(&game.id);
@@ -1504,7 +1507,7 @@ pub fn compute_global(
             if !seen_accounts.insert(key.clone()) {
                 continue;
             }
-            let entry = by_player.entry(key).or_default();
+            let entry = by_player.entry((key, player.model_key())).or_default();
             entry.0.add_player(game, player);
             if entry.2.is_none()
                 && let PlayedBy::Agent(a) = &player.played_by
@@ -1520,10 +1523,20 @@ pub fn compute_global(
         }
     }
 
+    let mut models: HashMap<String, u32> = HashMap::new();
+    for (account, _) in by_player.keys() {
+        *models.entry(account.clone()).or_default() += 1;
+    }
     let mut players: Vec<PlayerComparisonRow> = by_player
         .into_iter()
-        .filter_map(|(key, (shape, style, seen_agent))| {
+        .filter_map(|((key, model), (shape, style, seen_agent))| {
             let (user, fallback_agent, rating) = lookup(&key)?;
+            // An account's rating goes with the model it plays now where it played several.
+            let rating = rating.filter(|_| {
+                models[&key] == 1
+                    || model.is_some()
+                        && fallback_agent.as_ref().and_then(SeatAgent::model_key) == model
+            });
             let agent = seen_agent.or(fallback_agent);
             let (shape, win_rate) = shape.finish();
             let style = style.finish();
@@ -1823,6 +1836,66 @@ mod tests {
             model: None,
             held_by: None,
         }
+    }
+
+    #[test]
+    fn an_agent_account_moved_to_another_model_is_compared_once_per_model() {
+        let agent = |model: &str| SeatAgent {
+            agent: "Astra High".into(),
+            model: Some(model.into()),
+            ..SeatAgent::default()
+        };
+        let game = |id: &str, model: &str, astra_rank: u32| {
+            let mut astra = seat_player(1, "Astra High", 0, astra_rank, 10, false, None);
+            astra.played_by = PlayedBy::Agent(agent(model));
+            let ada = seat_player(0, "Ada", 0, 3 - astra_rank, 10, false, None);
+            base_game(id, "provinces", &[], vec![ada, astra])
+        };
+        let games = [
+            game("g1", "gpt-6.2-astra", 1),
+            game("g2", "gpt-6.2-astra", 2),
+            game("g3", "gpt-6-astra", 1),
+        ];
+        let lookup = |k: &str| {
+            let astra = k == "astra high";
+            Some((
+                UserRef {
+                    name: if astra { "Astra High" } else { "Ada" }.into(),
+                    kind: if astra {
+                        UserKind::Bot
+                    } else {
+                        UserKind::Registered
+                    },
+                    rating: Some(1500),
+                    owner: None,
+                    avatar: None,
+                },
+                astra.then(|| agent("gpt-6.2-astra")),
+                Some(1500.0),
+            ))
+        };
+        let global = compute_global(&games, &HashMap::new(), &StatsQuery::default(), lookup);
+        let mut astra: Vec<_> = (global.players.iter())
+            .filter(|p| p.user.name == "Astra High")
+            .map(|p| {
+                let model = p.agent.as_ref().and_then(|a| a.model.clone());
+                (model.unwrap(), p.games, p.wins, p.rating)
+            })
+            .collect();
+        astra.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            astra,
+            [
+                ("gpt-6-astra".to_string(), 1, 1, None),
+                ("gpt-6.2-astra".to_string(), 2, 1, Some(1500.0)),
+            ]
+        );
+        let ada = global
+            .players
+            .iter()
+            .find(|p| p.user.name == "Ada")
+            .unwrap();
+        assert_eq!((ada.games, ada.rating), (3, Some(1500.0)));
     }
 
     fn approx(a: Option<f64>, expected: f64) {

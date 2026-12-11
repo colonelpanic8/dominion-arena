@@ -396,7 +396,7 @@ fn OfficialCard(player: OfficialPlayer) -> Element {
                 div { class: "lb-dg-head lb-list-head", "Played as them here by" }
                 div { class: "lb-dg-rows",
                     for s in played_by.iter() {
-                        SitterRow { key: "{s.seat.account.clone().unwrap_or_default()}", sitter: s.clone() }
+                        SitterRow { key: "{s.seat.account.clone().unwrap_or_default()}/{s.seat.model_key().unwrap_or_default()}", sitter: s.clone() }
                     }
                 }
             }

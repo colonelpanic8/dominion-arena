@@ -92,7 +92,8 @@ pub fn GameBrowser(
     let mut rivals_venue = use_signal(|| None::<Venue>);
     let mut rivals_rated = use_signal(|| true);
     let mut who = use_signal(String::new);
-    let mut vs = use_signal(|| None::<(String, String)>);
+    // The opponent picked in Head to head: its key, model and name as the chip shows it.
+    let mut vs = use_signal(|| None::<(String, Option<String>, String)>);
     let fixed = user.clone();
     let me_now = me.clone();
     let named = player.clone();
@@ -107,7 +108,8 @@ pub fn GameBrowser(
         rated: rated(),
         voided: voided(),
         q: Some(debounced_text()).filter(|t| !t.trim().is_empty()),
-        vs: vs().map(|(key, _)| key),
+        vs: vs().map(|(key, _, _)| key),
+        vs_model: vs().and_then(|(_, model, _)| model),
         limit: Some(PAGE),
         before: None,
     });
@@ -217,7 +219,7 @@ pub fn GameBrowser(
                                 oninput: move |e| text.set(e.value()),
                             }
                         }
-                        if let (Some(name), Some((_, against))) = (&user, vs()) {
+                        if let (Some(name), Some((_, _, against))) = (&user, vs()) {
                             div { class: "lb-h2h-chip", "data-vs": "{against}",
                                 "{name} vs "
                                 b { "{against}" }
@@ -315,7 +317,11 @@ pub fn GameBrowser(
                                 rated: rivals_rated(),
                                 who: who(),
                                 onpick: move |m: Matchup| {
-                                    vs.set(Some((m.key, m.seat.name)));
+                                    let against = match &m.model {
+                                        Some(_) => format!("{} ({})", m.seat.name, caption(&m.seat)),
+                                        None => m.seat.name.clone(),
+                                    };
+                                    vs.set(Some((m.key, m.model, against)));
                                     venue.set(rivals_venue());
                                     rated.set(rivals_rated());
                                     text.set(String::new());
@@ -434,7 +440,7 @@ fn Rivals(
                 p { class: "lb-note", "{n}" }
             }
             for m in shown {
-                Rival { key: "{m.key}", matchup: m.clone(), onpick }
+                Rival { key: "{m.key}/{m.model.clone().unwrap_or_default()}", matchup: m.clone(), onpick }
             }
         }
         if total > 0 {

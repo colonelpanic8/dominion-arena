@@ -1155,7 +1155,7 @@ fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
                         };
                         rsx! {
                             Link {
-                                key: "{p.user.name}",
+                                key: "{p.user.name}/{p.agent.as_ref().and_then(|a| a.model_key()).unwrap_or_default()}",
                                 class: "lb-stats-grid lb-stats-players-grid lb-stats-row lb-stats-player-link",
                                 to: Route::Stats { player: Some(p.user.name.clone()) },
                                 span { class: "lb-stats-who",

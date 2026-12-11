@@ -1184,6 +1184,23 @@ impl From<&AgentSetup> for SeatAgent {
     }
 }
 
+impl SeatAgent {
+    /// Its model, the same however its harness names it: the id in lowercase without an
+    /// effort its harness puts in the id ("gemini-4-neon-high" is "gemini-4-neon").
+    pub fn model_key(&self) -> Option<String> {
+        // An external program (`Program::External`) names what it plays itself.
+        if self.program.as_deref() == Some("Program") {
+            return None;
+        }
+        let model = self.model.as_deref()?.trim().to_lowercase();
+        let base = ["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"]
+            .iter()
+            .find_map(|e| model.strip_suffix(e))
+            .unwrap_or(&model);
+        (!base.is_empty()).then(|| base.to_string())
+    }
+}
+
 /// A finished game.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1303,7 +1320,8 @@ pub struct KeptAccount {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sitter {
-    /// Their seat in the latest of those games: its account and what played it.
+    /// Their seat in the latest of those games: its account and what played it. An agent
+    /// account that played under more than one model is a sitter for each.
     pub seat: PastPlayer,
     pub games: u32,
     /// Games they finished first in, ties included.
@@ -1364,6 +1382,10 @@ pub struct HistoryQuery {
     /// Games against this opponent: a `Matchup::key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vs: Option<String>,
+    /// With `vs`: only games where that opponent was played by this model, a
+    /// `Matchup::model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vs_model: Option<String>,
     /// Games with a seat of this name in the game, whoever played it: a player on
     /// dominion.games.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1399,6 +1421,11 @@ pub struct Matchup {
     pub key: String,
     /// Their seat in the latest of those games: its name, account and what played it.
     pub seat: PastPlayer,
+    /// For one of the server's agents, the model that played them in these games
+    /// (`SeatAgent::model_key`): an agent account that played under more than one model
+    /// has a matchup for each. `HistoryQuery::vs_model` takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub games: u32,
     pub wins: u32,
     pub losses: u32,
@@ -1502,6 +1529,16 @@ pub struct PastPlayer {
     /// For a model's own seat: the account that held it for a time, if one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_by: Option<String>,
+}
+
+impl PastPlayer {
+    /// The model that played it, for one of the server's agents (`SeatAgent::model_key`).
+    pub fn model_key(&self) -> Option<String> {
+        match &self.played_by {
+            PlayedBy::Agent(a) => a.model_key(),
+            _ => None,
+        }
+    }
 }
 
 /// What played a seat.
