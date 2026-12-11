@@ -2,6 +2,7 @@
 //! itself is the server's, and nothing here is a setting).
 
 use super::rules::TableRules;
+use super::tables::TablesOrder;
 use crate::platform;
 use dominion_protocol::lobby::MatchRequest;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ const RULES: &str = "dominion.rules";
 const LAST_KINGDOM: &str = "dominion.lastKingdom";
 const HERE: &str = "dominion.here";
 const SEARCH: &str = "dominion.search";
+const TABLES_SORT: &str = "dominion.tablesSort";
 const ENTERED: &str = "dominion.entered";
 
 /// The rules of the table hosted here last, to start the next one from.
@@ -68,6 +70,19 @@ pub fn search() -> MatchRequest {
 pub fn set_search(request: &MatchRequest) {
     if let Ok(text) = serde_json::to_string(request) {
         platform::storage_set(SEARCH, &text);
+    }
+}
+
+/// How the Tables tab was sorted last.
+pub fn tables_sort() -> TablesOrder {
+    platform::storage_get(TABLES_SORT)
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_tables_sort(order: TablesOrder) {
+    if let Ok(text) = serde_json::to_string(&order) {
+        platform::storage_set(TABLES_SORT, &text);
     }
 }
 

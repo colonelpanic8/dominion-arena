@@ -21,7 +21,7 @@ pub trait GameSource: Send + Sync {
 }
 
 /// Which games to list.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Ask<'a> {
     /// Played by this account (its id).
     pub user: Option<&'a str>,
@@ -35,6 +35,10 @@ pub struct Ask<'a> {
     pub text: Option<&'a str>,
     /// With this opponent: a `Matchup::key`.
     pub vs: Option<&'a str>,
+    /// With `vs` played by this model: a `Matchup::model`, empty for a seat with none.
+    pub vs_model: Option<&'a str>,
+    /// What to fill in of each game before it is asked about: what played its seats.
+    pub complete: Option<&'a dyn Fn(&mut PastGame)>,
     /// With a seat of this name in the game.
     pub player: Option<&'a str>,
 }
@@ -48,7 +52,12 @@ impl Ask<'_> {
             return false;
         }
         if let Some(vs) = self.vs
-            && !game.players.iter().any(|p| key(p).eq_ignore_ascii_case(vs))
+            && !game.players.iter().any(|p| {
+                key(p).eq_ignore_ascii_case(vs)
+                    && self.vs_model.is_none_or(|m| {
+                        p.model_key().unwrap_or_default() == m.trim().to_lowercase()
+                    })
+            })
         {
             return false;
         }
@@ -110,8 +119,11 @@ impl HistoryModel {
                 let page = source.page(ask.user, cursor, PAGE.min(SCAN - read))?;
                 let full = page.len() == PAGE.min(SCAN - read);
                 read += page.len();
-                for game in page {
+                for mut game in page {
                     cursor = game.ended;
+                    if let Some(complete) = ask.complete {
+                        complete(&mut game);
+                    }
                     if ask.admits(&game, text.as_deref()) {
                         found.push(game);
                         matched += 1;
@@ -168,6 +180,13 @@ fn key(p: &PastPlayer) -> &str {
     p.account.as_deref().unwrap_or(&p.name)
 }
 
+/// Who played a seat, told apart wherever a record is kept per player: its account (else
+/// its name in the game) in lowercase, and for one of the server's agents the model, as an
+/// agent account may have played under more than one.
+pub(super) fn player_key(p: &PastPlayer) -> (String, Option<String>) {
+    (key(p).to_lowercase(), p.model_key())
+}
+
 /// Account `name`'s record against each opponent in `games` (newest first), most games
 /// together first, then the latest met. A game where they sat more than once counts
 /// their first seat, and none against themselves; a voided game counts for no one.
@@ -182,26 +201,25 @@ pub fn head_to_head(games: &[PastGame], name: &str) -> Vec<Matchup> {
 /// The record of the seats `mine` picks against each opponent in `games`, as
 /// [`head_to_head`] counts it.
 pub fn head_to_head_of(games: &[PastGame], mine: impl Fn(&PastPlayer) -> bool) -> Vec<Matchup> {
-    let mut by_key: HashMap<String, Matchup> = HashMap::new();
+    let mut by_key: HashMap<(String, Option<String>), Matchup> = HashMap::new();
     for game in games.iter().filter(|g| g.voided.is_none()) {
         let Some(me) = game.players.iter().find(|p| mine(p)) else {
             continue;
         };
         for them in game.players.iter().filter(|p| !mine(p)) {
-            let m = by_key
-                .entry(key(them).to_lowercase())
-                .or_insert_with(|| Matchup {
-                    key: key(them).to_string(),
-                    seat: PastPlayer {
-                        agent: None,
-                        ..them.clone()
-                    },
-                    games: 0,
-                    wins: 0,
-                    losses: 0,
-                    ties: 0,
-                    last: game.ended,
-                });
+            let m = by_key.entry(player_key(them)).or_insert_with(|| Matchup {
+                key: key(them).to_string(),
+                seat: PastPlayer {
+                    agent: None,
+                    ..them.clone()
+                },
+                model: them.model_key(),
+                games: 0,
+                wins: 0,
+                losses: 0,
+                ties: 0,
+                last: game.ended,
+            });
             m.games += 1;
             match me.rank.cmp(&them.rank) {
                 std::cmp::Ordering::Less => m.wins += 1,
@@ -215,6 +233,7 @@ pub fn head_to_head_of(games: &[PastGame], mine: impl Fn(&PastPlayer) -> bool) -
         (b.games.cmp(&a.games))
             .then(b.last.cmp(&a.last))
             .then(a.key.cmp(&b.key))
+            .then(a.model.cmp(&b.model))
     });
     all
 }
@@ -485,5 +504,64 @@ mod tests {
         assert!(!Ask::default().admits(&games[5], None));
         assert!(with_voided.admits(&games[5], None));
         assert!(!rated.admits(&rated_voided, None));
+    }
+
+    #[test]
+    fn an_agent_account_moved_to_another_model_is_an_opponent_for_each() {
+        let on = |ended: u64, program: &str, model: Option<&str>, rank: u32| {
+            let mut g = game(
+                Venue::Arena,
+                ended,
+                &["Ada", "Astra High"],
+                "Village",
+                false,
+            );
+            g.players[0].rank = 3 - rank;
+            g.players[1].rank = rank;
+            g.players[1].played_by = PlayedBy::Agent(SeatAgent {
+                agent: "Astra High".into(),
+                program: Some(program.into()),
+                model: model.map(String::from),
+                ..SeatAgent::default()
+            });
+            g
+        };
+        let games = [
+            on(5, "OpenAI", Some("gpt-6.2-astra"), 1),
+            on(4, "Antigravity", Some("gpt-6.2-astra-high"), 1),
+            on(3, "OpenAI", Some("gpt-6-astra"), 2),
+            on(2, "OpenAI", Some("gpt-6-astra-max"), 2),
+            on(1, "OpenAI", None, 2),
+        ];
+        let rows: Vec<_> = head_to_head(&games, "Ada")
+            .into_iter()
+            .map(|m| (m.model, m.games, m.wins, m.losses))
+            .collect();
+        let row = |model: Option<&str>, games, wins, losses| {
+            (model.map(String::from), games, wins, losses)
+        };
+        assert_eq!(
+            rows,
+            [
+                row(Some("gpt-6.2-astra"), 2, 0, 2),
+                row(Some("gpt-6-astra"), 1, 1, 0),
+                row(Some("gpt-6-astra-max"), 1, 1, 0),
+                row(None, 1, 1, 0),
+            ]
+        );
+        let vs = |model| Ask {
+            vs: Some("Astra High"),
+            vs_model: Some(model),
+            ..Ask::default()
+        };
+        let admitted = |model| {
+            (games.iter())
+                .filter(|g| vs(model).admits(g, None))
+                .map(|g| g.ended)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(admitted("GPT-6-Astra"), [3]);
+        assert_eq!(admitted("gpt-6.2-astra"), [5, 4]);
+        assert_eq!(admitted(""), [1]);
     }
 }

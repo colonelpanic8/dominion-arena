@@ -5,7 +5,7 @@
 mod common;
 
 use common::card_db;
-use dominion_protocol::api::{DealSlot, GameSummary, Progress};
+use dominion_protocol::api::{DealSlot, GameSummary, Progress, SeatProgress};
 use dominion_protocol::lobby::{
     Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo, Searching, SeatAgent, SeatEdit,
     SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
@@ -14,7 +14,7 @@ use dominion_web::lobby::rules::{
     KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
     free_seat_name, search, seat_edits, selectable, waiting_for,
 };
-use dominion_web::lobby::tables::{Action, SeatMark, listing};
+use dominion_web::lobby::tables::{Action, SeatMark, TableSort, TablesOrder, listing, sort_lines};
 
 fn sets() -> Vec<String> {
     expansions(&card_db())
@@ -241,6 +241,7 @@ fn game(id: &str, names: &[&str], running: bool, watchable: bool) -> GameSummary
         watchable,
         users: names.iter().map(|n| Some(user(n))).collect(),
         agents: vec![],
+        started: None,
         progress: None,
     }
 }
@@ -446,6 +447,7 @@ fn a_running_official_game_is_listed_for_watching() {
         others: vec![],
         emptied: vec![],
         levels: vec![],
+        started: None,
     };
     let account = |id: &str, running| OfficialAccount {
         id: id.into(),
@@ -478,6 +480,274 @@ fn a_running_official_game_is_listed_for_watching() {
         [
             SeatMark::Player("Rival".into()),
             SeatMark::Agent("Claude".into())
+        ]
+    );
+}
+
+#[test]
+fn tables_sort_by_progress_vp_started_rating_players_and_status() {
+    let rated = |name: &str, rating: Option<i32>| UserRef {
+        name: name.into(),
+        rating,
+        ..UserRef::default()
+    };
+    let mut t_new = info("t_new", vec![player("Zed", false), TableSeat::default()]);
+    t_new.seats[0].user = Some(rated("Zed", Some(1600)));
+
+    let mut t_post = info("t_post", vec![player("Ada", false), player("Bea", false)]);
+    t_post.last_game = Some("g_old".into());
+
+    let seat_vp = |vp| SeatProgress {
+        vp,
+        owned: Default::default(),
+    };
+
+    let mut g_early = game("g_early", &["Cam", "Dan"], true, true);
+    g_early.users = vec![
+        Some(rated("Cam", Some(1800))),
+        Some(rated("Dan", Some(1600))),
+    ];
+    g_early.started = Some(3000);
+    g_early.progress = Some(Progress {
+        player: 0,
+        turn: 5,
+        extra: None,
+        phase: "action".into(),
+        seats: vec![seat_vp(3), seat_vp(3)],
+    });
+
+    let mut g_mid_buy = game("g_mid_buy", &["Eli", "Fay", "Gus"], true, true);
+    g_mid_buy.users = vec![
+        Some(rated("Eli", Some(1900))),
+        Some(rated("Fay", Some(1700))),
+        Some(rated("Gus", Some(1500))),
+    ];
+    g_mid_buy.started = Some(2000);
+    g_mid_buy.progress = Some(Progress {
+        player: 0,
+        turn: 5,
+        extra: None,
+        phase: "buy".into(),
+        seats: vec![seat_vp(12), seat_vp(9), seat_vp(6)],
+    });
+
+    let mut g_mid_extra = game("g_mid_extra", &["Hal", "Ida"], true, true);
+    g_mid_extra.users = vec![Some(rated("Hal", Some(1500))), Some(rated("Ida", None))];
+    g_mid_extra.started = Some(1500);
+    g_mid_extra.progress = Some(Progress {
+        player: 0,
+        turn: 5,
+        extra: Some("Outpost".into()),
+        phase: "action".into(),
+        seats: vec![seat_vp(12), seat_vp(11)],
+    });
+
+    let mut g_late = game("g_late", &["Jo", "Kim", "Lu", "Mo"], true, true);
+    g_late.users = vec![
+        Some(rated("Jo", Some(2000))),
+        Some(rated("Kim", Some(2000))),
+        Some(rated("Lu", Some(2000))),
+        Some(rated("Mo", Some(2000))),
+    ];
+    g_late.started = Some(1000);
+    g_late.progress = Some(Progress {
+        player: 2,
+        turn: 14,
+        extra: None,
+        phase: "cleanup".into(),
+        seats: vec![seat_vp(36), seat_vp(30), seat_vp(24), seat_vp(18)],
+    });
+
+    let lobby = Lobby {
+        version: 1,
+        you: None,
+        online: 0,
+        searching: Searching::default(),
+        tables: vec![t_new, t_post],
+        table: None,
+        queue: None,
+        games: vec![],
+        house: Default::default(),
+        official: vec![],
+    };
+    let games = [g_early, g_mid_buy, g_mid_extra, g_late];
+    let base = listing(&lobby, &games, &|_| false);
+
+    let ordered = |order: TablesOrder| -> Vec<String> {
+        let mut lines = base.clone();
+        sort_lines(&mut lines, order);
+        lines
+            .into_iter()
+            .map(|l| l.table.or(l.game).unwrap())
+            .collect()
+    };
+
+    // Default: tables first (A-Z), then standalone games (A-Z).
+    assert_eq!(
+        ordered(TablesOrder::default()),
+        [
+            "t_post",
+            "t_new",
+            "g_early",
+            "g_mid_buy",
+            "g_mid_extra",
+            "g_late"
+        ]
+    );
+    assert_eq!(
+        ordered(TablesOrder::default().flip()),
+        [
+            "g_late",
+            "g_mid_extra",
+            "g_mid_buy",
+            "g_early",
+            "t_new",
+            "t_post"
+        ]
+    );
+
+    // Turn: furthest along first by default; non-running tables stay at the bottom either way.
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Turn)),
+        [
+            "g_late",
+            "g_mid_extra",
+            "g_mid_buy",
+            "g_early",
+            "t_post",
+            "t_new"
+        ]
+    );
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Turn).flip()),
+        [
+            "g_early",
+            "g_mid_buy",
+            "g_mid_extra",
+            "g_late",
+            "t_post",
+            "t_new"
+        ]
+    );
+
+    // VP: highest max VP first, tiebreaking by total VP (g_mid_buy: 12/27 vs g_mid_extra: 12/23).
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Vp)),
+        [
+            "g_late",
+            "g_mid_buy",
+            "g_mid_extra",
+            "g_early",
+            "t_post",
+            "t_new"
+        ]
+    );
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Vp).flip()),
+        [
+            "g_early",
+            "g_mid_extra",
+            "g_mid_buy",
+            "g_late",
+            "t_post",
+            "t_new"
+        ]
+    );
+
+    // Started: newest first by default, oldest first when flipped; non-running last either way.
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Started)),
+        [
+            "g_early",
+            "g_mid_buy",
+            "g_mid_extra",
+            "g_late",
+            "t_post",
+            "t_new"
+        ]
+    );
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Started).flip()),
+        [
+            "g_late",
+            "g_mid_extra",
+            "g_mid_buy",
+            "g_early",
+            "t_post",
+            "t_new"
+        ]
+    );
+
+    // Rating: exact average rating (g_late 2000, g_mid_buy 1700 max 1900, g_early 1700 max 1800,
+    // t_new 1600, g_mid_extra 1500, t_post unrated -> last).
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Rating)),
+        [
+            "g_late",
+            "g_mid_buy",
+            "g_early",
+            "t_new",
+            "g_mid_extra",
+            "t_post"
+        ]
+    );
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Rating).flip()),
+        [
+            "g_mid_extra",
+            "t_new",
+            "g_early",
+            "g_mid_buy",
+            "g_late",
+            "t_post"
+        ]
+    );
+
+    // Players: 2P -> 3P -> 4P+ by default.
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Players)),
+        [
+            "t_post",
+            "t_new",
+            "g_early",
+            "g_mid_extra",
+            "g_mid_buy",
+            "g_late"
+        ]
+    );
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Players).flip()),
+        [
+            "g_late",
+            "g_mid_buy",
+            "t_post",
+            "t_new",
+            "g_early",
+            "g_mid_extra"
+        ]
+    );
+
+    // Status: New -> Running (furthest turn first) -> Post-game.
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Status)),
+        [
+            "t_new",
+            "g_late",
+            "g_mid_extra",
+            "g_mid_buy",
+            "g_early",
+            "t_post"
+        ]
+    );
+    assert_eq!(
+        ordered(TablesOrder::for_key(TableSort::Status).flip()),
+        [
+            "t_post",
+            "g_late",
+            "g_mid_extra",
+            "g_mid_buy",
+            "g_early",
+            "t_new"
         ]
     );
 }

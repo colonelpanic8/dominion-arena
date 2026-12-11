@@ -168,7 +168,10 @@ impl CatalogSpec {
         let found = match self.program {
             Program::Claude => claude_catalog(&dir)?,
             Program::Codex => codex_catalog(&read(&dir.join("models_cache.json"))?, false)?,
-            Program::OpenAi => codex_catalog(&read(&dir.join("models_cache.json"))?, true)?,
+            Program::OpenAi => codex_catalog(
+                &read(&dir.join("models_cache.json"))?,
+                self.api_key_env.is_some(),
+            )?,
             Program::Antigravity => {
                 let mut cmd = std::process::Command::new(self.command.as_deref().unwrap_or("agy"));
                 cmd.arg("models");
@@ -1106,5 +1109,125 @@ mod tests {
         assert_eq!(offered[2].0.model_version.as_deref(), Some("0eaecdd1"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openai_catalog_only_requires_api_support_with_an_api_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            json!({"models": [
+                {"slug": "gpt-7-preview", "display_name": "GPT-7-Preview", "visibility": "list",
+                 "priority": 1, "supported_in_api": false,
+                 "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list",
+                 "priority": 2, "supported_in_api": true,
+                 "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-5.6-luna", "display_name": "GPT-5.6-Luna", "visibility": "list",
+                 "priority": 3, "supported_in_api": true,
+                 "supported_reasoning_levels": [{"effort": "high"}]},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut chatgpt = catalog(Program::OpenAi);
+        chatgpt.auth_dir = Some(dir.path().to_path_buf());
+        chatgpt.exclude = vec!["gpt-5*".into()];
+        let chatgpt_ids: Vec<String> = chatgpt
+            .discover()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(chatgpt_ids, ["gpt-7-preview", "gpt-6.3-astra"]);
+
+        let mut api = chatgpt;
+        api.api_key_env = Some("OPENAI_API_KEY".into());
+        let api_ids: Vec<String> = api.discover().unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(api_ids, ["gpt-6.3-astra"]);
+    }
+
+    #[test]
+    fn new_model_version_gets_separate_on_demand_agents() {
+        use dominion_protocol::lobby::InferenceSpeed::Fast;
+        let provider = catalog(Program::OpenAi);
+        let astra_63 = Found {
+            speeds: vec![Fast],
+            ..found(
+                "gpt-6.3-astra",
+                "GPT-6.3-Astra",
+                &[
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "ultra",
+                    "persistent",
+                ],
+            )
+        };
+        let astra_62 = Found {
+            speeds: vec![Fast],
+            ..found("gpt-6.2-astra", "GPT-6.2-Astra", &["high"])
+        };
+        let pinned_62 = AgentSpec {
+            name: "Astra High".into(),
+            ..provider.agent(&astra_62, Some("high"))
+        };
+        let offered = offers(&[pinned_62], &[(provider, vec![astra_63, astra_62])]);
+        let entries: Vec<_> = offered
+            .iter()
+            .map(|(spec, offer)| {
+                (
+                    spec.name.as_str(),
+                    spec.model.as_deref(),
+                    spec.effort.as_deref(),
+                    offer.on_demand,
+                    offer.model.as_ref().unwrap().speeds.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (
+                    "GPT-6.3-Astra Low",
+                    Some("gpt-6.3-astra"),
+                    Some("low"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "GPT-6.3-Astra Medium",
+                    Some("gpt-6.3-astra"),
+                    Some("medium"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "GPT-6.3-Astra High",
+                    Some("gpt-6.3-astra"),
+                    Some("high"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "GPT-6.3-Astra XHigh",
+                    Some("gpt-6.3-astra"),
+                    Some("xhigh"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "Astra High",
+                    Some("gpt-6.2-astra"),
+                    Some("high"),
+                    false,
+                    vec![Fast]
+                ),
+            ]
+        );
     }
 }

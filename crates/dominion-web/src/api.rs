@@ -412,6 +412,9 @@ pub async fn history(q: &HistoryQuery) -> Result<History> {
     if let Some(vs) = &q.vs {
         url.push_str(&format!("&vs={}", encode(vs)));
     }
+    if let Some(model) = &q.vs_model {
+        url.push_str(&format!("&vsModel={}", encode(model)));
+    }
     if let Some(player) = &q.player {
         url.push_str(&format!("&player={}", encode(player)));
     }

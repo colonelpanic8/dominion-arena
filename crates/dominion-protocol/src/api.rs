@@ -157,6 +157,9 @@ pub struct GameSummary {
     /// Per seat: the server's agent playing it, if one is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<Option<SeatAgent>>,
+    /// When the game started, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     /// Where a running game stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,

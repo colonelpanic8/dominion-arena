@@ -1080,6 +1080,10 @@ fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
         };
         ord.then_with(|| b.games.cmp(&a.games))
             .then_with(|| a.user.name.cmp(&b.user.name))
+            .then_with(|| {
+                let model = |p: &PlayerComparisonRow| p.agent.as_ref().and_then(|a| a.model_key());
+                model(a).cmp(&model(b))
+            })
     });
 
     let mut toggle = move |col: PlayerSort| {
@@ -1155,7 +1159,7 @@ fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
                         };
                         rsx! {
                             Link {
-                                key: "{p.user.name}",
+                                key: "{p.user.name}/{p.agent.as_ref().and_then(|a| a.model_key()).unwrap_or_default()}",
                                 class: "lb-stats-grid lb-stats-players-grid lb-stats-row lb-stats-player-link",
                                 to: Route::Stats { player: Some(p.user.name.clone()) },
                                 span { class: "lb-stats-who",

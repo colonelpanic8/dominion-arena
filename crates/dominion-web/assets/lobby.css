@@ -543,13 +543,33 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-host-input { width: 15vw; height: 3vh; padding: .5vw; font-size: 3vh; margin: 0 1vw 0 0; }
 .lb-refresh, .lb-sorter {
   position: relative;
+  flex-shrink: 0;
   width: 4vh;
   height: 4vh;
   margin: 0 1vh 0 1vw;
   cursor: pointer;
   background: var(--copper-dark) var(--dc-lb-copper-small) center / 100% 100% no-repeat;
 }
-.lb-refresh { margin-left: 12vw; }
+.lb-refresh { margin-left: auto; }
+.lb-sort-control {
+  display: flex;
+  align-items: center;
+  gap: .6vh;
+  margin: 0 1vh 0 .6vw;
+}
+.lb-sort-control .lb-sorter { margin: 0; }
+.lb-sort-select {
+  height: 4vh;
+  padding: 0 .8vh;
+  background: rgba(0, 0, 0, .4);
+  border: 2px solid #524f4f;
+  border-radius: 0;
+  color: var(--text);
+  font: 1.9vh var(--ui);
+  cursor: pointer;
+}
+.lb-sort-select:hover, .lb-sort-select:focus { border-color: var(--copper); color: #fff; outline: none; }
+.lb-sort-select option { background: #111; color: #fff; }
 .lb-refresh::after, .lb-sorter::after {
   content: "";
   position: absolute;

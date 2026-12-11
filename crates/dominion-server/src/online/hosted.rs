@@ -835,6 +835,7 @@ impl Web {
                     .collect(),
                 others: crate::setup_cards::setup_cards(v),
                 emptied: crate::setup_cards::emptied(v),
+                started: None,
             })
         });
         let info = OfficialAccount {
