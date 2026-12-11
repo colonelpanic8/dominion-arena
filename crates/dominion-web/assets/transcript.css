@@ -208,3 +208,54 @@ dialog.transcript-full .transcript-heading > button { padding: .5em 1.6em; font-
 @keyframes analyst-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .analyst-line .dot-model { animation: none; } }
 .dt-root .agent-notes:has(.analyst):has(~ .transcript-pane) { max-height: 72%; }
+
+/* Keep the opening within reach even when both the notes and the timeline scroll. */
+button.opening-button {
+  flex: none;
+  width: 100%;
+  padding: .45em .8em;
+  border: 1px solid var(--gold-deep);
+  border-radius: .25em;
+  background: color-mix(in srgb, var(--gold) 9%, transparent);
+  color: var(--gold-pale);
+  font: 700 1em/1.25 var(--ui);
+}
+button.opening-button:hover { background: color-mix(in srgb, var(--gold) 18%, transparent); }
+.transcript-side .opening-button { margin-bottom: 1em; }
+dialog.kingdom-analysis {
+  box-sizing: border-box;
+  width: min(76rem, 94vw);
+  max-height: 88dvh;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--gold-deep);
+  border-radius: .45em;
+  background: var(--bg);
+  color: var(--text);
+  font: 1rem/1.45 var(--ui);
+  text-align: left;
+  text-shadow: none;
+  user-select: text;
+}
+dialog.kingdom-analysis::backdrop { background: #000a; }
+.kingdom-analysis > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5em;
+  padding: .8em 1em;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg);
+}
+.kingdom-analysis h2 { margin: 0; color: var(--gold-pale); font: 1.45em var(--title); }
+.opening-seats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28em), 1fr)); gap: 1em; padding: 1em; }
+.opening-seat { min-width: 0; padding: .85em 1em; border-top: 3px solid var(--seat); background: rgba(255,255,255,.05); overflow-wrap: anywhere; }
+.opening-seat:only-child { width: 100%; max-width: 48em; box-sizing: border-box; justify-self: center; }
+.opening-seat h3 { margin: 0; font-size: 1.1em; }
+.opening-seat h4, .opening-seat summary { margin: 1em 0 0; font: 700 1em var(--ui); color: var(--gold-pale); }
+.opening-seat summary { cursor: pointer; }
+.opening-seat .analyst-entry { margin-top: 1.2em; }

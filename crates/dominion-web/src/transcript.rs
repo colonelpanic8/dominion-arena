@@ -2,10 +2,11 @@
 //! (`AgentsPane`), over it in full, or on a page of its own.
 
 mod analyst;
+mod opening;
 
 use crate::api;
 use crate::app::Route;
-use crate::notes::{Note, NoteKind, Standing, Turns};
+use crate::notes::{Note, NoteKind, Notes, Standing, Turns};
 use dioxus::prelude::*;
 use dominion_protocol::card_words::expand_card_name_forms;
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
@@ -153,6 +154,7 @@ fn took(ms: u64) -> String {
 
 async fn refresh(
     mut timeline: Signal<Timeline>,
+    mut collect: Option<Signal<Notes>>,
     game: &str,
     token: Option<&str>,
 ) -> api::Result<()> {
@@ -161,6 +163,9 @@ async fn refresh(
         let page = api::transcript(game, token, after).await?;
         let more = page.more;
         if page.next > after || !page.entries.is_empty() {
+            if let Some(notes) = &mut collect {
+                notes.write().merge_transcript(&page);
+            }
             timeline.write().merge(page);
         }
         if !more {
@@ -225,11 +230,15 @@ fn clock(time: u64) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Feed {
     pub timeline: Signal<Timeline>,
+    notes: Signal<Notes>,
     pub error: Signal<Option<String>>,
     pub ready: Signal<bool>,
 }
 
-pub fn use_feed(game: Memo<Option<String>>) -> Feed {
+pub fn use_feed(game: Memo<Option<String>>, game_notes: Option<Signal<Notes>>) -> Feed {
+    // On the standalone transcript page the table isn't already following the notes.
+    let notes = use_signal(Notes::default);
+    let mut collect = game_notes.is_none().then_some(notes);
     let mut timeline = use_signal(Timeline::default);
     let mut error = use_signal(|| None::<String>);
     let mut ready = use_signal(|| false);
@@ -242,6 +251,9 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
             let Some(game) = game else { return };
             if loaded.peek().as_ref() != Some(&game) {
                 timeline.set(Timeline::default());
+                if let Some(notes) = &mut collect {
+                    notes.set(Notes::default());
+                }
                 ready.set(false);
                 error.set(None);
                 loaded.set(Some(game.clone()));
@@ -249,7 +261,7 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
             let token = crate::session::seats(&game)
                 .first()
                 .map(|s| s.token.clone());
-            match refresh(timeline, &game, token.as_deref()).await {
+            match refresh(timeline, collect, &game, token.as_deref()).await {
                 Ok(()) => {
                     error.set(None);
                     ready.set(true);
@@ -265,7 +277,7 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
                     // Coalesce streaming token bursts into one page fetch and render.
                     crate::platform::sleep(150).await;
                     while receive.try_recv().is_ok() {}
-                    match refresh(timeline, &game, token.as_deref()).await {
+                    match refresh(timeline, collect, &game, token.as_deref()).await {
                         Ok(()) => error.set(None),
                         Err(e) => error.set(Some(e.to_string())),
                     }
@@ -279,6 +291,7 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
     });
     Feed {
         timeline,
+        notes: game_notes.unwrap_or(notes),
         error,
         ready,
     }
@@ -357,7 +370,7 @@ const DESCRIPTION: &str = "Everything each model was given and everything it ret
 #[component]
 pub fn TranscriptPage(id: String) -> Element {
     let game = use_signal(move || id);
-    let feed = use_feed(use_memo(move || Some(game())));
+    let feed = use_feed(use_memo(move || Some(game())), None);
     let show = use_show();
     use_follow(
         feed,
@@ -399,6 +412,7 @@ fn Full(feed: Feed, show: Show, game: String, children: Element) -> Element {
             }
             div { class:"transcript-body",
                 aside { class:"transcript-side",
+                    opening::KingdomAnalysis { feed, show }
                     section { class:"panel", role:"group", "aria-label":"Seats",
                         h3 { "Seats" }
                         Seats { feed, show }
@@ -742,23 +756,16 @@ fn Said(
 /// the turn it is from and the earlier ones under it. A game looked back at has them as
 /// they stood at the point shown. Nothing for a game whose agents said none of it.
 #[component]
-pub fn AgentNotes() -> Element {
+pub fn AgentNotes(feed: Feed, show: Show) -> Element {
     let ctx = crate::game::use_game();
     let picked: Picked = use_signal(|| None);
     let whole = ctx.notes.read();
     let state = ctx.state.read();
-    let past = (ctx.offers.read().looking_back()).then(|| whole.before(state.log_from()));
+    let end = ctx.offers.read().looking_back().then(|| state.log_from());
+    let past = end.map(|end| whole.before(end));
     let notes = past.as_ref().unwrap_or(&whole);
     let turns = Turns::of(&state.log);
     let seats = notes.agents();
-    if seats.is_empty() {
-        return rsx! {
-            if !whole.agents().is_empty() {
-                style { {CSS} }
-                p { class: "agent-notes agent-notes-none", "The agents have said nothing yet." }
-            }
-        };
-    }
     let when = |n: &Note| turns.name(n.seq, n.seat).unwrap_or_default();
     let ago = |n: &Note| match turns.since(n.seq, n.seat) {
         0 => String::new(),
@@ -805,19 +812,28 @@ pub fn AgentNotes() -> Element {
     let rounds = turns.rounds();
     rsx! {
         style { {CSS} }
-        div { class: "agent-notes",
-            for (seat, agent) in seats.iter().map(|(seat, agent)| (*seat, agent.clone())) {
-                section { key: "{seat}", class: "agent-note-seat {now(seat)}", "data-seat": "{seat}",
-                    span { class: "trace-agent", style: "--seat: var(--seat-{seat % 6})",
-                        span { class: "seat-dot" } "P{seat + 1} · {agent}"
+        if end.is_none() || !seats.is_empty() {
+            opening::KingdomAnalysis { feed, show, end }
+        }
+        if seats.is_empty() {
+            if !whole.agents().is_empty() {
+                p { class: "agent-notes agent-notes-none", "The agents have said nothing yet." }
+            }
+        } else {
+            div { class: "agent-notes",
+                for (seat, agent) in seats.iter().map(|(seat, agent)| (*seat, agent.clone())) {
+                    section { key: "{seat}", class: "agent-note-seat {now(seat)}", "data-seat": "{seat}",
+                        span { class: "trace-agent", style: "--seat: var(--seat-{seat % 6})",
+                            span { class: "seat-dot" } "P{seat + 1} · {agent}"
+                        }
+                        Said { kind: NoteKind::Read, seat, entries: entries(seat, NoteKind::Read), picked,
+                            StandingChart { seat, points: charted.remove(&seat).unwrap_or_default(), rounds: rounds.clone(), picked }
+                        }
+                        for kind in [NoteKind::Plan, NoteKind::Why] {
+                            Said { key: "{kind.label()}", kind, seat, entries: entries(seat, kind), picked }
+                        }
+                        {analyst::evaluations(&notes.evaluations, seat)}
                     }
-                    Said { kind: NoteKind::Read, seat, entries: entries(seat, NoteKind::Read), picked,
-                        StandingChart { seat, points: charted.remove(&seat).unwrap_or_default(), rounds: rounds.clone(), picked }
-                    }
-                    for kind in [NoteKind::Plan, NoteKind::Why] {
-                        Said { key: "{kind.label()}", kind, seat, entries: entries(seat, kind), picked }
-                    }
-                    {analyst::evaluations(&notes.evaluations, seat)}
                 }
             }
         }
@@ -911,6 +927,92 @@ mod tests {
                 text: text.into(),
                 append,
             },
+        }
+    }
+
+    #[test]
+    fn kingdom_analysis_shows_the_selected_players_opening_after_updates() {
+        use dioxus::dioxus_core::Mutation;
+        let mut dom = VirtualDom::new(|| {
+            let page = Page {
+                entries: vec![
+                    entry(1, 1, 0, Kind::Reasoning, "r", "Other seat", false),
+                    entry(2, 2, 1, Kind::Action, "a", "Look up Village", false),
+                    entry(3, 3, 1, Kind::Reasoning, "r", "Compare openings", false),
+                    entry(4, 4, 1, Kind::Message, "m", "Build for draw", false),
+                    entry(5, 5, 1, Kind::Plan, "p", "Village engine", false),
+                    entry(6, 6, 1, Kind::Action, "buy", "Buy Village", false),
+                    entry(7, 7, 1, Kind::Game, "game/3", "Bought", false),
+                    entry(8, 8, 1, Kind::Reasoning, "r2", "Later reasoning", false),
+                    entry(9, 9, 1, Kind::Plan, "p2", "New plan", false),
+                    entry(10, 10, 1, Kind::Action, "buy2", "Buy Gold", false),
+                    entry(
+                        11,
+                        11,
+                        1,
+                        Kind::Result,
+                        "advice",
+                        "Opening analyst (initial kingdom): Prioritize trashing.\n\nDECISION",
+                        false,
+                    ),
+                    entry(
+                        12,
+                        12,
+                        1,
+                        Kind::Result,
+                        "update",
+                        "Strategy analyst (turn 5): Start greening.\n\nDECISION",
+                        false,
+                    ),
+                ],
+                next: 12,
+                more: false,
+            };
+            let notes = use_signal(|| {
+                let mut notes = Notes::default();
+                notes.merge_transcript(&page);
+                notes
+            });
+            let timeline = use_signal(|| {
+                let mut timeline = Timeline::default();
+                timeline.merge(page);
+                timeline
+            });
+            let feed = Feed {
+                timeline,
+                notes,
+                error: use_signal(|| None),
+                ready: use_signal(|| true),
+            };
+            let show = Show {
+                seat: use_signal(|| Some(1)),
+                ..use_show()
+            };
+            rsx! { opening::Openings { feed, show } }
+        });
+        let edits = dom.rebuild_to_vec().edits;
+        let text: Vec<_> = edits
+            .iter()
+            .filter_map(|e| match e {
+                Mutation::CreateTextNode { value, .. } => Some(value.as_str()),
+                _ => None,
+            })
+            .collect();
+        for shown in [
+            "Village engine",
+            "Build for draw",
+            "Compare openings",
+            "Prioritize trashing.",
+        ] {
+            assert!(text.contains(&shown), "{text:?}");
+        }
+        for hidden in [
+            "Other seat",
+            "Later reasoning",
+            "New plan",
+            "Start greening.",
+        ] {
+            assert!(!text.contains(&hidden), "{text:?}");
         }
     }
 

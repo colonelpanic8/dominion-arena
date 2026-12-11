@@ -10,6 +10,7 @@ use dominion_protocol::transcript::{
     EvaluationStatus, TranscriptEntry, TranscriptKind as Kind, TranscriptPage,
 };
 use futures_util::StreamExt;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +162,9 @@ impl Said {
 struct Seat {
     /// What the model has written since its last move, by block.
     messages: Vec<(String, String)>,
+    /// The full reply before the first move, even when that move has its own why.
+    opening: Option<String>,
+    first_move: Option<usize>,
     /// The notes of the move being made.
     saying: Said,
     /// The last move's, waiting for a log line.
@@ -171,6 +175,22 @@ struct Seat {
     /// after the last the seat was shown. A seat hears of its turn's last move only
     /// once it is asked again, a turn of every other player's later.
     waiting: Vec<Note>,
+}
+
+impl Seat {
+    fn opening_move(&self) -> bool {
+        self.first_move.is_none() && self.moved.is_none()
+    }
+
+    fn written(&self) -> Option<String> {
+        let blocks: Vec<_> = self
+            .messages
+            .iter()
+            .map(|(_, text)| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect();
+        (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,7 +261,28 @@ fn shortened(text: &str) -> String {
     }
 }
 
+/// Lookups and automatic treasure plays can come in the middle of a player's opening.
+pub fn preliminary(action: &str, has_notes: bool) -> bool {
+    action.starts_with("Look up ")
+        || (!has_notes && matches!(action, "Play Treasures" | "Autoplay Treasures"))
+}
+
 impl Notes {
+    /// Read the notes out of a full transcript without copying prompts and tool output.
+    pub fn merge_transcript(&mut self, page: &TranscriptPage) {
+        for entry in &page.entries {
+            let a = &entry.activity;
+            if entry.sequence > self.next
+                && (Kind::FOR_NOTES.contains(&a.kind)
+                    || (matches!(a.kind, Kind::Result | Kind::Observation)
+                        && legacy_report(&a.text).is_some()))
+            {
+                self.read(entry.clone());
+            }
+        }
+        self.next = self.next.max(page.next);
+    }
+
     /// Reads on: `page` follows what was merged before, and what was is skipped.
     pub fn merge(&mut self, page: TranscriptPage) {
         for entry in page.entries {
@@ -337,19 +378,20 @@ impl Notes {
             Kind::Action => {
                 // Looking a card up is no move, and what was written before the
                 // Treasures were played is about the buy after them.
-                let treasures = matches!(a.text.as_str(), "Play Treasures" | "Autoplay Treasures");
-                let passing =
-                    a.text.starts_with("Look up ") || (treasures && seat.saying.is_empty());
-                if passing {
+                if preliminary(&a.text, !seat.saying.is_empty()) {
                     return;
                 }
                 let mut said = std::mem::take(&mut seat.saying);
-                let written: Vec<&str> = (seat.messages.iter())
-                    .map(|(_, text)| text.trim())
-                    .filter(|text| !text.is_empty())
-                    .collect();
-                if said.why.is_none() && !written.is_empty() {
-                    said.prose = Some(shortened(&written.join("\n\n")));
+                let first = seat.opening_move();
+                if (first || said.why.is_none())
+                    && let Some(text) = seat.written()
+                {
+                    if said.why.is_none() {
+                        said.prose = Some(shortened(&text));
+                    }
+                    if first {
+                        seat.opening = Some(text);
+                    }
                 }
                 seat.messages.clear();
                 // A move refused made no log line: what it said of the plan and the
@@ -370,11 +412,22 @@ impl Notes {
                 };
                 seat.seen = seat.seen.max(Some(seq));
                 if let Some(said) = seat.moved.take() {
+                    seat.first_move.get_or_insert(seq);
                     seat.waiting.clear();
                     self.notes.extend(said.notes(at, &agent, seq));
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The player's opening remarks, including a reply still being written live.
+    pub fn opening_reply(&self, seat: u8) -> Option<Cow<'_, str>> {
+        let seat = self.seats.get(&seat)?;
+        if seat.opening_move() {
+            seat.written().map(Cow::Owned)
+        } else {
+            seat.opening.as_deref().map(Cow::Borrowed)
         }
     }
 
@@ -430,7 +483,14 @@ impl Notes {
             n.changed = n.changed.filter(|(at, _)| *at <= end);
         }
         for seat in notes.seats.values_mut() {
+            seat.messages.clear();
             seat.waiting.retain(|n| n.seq <= end);
+            if seat
+                .first_move
+                .map_or(seat.waiting.is_empty(), |seq| seq >= end)
+            {
+                seat.opening = None;
+            }
         }
         notes
     }
@@ -822,6 +882,48 @@ mod tests {
             [(0.875, Some(Standing::SlightlyAhead), "Buy Gold ($6)")]
         );
         assert!(Notes::default().standings(&turns).is_empty());
+    }
+
+    #[test]
+    fn opening_replies_survive_explicit_move_notes_and_respect_the_replay_cursor() {
+        let long = "A".repeat(PROSE_CHARS + 1);
+        let all = page(&[
+            (0, Kind::Message, "m1", "draft", true),
+            (0, Kind::Message, "m1", "Open ", false),
+            (0, Kind::Message, "m1", "Silver.", true),
+            (0, Kind::Action, "lookup", "Look up Smithy", false),
+            (0, Kind::Action, "treasures", "Play Treasures", false),
+            (0, Kind::Game, "game/1", "Ada plays 3 Coppers", false),
+            (0, Kind::Message, "m2", &long, false),
+            (0, Kind::Why, "why", "For payload.", false),
+            (0, Kind::Action, "a1", "Buy Silver ($3)", false),
+            (0, Kind::Game, "game/2", "Ada buys a Silver", false),
+            (1, Kind::Action, "a2", "Buy Silver ($3)", false),
+            (1, Kind::Game, "game/3", "Bo buys a Silver", false),
+            (1, Kind::Message, "m3", "Later reply", false),
+            (1, Kind::Action, "a3", "Buy Gold ($6)", false),
+            (0, Kind::Message, "m4", "Changed my mind", false),
+            (0, Kind::Action, "a4", "Buy Gold ($6)", false),
+        ]);
+        let mut notes = Notes::default();
+        let mut start = all.clone();
+        start.entries.truncate(7);
+        start.next = 7;
+        notes.merge(start);
+        let expected = format!("Open Silver.\n\n{long}");
+        assert_eq!(notes.opening_reply(0).as_deref(), Some(expected.as_str()));
+        assert_eq!(notes.before(2).opening_reply(0), None);
+        notes.merge(all);
+        assert_eq!(
+            notes.of(0, NoteKind::Why).next().unwrap().text,
+            "For payload."
+        );
+        assert_eq!(notes.before(2).opening_reply(0), None);
+        assert_eq!(
+            notes.before(3).opening_reply(0).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(notes.opening_reply(1), None);
     }
 
     #[test]

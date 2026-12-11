@@ -820,14 +820,15 @@ pub fn use_unread_evaluations(looking: bool) -> usize {
 /// view (`looking`), paused when another tab is shown, and caught up from `timeline.next`
 /// when revisited.
 pub fn use_agents(looking: bool) -> (crate::transcript::Feed, crate::transcript::Show) {
-    let offers = use_game().offers;
+    let ctx = use_game();
+    let offers = ctx.offers;
     let mut active = use_signal(|| looking);
     if *active.peek() != looking {
         active.set(looking);
     }
     let game = use_memo(move || active().then(|| offers.read().transcript.clone()).flatten());
     (
-        crate::transcript::use_feed(game),
+        crate::transcript::use_feed(game, Some(ctx.notes)),
         crate::transcript::use_show(),
     )
 }
@@ -844,7 +845,7 @@ pub fn has_agents(ctx: &super::GameCtx) -> bool {
 pub fn Agents(feed: crate::transcript::Feed, show: crate::transcript::Show) -> Element {
     let offers = use_game().offers.read().clone();
     rsx! {
-        crate::transcript::AgentNotes {}
+        crate::transcript::AgentNotes { feed, show }
         if let Some(game) = offers.transcript {
             crate::transcript::AgentsPane { feed, show, game }
         } else if let Some(id) = offers.notes {

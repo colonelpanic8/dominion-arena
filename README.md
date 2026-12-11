@@ -792,9 +792,13 @@ table shows them from there:
   that move. For a move with no `why`, what the model wrote just before it stands in,
   so games played before the notes existed show their explanations too. A replay shows
   the same marks.
-- The **Agents** tab beside the chat starts with how each agent has judged its own
-  game, as a line each on one chart: the seven steps from far behind to far ahead,
-  across the game's turns. Then each agent's plan, its assessment (the `standing` and
+- **Agents → Kingdom analysis** brings together each player's first recorded plan,
+  full opening remarks and any opening report from a separate analyst. The same
+  button appears in the full transcript. Both views let you expand opening reasoning
+  when the model provides it. A replay shows only the notes and reports available
+  at the selected step.
+- Below the button, each agent's chart shows how it judged its own game across the
+  turns, from far behind to far ahead. Then come its plan, its assessment (the `standing` and
   `read`) and why it made its last move, every one saying the turn it is from, with
   the earlier ones folded under it. A point of the chart opens its assessment. A
   move's notes show as soon as it is made.
