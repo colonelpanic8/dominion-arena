@@ -1262,8 +1262,8 @@ services.dominion.agents = {
 
 `profiles` defaults to `nix/agents.nix` (Opus and Sonnet on Claude Code, Sol and Terra
 on the direct OpenAI agent, Argon on Antigravity), and `catalogs` to `nix/catalogs.nix`
-(Claude Code's Opus, Sonnet and Fable models from 5 on, OpenAI's GPT-6 models and
-Antigravity's Gemini 4 ones, at every effort); `playbook` defaults to the flake's
+(Claude Code's non-Haiku models from 5 on, OpenAI's current models from GPT-6 on, and
+Antigravity's Gemini models from 4 on, at every effort); `playbook` defaults to the flake's
 `dominion-playbook` input, which the agents start in. The runner's PATH gets the given
 CLIs and bubblewrap, and the agents' sandbox a shell, coreutils, grep, sed, find and
 python3 (`sandbox_path`). `settings` still sets any runner setting directly.
