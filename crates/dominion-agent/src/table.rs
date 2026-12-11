@@ -583,13 +583,19 @@ impl Table {
     }
 
     /// Each turn's start: how many answers there were when it was logged, whose turn it
-    /// is and its number.
-    pub fn turn_starts(&self) -> Vec<(usize, PlayerId, u32)> {
+    /// is, its number as the log shows it and the card that gave it, for an extra turn.
+    pub fn turn_starts(&self) -> Vec<(usize, PlayerId, u32, Option<Card>)> {
         (self.game.log().iter().enumerate())
             .filter_map(|(i, e)| match e {
-                dominion_engine::Event::TurnStart { player, turn } => {
+                dominion_engine::Event::TurnStart {
+                    player,
+                    turn,
+                    number,
+                    extra,
+                } => {
                     let answers = self.history.iter().filter(|s| s.log <= i).count();
-                    Some((answers, *player, *turn))
+                    let number = if *number == 0 { *turn } else { *number };
+                    Some((answers, *player, number, *extra))
                 }
                 _ => None,
             })

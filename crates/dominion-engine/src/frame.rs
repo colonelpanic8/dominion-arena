@@ -1125,7 +1125,8 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
             if g.turn.extra.is_some() {
                 pl.extra_turns_taken += 1;
             }
-            let turn = pl.turns_taken;
+            let (turn, number) = (pl.turns_taken, pl.turns_taken - pl.extra_turns_taken);
+            let extra = g.turn_given_by();
             // "Until your next turn" ends the instant it starts, before anything at its start.
             g.sync_journal();
             for l in std::mem::take(&mut g.lasting) {
@@ -1135,7 +1136,12 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                     g.lasting.push(l);
                 }
             }
-            g.emit(Event::TurnStart { player: p, turn });
+            g.emit(Event::TurnStart {
+                player: p,
+                turn,
+                number,
+                extra,
+            });
             *pc = 1;
             Flow::Call(Frame::window(Occasion::StartTurn { player: p }))
         }

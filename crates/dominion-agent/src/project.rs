@@ -1460,10 +1460,19 @@ fn note_text(game: &Game, note: &Note, cx: &Context<'_>) -> String {
 pub(crate) fn log_entry(seq: usize, event: &Event, game: &Game, cx: &Context<'_>) -> LogEntry {
     let name = |p: PlayerId| cx.name(p);
     let (player, card, text) = match event {
-        Event::TurnStart { player, turn } => (
+        Event::TurnStart {
+            player,
+            turn,
+            number,
+            extra,
+        } => (
             Some(*player),
-            None,
-            format!("{} starts turn {turn}", name(*player)),
+            *extra,
+            format!(
+                "{} starts turn {}",
+                name(*player),
+                if *number == 0 { turn } else { number }
+            ),
         ),
         Event::TurnSkipped { player, extra } => (
             Some(*player),

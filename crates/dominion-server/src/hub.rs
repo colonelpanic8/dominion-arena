@@ -1364,7 +1364,8 @@ fn progress(table: &Table, watchable: bool) -> Option<Progress> {
     };
     Some(Progress {
         player: t.player.0,
-        turn: g.player(t.player).turns_taken,
+        turn: g.player(t.player).turns_taken - g.player(t.player).extra_turns_taken,
+        extra: g.turn_given_by().map(|c| c.name().to_string()),
         phase: format!("{:?}", t.phase).to_lowercase(),
         seats,
     })
@@ -2443,10 +2444,11 @@ impl Hub {
                     step,
                     steps: real.answers(),
                     turns: (real.turn_starts().into_iter())
-                        .map(|(step, player, turn)| ReplayTurn {
+                        .map(|(step, player, turn, extra)| ReplayTurn {
                             step,
                             player: player.0,
                             turn,
+                            extra: extra.map(|c| c.name().to_string()),
                         })
                         .collect(),
                     seat: None,

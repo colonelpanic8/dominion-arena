@@ -168,8 +168,12 @@ pub struct GameSummary {
 pub struct Progress {
     /// The seat whose turn it is.
     pub player: u8,
-    /// That seat's turns taken, this one included.
+    /// That seat's regular turns taken, as the log numbers its turns: an extra turn
+    /// counts none.
     pub turn: u32,
+    /// The card that gave the turn, for an extra turn or a turn of Fleet's round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<String>,
     /// `start`, `action`, `buy`, `night` or `cleanup`.
     pub phase: String,
     /// Per seat, in a game anyone may watch: what it would score if the game ended now
@@ -314,6 +318,9 @@ pub struct ReplayTurn {
     pub step: usize,
     pub player: u8,
     pub turn: u32,
+    /// The card that gave it, for an extra turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

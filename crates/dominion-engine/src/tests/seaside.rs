@@ -371,6 +371,8 @@ fn lighthouse_gives_a_coin_now_and_next_turn_and_blocks_attacks_until_then() {
     let start = Event::TurnStart {
         player: P0,
         turn: 2,
+        number: 2,
+        extra: None,
     };
     let resolved = Event::Resolved {
         player: P0,
@@ -1059,6 +1061,27 @@ fn outpost_gives_an_extra_turn_with_a_three_card_hand_but_not_a_third() {
     assert_eq!(in_play_kinds(&g, P0), [Card::Outpost]);
     next_turn(&mut g);
     assert!(g.in_play(P0).is_empty());
+    // The extra turn has the number of the turn before it, as dominion.games numbers it.
+    let starts: Vec<_> = (g.log().iter())
+        .filter_map(|e| match e {
+            Event::TurnStart {
+                player,
+                turn,
+                number,
+                extra,
+            } => Some((*player, *turn, *number, *extra)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (P0, 1, 1, None),
+            (P0, 2, 1, Some(Card::Outpost)),
+            (P1, 1, 1, None),
+            (P0, 3, 2, None),
+        ]
+    );
 }
 
 /// Outpost played on another player's turn: "you'll draw 3 cards whenever your next

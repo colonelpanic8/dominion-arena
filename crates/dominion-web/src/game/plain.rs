@@ -142,8 +142,16 @@ pub fn PlainGame() -> Element {
 fn TurnLine(view: AgentView) -> Element {
     let t = &view.turn;
     let mut parts = vec![];
+    // The log's number: an extra turn has the number of the turn before it.
+    let extras = (view.you.iter().chain(&view.opponents))
+        .find(|p| Some(p.index) == t.player)
+        .and_then(|p| p.counters.get("extraTurnsTaken"))
+        .map_or(0, |&n| n as u32);
     if let Some(n) = t.number {
-        parts.push(format!("Turn {n}"));
+        parts.push(match &t.extra {
+            Some(extra) => format!("Turn {} [{extra}]", n.saturating_sub(extras)),
+            None => format!("Turn {}", n.saturating_sub(extras)),
+        });
     }
     if let Some(active) = &t.active_player {
         parts.push(if t.your_turn {
@@ -151,9 +159,6 @@ fn TurnLine(view: AgentView) -> Element {
         } else {
             format!("{active}'s turn")
         });
-    }
-    if let Some(extra) = &t.extra {
-        parts.push(format!("extra turn from {extra}"));
     }
     if let Some(phase) = &t.phase {
         parts.push(format!("{phase} phase"));

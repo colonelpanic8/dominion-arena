@@ -529,10 +529,14 @@ fn turn_text(p: &Progress) -> String {
     if let Some(first) = phase.get_mut(..1) {
         first.make_ascii_uppercase();
     }
+    let turn = match &p.extra {
+        Some(card) => format!("Turn {} [{card}]", p.turn),
+        None => format!("Turn {}", p.turn),
+    };
     match p.phase.as_str() {
-        "" | "start" | "end" => format!("Turn {}", p.turn),
-        "cleanup" => format!("Turn {} · Clean-up", p.turn),
-        _ => format!("Turn {} · {phase}", p.turn),
+        "" | "start" | "end" => turn,
+        "cleanup" => format!("{turn} · Clean-up"),
+        _ => format!("{turn} · {phase}"),
     }
 }
 

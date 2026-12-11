@@ -610,6 +610,13 @@ mod tests {
         assert_eq!(catalog.enums["ResignationTypes"][0], "MANUAL");
         assert_eq!(catalog.enums["TimerPresetOptions"][4], "OFF");
         assert_eq!(catalog.enums["ExtraTurnTypes"][0], "REGULAR");
+        // Every extra turn's type names the card a turn header shows for it.
+        for key in &catalog.enums["ExtraTurnTypes"][2..] {
+            let card = catalog
+                .ordinal(key)
+                .map(|n| catalog.card(n).unwrap().name.clone());
+            assert_eq!(card.map(|n| normalize(&n)), Some(normalize(key)), "{key}");
+        }
         assert_eq!(
             catalog.enums["UpdateTypes"],
             ["NONE", "AUTOMATCH", "FRIEND_LIST", "TABLES"]

@@ -771,7 +771,9 @@ fn build(
             linked_cards: linked_cards.into_iter().collect(),
         })
         .collect();
-    let turn_number = view.player(turn.player).turns_taken();
+    let owner = view.player(turn.player);
+    // An extra turn has the number of the regular turn before it, as dominion.games has.
+    let turn_number = owner.turns_taken() - owner.extra_turns_taken();
     let tokens = table::tokens(view, catalog, &pile_zones, &zones)?;
     let snapshot = model::Snapshot {
         reconnect,

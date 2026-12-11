@@ -278,7 +278,7 @@ fn context(table: &Table, i: usize) -> String {
     else {
         return String::new();
     };
-    let LogEntry::TurnStart { player, turn } = log[start] else {
+    let LogEntry::TurnStart { player, turn, .. } = log[start] else {
         unreachable!()
     };
     let name = table
