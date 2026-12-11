@@ -1080,6 +1080,10 @@ fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
         };
         ord.then_with(|| b.games.cmp(&a.games))
             .then_with(|| a.user.name.cmp(&b.user.name))
+            .then_with(|| {
+                let model = |p: &PlayerComparisonRow| p.agent.as_ref().and_then(|a| a.model_key());
+                model(a).cmp(&model(b))
+            })
     });
 
     let mut toggle = move |col: PlayerSort| {

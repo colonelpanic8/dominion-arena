@@ -1185,18 +1185,19 @@ impl From<&AgentSetup> for SeatAgent {
 }
 
 impl SeatAgent {
-    /// Its model, the same however its harness names it: the id in lowercase without an
-    /// effort its harness puts in the id ("gemini-4-neon-high" is "gemini-4-neon").
+    /// Its model, the same however its harness names it: the id in lowercase, without the
+    /// effort Antigravity puts in its ids ("gemini-4-neon-high" is "gemini-4-neon").
     pub fn model_key(&self) -> Option<String> {
-        // An external program (`Program::External`) names what it plays itself.
-        if self.program.as_deref() == Some("Program") {
-            return None;
-        }
         let model = self.model.as_deref()?.trim().to_lowercase();
-        let base = ["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"]
-            .iter()
-            .find_map(|e| model.strip_suffix(e))
-            .unwrap_or(&model);
+        let base = match self.program.as_deref() {
+            // An external program (`Program::External`) names what it plays itself.
+            Some("Program") => return None,
+            Some("Antigravity") => ["-low", "-medium", "-high", "-xhigh", "-max"]
+                .iter()
+                .find_map(|e| model.strip_suffix(e))
+                .unwrap_or(&model),
+            _ => &model,
+        };
         (!base.is_empty()).then(|| base.to_string())
     }
 }
@@ -1383,7 +1384,7 @@ pub struct HistoryQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vs: Option<String>,
     /// With `vs`: only games where that opponent was played by this model, a
-    /// `Matchup::model`.
+    /// `Matchup::model`, or empty for those where it was played by none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vs_model: Option<String>,
     /// Games with a seat of this name in the game, whoever played it: a player on

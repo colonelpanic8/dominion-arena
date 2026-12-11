@@ -404,7 +404,7 @@ fn OfficialCard(player: OfficialPlayer) -> Element {
                 div { class: "lb-dg-head lb-list-head", "Their record against" }
                 div { class: "lb-dg-rows",
                     for m in opponents.iter().take(RIVALS_SHOWN) {
-                        RecordRow { key: "{m.key}", matchup: m.clone() }
+                        RecordRow { key: "{m.key}/{m.model.clone().unwrap_or_default()}", matchup: m.clone() }
                     }
                     if more > 0 {
                         span { class: "lb-caption lb-dg-more", "and {more} more" }

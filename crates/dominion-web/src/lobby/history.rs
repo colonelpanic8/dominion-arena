@@ -92,8 +92,9 @@ pub fn GameBrowser(
     let mut rivals_venue = use_signal(|| None::<Venue>);
     let mut rivals_rated = use_signal(|| true);
     let mut who = use_signal(String::new);
-    // The opponent picked in Head to head: its key, model and name as the chip shows it.
-    let mut vs = use_signal(|| None::<(String, Option<String>, String)>);
+    // The opponent picked in Head to head: its key, model (empty for none) and name as the
+    // chip shows it.
+    let mut vs = use_signal(|| None::<(String, String, String)>);
     let fixed = user.clone();
     let me_now = me.clone();
     let named = player.clone();
@@ -109,7 +110,7 @@ pub fn GameBrowser(
         voided: voided(),
         q: Some(debounced_text()).filter(|t| !t.trim().is_empty()),
         vs: vs().map(|(key, _, _)| key),
-        vs_model: vs().and_then(|(_, model, _)| model),
+        vs_model: vs().map(|(_, model, _)| model),
         limit: Some(PAGE),
         before: None,
     });
@@ -321,7 +322,7 @@ pub fn GameBrowser(
                                         Some(_) => format!("{} ({})", m.seat.name, caption(&m.seat)),
                                         None => m.seat.name.clone(),
                                     };
-                                    vs.set(Some((m.key, m.model, against)));
+                                    vs.set(Some((m.key, m.model.unwrap_or_default(), against)));
                                     venue.set(rivals_venue());
                                     rated.set(rivals_rated());
                                     text.set(String::new());

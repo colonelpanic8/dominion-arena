@@ -318,6 +318,8 @@ impl Arena {
     /// Finished games, newest first, as `q` asks.
     pub fn history(&self, q: &HistoryQuery) -> Result<History> {
         let user = q.user.as_deref().map(|name| self.named(name)).transpose()?;
+        let setups = lock(&self.state).house.setups();
+        let complete = |g: &mut PastGame| complete_agents(std::slice::from_mut(g), &setups);
         let ask = Ask {
             user: user.as_ref().map(|u| u.id.as_str()),
             venue: q.venue,
@@ -327,25 +329,26 @@ impl Arena {
             vs: q.vs.as_deref(),
             vs_model: q.vs_model.as_deref(),
             player: q.player.as_deref(),
+            complete: Some(&complete),
         };
         let before = q.before.unwrap_or(u64::MAX);
-        let mut found = (self.history).find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))?;
-        complete_agents(&mut found.games, &lock(&self.state).house.setups());
-        Ok(found)
+        (self.history).find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))
     }
 
     /// A player's record against everyone they played, over their finished games `q`
     /// picks.
     pub fn head_to_head(&self, name: &str, q: &HeadToHeadQuery) -> Result<HeadToHead> {
         let user = self.named(name)?;
+        let setups = lock(&self.state).house.setups();
+        let complete = |g: &mut PastGame| complete_agents(std::slice::from_mut(g), &setups);
         let ask = Ask {
             user: Some(&user.id),
             venue: q.venue,
             rated: q.rated,
+            complete: Some(&complete),
             ..Ask::default()
         };
-        let mut games = self.history.all(&ask)?;
-        complete_agents(&mut games, &lock(&self.state).house.setups());
+        let games = self.history.all(&ask)?;
         Ok(HeadToHead {
             opponents: history::head_to_head(&games, &user.name),
         })

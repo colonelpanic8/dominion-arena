@@ -1523,21 +1523,29 @@ pub fn compute_global(
         }
     }
 
-    let mut models: HashMap<String, u32> = HashMap::new();
-    for (account, _) in by_player.keys() {
-        *models.entry(account.clone()).or_default() += 1;
+    // The model each account played its latest game under, over every game whatever the
+    // filters: its rating goes with that model's row.
+    let mut latest: HashMap<String, (u64, Option<String>)> = HashMap::new();
+    for game in games {
+        for player in &game.players {
+            let Some(account) = player.account.as_deref() else {
+                continue;
+            };
+            let at = latest.entry(account.to_ascii_lowercase()).or_default();
+            if game.ended >= at.0 {
+                *at = (game.ended, player.model_key());
+            }
+        }
     }
     let mut players: Vec<PlayerComparisonRow> = by_player
         .into_iter()
         .filter_map(|((key, model), (shape, style, seen_agent))| {
             let (user, fallback_agent, rating) = lookup(&key)?;
-            // An account's rating goes with the model it plays now where it played several.
-            let rating = rating.filter(|_| {
-                models[&key] == 1
-                    || model.is_some()
-                        && fallback_agent.as_ref().and_then(SeatAgent::model_key) == model
-            });
-            let agent = seen_agent.or(fallback_agent);
+            let now = (fallback_agent.as_ref())
+                .and_then(SeatAgent::model_key)
+                .or_else(|| latest.get(&key).and_then(|(_, m)| m.clone()));
+            let rating = rating.filter(|_| now == model);
+            let agent = seen_agent.or(fallback_agent.filter(|a| a.model_key() == model));
             let (shape, win_rate) = shape.finish();
             let style = style.finish();
             Some(PlayerComparisonRow {
@@ -1568,6 +1576,10 @@ pub fn compute_global(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.games.cmp(&a.games))
             .then_with(|| a.user.name.cmp(&b.user.name))
+            .then_with(|| {
+                let model = |p: &PlayerComparisonRow| p.agent.as_ref().and_then(|a| a.model_key());
+                model(a).cmp(&model(b))
+            })
     });
 
     let mut card_rows: Vec<CardStat> = cards
@@ -1896,6 +1908,22 @@ mod tests {
             .find(|p| p.user.name == "Ada")
             .unwrap();
         assert_eq!((ada.games, ada.rating), (3, Some(1500.0)));
+
+        // Not offered now: its rating goes with the model of its latest game.
+        let mut games = games;
+        games[2].ended = 3_000;
+        let unoffered = |k: &str| {
+            lookup(k).map(|(user, agent, rating)| {
+                let agent = agent.map(|a| SeatAgent { model: None, ..a });
+                (user, agent, rating)
+            })
+        };
+        let global = compute_global(&games, &HashMap::new(), &StatsQuery::default(), unoffered);
+        let rated: Vec<_> = (global.players.iter())
+            .filter(|p| p.user.name == "Astra High" && p.rating.is_some())
+            .filter_map(|p| p.agent.as_ref().and_then(|a| a.model.clone()))
+            .collect();
+        assert_eq!(rated, ["gpt-6-astra"]);
     }
 
     fn approx(a: Option<f64>, expected: f64) {
