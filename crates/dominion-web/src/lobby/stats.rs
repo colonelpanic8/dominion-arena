@@ -8,10 +8,10 @@ use crate::api;
 use crate::app::{Route, use_cards};
 use crate::card::CardHover;
 use dioxus::prelude::*;
-use dominion_protocol::lobby::{PlayedBy, UserKind, Venue};
+use dominion_protocol::lobby::{PlayedBy, SeatAgent, UserKind, UserRef, Venue};
 use dominion_protocol::stats::{
-    BoardTagInfo, CardStat, GameShapeStats, GlobalStats, PlayerCardStat, PlayerComparisonRow,
-    PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
+    BoardTagInfo, CardStat, FilterRecord, GameShapeStats, GlobalStats, PlayerCardStat,
+    PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
 };
 use std::cmp::Ordering;
 
@@ -170,8 +170,9 @@ fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
 }
 
 #[component]
-pub fn StatsTab() -> Element {
+pub fn StatsTab(player: Option<String>) -> Element {
     let cards_db = use_cards();
+    let nav = use_navigator();
     let mut sub = use_signal(|| StatsSubTab::Overview);
     let mut venue = use_signal(|| None::<Venue>);
     let mut players = use_signal(|| Some(2u8));
@@ -181,6 +182,8 @@ pub fn StatsTab() -> Element {
     let mut with_card = use_signal(|| None::<String>);
     let mut last_stats = use_signal(|| None::<GlobalStats>);
     let mut last_error = use_signal(|| None::<String>);
+    let mut last_player = use_signal(|| None::<PlayerStats>);
+    let mut player_error = use_signal(|| None::<String>);
 
     let query = use_memo(move || StatsQuery {
         venue: venue(),
@@ -205,9 +208,36 @@ pub fn StatsTab() -> Element {
         }
     });
 
-    let loading = data.read().is_none();
+    let player_data = use_resource(use_reactive!(|player| {
+        let q = query();
+        async move {
+            let Some(name) = player else {
+                last_player.set(None);
+                player_error.set(None);
+                return;
+            };
+            if last_player.peek().as_ref().is_some_and(|s| s.name != name) {
+                last_player.set(None);
+            }
+            match api::player_stats(&name, &q).await {
+                Ok(s) => {
+                    last_player.set(Some(s));
+                    player_error.set(None);
+                }
+                Err(e) => player_error.set(Some(e.message.clone())),
+            }
+        }
+    }));
+
+    let viewing = player.is_some();
+    let loading = data.read().is_none() || (viewing && player_data.read().is_none());
     let shown = last_stats.read().clone();
     let err = last_error.read().clone();
+    let picked = last_player.read().clone();
+    let filters = picked.as_ref().map(|p| p.filters.clone());
+    let venue_rate = |v: Option<Venue>| filters.as_ref().and_then(|f| f.venue(v).cloned());
+    let count_rate = |n: Option<u8>| filters.as_ref().and_then(|f| f.players(n).cloned());
+    let rated_rate = filters.as_ref().map(|f| f.rated.clone());
 
     let autocomplete_names: Vec<String> = cards_db
         .all()
@@ -215,6 +245,16 @@ pub fn StatsTab() -> Element {
         .filter(|c| c.kind == "card" || c.kind != "boon")
         .map(|c| c.name.clone())
         .collect();
+
+    let tab_on = if viewing {
+        2
+    } else {
+        match sub() {
+            StatsSubTab::Overview => 0,
+            StatsSubTab::Cards => 1,
+            StatsSubTab::Players => 2,
+        }
+    };
 
     rsx! {
         LobbyFrame { tab: Tab::Stats,
@@ -228,16 +268,17 @@ pub fn StatsTab() -> Element {
                                 "Card Meta".to_string(),
                                 "Players & Agents".to_string(),
                             ],
-                            on: match sub() {
-                                StatsSubTab::Overview => 0,
-                                StatsSubTab::Cards => 1,
-                                StatsSubTab::Players => 2,
+                            on: tab_on,
+                            onpick: move |i| {
+                                sub.set(match i {
+                                    1 => StatsSubTab::Cards,
+                                    2 => StatsSubTab::Players,
+                                    _ => StatsSubTab::Overview,
+                                });
+                                if viewing {
+                                    nav.push(Route::Stats { player: None });
+                                }
                             },
-                            onpick: move |i| sub.set(match i {
-                                1 => StatsSubTab::Cards,
-                                2 => StatsSubTab::Players,
-                                _ => StatsSubTab::Overview,
-                            }),
                         }
                     },
                     div { class: "lb-stats-filters",
@@ -248,6 +289,7 @@ pub fn StatsTab() -> Element {
                                     active: venue() == v,
                                     onclick: move |_| venue.set(v),
                                     "{label}"
+                                    WinRate { record: venue_rate(v) }
                                 }
                             }
                         }
@@ -258,12 +300,14 @@ pub fn StatsTab() -> Element {
                                     active: players() == p,
                                     onclick: move |_| players.set(p),
                                     "{label}"
+                                    WinRate { record: count_rate(p) }
                                 }
                             }
                         }
                         label { class: "lb-history-rated",
                             Switch { on: rated(), onclick: move |_| rated.toggle() }
                             "Rated"
+                            WinRate { record: rated_rate }
                         }
                         input {
                             class: "lb-input lb-stats-with-input",
@@ -316,15 +360,30 @@ pub fn StatsTab() -> Element {
                             span { class: "lb-caption", "Updating…" }
                         }
                     }
-                    if let Some(ref s) = shown {
+                    if let Some(ref p) = picked {
                         BoardTagBar {
-                            tags: s.board_tags.clone(),
+                            tags: p.board_tags.clone(),
+                            all: Some(p.filters.all_boards.clone()),
                             active: board_tag(),
                             onpick: move |t| board_tag.set(t),
                         }
+                    } else if let Some(ref s) = shown {
+                        if !viewing {
+                            BoardTagBar {
+                                tags: s.board_tags.clone(),
+                                active: board_tag(),
+                                onpick: move |t| board_tag.set(t),
+                            }
+                        }
                     }
                     div { class: "lb-stats-body",
-                        if let Some(e) = err {
+                        if let Some(name) = player {
+                            PlayerDrill {
+                                name,
+                                stats: picked,
+                                error: player_error.read().clone(),
+                            }
+                        } else if let Some(e) = err {
                             p { class: "lb-error", "{e}" }
                         } else if let Some(stats) = shown {
                             if stats.overview.games == 0 {
@@ -359,9 +418,131 @@ pub fn StatsTab() -> Element {
     }
 }
 
+/// A player's score rate under a filter, shown on that filter.
+#[component]
+fn WinRate(record: Option<FilterRecord>) -> Element {
+    let Some(r) = record else {
+        return rsx! {};
+    };
+    let Some(rate) = r.win_rate else {
+        return rsx! {
+            span { class: "lb-stats-tag-wr", title: "No games", "—" }
+        };
+    };
+    let class = if rate >= 0.55 {
+        "lb-stats-tag-wr lb-stats-pos"
+    } else if rate <= 0.45 {
+        "lb-stats-tag-wr lb-stats-neg"
+    } else {
+        "lb-stats-tag-wr"
+    };
+    rsx! {
+        span { class, title: "Won {fmt_pct_val(rate)} of {r.games} games (ties shared)",
+            "{rate * 100.0:.0}%"
+        }
+    }
+}
+
+/// One player's or agent's stats on the Stats page, under the page's filters.
+#[component]
+fn PlayerDrill(name: String, stats: Option<PlayerStats>, error: Option<String>) -> Element {
+    let profile = use_resource(use_reactive!(|name| async move {
+        api::profile(&name).await.ok()
+    }));
+    let profile = profile.read().clone().flatten();
+    let (title, effort, caption, face) = match &profile {
+        Some(p) => {
+            let (title, effort, caption) = who_lines(&p.user, p.agent.as_ref());
+            let played_by = match &p.agent {
+                Some(a) => Some(PlayedBy::Agent(a.clone())),
+                None if p.user.kind == UserKind::Bot => Some(PlayedBy::Bot {
+                    owner: p.user.owner.clone(),
+                }),
+                None => None,
+            };
+            (title, effort, caption, Some((p.user.clone(), played_by)))
+        }
+        None => (name.clone(), None, String::new(), None),
+    };
+    let rating = (profile.as_ref())
+        .filter(|p| p.rating.games > 0)
+        .map(|p| p.rating.rating);
+    rsx! {
+        div { class: "lb-stats-drill-head",
+            Link {
+                class: "lb-oval",
+                to: Route::Stats { player: None },
+                "← All players"
+            }
+            span { class: "lb-stats-who",
+                if let Some((user, played_by)) = face {
+                    Face { user, played_by, size: "4vh" }
+                }
+                span { class: "lb-stats-who-text",
+                    span { class: "lb-stats-who-name lb-stats-drill-name",
+                        "{title}"
+                        if let Some(e) = effort {
+                            span { class: "lb-board-effort", "{e}" }
+                        }
+                    }
+                    if !caption.is_empty() {
+                        span { class: "lb-stats-card-meta", "{caption}" }
+                    }
+                }
+            }
+            if let Some(r) = rating {
+                span { class: "lb-stats-drill-rating", title: "Arena rating", "{r:.0}" }
+            }
+            Link {
+                class: "lb-oval",
+                to: Route::User { name: name.clone() },
+                "Profile & games"
+            }
+        }
+        div { class: "lb-pstats-scroll",
+            if let Some(e) = error {
+                p { class: "lb-error", "{e}" }
+            } else if let Some(stats) = stats {
+                if stats.overview.games == 0 {
+                    p { class: "lb-note", "No finished games of {name} match these filters." }
+                } else {
+                    PlayerStatsBody { stats }
+                }
+            } else {
+                p { class: "lb-note", "Loading stats…" }
+            }
+        }
+    }
+}
+
+/// A comparison row's name, effort and caption, as the Players & Agents list shows them.
+fn who_lines(user: &UserRef, agent: Option<&SeatAgent>) -> (String, Option<String>, String) {
+    match agent {
+        Some(a) => (
+            model_title(a),
+            a.effort.as_deref().map(effort_title),
+            makers_line(a),
+        ),
+        None => (
+            user.name.clone(),
+            None,
+            match user.kind {
+                UserKind::Registered => "Player".to_string(),
+                UserKind::Guest => "Guest".to_string(),
+                UserKind::Bot => user
+                    .owner
+                    .as_ref()
+                    .map(|o| format!("{o}'s bot"))
+                    .unwrap_or_else(|| "Bot".into()),
+            },
+        ),
+    }
+}
+
 #[component]
 fn BoardTagBar(
     tags: Vec<BoardTagInfo>,
+    #[props(default)] all: Option<FilterRecord>,
     active: Option<String>,
     onpick: EventHandler<Option<String>>,
 ) -> Element {
@@ -372,6 +553,7 @@ fn BoardTagBar(
                     active: active.is_none(),
                     onclick: move |_| onpick.call(None),
                     "All boards"
+                    WinRate { record: all }
                 }
                 for t in tags {
                     if t.games > 0 || active.as_deref() == Some(t.id.as_str()) {
@@ -385,6 +567,11 @@ fn BoardTagBar(
                             },
                             "{t.label} "
                             span { class: "lb-stats-tag-n", "{t.games}" }
+                            if let Some(rate) = t.win_rate {
+                                WinRate {
+                                    record: FilterRecord { games: t.games, win_rate: Some(rate) },
+                                }
+                            }
                         }
                     }
                 }
@@ -958,27 +1145,7 @@ fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
                 }
                 for p in rows {
                     {
-                        let (title, effort, caption) = match &p.agent {
-                            Some(a) => (
-                                model_title(a),
-                                a.effort.as_deref().map(effort_title),
-                                makers_line(a),
-                            ),
-                            None => (
-                                p.user.name.clone(),
-                                None,
-                                match p.user.kind {
-                                    UserKind::Registered => "Player".to_string(),
-                                    UserKind::Guest => "Guest".to_string(),
-                                    UserKind::Bot => p
-                                        .user
-                                        .owner
-                                        .as_ref()
-                                        .map(|o| format!("{o}'s bot"))
-                                        .unwrap_or_else(|| "Bot".into()),
-                                },
-                            ),
-                        };
+                        let (title, effort, caption) = who_lines(&p.user, p.agent.as_ref());
                         let played_by = match &p.agent {
                             Some(a) => Some(PlayedBy::Agent(a.clone())),
                             None if p.user.kind == UserKind::Bot => Some(PlayedBy::Bot {
@@ -990,7 +1157,7 @@ fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
                             Link {
                                 key: "{p.user.name}",
                                 class: "lb-stats-grid lb-stats-players-grid lb-stats-row lb-stats-player-link",
-                                to: Route::User { name: p.user.name.clone() },
+                                to: Route::Stats { player: Some(p.user.name.clone()) },
                                 span { class: "lb-stats-who",
                                     Face { user: p.user.clone(), played_by, size: "3.2vh" }
                                     span { class: "lb-stats-who-text",
@@ -1081,6 +1248,10 @@ pub fn PlayerStatsPane(
     let loading = found.read().is_none();
     let shown = last_stats.read().clone();
     let err = last_error.read().clone();
+    let filters = shown.as_ref().map(|p| p.filters.clone());
+    let venue_rate = |v: Option<Venue>| filters.as_ref().and_then(|f| f.venue(v).cloned());
+    let count_rate = |n: Option<u8>| filters.as_ref().and_then(|f| f.players(n).cloned());
+    let rated_rate = filters.as_ref().map(|f| f.rated.clone());
 
     rsx! {
         div { class: "lb-pstats",
@@ -1093,6 +1264,7 @@ pub fn PlayerStatsPane(
                                 active: venue() == v,
                                 onclick: move |_| venue.set(v),
                                 "{label}"
+                                WinRate { record: venue_rate(v) }
                             }
                         }
                     }
@@ -1104,12 +1276,14 @@ pub fn PlayerStatsPane(
                             active: players() == p,
                             onclick: move |_| players.set(p),
                             "{label}"
+                            WinRate { record: count_rate(p) }
                         }
                     }
                 }
                 label { class: "lb-history-rated",
                     Switch { on: rated(), onclick: move |_| rated.toggle() }
                     "Rated"
+                    WinRate { record: rated_rate }
                 }
                 if loading && shown.is_some() {
                     span { class: "lb-caption", "Updating…" }
@@ -1118,6 +1292,7 @@ pub fn PlayerStatsPane(
             if let Some(ref s) = shown {
                 BoardTagBar {
                     tags: s.board_tags.clone(),
+                    all: Some(s.filters.all_boards.clone()),
                     active: board_tag(),
                     onpick: move |t| board_tag.set(t),
                 }

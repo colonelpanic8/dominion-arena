@@ -759,7 +759,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
             "Leaderboard",
             Route::Leaderboard {},
         ),
-        (Tab::Stats, "stats", "Stats", Route::Stats {}),
+        (Tab::Stats, "stats", "Stats", Route::Stats { player: None }),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
     ];
