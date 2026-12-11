@@ -557,6 +557,52 @@ fn an_agent_named_like_someone_elses_account_is_refused() {
 }
 
 #[test]
+fn an_agent_keeps_its_first_model_and_a_new_version_is_an_agent_of_its_own() {
+    let arena = arena(5);
+    let offer = |name: &str, id: &str, on_demand: bool| Offer {
+        name: name.into(),
+        model: Some(OfferedModel {
+            program: "OpenAI".into(),
+            id: id.into(),
+            name: id.to_uppercase(),
+            effort: Some("high".into()),
+            fast_mode: false,
+            supports_clock_aware: true,
+            speeds: vec![],
+        }),
+        on_demand,
+        ..Default::default()
+    };
+    let (send, _) = unbounded_channel();
+    arena.runner_connected(vec![offer("Astra High", "gpt-6.2-astra", false)], send);
+    // A profile pointed at the next version is refused; its catalog agent is offered.
+    let (send, mut told) = unbounded_channel();
+    arena.runner_connected(
+        vec![
+            offer("Astra High", "gpt-6.3-astra", false),
+            offer("GPT-6.3-Astra High", "gpt-6.3-astra", true),
+        ],
+        send,
+    );
+    let mut refused = vec![];
+    while let Ok(message) = told.try_recv() {
+        if let ToRunner::Refused { agent, reason } = message {
+            assert!(reason.contains("gpt-6.2-astra"), "{reason}");
+            refused.push(agent);
+        }
+    }
+    assert_eq!(refused, ["Astra High"]);
+    let ada = register(&arena, "Ada");
+    let table = arena
+        .new_table(&ada, &with_agent("GPT-6.3-Astra High"))
+        .unwrap();
+    assert_eq!(
+        table.seats[1].user.as_ref().unwrap().name,
+        "GPT-6.3-Astra High"
+    );
+}
+
+#[test]
 fn no_daily_limit_when_seats_per_day_is_zero() {
     let arena = arena(0);
     let mut told = runner(&arena, &["Claude Opus"]);

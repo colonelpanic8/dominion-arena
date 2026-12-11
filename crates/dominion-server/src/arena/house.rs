@@ -6,9 +6,11 @@
 //! effort the runner finds), when it is first seated. Registered players fill seats with
 //! them, a few a day each.
 
+use super::db::HouseModelPin;
 use super::{Arena, Error, Login, Result, State, User, conflict};
 use crate::house::{Job, Offer, ToRunner};
 use crate::hub::{lock, now_ms};
+use crate::runner::Program;
 use dominion_protocol::lobby::{self, AgentSetup, HouseAgent, HouseChoice, HouseModel, UserKind};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -631,7 +633,11 @@ impl Arena {
             let account = match offer.on_demand {
                 false => self.house_account(&offer.name).map(Some),
                 true => self.existing_house_account(&offer.name),
-            };
+            }
+            .and_then(|account| match &account {
+                Some(user) => self.pin_model(user, &offer).map(|()| account),
+                None => Ok(account),
+            });
             match account {
                 Ok(account) => {
                     if let Some(user) = account {
@@ -667,6 +673,7 @@ impl Arena {
             return Ok(());
         };
         let user = self.house_account(&offer.name)?;
+        self.pin_model(&user, &offer)?;
         if let Some(runner) = state.house.runner.as_mut() {
             runner.retired.retain(|a| a.user != user.id);
             runner.agents.push(Agent {
@@ -687,6 +694,37 @@ impl Arena {
             drop(state);
             self.bump();
         }
+    }
+
+    /// Holds agent `user` to the model and effort it was first offered with, so that a
+    /// new model is a new agent: a profile pointed at another model is refused.
+    fn pin_model(&self, user: &User, offer: &Offer) -> Result<()> {
+        let Some(m) = &offer.model else {
+            return Ok(());
+        };
+        // An external program says what it plays itself, and that changes as it learns.
+        if m.program == Program::External.label() {
+            return Ok(());
+        }
+        let offered = HouseModelPin {
+            program: m.program.clone(),
+            model: m.id.clone(),
+            effort: m.effort.clone(),
+        };
+        let pinned = self.db.pin_house_model(&user.id, &offered)?;
+        if pinned == offered {
+            return Ok(());
+        }
+        let plays = |p: &HouseModelPin| match &p.effort {
+            Some(effort) => format!("{} {} at {effort} effort", p.program, p.model),
+            None => format!("{} {}", p.program, p.model),
+        };
+        conflict(format!(
+            "{} plays {}, not {}: give another model an agent of its own name",
+            user.name,
+            plays(&pinned),
+            plays(&offered)
+        ))
     }
 
     fn house_account(&self, name: &str) -> Result<User> {

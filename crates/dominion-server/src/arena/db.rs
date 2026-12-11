@@ -113,6 +113,13 @@ CREATE TABLE IF NOT EXISTS game_stats (
     version INTEGER NOT NULL,
     stats TEXT NOT NULL
 ) WITHOUT ROWID;
+-- The model each of the server's agents plays, fixed when it is first offered.
+CREATE TABLE IF NOT EXISTS house_models (
+    user INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    program TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT
+);
 ";
 
 fn venue_name(venue: Venue) -> &'static str {
@@ -250,7 +257,7 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 10;
+const SCHEMA_VERSION: i32 = 11;
 
 const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
                     rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties, \
@@ -390,6 +397,14 @@ fn claim_invite(conn: &Connection, code: &str, user: i64, now: u64) -> Result<()
         params![code, user, now as i64],
     )?;
     Ok(())
+}
+
+/// What one of the server's agents plays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HouseModelPin {
+    pub program: String,
+    pub model: String,
+    pub effort: Option<String>,
 }
 
 /// An invite code as the database has it.
@@ -620,6 +635,27 @@ impl Db {
     pub fn name_free(&self, name: &str, but: Option<&str>) -> Result<bool> {
         let holder = self.user_by_name(name)?;
         Ok(holder.is_none_or(|u| Some(u.id.as_str()) == but))
+    }
+
+    /// The model the server's agent `id` plays: `model` if it has none yet.
+    pub fn pin_house_model(&self, id: &str, model: &HouseModelPin) -> Result<HouseModelPin> {
+        let conn = lock(&self.conn);
+        conn.execute(
+            "INSERT OR IGNORE INTO house_models (user, program, model, effort) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![row_of(id), model.program, model.model, model.effort],
+        )?;
+        Ok(conn.query_row(
+            "SELECT program, model, effort FROM house_models WHERE user = ?1",
+            [row_of(id)],
+            |r| {
+                Ok(HouseModelPin {
+                    program: r.get(0)?,
+                    model: r.get(1)?,
+                    effort: r.get(2)?,
+                })
+            },
+        )?)
     }
 
     /// A new account. `now` in seconds since the Unix epoch.
