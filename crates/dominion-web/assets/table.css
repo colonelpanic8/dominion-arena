@@ -753,6 +753,14 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-root .resign-buttons button { background: var(--stone-face); color: var(--parchment); border: 1px solid var(--line); }
 .dt-root .resign-buttons .copper { background: var(--copper-face); }
 
+/* The card preview opened by an extended hover on a card name. */
+.dt-hover-card {
+  position: fixed;
+  z-index: 20000;
+  pointer-events: none;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.6));
+}
+
 /* The study view. */
 .dt-study { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 25000; }
 .dt-study-card, .dt-study-member { position: absolute; }

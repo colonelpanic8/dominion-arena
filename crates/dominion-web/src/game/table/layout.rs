@@ -650,6 +650,34 @@ pub fn study_members(n: usize, study_x: f64, vh: f64) -> Vec<Rect> {
         .collect()
 }
 
+/// Where a hovered card preview sits on screen: beside the side column's left edge (or
+/// above it in the stacked portrait layout) when the pointer is inside the side pane so
+/// it never covers the log, else beside the pointer. Kept inside the viewport with a
+/// small margin to spare.
+pub fn hover_card_rect(at: (f64, f64), landscape: bool, side: Rect, viewport: (f64, f64)) -> Rect {
+    let (x, y) = at;
+    let (vw, vh) = viewport;
+    let margin = 8.0;
+    let ratio = if landscape { WIDE } else { FULL };
+    let base_w: f64 = if landscape { 420.0 } else { 280.0 };
+    let max_w = (vw - 2.0 * margin).max(1.0);
+    let max_h = (vh - 2.0 * margin).max(1.0);
+    let w = base_w.min(max_w).min(max_h / ratio);
+    let h = w * ratio;
+    let (left, top) = if side.x > 0.0 && x >= side.x {
+        (side.x - 12.0 - w, y - h / 2.0)
+    } else if side.y > 0.0 && y >= side.y {
+        (x - w / 2.0, side.y - 12.0 - h)
+    } else if x + 18.0 + w <= vw - margin {
+        (x + 18.0, y - h / 2.0)
+    } else {
+        (x - 18.0 - w, y - h / 2.0)
+    };
+    let left = left.min(vw - w - margin).max(margin);
+    let top = top.min(vh - h - margin).max(margin);
+    Rect::new(left, top, w, h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,5 +907,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hovered_log_card_sits_beside_the_log_column_inside_the_viewport() {
+        let g = geometry(1280.0, 800.0, &shape(10, 0, 0));
+        // Hovering inside the log column puts the preview to its left, never covering it.
+        let r = hover_card_rect((1100.0, 400.0), false, g.side, (1280.0, 800.0));
+        assert!(r.right() <= g.side.x - 11.9, "{r:?} side={:?}", g.side);
+        assert!(r.x >= 8.0 && r.y >= 8.0 && r.bottom() <= 792.0, "{r:?}");
+        // Hovering near the bottom clamps vertically inside the viewport.
+        let low = hover_card_rect((1100.0, 780.0), false, g.side, (1280.0, 800.0));
+        assert!(low.bottom() <= 792.0 + 1e-6 && low.y >= 8.0, "{low:?}");
+        // Landscapes keep their wider aspect ratio and stay beside the log.
+        let wide = hover_card_rect((1100.0, 300.0), true, g.side, (1280.0, 800.0));
+        assert!(
+            wide.w > wide.h && wide.right() <= g.side.x - 11.9,
+            "{wide:?}"
+        );
+        // Hovering outside the side column places the card beside the pointer.
+        let table = hover_card_rect((300.0, 300.0), false, g.side, (1280.0, 800.0));
+        assert!((table.x - 318.0).abs() < 0.01, "{table:?}");
+        // In stacked portrait layout, hovering the bottom log pane puts the preview above it.
+        let portrait = geometry(720.0, 1100.0, &shape(10, 0, 0));
+        assert_eq!(portrait.side.x, 0.0);
+        assert!(portrait.side.y > 0.0);
+        let above = hover_card_rect(
+            (360.0, portrait.side.y + 80.0),
+            false,
+            portrait.side,
+            (720.0, 1100.0),
+        );
+        assert!(
+            above.bottom() <= portrait.side.y - 11.9 && above.y >= 8.0,
+            "{above:?} side={:?}",
+            portrait.side
+        );
+        // Even on a tiny viewport, the preview scales to stay on screen.
+        let tiny = hover_card_rect(
+            (450.0, 200.0),
+            false,
+            Rect::new(385.0, 0.0, 115.0, 400.0),
+            (500.0, 400.0),
+        );
+        assert!(
+            tiny.x >= 8.0 && tiny.right() <= 492.0 && tiny.y >= 8.0 && tiny.bottom() <= 392.0,
+            "{tiny:?}"
+        );
     }
 }

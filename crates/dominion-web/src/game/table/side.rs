@@ -251,7 +251,11 @@ pub fn Column(
                         class: if t == current { "on" },
                         "data-tab": t.key(),
                         "aria-selected": "{t == current}",
-                        onclick: move |e| { e.stop_propagation(); tab.set(t); },
+                        onclick: move |e| {
+                            e.stop_propagation();
+                            ctx.hover_clear();
+                            tab.set(t);
+                        },
                         if let (Tab::Seat, Some(at)) = (t, seat_at) {
                             span { class: "dot dot-{at.key()}", "aria-hidden": "true" }
                         }
@@ -308,6 +312,7 @@ pub fn Column(
 #[component]
 fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
     let game = use_game();
+    let ctx = use_context::<TableCtx>();
     let cards = use_context::<crate::app::Cards>().0;
     let log_key = use_memo(move || {
         let st = game.state.read();
@@ -372,6 +377,7 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
                 id: "dt-log",
                 class: "dt-log",
                 onscroll: move |e| {
+                    ctx.hover_clear();
                     // Hidden, it has no height to be scrolled to the end of.
                     if e.client_height() == 0 {
                         return;
@@ -409,6 +415,7 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
                                     short: short.clone(),
                                     open,
                                     ontoggle: move |_| {
+                                        ctx.hover_clear();
                                         toggled.write().insert(key, !open);
                                     },
                                 }
