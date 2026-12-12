@@ -536,8 +536,8 @@ them.
   as `EndReason::Stalled`, through `game_over_reason` like the turn limit and without
   a final round: the rules would let it go on forever, and `respond` must return.
 - **Playing a card** (`Frame::play`, the only way): move it into play, `Play` window
-  (triggers may set `g.plays.last_mut()`'s `replaced` / `blocked`: they are the card's
-  player's, and the one resolved last applies), for an Attack one window holding an
+  (the player orders triggers that call `PlayState::replace` or `suppress`,
+  and the last one applies), for an Attack one window holding an
   `Attack` occasion per other player (they answer in turn order from the turn's player,
   and a Reaction one of them uses gives the others another chance; also when the play is
   replaced or blocked: Reactions answer the card being played), choose a Way if the game

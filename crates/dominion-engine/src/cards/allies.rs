@@ -194,8 +194,7 @@ impl SetRules for Rules {
                 if let Some(st) = g.plays.last_mut()
                     && st.card == c
                 {
-                    st.blocked = true;
-                    st.replaced = None;
+                    st.suppress();
                 }
                 Flow::done()
             }

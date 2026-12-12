@@ -10,8 +10,8 @@ use crate::cards::{self, CardFrame, Hook};
 use crate::decision::{Decision, DecisionKind, Move, Opt, Purpose, Response};
 use crate::event::{Dest, Event, TrashedFrom};
 use crate::game::{
-    EndReason, ExtraLimit, ExtraTurn, GainState, Mark, Phase, PlayState, Pos, TrashState, Turn,
-    Until, Zone,
+    EndReason, ExtraLimit, ExtraTurn, GainState, Instructions, Mark, Phase, PlayState, Pos,
+    TrashState, Turn, Until, Zone,
 };
 use crate::journal::{EffectEnd, TurnKind};
 use crate::trigger::{Occasion, Window};
@@ -1738,9 +1738,7 @@ impl PlayFrame {
                     card: id,
                     behavior,
                     way: None,
-                    replaced: None,
-                    replaced_by: None,
-                    blocked: false,
+                    instructions: Instructions::Original,
                     since,
                     gave_coins: false,
                     run_since: since,
@@ -1828,7 +1826,7 @@ impl PlayFrame {
                     });
                 }
                 let st = g.plays.last().expect("play in progress");
-                if st.way.is_none() && st.replaced.is_none() && !st.blocked {
+                if st.way.is_none() && st.instructions == Instructions::Original {
                     self.again = cards::extra_runs(g, p, id);
                 }
                 self.pc = 4;
@@ -1839,14 +1837,14 @@ impl PlayFrame {
                 st.run_since = g.log.len();
                 let st = st.clone();
                 self.pc = 7;
-                if st.blocked && st.way.is_none() {
+                if st.instructions == Instructions::Suppressed && st.way.is_none() {
                     return Flow::Continue;
                 }
                 let mine = p == g.turn.player;
-                if let Some(plus) = st.replaced
+                if let Instructions::Replacement { source, plus } = st.instructions
                     && st.way.is_none()
                 {
-                    if let Some(by) = st.replaced_by {
+                    if let Some(by) = source {
                         g.turn.replaced.push((st.index, by));
                     }
                     if mine {

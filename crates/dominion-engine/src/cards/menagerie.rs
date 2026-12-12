@@ -26,7 +26,7 @@ use crate::Note;
 use crate::decision::{Decision, DecisionKind, Opt, Purpose};
 use crate::event::{Dest, Event};
 use crate::frame::{Flow, Frame, Input, PAY_OTHERWISE, Value};
-use crate::game::{ExtraLimit, GainState, Lasting, Mat, Phase, Scratch, Until, Zone};
+use crate::game::{ExtraLimit, GainState, Instructions, Lasting, Mat, Phase, Scratch, Until, Zone};
 use crate::setup::{self, Setup};
 use crate::trigger::{Occasion, Trigger};
 use crate::{Card, CardId, Cost, Game, Kind, PileId, PlayerId, Types};
@@ -2055,12 +2055,12 @@ fn chameleon(g: &mut Game, f: &mut CardFrame) -> Flow {
         0 => {
             let play = g.plays.last().filter(|st| st.card == id);
             // The card's instructions do nothing (Highwayman).
-            if play.is_some_and(|st| st.blocked) {
+            if play.is_some_and(|st| st.instructions == Instructions::Suppressed) {
                 return Flow::done();
             }
             // The card's instructions were replaced (Enlightenment, Enchantress): follow
             // the replacement, unchanged.
-            if let Some(plus) = play.and_then(|st| st.replaced) {
+            if let Some(Instructions::Replacement { plus, .. }) = play.map(|st| st.instructions) {
                 plus_actions(g, p, plus.actions as u32);
                 plus_buys(g, p, plus.buys as u32);
                 g.add_coins(p, plus.coins as u32);
