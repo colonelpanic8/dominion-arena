@@ -93,10 +93,12 @@ extra room on small piles. The gold plus marks an available purchase or gain.
 Use gold for the primary action and stone for ending the phase when autoplay
 is available.
 
-Keep the prompt legible while cards move. A stack of identical cards moving
-together gets one animation with a count. Keep separate slots and reveals
-distinct. Respect reduced motion. In portrait, put the log and its tabs below
-the board. Use the same board measurements for card placement and motion.
+Keep the play row clear of the kingdom and the status bar. Reduce the stagger
+between cards when space is tight. Keep the prompt legible while cards move.
+Use the same board measurements and hand orientation for placement and motion.
+A stack of identical cards moving together gets one animation with a count.
+Keep separate slots and reveals distinct. Respect reduced motion. In portrait,
+put the log and its tabs below the board.
 
 ## Changing the system
 

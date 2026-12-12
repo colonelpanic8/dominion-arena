@@ -139,7 +139,7 @@ fn class_of(g: &Ghost, you: Option<u8>) -> Class {
 
 const ANIM_JS: &str = r#"
 (() => {
-  window.__dtAnim?.reset();
+  window.__dtAnim?.dispose();
   const A = window.__dtAnim = { q: [], enabled: true };
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const shifts = new Set();
@@ -168,15 +168,36 @@ const ANIM_JS: &str = r#"
     A.q = [];
     A.snap = null;
   };
+  // Pixel coordinates are valid only for the viewport in which they were measured.
+  const events = new AbortController();
+  const options = { signal: events.signal };
+  window.addEventListener('resize', A.reset, options);
+  document.addEventListener('visibilitychange', A.reset, options);
+  reduced.addEventListener('change', A.reset, options);
+  A.dispose = () => {
+    events.abort();
+    A.reset();
+    delete window.__dtAnim;
+  };
   A.setEnabled = on => {
     A.enabled = !!on;
     if (!A.enabled) A.reset();
   };
   A.hasSnap = () => !!A.snap;
+  A.idle = () => Promise.allSettled([...active.keys()].map(a => a.finished));
   const W = 200, RATIO = 994 / 630;
   const SMOOTH = 'cubic-bezier(.25,.25,.25,1)', EASE_IN = 'cubic-bezier(0,.3,.7,1)';
   const esc = s => CSS.escape(s);
   const isWin = el => el.classList.contains('dt-window');
+  // Play order can split copies of a name into several differently sized stacks.
+  const stackSize = el => el.classList.contains('dt-slot') && el.dataset.name ? Number(el.dataset.stackSize) || 1 : 1;
+  const copyAt = (slots, i) => {
+    for (const slot of slots) {
+      if (i < slot.count) return slot;
+      i -= slot.count;
+    }
+    return slots.at(-1);
+  };
   A.snapshot = () => {
     if (!A.enabled || reduced.matches || document.hidden || !document.querySelector('.dt-root')) {
       A.reset();
@@ -188,19 +209,20 @@ const ANIM_JS: &str = r#"
       // An open window showing a zone stands for it rather than its tab.
       if (anchors[k] && (anchors[k].win || !isWin(el))) continue;
       const cards = {};
-      let last = null;
+      const backs = [];
       const named = [...el.querySelectorAll('.dt-c[data-name]')];
       if (el.matches('.dt-c[data-name]')) named.unshift(el);
       for (const c of named) {
         const n = c.dataset.name;
         const r = c.getBoundingClientRect();
-        if (n) (cards[n] = cards[n] || []).push(r);
-        if (!last || r.right > last.right) last = r;
+        if (n) (cards[n] ??= []).push({ el: c, r, count: stackSize(c) });
+        else if (c.classList.contains('dt-turned')) backs.push({ el: c, r });
       }
-      anchors[k] = { r: el.getBoundingClientRect(), cards, last, win: isWin(el) };
+      const next = el.querySelector('.dt-play-next')?.getBoundingClientRect();
+      anchors[k] = { r: el.getBoundingClientRect(), cards, backs, next, win: isWin(el) };
     }
     const slots = new Map();
-    for (const el of document.querySelectorAll('.dt-hand > .dt-slot, .dt-play > .dt-slot, .dt-c[data-anchor^="pile:"]')) {
+    for (const el of document.querySelectorAll('.dt-hand > .dt-slot, .dt-opp-hand > .dt-slot, .dt-play > .dt-slot, .dt-supply > .dt-c')) {
       slots.set(el, el.getBoundingClientRect());
     }
     A.snap = { anchors, slots };
@@ -228,8 +250,6 @@ const ANIM_JS: &str = r#"
     return s != null ? (index.get('player:' + s)?.first || null) : null;
   };
   const fit = r => Math.min(r.width, r.height / RATIO);
-  // The place half a card after r, as a play row adds a card.
-  const next = r => new DOMRect(r.left + r.width * 0.5, r.top, r.width, r.height);
   // The transform drawing the ghost (W wide, scaled to w about its centre) centred on r,
   // moved by dx, dy.
   const at = (r, w, dx = 0, dy = 0, extra = '') => {
@@ -241,7 +261,7 @@ const ANIM_JS: &str = r#"
   // Keyframes and duration for one move, by where it goes and comes from. `win` is the
   // open window it arrives in (the i-th of n arriving there), `back` that it is drawn
   // face down until it turns over (at `faceAt` ms).
-  const script = (g, st, r0, w0, r1, w1, opp, win) => {
+  const script = (g, st, r0, w0, r1, w1, opp, win, inverted, toBar) => {
     const [type, S, D] = st;
     const h0 = w0 * RATIO;
     const from = kind(g.from), to = kind(g.to);
@@ -270,11 +290,21 @@ const ANIM_JS: &str = r#"
         { transform: at(r1, w1), opacity: 1 },
       ], ms, landed: true };
     }
-    if (to === 'pile' && type !== 'h') {
+    if (toBar && r1) {
       return { frames: [
-        { transform: at(r0, w0), opacity: 1, easing: EASE_IN },
-        { transform: at(r0, w0 * 0.6, 0, 0.9 * h0), opacity: 0 },
-      ], ms: 0.7 * S };
+        { transform: at(r0, w0), opacity: 0 },
+        { transform: at(r0, w0), opacity: 1, offset: 0.15, easing: SMOOTH },
+        { transform: at(r1, w1), opacity: 0 },
+      ], ms: S + 0.2 * D };
+    }
+    if (to === 'pile') {
+      // A return can end at a narrow non-Supply strip. Shrink into the
+      // actual pile, even when the card's stay in play was only temporary.
+      const end = r1 ? at(r1, Math.min(w0, fit(r1))) : at(r0, w0 * 0.6);
+      return { frames: [
+        { transform: at(r0, w0), opacity: 1, easing: SMOOTH },
+        { transform: end, opacity: 0 },
+      ], ms: type === 'm' ? S : 1.3 * S };
     }
     if (type === 'm' && r1) {
       const mx = r0.left + (r1.left - r0.left) * 0.8, my = r0.top + (r1.top - r0.top) * 0.8;
@@ -324,12 +354,13 @@ const ANIM_JS: &str = r#"
       ], ms: 0.7 * S };
     }
     if (!r1 || to === 'deck' || to === 'zone') {
+      const dy = r0.top < 0 ? 0.6 * h0 : -0.6 * h0;
       return { frames: [
         { transform: at(r0, w0), opacity: 1, easing: SMOOTH },
-        { transform: at(r0, w0, 0, -0.6 * h0), opacity: 0 },
+        { transform: at(r0, w0, 0, dy), opacity: 0 },
       ], ms: S };
     }
-    const spin = opp && from === 'hand' ? 'rotate(180deg)' : 'rotate(0deg)';
+    const spin = inverted && from === 'hand' ? 'rotate(180deg)' : 'rotate(0deg)';
     const fly = 1.5 * S, hold = (type === 'h' ? 0.5 : 0.2) * D;
     return { frames: [
       { transform: at(r0, w0, 0, 0, spin), opacity: 1, easing: SMOOTH },
@@ -349,6 +380,60 @@ const ANIM_JS: &str = r#"
       if (m.from === g.to) t = Math.max(t, m.start);
     }
     return t;
+  };
+  // Live turns can arrive faster than a single flight. Leave at most one
+  // regular move of backlog, keeping all delays and handoffs in proportion.
+  const catchUp = (now, budget) => {
+    const remaining = A.q.reduce((ms, m) => Math.max(ms, m.end - now), 0);
+    if (remaining <= budget) return;
+    const scale = budget / remaining;
+    for (const anim of active.keys()) anim.playbackRate /= scale;
+    for (const m of A.q) {
+      m.start = now + (m.start - now) * scale;
+      m.end = now + (m.end - now) * scale;
+    }
+  };
+  // Keep a landing attached to its slot if a later live update moves the
+  // hand or compresses the play row while the card is still travelling.
+  const follow = (m, now, relayout, render) => {
+    if (!m.slot || !m.target?.isConnected) return;
+    const r = m.target.getBoundingClientRect();
+    const x = r.left - m.slot.left, y = r.top - m.slot.top;
+    if (Math.abs(x) < 1 && Math.abs(y) < 1) return;
+    m.dx = (m.dx || 0) + x;
+    m.dy = (m.dy || 0) + y;
+    m.slot = r;
+    const before = getComputedStyle(m.ghost).translate;
+    const after = m.dx + 'px ' + m.dy + 'px';
+    render.push(() => {
+      m.shift?.cancel();
+      m.ghost.style.translate = after;
+      m.shift = animate(m.ghost, [{ translate: before }, { translate: after }],
+        { duration: Math.min(relayout, m.end - now), easing: SMOOTH });
+    });
+  };
+  // A full row puts its last card against the right edge. Use the same
+  // spacing as a row with one more slot while a temporary card is there.
+  const makeRoom = (arrival, end, relayout, render) => {
+    const { row, slot, start } = arrival;
+    if (!row?.classList.contains('dt-play')) return;
+    const cards = row.querySelectorAll(':scope > .dt-slot');
+    if (cards.length < 2) return;
+    const left = cards[0].getBoundingClientRect().left;
+    const stride = (slot.left - left) / cards.length;
+    const hold = end - start;
+    const duration = hold + relayout;
+    cards.forEach((el, i) => {
+      const dx = left + i * stride - el.getBoundingClientRect().left;
+      if (dx > -1) return;
+      const translate = dx + 'px 0';
+      render.push(() => shifts.add(animate(el, [
+        { translate: 'none', easing: SMOOTH },
+        { translate, offset: Math.min(relayout, hold) / duration },
+        { translate, offset: hold / duration, easing: SMOOTH },
+        { translate: 'none' },
+      ], { delay: start, duration })));
+    });
   };
   // A card taken off a deck to look at that no window showed, and then moved on, is seen
   // going straight from the deck.
@@ -391,6 +476,11 @@ const ANIM_JS: &str = r#"
     const t0 = performance.now();
     A.q = A.q.filter(m => m.end > t0);
     const relayout = styles[6][1];
+    catchUp(t0, styles[5][1] + styles[5][2]);
+    const arrivals = new Map(A.q.filter(m => m.slot).map(m => [m.target, m]));
+    const targets = new Map();
+    const row = document.querySelector('.dt-play');
+    let kingdomMoves = false;
     for (const [el, r0] of snap.slots) {
       if (!el.isConnected) continue;
       const r1 = el.getBoundingClientRect();
@@ -398,9 +488,17 @@ const ANIM_JS: &str = r#"
       const dx = r0.left + r0.width / 2 - r1.left - r1.width / 2, dy = r0.top + r0.height / 2 - r1.top - r1.height / 2;
       const sx = r0.width / r1.width, sy = r0.height / r1.height;
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) continue;
-      render.push(() => shifts.add(animate(el, [
-        { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transform: 'none' },
-      ], { duration: relayout, easing: SMOOTH })));
+      const supply = el.parentElement.classList.contains('dt-supply');
+      kingdomMoves ||= supply;
+      render.push(() => {
+        // A reused slot can hold a completely new stack after Clean-up.
+        if (targets.has(el)) return;
+        const incoming = arrivals.get(el);
+        const duration = incoming ? Math.min(relayout, incoming.end - t0) : relayout;
+        shifts.add(animate(el, [
+          { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transform: 'none' },
+        ], { duration, delay: supply ? clearRow : 0, fill: 'backwards', easing: SMOOTH }));
+      });
     }
     const pool = document.getElementById('dt-ghost-pool');
     if (!pool) return;
@@ -416,6 +514,7 @@ const ANIM_JS: &str = r#"
       if (g.card) going[g.from + '|' + g.card] = (going[g.from + '|' + g.card] || 0) + 1;
     }
     const seen = {}, left = {}, landed = {};
+    const passing = new Map();
     let group = null;
     ghosts.forEach(g => {
       const st = styles[g.cls];
@@ -423,63 +522,105 @@ const ANIM_JS: &str = r#"
       const live = liveAnchor(anchorIndex, g.to);
       const dest = nowAnchor(anchorIndex, g.to);
       if (!src) return;
-      // A card a play row didn't show yet comes from after its cards.
-      const after = kind(g.from) === 'inplay' && src.last ? next(src.last) : null;
+      const key = g.from + '>' + g.to;
+      // With three or more players the next player's hand can take over
+      // the same space. Send a single counted draw to the owner's bar.
+      const toBar = !live && dest && kind(g.to) === 'hand';
+      if (toBar && kind(g.from) === 'deck') {
+        if (group?.key === key) {
+          group.count += g.count;
+          return;
+        }
+        g = { ...g, card: null };
+      }
       // Copies of a card leave from each of their places in turn, and arrive at the last
       // ones of their name there.
       const copies = g.card && src.cards[g.card];
-      const from1 = copies ? copies[(left[g.from + '|' + g.card] = (left[g.from + '|' + g.card] ?? -1) + 1) % copies.length] : null;
-      const r0 = from1 || after || src.r;
-      const w0 = from1 || after ? r0.width : fit(r0);
+      const leaving = g.from + '|' + g.card;
+      const from1 = copies && copyAt(copies, left[leaving] = (left[leaving] ?? -1) + 1);
+      const arrival = passing.get(g.from + '|' + g.card);
+      // Face-down hands have individual slots, with no association between a
+      // position and a card name. Keep the leftmost backs when the hand shrinks.
+      const back = kind(g.from) === 'hand' && src.backs.length ? src.backs.pop() : null;
+      const source = (from1 || back)?.el;
+      const incoming = arrivals.get(source);
+      const r0 = arrival?.slot || incoming?.slot || from1?.r || back?.r || src.next || src.r;
+      const w0 = r0 === src.r ? fit(r0) : r0.width;
       const sel = g.card ? `.dt-c[data-name="${esc(g.card)}"]` : null;
-      const there = dest && sel ? (dest.matches(sel) ? [dest] : [...dest.querySelectorAll(sel)]) : [];
-      const k = g.card ? (landed[g.to + '|' + g.card] = (landed[g.to + '|' + g.card] ?? -1) + 1) : 0;
+      const backs = dest?.classList.contains('dt-opp-hand') && dest.querySelectorAll('.dt-turned');
+      const hidden = !!backs?.length;
+      const there = hidden ? backs : dest && sel ? (dest.matches(sel) ? [dest] : [...dest.querySelectorAll(sel)]) : [];
+      const landing = hidden ? g.to : g.to + '|' + g.card;
+      const k = landed[landing] = (landed[landing] ?? -1) + 1;
       const was = snap.anchors[g.to];
       // The copies there before that stay: the cards after them are new.
-      const stay = Math.max(0, ((was && was.cards[g.card]) || []).length - (going[g.to + '|' + g.card] || 0));
-      const fresh = there[stay + k];
-      const destCard = fresh || there[there.length - 1] || null;
-      // A play row no longer shown (the turn has passed): where it was, after its cards.
-      const old = !live && snap.anchors[g.to];
-      const r1raw = old
-        ? (old.last ? next(old.last) : old.r)
-        : dest ? (destCard || dest).getBoundingClientRect() : null;
+      const previous = was?.cards[g.card]?.reduce((n, c) => n + c.count, 0) || 0;
+      const stay = Math.max(0, hidden ? there.length - into[g.to] : previous - (going[landing] || 0));
+      const slots = Array.from(there, el => ({ el, count: stackSize(el) }));
+      const destCard = copyAt(slots, stay + k)?.el || null;
+      const fresh = destCard && (!stay || copyAt(slots, stay - 1)?.el !== destCard);
+      // Horse and other cards that immediately leave play need the same slot on both legs.
+      const slot = !destCard && kind(g.to) === 'inplay'
+        && (dest?.querySelector('.dt-play-next')?.getBoundingClientRect() || was?.next);
+      const old = !live && !toBar && snap.anchors[g.to];
+      const r1raw = slot || old?.r || (destCard || dest)?.getBoundingClientRect();
       const r1 = r1raw && r1raw.width > 0 && r1raw.bottom > 0 && r1raw.top < innerHeight ? r1raw : null;
-      const w1 = r1 ? (destCard || (old && old.last) ? r1.width : fit(r1)) : w0;
+      const w1 = r1 ? (destCard || slot ? r1.width : fit(r1)) : w0;
       if (!(w0 > 0)) return;
       const opp = seat(g.to) != null && seat(g.to) !== String(you) && kind(g.to) === 'hand'
         || seat(g.from) != null && seat(g.from) !== String(you) && kind(g.from) === 'hand';
       const i = seen[g.to] = (seen[g.to] ?? -1) + 1;
       const win = dest && isWin(dest) && destCard ? { i, n: into[g.to] } : null;
-      const key = g.from + '>' + g.to;
       // Autoplay sends separate views for identical cards. Coalesce only visible
       // stacks, never distinct slots, hidden cards or individual reveals.
-      const stack = g.card && !win && (!copies || copies.length === 1) && there.length <= 1
-        && [kind(g.from), kind(g.to)].some(k => k === 'hand' || k === 'inplay');
+      const gain = kind(g.from) === 'pile' && kind(g.to) === 'discard';
+      const stack = g.card && !hidden && !back && !win && !slot && !arrival
+        && (gain || [kind(g.from), kind(g.to)].some(k => k === 'hand' || k === 'inplay'));
       if (stack) {
-        const prior = A.q.find(m => m.key === key && m.card === g.card && m.target === destCard);
+        const last = A.q.at(-1);
+        const prior = last?.key === key && A.q.findLast(m => m.start === last.start && m.key === key
+          && m.card === g.card && m.source === source && m.target === destCard);
         if (prior) {
           prior.count += g.count;
           if (prior.ghost.isConnected) render.push(() => showCount(prior));
           return;
         }
       }
-      const sc = script(g, st, r0, w0, r1, w1, opp, win);
+      const sc = script(g, st, r0, w0, r1, w1, opp, win, !!back, toBar);
       // The cards of one move start together.
-      const t = group && group.key === key ? group.t : when(t0, g, concurrent);
-      group = { key, t };
+      const t = group?.key === key ? group.start : when(t0, g, concurrent);
       const start = t - t0;
-      const face = g.card ? poolFaces.get(g.card) : poolBack;
+      const face = g.card && !hidden ? poolFaces.get(g.card) : poolBack;
       if (!face) return;
       const ghost = face.cloneNode(true);
       ghost.removeAttribute('data-ghost');
       ghost.removeAttribute('data-ghost-back');
       ghost.classList.add('dt-ghost');
       ghost.style.width = W + 'px';
-      if (kind(g.to) === 'inplay') ghost.classList.add('dt-ghost-play');
+      if (kind(g.to) === 'inplay' || (kind(g.from) === 'inplay' && !sc.landed)) ghost.classList.add('dt-ghost-play');
+      // The leftmost backs overlap the next ones. Draw under the kept
+      // backs and the corner tabs, even when the whole hand is replaced.
+      if (hidden) ghost.style.zIndex = Number(getComputedStyle(dest).zIndex) - 1 - k;
+      // Clean-up lists cards by name, but the row overlaps in play order.
+      if (kind(g.from) === 'inplay' && kind(g.to) === 'discard' && source?.style.zIndex) {
+        ghost.style.zIndex = Math.min(899, Number(source.style.zIndex));
+      }
       const move = { key, from: g.from, to: g.to, start: t, end: t + sc.ms, hl: st[0] === 'h',
-        card: stack ? g.card : null, target: destCard, ghost, count: g.count };
+        card: stack ? g.card : null, source, target: destCard, ghost, count: g.count,
+        slot: sc.landed && destCard ? r1 : null };
+      if (arrival) {
+        makeRoom(arrival, start, relayout, render);
+        passing.delete(leaving);
+      }
+      if (slot && sc.landed) passing.set(landing, { slot, row: dest, start, end: move.end });
+      // A gain can enter the hand, leave it and be redrawn in one update.
+      if (kind(g.to) === 'hand' && move.slot && fresh && !hidden && going[landing]) {
+        passing.set(landing, { slot: move.slot, end: move.end });
+      }
+      if (gain && g.card) passing.set(landing, { end: move.end });
+      group = move;
       A.q.push(move);
+      if (sc.landed && fresh) targets.set(destCard, start + sc.ms);
       render.push(() => {
         showCount(move);
         if (sc.faceAt != null && poolBack) {
@@ -492,13 +633,39 @@ const ANIM_JS: &str = r#"
             { duration: Math.max(1, sc.ms), delay: start, fill: 'both' });
         }
         root.appendChild(ghost);
-        animate(ghost, sc.frames, { duration: Math.max(1, sc.ms), delay: start, fill: 'both' }, move);
-        if (sc.landed && fresh) {
-          animate(fresh, [{ opacity: 0 }, { opacity: 0, offset: 0.99 }, { opacity: 1 }], { duration: start + sc.ms });
+        // Keep a departing card in place after it arrives. A pile already
+        // shows its own face, so hide its ghost until the gain starts.
+        const pending = arrival || incoming;
+        const hideFor = pending ? pending.end - t0 : kind(g.from) === 'pile' ? start : 0;
+        if (hideFor > 0) {
+          animate(ghost, [{ visibility: 'hidden' }, { visibility: 'hidden' }], { duration: hideFor });
         }
+        animate(ghost, sc.frames, { duration: Math.max(1, sc.ms), delay: start, fill: 'both' }, move);
       });
     });
+    for (const [el, move] of arrivals) {
+      if (targets.has(el)) move.slot = null;
+      else follow(move, t0, relayout, render);
+    }
+    // At a change of turn the kingdom and play area trade places. Wait
+    // for the old cards to leave before sliding piles into their space.
+    const clearRow = A.q.reduce((ms, m) => kind(m.from) === 'inplay' && m.from !== row?.dataset.anchor
+      ? Math.max(ms, m.end - t0) : ms, 0);
+    const hand = document.querySelector('.dt-opp-hand');
+    if (hand && !snap.anchors[hand.dataset.anchor]) {
+      const clearHand = A.q.reduce((ms, m) => kind(m.from) === 'hand' && !liveAnchor(anchorIndex, m.from)
+        ? Math.max(ms, m.end - t0) : ms, 0);
+      if (clearHand) shifts.add(animate(hand, [{ opacity: 0 }, { opacity: 1 }],
+        { duration: relayout, delay: clearHand, fill: 'backwards' }));
+    }
     for (const draw of render) draw();
+    if (kingdomMoves && row?.querySelector('.dt-slot')) {
+      shifts.add(animate(row, [{ opacity: 0 }, { opacity: 1 }],
+        { duration: relayout * 0.3, delay: clearRow + relayout * 0.7, fill: 'backwards' }));
+    }
+    for (const [el, duration] of targets) {
+      animate(el, [{ opacity: 0 }, { opacity: 0, offset: 0.99 }, { opacity: 1 }], { duration });
+    }
   };
 })();
 "#;
@@ -529,6 +696,15 @@ mod js {
     pub fn reset() {
         if let Some((anim, f)) = anim_method("reset") {
             let _ = f.call0(&anim);
+        }
+    }
+
+    pub async fn wait_for_motion() {
+        if let Some((anim, f)) = anim_method("idle")
+            && let Ok(value) = f.call0(&anim)
+            && let Ok(promise) = value.dyn_into::<js_sys::Promise>()
+        {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
         }
     }
 
@@ -563,6 +739,7 @@ mod js {
 mod js {
     pub fn snapshot() {}
     pub fn reset() {}
+    pub async fn wait_for_motion() {}
     pub fn set_enabled(_on: bool) {}
     pub fn has_snap() -> bool {
         false
@@ -574,6 +751,8 @@ mod js {
 pub fn before_change() {
     js::snapshot();
 }
+
+pub use js::wait_for_motion;
 
 /// Discards motions from the replay position that is about to be replaced.
 pub fn reset_motion() {
@@ -593,6 +772,7 @@ pub struct Flight {
 #[derive(Default)]
 struct Last {
     board: Option<Rc<Board>>,
+    game_id: Option<String>,
     log_len: usize,
     seat: Option<u8>,
     seq: u64,
@@ -604,7 +784,7 @@ struct Last {
 pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Option<Flight>> {
     let settings = use_context::<Settings>().0;
     use_hook(|| platform::run_js(ANIM_JS));
-    use_drop(reset_motion);
+    use_drop(|| platform::run_js("window.__dtAnim?.dispose()"));
     use_effect(move || {
         let s = settings.read();
         js::set_enabled(s.web_animations && s.web_animation_speed != AnimationSpeed::None);
@@ -614,22 +794,32 @@ pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Optio
     let last_a = last.clone();
     use_effect(move || {
         let b = board.read().clone();
-        let st = game.state.peek();
+        // A seek or a log rewrite can leave the rendered board unchanged.
+        let st = game.state.read();
+        let game_id = st.view.as_ref().and_then(|v| v.game.id.as_ref());
         let seat = st.view.as_ref().and_then(|v| v.seat);
         let log_len = st.log.len();
         let undos = st.undos;
         let jumps = st.jumps;
         let mut l = last_a.borrow_mut();
         let s = settings.peek();
-        if l.seat != seat || l.undos != undos || l.jumps != jumps {
+        if l.game_id.as_ref() != game_id
+            || l.seat != seat
+            || l.undos != undos
+            || l.jumps != jumps
+            || log_len < l.log_len
+        {
             reset_motion();
         } else if let (Some(old), Some(new)) = (&l.board, &b)
-            && log_len > l.log_len
+            // Official replays can update the log before the cards move, or
+            // rewrite the last line as each Treasure is added to a stack.
+            && (log_len > l.log_len || !Rc::ptr_eq(old, new))
             && s.web_animations
             && s.web_animation_speed != AnimationSpeed::None
             && js::has_snap()
         {
-            let inf = moves::infer(old, new, &st.log[l.log_len..]);
+            let (before, added) = st.log.split_at(l.log_len);
+            let inf = moves::infer_after(old, new, before.last(), added);
             if !inf.moves.is_empty() {
                 // For someone watching, the player drawn where "you" would be.
                 let you = new.front().map(|y| y.seat);
@@ -651,6 +841,7 @@ pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Optio
             }
         }
         l.board = b;
+        l.game_id = game_id.cloned();
         l.log_len = log_len;
         l.seat = seat;
         l.undos = undos;
