@@ -1,7 +1,14 @@
 //! The MCP tools: one `Session` per MCP session, sharing the `Hub`.
 
+mod browse;
+mod inspect;
 pub(crate) mod play;
 mod report;
+use browse::{
+    ChatLogParams, GlobalStatsParams, HeadToHeadParams, HistoryParams, LeaderboardParams,
+    ListCardsParams, PlayerStatsParams, ProfileParams, SendChatParams, TableInfoParams,
+};
+use inspect::{RecordingParams, TranscriptParams, WatchParams};
 use play::{Play, PlaySeat, failure, structured};
 
 use crate::arena::{Arena, Ident};
@@ -10,7 +17,8 @@ use axum::extract::ConnectInfo;
 use axum::http::request::Parts;
 use dominion_agent::{AgentView, Answer, WayChoice};
 use dominion_engine::PlayerId;
-use dominion_protocol::lobby::{MatchRequest, MyGame, Opponents, QueueState, SeatKind};
+use dominion_protocol::api::DealRequest;
+use dominion_protocol::lobby::{ChatKind, MatchRequest, MyGame, Opponents, QueueState, SeatKind};
 use futures_util::FutureExt;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -1351,11 +1359,489 @@ impl Session {
         };
         Ok(structured(serde_json::json!({ "games": games }), text))
     }
+
+    #[tool(
+        description = "Read an Arena or official dominion.games game's agent transcript (plan, why, standing, read, reasoning, message, actions, evaluations, tool calls, and optional token/cost usage). Streamed chunks are assembled into clean turn-anchored blocks. view defaults to `notes` (strategic notes + reasoning + moves); use `thinking` for notes/reasoning only, `full` for everything, or `kinds` for an explicit list. While a game is running, seated players can only read their own seat."
+    )]
+    async fn game_transcript(
+        &self,
+        Parameters(p): Parameters<TranscriptParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut only_seat: Option<u8> = None;
+        if !crate::arena::is_official(&p.game) {
+            let meta = match self.hub.meta(&p.game) {
+                Ok(m) => m,
+                Err(e) => return Ok(failure(e.to_string())),
+            };
+            let token_seat = p
+                .token
+                .as_deref()
+                .and_then(|t| self.hub.find(t).ok())
+                .filter(|s| s.game == p.game);
+            let joined_seat = self.joined().clone().filter(|s| s.game == p.game);
+            let ident = self.ident().ok();
+            let owned_seats: Vec<u8> = ident
+                .as_ref()
+                .map(|i| {
+                    self.hub
+                        .owned_in(&p.game, &i.user)
+                        .into_iter()
+                        .map(|s| s.seat.0)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_host = ident
+                .as_ref()
+                .is_some_and(|i| meta.host.as_deref() == Some(i.user.as_str()));
+            let player_seat = token_seat
+                .as_ref()
+                .or(joined_seat.as_ref())
+                .map(|s| s.seat.0)
+                .or_else(|| (owned_seats.len() == 1).then(|| owned_seats[0]));
+            let allowed =
+                meta.watchable || is_host || player_seat.is_some() || !owned_seats.is_empty();
+            if !allowed {
+                return Ok(failure(format!("game {} is private", p.game)));
+            }
+            let running = !self.hub.list_of(Some(&p.game), true).is_empty();
+            if running && (player_seat.is_some() || !owned_seats.is_empty()) {
+                if let Some(req_seat) = p.seat {
+                    let permitted =
+                        player_seat == Some(req_seat) || owned_seats.contains(&req_seat);
+                    if !permitted {
+                        return Ok(failure(
+                            "while a game is running, a player can only read their own seat's transcript",
+                        ));
+                    }
+                    only_seat = Some(req_seat);
+                } else if let Some(s) = player_seat {
+                    only_seat = Some(s);
+                } else {
+                    return Ok(failure(
+                        "while a game is running, specify one of your own seats",
+                    ));
+                }
+            }
+        }
+        if p.include_usage {
+            self.arena.refresh_prices().await;
+        }
+        let db_notes = inspect::transcript_db_notes_only(&p);
+        let prices = p.include_usage.then(|| self.arena.prices.snapshot());
+        let mut cursor = p.after;
+        let mut all_entries = Vec::new();
+        let mut more_pages = false;
+        const MAX_PAGES: usize = 50;
+        for _ in 0..MAX_PAGES {
+            let mut page = match self.arena.transcript(&p.game, cursor, db_notes) {
+                Ok(page) => page,
+                Err(e) => return Ok(failure(e.to_string())),
+            };
+            if let Some(prices) = &prices {
+                prices.price(&mut page);
+            }
+            let batch_empty = page.entries.is_empty();
+            cursor = page.next;
+            more_pages = page.more;
+            all_entries.extend(page.entries);
+            if !more_pages || batch_empty {
+                break;
+            }
+        }
+        let (value, text) =
+            inspect::render_transcript(&p.game, &all_entries, &p, cursor, more_pages, only_seat);
+        Ok(structured(value, text))
+    }
+
+    #[tool(
+        description = "Inspect a game's live or final board state, or jump to any `step` in a finished game's replay (returns the board, zones, Supply, spectator table/VP breakdown, and the replay's turn-to-step map). Pass `as_seat` to see only what that seat knows. Players in a running game must use `state`/`view` instead."
+    )]
+    async fn game_watch(
+        &self,
+        Parameters(p): Parameters<WatchParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let from = p.log_from.unwrap_or(0);
+        let ident = self.ident().ok();
+        let watched = if let Some(step) = p.step {
+            match self.hub.replay_view(&p.game, step, from, p.as_seat) {
+                Ok(v) => v,
+                Err(e) => return Ok(failure(e.to_string())),
+            }
+        } else {
+            let held = ident
+                .as_ref()
+                .filter(|_| p.as_seat.is_some())
+                .and_then(|i| self.hub.held_seat(&p.game, &i.user, p.as_seat));
+            if let Some(seat) = held {
+                match self.hub.held_view(&p.game, seat, from) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(failure(e.to_string())),
+                }
+            } else {
+                let watched = match self.hub.watch_view(&p.game, from, p.as_seat) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(failure(e.to_string())),
+                };
+                let joined_here = self.joined().as_ref().is_some_and(|s| s.game == p.game);
+                let owns_here = ident
+                    .as_ref()
+                    .is_some_and(|i| !self.hub.owned_in(&p.game, &i.user).is_empty());
+                if watched.view.game.running && (joined_here || owns_here) {
+                    return Ok(failure(
+                        "players must use their seat view while the game is running",
+                    ));
+                }
+                watched
+            }
+        };
+        let (value, text) = inspect::render_watch(&watched);
+        Ok(structured(value, text))
+    }
+
+    #[tool(
+        description = "Read a finished game's full recorded `dominion/events@1` stream (every draw, shuffle, play, buy, gain, trash, pass, VP/coffers/debt change). `mode` defaults to `turns` (compact per-turn digest); use `summary` for filtered events without ask/answer/phase boilerplate, `full` for raw events, or `types` for explicit event types. Filter by `turn_from`, `turn_to`, `player`, and paginate with `offset`/`limit`."
+    )]
+    async fn game_recording(
+        &self,
+        Parameters(p): Parameters<RecordingParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let meta = match self.hub.meta(&p.game) {
+            Ok(m) => m,
+            Err(e) => return Ok(failure(e.to_string())),
+        };
+        let token_ok = p
+            .token
+            .as_deref()
+            .and_then(|t| self.hub.find(t).ok())
+            .is_some_and(|s| s.game == p.game);
+        let joined_ok = self.joined().as_ref().is_some_and(|s| s.game == p.game);
+        let ident_ok = self.ident().ok().is_some_and(|i| {
+            meta.host.as_deref() == Some(i.user.as_str())
+                || meta
+                    .owners
+                    .iter()
+                    .any(|o| o.as_deref() == Some(i.user.as_str()))
+        });
+        if !(meta.watchable || token_ok || joined_ok || ident_ok) {
+            return Ok(failure(format!("game {} is private", p.game)));
+        }
+        let (encoding, bytes) = match self.hub.recording(&p.game) {
+            Ok(r) => r,
+            Err(e) => return Ok(failure(e.to_string())),
+        };
+        match inspect::render_recording(&p.game, encoding, &bytes, &p) {
+            Ok((value, text)) => Ok(structured(value, text)),
+            Err(e) => Ok(failure(e)),
+        }
+    }
+
+    #[tool(
+        description = "Search and paginate finished games (Arena and dominion.games) with results, ratings, kingdoms, seeds, and model token/cost usage. Filter by `user`, `player`, `q` (player/card substring), `vs`/`vs_model`, `venue`, `rated`, `voided`, and paginate with `before`/`after_id`/`limit`."
+    )]
+    async fn game_history(
+        &self,
+        Parameters(p): Parameters<HistoryParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.arena.refresh_prices().await;
+        match self.arena.history(&p.into_query()) {
+            Ok(h) => {
+                let (value, text) = browse::render_history(&h);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Get the Arena leaderboard of rated players, best first. Filter with `only` (`people`, `machines`, `agents`, `bots`) and `limit`."
+    )]
+    async fn leaderboard(
+        &self,
+        Parameters(p): Parameters<LeaderboardParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match self.arena.leaderboard(&p.into_query()) {
+            Ok(board) => {
+                let (value, text) = browse::render_leaderboard(&board);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Get a player, bot, or house agent's profile (rating, record, model info, recent games). Set `official: true` to look up a `dominion.games` player instead."
+    )]
+    async fn player_profile(
+        &self,
+        Parameters(p): Parameters<ProfileParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if p.official {
+            match self.arena.official_player(&p.name) {
+                Ok(pl) => {
+                    let (value, text) = browse::render_official_player(&pl);
+                    Ok(structured(value, text))
+                }
+                Err(e) => Ok(failure(e.to_string())),
+            }
+        } else {
+            match self.arena.profile(&p.name) {
+                Ok(profile) => {
+                    let (value, text) = browse::render_profile(&profile);
+                    Ok(structured(value, text))
+                }
+                Err(e) => Ok(failure(e.to_string())),
+            }
+        }
+    }
+
+    #[tool(
+        description = "Get an Arena player's head-to-head win/loss/tie record against every opponent (optionally filtered by `venue` and `rated`)."
+    )]
+    async fn head_to_head(
+        &self,
+        Parameters(p): Parameters<HeadToHeadParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match self.arena.head_to_head(&p.name, &p.query()) {
+            Ok(h2h) => {
+                let (value, text) = browse::render_head_to_head(&p.name, &h2h);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Server-wide Dominion analytics: game shape (turns, VP, 3-pile/Province/resign rates, seat advantage), playstyle metrics, player comparison table, card buy/win/lift stats, board tags, and model token/cost usage. Filter by `venue`, `rated`, `players`, `tags` (e.g. `[\"trashing\",\"!curser\"]`), and `cards` (e.g. `[\"Chapel\",\"!Witch\"]`)."
+    )]
+    async fn global_stats(
+        &self,
+        Parameters(p): Parameters<GlobalStatsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(e) = self.arena.may_stats(self.peer()) {
+            return Ok(failure(e.to_string()));
+        }
+        self.arena.refresh_prices().await;
+        match self.arena.global_stats(&p.query()) {
+            Ok(stats) => {
+                let (value, text) = browse::render_global_stats(&stats, p.top_cards);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Deep statistics for one Arena player/agent (or a `dominion.games` player when `official: true`): win/loss/margin/seat-order breakdown, playstyle vs. field, card-by-card buy and win rates, board tags, and token usage."
+    )]
+    async fn player_stats(
+        &self,
+        Parameters(p): Parameters<PlayerStatsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(e) = self.arena.may_stats(self.peer()) {
+            return Ok(failure(e.to_string()));
+        }
+        self.arena.refresh_prices().await;
+        let query = p.query();
+        let res = if p.official {
+            self.arena.official_player_stats(&p.name, &query)
+        } else {
+            self.arena.player_stats(&p.name, &query)
+        };
+        match res {
+            Ok(stats) => {
+                let (value, text) = browse::render_player_stats(&stats, p.top_cards);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Search and filter the full Dominion card and landscape catalog by substring (`query` in name/text), `set`, `card_type`, exact coin `cost`, `kingdom_only`, or `landscapes_only`."
+    )]
+    async fn list_cards(
+        &self,
+        Parameters(p): Parameters<ListCardsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let (value, text) = browse::render_card_catalog(&p);
+        Ok(structured(value, text))
+    }
+
+    #[tool(
+        description = "Deal a random Dominion kingdom and landscapes matching the given constraints (`players`, `sets`, `kingdom`, `from_sets`, `landscapes`, `slots`, `banned`, `seed`) without creating a game."
+    )]
+    async fn deal_kingdom(
+        &self,
+        Parameters(p): Parameters<DealRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(e) = self.arena.may_deal(self.peer()) {
+            return Ok(failure(e.to_string()));
+        }
+        match crate::hub::deal(&p) {
+            Ok(dealt) => {
+                let (value, text) = browse::render_dealt(&dealt);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Full server and lobby snapshot: online count, open tables, available house agent profiles and models, connected official dominion.games accounts, automatch queue status, and banned/allowed card lists."
+    )]
+    async fn lobby_state(
+        &self,
+        Parameters(NoParams {}): Parameters<NoParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ident = self.ident().ok();
+        let lobby = self.arena.lobby(ident.as_ref());
+        let banned = self.arena.banned_cards(ident.as_ref());
+        let allowed = self.arena.allowed_cards(ident.as_ref());
+        let (value, text) = browse::render_lobby(&lobby, &banned, &allowed);
+        Ok(structured(value, text))
+    }
+
+    #[tool(
+        description = "Get the signed-in account's info (`me`) and its active or recent games (with seat numbers and seat tokens)."
+    )]
+    async fn my_games(
+        &self,
+        Parameters(NoParams {}): Parameters<NoParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ident = match self.ident() {
+            Ok(i) => i,
+            Err(e) => return Ok(failure(e)),
+        };
+        let me = match self.arena.me(&ident) {
+            Ok(m) => m,
+            Err(e) => return Ok(failure(e.to_string())),
+        };
+        let games = self.hub.seats_of(&ident.user, Duration::from_secs(3600));
+        let (value, text) = browse::render_my_games(&me, &games);
+        Ok(structured(value, text))
+    }
+
+    #[tool(description = "Inspect a specific lobby table's rules, seats, spectators, and status.")]
+    async fn table_info(
+        &self,
+        Parameters(p): Parameters<TableInfoParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match self.arena.table(&p.table_id) {
+            Ok(table) => {
+                let (value, text) = browse::render_table_info(&table);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Read chat messages from a channel (`lobby`, `table-<id>`, or `game-<id>`) after message `seq`."
+    )]
+    async fn chat_log(
+        &self,
+        Parameters(p): Parameters<ChatLogParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Some(game) = p.channel.strip_prefix("game-") {
+            let meta = match self.hub.meta(game) {
+                Ok(m) => m,
+                Err(e) => return Ok(failure(e.to_string())),
+            };
+            if !meta.watchable {
+                let token_ok = p
+                    .token
+                    .as_deref()
+                    .and_then(|t| self.hub.find(t).ok())
+                    .is_some_and(|s| s.game == game);
+                let joined_ok = self.joined().as_ref().is_some_and(|s| s.game == game);
+                let ident_ok = self.ident().ok().is_some_and(|i| {
+                    meta.host.as_deref() == Some(i.user.as_str())
+                        || meta
+                            .owners
+                            .iter()
+                            .any(|o| o.as_deref() == Some(i.user.as_str()))
+                });
+                if !(token_ok || joined_ok || ident_ok) {
+                    return Ok(failure(format!("game {game} is private")));
+                }
+            }
+        }
+        let log = self.arena.chat_log(&p.channel, p.after);
+        let (value, text) = browse::render_chat(&p.channel, &log);
+        Ok(structured(value, text))
+    }
+
+    #[tool(
+        description = "Send a chat message to `lobby`, `table-<id>`, or `game-<id>`. Requires signing in (or a seat token / joined seat for a game channel)."
+    )]
+    async fn send_chat(
+        &self,
+        Parameters(p): Parameters<SendChatParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match p.channel.strip_prefix("game-") {
+            None => {
+                let ident = match self.ident() {
+                    Ok(i) => i,
+                    Err(e) => return Ok(failure(e)),
+                };
+                if let Err(e) = self.arena.say(&ident, &p.channel, &p.text) {
+                    return Ok(failure(e.to_string()));
+                }
+            }
+            Some(game) => {
+                let seat = p
+                    .token
+                    .as_deref()
+                    .and_then(|t| self.hub.find(t).ok())
+                    .filter(|s| s.game == game)
+                    .or_else(|| self.joined().clone().filter(|s| s.game == game));
+                if let Some(seat) = seat {
+                    let who = format!("{game}/{}", seat.seat.0);
+                    let name = match self.hub.seat_name(&seat) {
+                        Ok(n) => n,
+                        Err(e) => return Ok(failure(e.to_string())),
+                    };
+                    if let Err(e) =
+                        self.arena
+                            .say_in_game(game, &who, &name, ChatKind::Player, &p.text)
+                    {
+                        return Ok(failure(e.to_string()));
+                    }
+                } else {
+                    let ident = match self.ident() {
+                        Ok(i) => i,
+                        Err(e) => return Ok(failure(e)),
+                    };
+                    let watchable = match self.hub.meta(game) {
+                        Ok(m) => m.watchable,
+                        Err(e) => return Ok(failure(e.to_string())),
+                    };
+                    if !watchable {
+                        return Ok(failure(format!("game {game} is private")));
+                    }
+                    let name = match self.arena.name_of(&ident) {
+                        Ok(n) => n,
+                        Err(e) => return Ok(failure(e.to_string())),
+                    };
+                    if let Err(e) =
+                        self.arena
+                            .say_in_game(game, &ident.user, &name, ChatKind::Watcher, &p.text)
+                    {
+                        return Ok(failure(e.to_string()));
+                    }
+                }
+            }
+        }
+        Ok(structured(
+            serde_json::json!({ "channel": p.channel, "sent": true }),
+            format!("Sent message to {}.", p.channel),
+        ))
+    }
 }
 
 #[tool_handler(
     name = "dominion",
-    instructions = "Play Dominion through dominion/play@1 (agent-view@2). Call state to orient. Arena hosts secret token seats: new_game joins seat 0 and returns tokens for all seats; bots defaults to 0 because there are no automatic bot opponents. Share the other tokens with their players. To join an existing seat, call join_game with game and token (legacy game_id returns the original raw view), or pass token to state/step/wait. Keep your token: a binding lasts only for this MCP session. Loop: read the returned view, step with its decision, indices (ordered: top first) or name when nameAny; give expect with each chosen label/card. step waits for your next decision and returns compact changes plus structured {view, glossary?}. When decision is null call wait; finish when view.game.running is false. state refreshes the full view; cards looks up official text/current costs; log rereads entries by seq. Forced decisions are answered by the engine. Legacy view/answer/wait_for_decision/card/create_game remain available with their original wire formats; answer supports way and play_treasures batches Treasures. For lobby play: sign_in (bot API key, connection bearer token, or guest), then find_match or list_tables/join_table. Those bind your seat when a game starts. House agents require explicit profiles via create_game and registered-account authorization; its briefs and debrief give them plans and collect what they learned, and game_report gives any game you may see as a record. resign gives up your seat."
+    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, global_stats, and player_stats query Arena and dominion.games records; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
 )]
 impl ServerHandler for Session {
     async fn call_tool(
@@ -1583,5 +2069,638 @@ mod tests {
                 (None, "Village first.")
             ]
         );
+    }
+
+    #[test]
+    fn expanded_mcp_tools_are_registered_without_changing_bridge_tools() {
+        let router = Session::tool_router();
+        for name in [
+            "game_transcript",
+            "game_watch",
+            "game_recording",
+            "game_history",
+            "leaderboard",
+            "player_profile",
+            "head_to_head",
+            "global_stats",
+            "player_stats",
+            "list_cards",
+            "deal_kingdom",
+            "lobby_state",
+            "my_games",
+            "table_info",
+            "chat_log",
+            "send_chat",
+        ] {
+            let tool = router
+                .get(name)
+                .unwrap_or_else(|| panic!("missing MCP tool {name}"));
+            assert!(
+                tool.description.as_deref().is_some_and(|d| !d.is_empty()),
+                "empty description for {name}"
+            );
+        }
+        assert_eq!(crate::harness::bridge::TOOLS.len(), 9);
+    }
+
+    #[tokio::test]
+    async fn catalog_and_deal_kingdom_work() {
+        let hub = Arc::new(Hub::default());
+        let arena = Arena::open(hub, Default::default()).unwrap();
+        let session = Session::new(arena, Duration::from_secs(60), false);
+
+        let cards = session
+            .list_cards(Parameters(ListCardsParams {
+                query: Some("village".into()),
+                set: Some("base".into()),
+                card_type: Some("action".into()),
+                cost: Some(3),
+                kingdom_only: true,
+                landscapes_only: false,
+                include_removed: false,
+                limit: Some(10),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(cards.is_error, Some(true));
+        let json = cards.structured_content.unwrap();
+        let names: Vec<&str> = json["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"Village"), "{names:?}");
+
+        let landscapes = session
+            .list_cards(Parameters(ListCardsParams {
+                query: Some("demand".into()),
+                set: None,
+                card_type: Some("event".into()),
+                cost: Some(5),
+                kingdom_only: false,
+                landscapes_only: true,
+                include_removed: false,
+                limit: Some(10),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(landscapes.is_error, Some(true));
+        assert!(
+            landscapes.structured_content.unwrap()["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["name"] == "Demand")
+        );
+
+        let dealt = session
+            .deal_kingdom(Parameters(DealRequest {
+                players: 2,
+                kingdom: vec!["Village".into(), "Smithy".into()],
+                seed: Some(42),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert_ne!(dealt.is_error, Some(true));
+        let dealt_json = dealt.structured_content.unwrap();
+        let kingdom: Vec<&str> = dealt_json["kingdom"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap())
+            .collect();
+        assert_eq!(kingdom.len(), 10);
+        assert!(kingdom.contains(&"Village"));
+        assert!(kingdom.contains(&"Smithy"));
+    }
+
+    #[tokio::test]
+    async fn watch_recording_and_private_guards_enforce_fairness() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(dir.path(), Duration::from_secs(60)).unwrap();
+        let hub = Arc::new(hub);
+        let arena = Arena::open(hub.clone(), Default::default()).unwrap();
+        let watcher = Session::new(arena.clone(), Duration::from_secs(60), false);
+        let player = Session::new(arena.clone(), Duration::from_secs(60), false);
+
+        // Public game with undo off so recording is immediately available on game end.
+        let config = crate::hub::config(&crate::hub::NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+        let created = hub
+            .host(
+                config,
+                vec!["Ann".into(), "Bo".into()],
+                crate::hub::Meta {
+                    watchable: true,
+                    undo: dominion_protocol::lobby::UndoRule::Off,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let game = created.game_id.clone();
+
+        // Spectator can watch live game; joined player cannot peek via game_watch.
+        let live_watch = watcher
+            .game_watch(Parameters(WatchParams {
+                game: game.clone(),
+                step: None,
+                as_seat: None,
+                log_from: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(live_watch.is_error, Some(true));
+
+        let joined = player
+            .join_game(Parameters(JoinParams {
+                game: Some(game.clone()),
+                game_id: None,
+                token: created.seats[0].token.clone(),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(joined.is_error, Some(true));
+
+        let player_peek = player
+            .game_watch(Parameters(WatchParams {
+                game: game.clone(),
+                step: None,
+                as_seat: None,
+                log_from: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(player_peek.is_error, Some(true));
+
+        // Recording is refused while running.
+        let live_rec = watcher
+            .game_recording(Parameters(RecordingParams {
+                game: game.clone(),
+                mode: inspect::RecordingMode::Turns,
+                turn_from: None,
+                turn_to: None,
+                player: None,
+                types: None,
+                offset: 0,
+                limit: None,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(live_rec.is_error, Some(true));
+
+        // Resign so the game ends.
+        let resigned = player
+            .resign(Parameters(ResignParams {
+                token: None,
+                why: Some("testing".into()),
+                format: Format::Text,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(resigned.is_error, Some(true));
+
+        // Replay watch at step 0 and recording both succeed once finished.
+        let replay = watcher
+            .game_watch(Parameters(WatchParams {
+                game: game.clone(),
+                step: Some(0),
+                as_seat: None,
+                log_from: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(replay.is_error, Some(true));
+        assert!(replay.structured_content.unwrap()["replay"].is_object());
+
+        let rec_turns = watcher
+            .game_recording(Parameters(RecordingParams {
+                game: game.clone(),
+                mode: inspect::RecordingMode::Turns,
+                turn_from: Some(1),
+                turn_to: Some(2),
+                player: None,
+                types: None,
+                offset: 0,
+                limit: None,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(rec_turns.is_error, Some(true));
+        let rec_json = rec_turns.structured_content.unwrap();
+        assert_eq!(rec_json["game"], game);
+        assert!(rec_json["game_end"].is_object());
+
+        let rec_full = watcher
+            .game_recording(Parameters(RecordingParams {
+                game: game.clone(),
+                mode: inspect::RecordingMode::Full,
+                turn_from: None,
+                turn_to: None,
+                player: None,
+                types: Some(vec!["setup".into(), "game-end".into()]),
+                offset: 0,
+                limit: Some(10),
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(rec_full.is_error, Some(true));
+        assert_eq!(
+            rec_full.structured_content.unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Private game refuses outsider watch and recording.
+        let pconfig = crate::hub::config(&crate::hub::NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(8),
+            ..Default::default()
+        })
+        .unwrap();
+        let private = hub
+            .host(
+                pconfig,
+                vec!["Ann".into(), "Bo".into()],
+                crate::hub::Meta {
+                    watchable: false,
+                    undo: dominion_protocol::lobby::UndoRule::Off,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seat0 = hub.find(&private.seats[0].token).unwrap();
+        hub.resign(&seat0, "done").unwrap();
+        let denied_watch = watcher
+            .game_watch(Parameters(WatchParams {
+                game: private.game_id.clone(),
+                step: None,
+                as_seat: None,
+                log_from: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(denied_watch.is_error, Some(true));
+        let denied_rec = watcher
+            .game_recording(Parameters(RecordingParams {
+                game: private.game_id.clone(),
+                mode: inspect::RecordingMode::Turns,
+                turn_from: None,
+                turn_to: None,
+                player: None,
+                types: None,
+                offset: 0,
+                limit: None,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(denied_rec.is_error, Some(true));
+        let allowed_rec = watcher
+            .game_recording(Parameters(RecordingParams {
+                game: private.game_id.clone(),
+                mode: inspect::RecordingMode::Turns,
+                turn_from: None,
+                turn_to: None,
+                player: None,
+                types: None,
+                offset: 0,
+                limit: None,
+                token: Some(private.seats[0].token.clone()),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(allowed_rec.is_error, Some(true));
+    }
+
+    #[tokio::test]
+    async fn transcript_coalesces_blocks_and_guards_live_players() {
+        use dominion_protocol::transcript::{TranscriptInput, TranscriptKind};
+
+        let hub = Arc::new(Hub::default());
+        let arena = Arena::open(hub.clone(), Default::default()).unwrap();
+        let created = hub
+            .create(&crate::hub::NewGame {
+                players: 2,
+                kingdom: vec!["Village".into()],
+                seed: Some(9),
+                watchable: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let game = created.game_id.clone();
+
+        // Populate transcript directly in the DB for both seats (including streamed append).
+        arena
+            .append_transcript_raw(
+                &game,
+                0,
+                "Astra",
+                &[
+                    TranscriptInput {
+                        attempt: "a1".into(),
+                        offset: 1,
+                        time: 1000,
+                        kind: TranscriptKind::Game,
+                        block: "game/0".into(),
+                        append: false,
+                        text: "Astra starts turn 1".into(),
+                        evaluation: None,
+                        usage: Default::default(),
+                    },
+                    TranscriptInput {
+                        attempt: "a1".into(),
+                        offset: 2,
+                        time: 1001,
+                        kind: TranscriptKind::Plan,
+                        block: "plan-1".into(),
+                        append: false,
+                        text: "Open ".into(),
+                        evaluation: None,
+                        usage: Default::default(),
+                    },
+                    TranscriptInput {
+                        attempt: "a1".into(),
+                        offset: 3,
+                        time: 1002,
+                        kind: TranscriptKind::Plan,
+                        block: "plan-1".into(),
+                        append: true,
+                        text: "Village.".into(),
+                        evaluation: None,
+                        usage: Default::default(),
+                    },
+                    TranscriptInput {
+                        attempt: "a1".into(),
+                        offset: 4,
+                        time: 1003,
+                        kind: TranscriptKind::Call,
+                        block: "call-1".into(),
+                        append: false,
+                        text: "state {}".into(),
+                        evaluation: None,
+                        usage: Default::default(),
+                    },
+                ],
+            )
+            .unwrap();
+        arena
+            .append_transcript_raw(
+                &game,
+                1,
+                "Neon",
+                &[TranscriptInput {
+                    attempt: "b1".into(),
+                    offset: 1,
+                    time: 1004,
+                    kind: TranscriptKind::Why,
+                    block: "why-1".into(),
+                    append: false,
+                    text: "Secret plan for Neon.".into(),
+                    evaluation: None,
+                    usage: Default::default(),
+                }],
+            )
+            .unwrap();
+
+        let watcher = Session::new(arena.clone(), Duration::from_secs(60), false);
+        let player0 = Session::new(arena.clone(), Duration::from_secs(60), false);
+        player0
+            .join_game(Parameters(JoinParams {
+                game: Some(game.clone()),
+                game_id: None,
+                token: created.seats[0].token.clone(),
+            }))
+            .await
+            .unwrap();
+
+        // While running, seat 0 cannot peek at seat 1's transcript.
+        let peek = player0
+            .game_transcript(Parameters(TranscriptParams {
+                game: game.clone(),
+                seat: Some(1),
+                view: inspect::TranscriptView::Notes,
+                kinds: None,
+                include_usage: false,
+                after: 0,
+                limit: None,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(peek.is_error, Some(true));
+
+        // Seat 0 without seat filter only gets seat 0's blocks while running.
+        let own = player0
+            .game_transcript(Parameters(TranscriptParams {
+                game: game.clone(),
+                seat: None,
+                view: inspect::TranscriptView::Notes,
+                kinds: None,
+                include_usage: false,
+                after: 0,
+                limit: None,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(own.is_error, Some(true));
+        let own_blocks = own.structured_content.unwrap()["blocks"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(own_blocks.len(), 1);
+        assert_eq!(own_blocks[0]["text"], "Open Village.");
+        assert_eq!(own_blocks[0]["turn"], "Astra starts turn 1");
+
+        // Spectator sees both seats (and Notes excludes raw Call).
+        let both = watcher
+            .game_transcript(Parameters(TranscriptParams {
+                game: game.clone(),
+                seat: None,
+                view: inspect::TranscriptView::Notes,
+                kinds: None,
+                include_usage: false,
+                after: 0,
+                limit: None,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(both.is_error, Some(true));
+        let blocks = both.structured_content.unwrap()["blocks"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(blocks.len(), 2);
+
+        // Full view includes the raw Call and Game blocks too.
+        let full = watcher
+            .game_transcript(Parameters(TranscriptParams {
+                game: game.clone(),
+                seat: Some(0),
+                view: inspect::TranscriptView::Full,
+                kinds: None,
+                include_usage: false,
+                after: 0,
+                limit: None,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(full.is_error, Some(true));
+        assert_eq!(
+            full.structured_content.unwrap()["blocks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn lobby_chat_history_profile_and_stats_tools_work() {
+        let hub = Arc::new(Hub::default());
+        let arena = Arena::open(hub.clone(), Default::default()).unwrap();
+        let session = Session::new(arena.clone(), Duration::from_secs(60), false);
+
+        // Sign in as guest.
+        let signed = session
+            .sign_in(Parameters(SignInParams {
+                api_key: None,
+                name: Some("Explorer".into()),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(signed.is_error, Some(true));
+
+        let lobby = session.lobby_state(Parameters(NoParams {})).await.unwrap();
+        assert_ne!(lobby.is_error, Some(true));
+        assert!(lobby.structured_content.unwrap()["lobby"]["you"].is_object());
+
+        let my = session.my_games(Parameters(NoParams {})).await.unwrap();
+        assert_ne!(my.is_error, Some(true));
+        assert_eq!(
+            my.structured_content.unwrap()["me"]["user"]["name"],
+            "Explorer"
+        );
+
+        // Lobby chat send & read.
+        let sent = session
+            .send_chat(Parameters(SendChatParams {
+                channel: "lobby".into(),
+                text: "hello from mcp".into(),
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(sent.is_error, Some(true));
+        let log = session
+            .chat_log(Parameters(ChatLogParams {
+                channel: "lobby".into(),
+                after: 0,
+                token: None,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(log.is_error, Some(true));
+        assert!(
+            log.structured_content.unwrap()["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["text"] == "hello from mcp")
+        );
+
+        // History, leaderboard, profile, head-to-head, global_stats, player_stats.
+        let history = session
+            .game_history(Parameters(HistoryParams {
+                user: None,
+                player: None,
+                q: None,
+                vs: None,
+                vs_model: None,
+                venue: None,
+                rated: false,
+                voided: false,
+                before: None,
+                after_id: None,
+                limit: Some(10),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(history.is_error, Some(true));
+
+        let board = session
+            .leaderboard(Parameters(LeaderboardParams {
+                only: None,
+                limit: Some(10),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(board.is_error, Some(true));
+
+        let profile = session
+            .player_profile(Parameters(ProfileParams {
+                name: "Explorer".into(),
+                official: false,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(profile.is_error, Some(true));
+        assert_eq!(
+            profile.structured_content.unwrap()["user"]["name"],
+            "Explorer"
+        );
+
+        let h2h = session
+            .head_to_head(Parameters(HeadToHeadParams {
+                name: "Explorer".into(),
+                venue: None,
+                rated: false,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(h2h.is_error, Some(true));
+
+        let gstats = session
+            .global_stats(Parameters(GlobalStatsParams {
+                venue: None,
+                rated: false,
+                players: None,
+                tags: vec![],
+                cards: vec![],
+                top_cards: Some(10),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(gstats.is_error, Some(true));
+
+        let pstats = session
+            .player_stats(Parameters(PlayerStatsParams {
+                name: "Explorer".into(),
+                official: false,
+                venue: None,
+                rated: false,
+                players: None,
+                tags: vec![],
+                cards: vec![],
+                top_cards: Some(10),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(pstats.is_error, Some(true));
     }
 }

@@ -130,4 +130,16 @@ impl Arena {
     pub fn official_transcript_changes(&self) -> watch::Receiver<u64> {
         self.official_transcripts.subscribe()
     }
+
+    #[cfg(test)]
+    pub(crate) fn append_transcript_raw(
+        &self,
+        game: &str,
+        seat: u8,
+        agent: &str,
+        inputs: &[TranscriptInput],
+    ) -> Result<()> {
+        self.db.append_transcript(game, seat, agent, inputs)?;
+        Ok(())
+    }
 }

@@ -6,6 +6,7 @@ mod usage;
 pub use usage::{ListCost, SeatUsage, UsageLedger, UsageRole, UsageTotals, usage_totals};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum TranscriptKind {
     /// The model's system prompt.

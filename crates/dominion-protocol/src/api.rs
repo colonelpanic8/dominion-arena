@@ -67,6 +67,7 @@ pub struct NewGame {
 /// kingdom; with only `sets` (or nothing) and the same seed, it is the kingdom
 /// `POST /api/games` would deal from those sets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DealRequest {
     /// Number of players, 2 to 6.
@@ -95,6 +96,7 @@ pub struct DealRequest {
 
 /// A place for one random landscape.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DealSlot {
     /// `event`, `landmark`, `project`, `way` and `trait`: what it may hold.
