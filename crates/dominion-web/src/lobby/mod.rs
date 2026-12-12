@@ -11,6 +11,7 @@ mod chat;
 mod history;
 mod home;
 mod leaderboard;
+mod matchup;
 pub mod my_table;
 mod online_board;
 pub mod rules;
@@ -794,7 +795,16 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
             "Leaderboard",
             Route::Leaderboard {},
         ),
-        (Tab::Stats, "stats", "Stats", Route::Stats { player: None }),
+        (
+            Tab::Stats,
+            "stats",
+            "Stats",
+            Route::Stats {
+                player: None,
+                vs: None,
+                vs_model: None,
+            },
+        ),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
     ];
