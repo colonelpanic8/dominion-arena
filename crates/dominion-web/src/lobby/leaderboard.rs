@@ -3,7 +3,7 @@
 //! here, their record, their games).
 
 use super::history::{GameBrowser, rival_route, seat_of};
-use super::who::{Face, SeatIcon, agent_title, caption, effort_title, makers_line, model_title};
+use super::who::{Face, SeatIcon, agent_caption, agent_title, caption, effort_title, model_title};
 use super::{Fieldset, LobbyFrame, Tab};
 use crate::api;
 use crate::app::Route;
@@ -148,7 +148,7 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
         Some(a) => (
             model_title(a),
             a.effort.as_deref().map(effort_title),
-            makers_line(a),
+            agent_caption(&user.name, a),
         ),
         None => {
             let caption = match (user.kind, &user.owner) {

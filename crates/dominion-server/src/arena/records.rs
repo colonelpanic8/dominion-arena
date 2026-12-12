@@ -534,12 +534,17 @@ fn agent_of(user: &User, setups: &Setups, recent: &[PastGame]) -> SeatAgent {
             _ => None,
         }
     });
+    let played = latest.as_ref().map(|a| a.supplements.clone());
     let mut agent = (setups.get(&user.name.to_lowercase()).map(SeatAgent::from))
         .or(latest)
         .unwrap_or_else(|| SeatAgent {
             agent: user.name.clone(),
             ..SeatAgent::default()
         });
+    // An offer names no playbook: its supplements are those it last played with.
+    if agent.supplements.is_empty() {
+        agent.supplements = played.unwrap_or_default();
+    }
     if agent.name.is_none() || agent.name == agent.model {
         let named = setups.values().find_map(|s| {
             (s.model.is_some() && s.model == agent.model && s.model_name != s.model)

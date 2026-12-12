@@ -166,6 +166,9 @@ impl House {
                     .unwrap_or_default(),
                 fast_mode: offer.model.as_ref().is_some_and(|m| m.fast_mode),
                 effort: offer.model.as_ref().and_then(|m| m.effort.clone()),
+                supplements: (offer.model.as_ref())
+                    .map(|m| m.supplements.clone())
+                    .unwrap_or_default(),
                 agent: offer.name.clone(),
             };
             let Some(m) = &offer.model else {

@@ -2,7 +2,7 @@
 //! win rates, and player/agent playstyle comparisons.
 
 use super::history::PaneTabs;
-use super::who::{Face, effort_title, makers_line, model_title};
+use super::who::{Face, agent_caption, effort_title, model_title};
 use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
 use crate::api;
 use crate::app::{Route, use_cards};
@@ -472,7 +472,7 @@ fn who_lines(user: &UserRef, agent: Option<&SeatAgent>) -> (String, Option<Strin
         Some(a) => (
             model_title(a),
             a.effort.as_deref().map(effort_title),
-            makers_line(a),
+            agent_caption(&user.name, a),
         ),
         None => (
             user.name.clone(),
