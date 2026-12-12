@@ -30,7 +30,7 @@ use crate::platform;
 use dioxus::prelude::*;
 use dominion_protocol::{AgentDecision, Answer, Cost};
 pub use model::Spot;
-pub use motion::{before_change, reset_motion};
+pub use motion::{before_change, reset_motion, wait_for_motion};
 pub use pieces::seat_class;
 use std::collections::HashMap;
 use std::rc::Rc;

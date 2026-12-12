@@ -406,15 +406,21 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>) -> Element {
                         "data-anchor": "hand:{o.seat}",
                         onclick: move |e| { e.stop_propagation(); ctx.open(hand.clone()); },
                         for (i, (s, back)) in slots.iter().enumerate() {
-                            TableCard {
-                                key: "{i}",
-                                name: s.card.clone(),
-                                size: CardSize::Full,
-                                back: *back,
-                                inverted: !g.spectator,
-                                count: (s.count > 1).then_some(s.count),
-                                at: Rect::new(row.xs[i] - hand_box.x, 0.0, row.w, row.h),
-                                z: if *back { (2 * slots.len() - 2 * i) as i32 } else { 0 },
+                            {
+                                let key = if *back { format!("back{i}") } else { s.card.clone() };
+                                rsx! {
+                                    TableCard {
+                                        key: "{o.seat}-{key}",
+                                        class: "dt-slot",
+                                        name: s.card.clone(),
+                                        size: CardSize::Full,
+                                        back: *back,
+                                        inverted: !g.spectator,
+                                        count: (s.count > 1).then_some(s.count),
+                                        at: Rect::new(row.xs[i] - hand_box.x, 0.0, row.w, row.h),
+                                        z: if *back { (2 * slots.len() - 2 * i) as i32 } else { 0 },
+                                    }
+                                }
                             }
                         }
                     }
@@ -455,8 +461,7 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>) -> Element {
     }
 }
 
-/// The turn player's cards in play, in the order played, from the left, each over the
-/// last and stepping down 0, 4 and 8vh in turn: dominion.games' row, in which the
+/// The turn player's cards, staggered from the left in play order. The
 /// overlap says nothing about which card played which.
 #[component]
 pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Element {
@@ -520,7 +525,15 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
         g.play_x,
         g.play_y,
         g.play_right - g.play_x,
-        g.play_h + 8.0 * g.vh,
+        g.play_top(2) + g.play_h - g.play_y,
+    );
+    // A card that leaves play in the same update never gets a TableCard.
+    let next = g.play_row(slots.len() + 1);
+    let transient = Rect::new(
+        next.xs[slots.len()] - area.x,
+        g.play_top(slots.len()) - area.y,
+        next.w,
+        next.h,
     );
     rsx! {
         div {
@@ -529,6 +542,7 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
             style: "{area.style()}",
             "data-player": "{who.seat}",
             "data-anchor": "inplay:{who.seat}",
+            div { class: "dt-play-next", style: "position:absolute;visibility:hidden;{transient.style()}" }
             for (i, s) in slots.iter().enumerate() {
                 {
                     let mark = if yours && !s.card.is_empty() && !marked.contains(&s.card) {
@@ -540,7 +554,7 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
                     let at = Rect::new(row.xs[i] - area.x, g.play_top(i) - area.y, row.w, row.h);
                     rsx! {
                         TableCard {
-                            key: "{i}{s.card}",
+                            key: "{who.seat}-{i}-{s.card}",
                             name: s.card.clone(),
                             size: CardSize::Full,
                             back: s.card.is_empty(),

@@ -12,6 +12,11 @@ use dominion_protocol::LogEntry;
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 
+fn http_client() -> reqwest::Client {
+    crate::client::install_tls_provider();
+    reqwest::Client::new()
+}
+
 /// The requests a hosted account's backend gets, without those for its game's players'
 /// levels.
 fn without_levels(mut requests: mpsc::Receiver<Request>) -> mpsc::Receiver<Request> {
@@ -706,7 +711,7 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
             .await
             .unwrap()
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     for path in ["/api/online/manage", "/mcp/online"] {
         assert_eq!(
             http.get(format!("{base}{path}"))
@@ -1491,7 +1496,7 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
             .await
             .unwrap()
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     let listed: Vec<OnlineAccountInfo> = http
         .get(format!("{base}/api/online/accounts"))
         .send()
@@ -2270,7 +2275,7 @@ async fn ratings_are_public_and_asked_of_the_server_once_a_minute() {
             .await
             .unwrap()
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     for path in ["rating?type=3p", "default/rating?type=3p", "rating"] {
         let response = http
             .get(format!("{base}/api/online/{path}"))
@@ -2360,7 +2365,7 @@ async fn watchers_and_the_lobby_see_the_players_levels_once_asked() {
         ),
         "the bot's level is never asked"
     );
-    let http = reqwest::Client::new();
+    let http = http_client();
     let mut levels = vec![];
     for _ in 0..100 {
         let observed: dominion_protocol::api::OnlineObservation = http
@@ -3137,7 +3142,7 @@ async fn exercise_hosted_pair(host_loses_connection: bool) {
         }
         (host_requests, guest_requests, host_publish, guest_publish)
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     let response = http
         .post(format!("{base}/api/online/astra/start"))
         .bearer_auth(&owner)
@@ -3347,7 +3352,7 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
         }
         requests
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     let response = http
         .post(format!("{base}/reconnect"))
         .bearer_auth(&owner)
@@ -3485,7 +3490,7 @@ async fn an_external_program_plays_the_official_seat_with_its_jobs_token() {
         crate::online::LEGACY_ID
     );
     tokio::spawn(async move { axum::serve(listener, router).await });
-    let http = reqwest::Client::new();
+    let http = http_client();
     let get = |path: String, token: &str| http.get(format!("{base}{path}")).bearer_auth(token);
 
     let seat: dominion_protocol::api::SeatInfo = get("/seat".into(), "program-token")

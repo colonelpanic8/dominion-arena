@@ -1,3 +1,5 @@
+mod common;
+
 use dominion_server::Options;
 use dominion_server::client::{CallError, Client, Reply};
 use dominion_server::hub::Hub;
@@ -682,7 +684,7 @@ async fn an_agent_sits_down_at_a_table_and_plays_when_it_starts() {
     );
     // Two agents at one table: the first to sit waits for the second.
     let base = url.trim_end_matches("/mcp");
-    let http = reqwest::Client::new();
+    let http = common::http_client();
     let made = http
         .post(format!("{base}/api/auth/guest"))
         .body(r#"{"name": "Web"}"#)

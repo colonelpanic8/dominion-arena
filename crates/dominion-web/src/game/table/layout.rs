@@ -109,6 +109,7 @@ pub struct Geometry {
     pub play_right: f64,
     pub play_y: f64,
     pub play_h: f64,
+    play_step: f64,
     pub status: Rect,
     /// The centre and bottom of the button row above the status bar, and a button.
     pub buttons_cx: f64,
@@ -174,7 +175,7 @@ impl Geometry {
     }
 
     /// The play row's cards: from the left, each over the last by at least 2vh. Their
-    /// tops step down 0, 4 and 8vh in turn ([`Geometry::play_top`]).
+    /// tops staggered in groups of three ([`Geometry::play_top`]).
     pub fn play_row(&self, n: usize) -> Row {
         let w = self.play_h / FULL;
         Row {
@@ -186,7 +187,7 @@ impl Geometry {
     }
 
     pub fn play_top(&self, i: usize) -> f64 {
-        self.play_y + (i % 3) as f64 * 4.0 * self.vh
+        self.play_y + (i % 3) as f64 * self.play_step
     }
 
     /// The active opponent's hand, centred: overlapping, or 2vh apart when watched with
@@ -517,21 +518,24 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         (false, true, true) => 22.0,
         (false, true, false) => 10.0,
     };
-    // Lowered, it ends above the status bar (dominion.games lets the two overlap).
+    // Spectators have a shorter front hand, leaving more room above the prompt.
+    let status_top = if spec { 70.0 } else { 66.0 };
+    let status_y = status_top * vh;
     let kingdom_height = match (shape.lowered && opps > 0, spec) {
-        (true, _) => 65.0 - top,
-        (false, true) => 30.0,
+        (true, _) => status_top - 1.0 - top,
+        (false, true) => 27.0,
         (false, false) => 35.0,
     };
     let kingdom_box = Rect::new(r, top * vh, right - r, kingdom_height * vh);
     let (kingdom, landscapes, non_supply) = kingdom_layout(shape, kingdom_box);
 
-    let play_y = match (shape.lowered, spec) {
-        (true, true) => 22.0 * vh,
-        (true, false) => 10.0 * vh,
-        (false, true) => 53.0 * vh,
-        (false, false) => kingdom_box.bottom(),
+    let play_h = if spec { 17.0 } else { 19.0 } * vh;
+    let (play_y, play_bottom) = match (shape.lowered && opps > 0, spec) {
+        (true, true) => (22.0 * vh, kingdom_box.y),
+        (true, false) => (10.0 * vh, kingdom_box.y),
+        (false, _) => (kingdom_box.bottom() + vh, status_y),
     };
+    let play_step = ((play_bottom - vh - play_y - play_h) / 2.0).clamp(0.0, 4.0 * vh);
     let hand_h = if spec { 20.0 } else { 24.5 } * vh;
     // Watched, the active opponent's piles and hand lie face up below the top edge.
     let opp_y = if spec { 4.0 } else { -10.0 } * vh;
@@ -553,12 +557,18 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         play_x: 16.0 * vw,
         play_right: 76.0 * vw,
         play_y,
-        play_h: if spec { 17.0 } else { 19.0 } * vh,
-        status: Rect::new(15.0 * vw, 66.0 * vh, 56.0 * vw, 8.0 * vh),
+        play_h,
+        play_step,
+        status: Rect::new(15.0 * vw, status_y, 56.0 * vw, 8.0 * vh),
         buttons_cx: 43.0 * vw,
-        buttons_bottom: 65.0 * vh,
+        buttons_bottom: status_y - vh,
         button: (21.0 * vh, 7.0 * vh),
-        end_button: Rect::new(70.0 * vw - 21.0 * vh, 66.5 * vh, 21.0 * vh, 7.0 * vh),
+        end_button: Rect::new(
+            70.0 * vw - 21.0 * vh,
+            status_y + 0.5 * vh,
+            21.0 * vh,
+            7.0 * vh,
+        ),
         side_right: 76.0 * vw,
         side_top: 40.0 * vh,
         hand_x: 16.0 * vw,
@@ -851,6 +861,27 @@ mod tests {
             assert!(g.play_y < g.kingdom_box.y);
             for r in g.kingdom.iter().chain(&g.landscapes).chain(&g.non_supply) {
                 assert!(r.bottom() <= g.status.y, "{w}x{h} {r:?} {:?}", g.status);
+            }
+        }
+    }
+
+    #[test]
+    fn played_cards_fit_between_the_kingdom_and_the_prompt_in_both_turn_layouts() {
+        for (w, h) in [(1280.0, 800.0), (390.0, 844.0), (1920.0, 1080.0)] {
+            for spectator in [true, false] {
+                for lowered in [true, false] {
+                    let mut s = shape(10, 2, 4);
+                    s.spectator = spectator;
+                    s.lowered = lowered;
+                    let g = geometry(w, h, &s);
+                    let row = g.play_row(12);
+                    for (i, x) in row.xs.iter().enumerate() {
+                        let card = Rect::new(*x, g.play_top(i), row.w, row.h);
+                        assert!(!overlaps(&card, &g.kingdom_box));
+                        assert!(card.bottom() < g.status.y);
+                    }
+                    assert!(g.status.bottom() < g.hand_y);
+                }
             }
         }
     }

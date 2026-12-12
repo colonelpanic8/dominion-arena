@@ -553,6 +553,7 @@ pub fn TableCard(
             class: if at.is_some() { "dt-at" },
             style: "{style}{z_style}",
             "data-name": "{name}",
+            "data-stack-size": if stack_n > 1 { "{stack_n}" },
             "data-anchor": anchor,
             "data-target": if target.is_some() { "{target_attr}" },
             "data-options": if target.is_some() { "{options}" },

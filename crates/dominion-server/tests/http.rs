@@ -1,3 +1,5 @@
+mod common;
+
 use dominion_agent::{AgentDecision, Answer};
 use dominion_engine::{Card, PlayerId};
 use dominion_protocol::api::{
@@ -53,7 +55,7 @@ async fn start_hub(hub: Hub, options: Options) -> Server {
         addr,
         base: format!("http://{addr}"),
         hub,
-        http: reqwest::Client::new(),
+        http: common::http_client(),
         stop,
     }
 }

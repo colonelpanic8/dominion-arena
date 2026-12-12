@@ -1,7 +1,8 @@
 //! Isolated Arena lifecycle sockets; no official service or credentials are used.
-#[path = "common/official.rs"]
 mod common;
-use common::{KINGDOM, catalog};
+
+#[path = "common/official.rs"]
+mod official;
 use dominion_online::{
     catalog::Catalog,
     transport::{self, Decoder, Message as ServerMessage, outgoing::Command},
@@ -14,6 +15,7 @@ use dominion_server::{
     official_host::Host,
 };
 use futures_util::{SinkExt, StreamExt};
+use official::{KINGDOM, catalog};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
@@ -74,7 +76,7 @@ impl Server {
             addr,
             arena,
             stop,
-            http: reqwest::Client::new(),
+            http: common::http_client(),
             catalog,
             task: Some(task),
         }
