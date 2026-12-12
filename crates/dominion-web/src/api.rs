@@ -11,7 +11,7 @@ use dominion_protocol::lobby::{
     NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer, Profile, QueueStatus,
     Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
-use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
+use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery, terms};
 use std::fmt;
 
 /// A failed call: the HTTP status (0 when the server couldn't be reached or answered
@@ -448,21 +448,11 @@ fn stats_query_string(q: &StatsQuery) -> String {
     if let Some(p) = q.players {
         parts.push(format!("players={p}"));
     }
-    if let Some(tag) = q
-        .board_tag
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-    {
-        parts.push(format!("boardTag={}", encode(tag)));
+    if !q.tags.is_empty() {
+        parts.push(format!("tags={}", encode(&terms::to_param(&q.tags))));
     }
-    if let Some(card) = q
-        .with_card
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    {
-        parts.push(format!("withCard={}", encode(card)));
+    if !q.cards.is_empty() {
+        parts.push(format!("cards={}", encode(&terms::to_param(&q.cards))));
     }
     parts.join("&")
 }

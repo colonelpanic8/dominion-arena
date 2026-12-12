@@ -1712,11 +1712,33 @@ a.lb-h2h-name:hover { text-decoration: underline; }
 }
 .lb-stats-tags .lb-multibutton {
   flex-wrap: wrap;
-  gap: .5vh;
+  justify-content: flex-start;
+  gap: 1vh;
 }
+.lb-stats-tags .lb-oval { margin: 0; font-size: 1.6vh; }
 .lb-stats-tag-n {
+  margin-left: .5vh;
   font: 1.25vh var(--num);
   color: var(--text-muted);
+}
+.lb-stats-tags .lb-oval[data-excluded="true"],
+.lb-h2h-chip[data-excluded="true"] {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+.lb-pstats .lb-history-filters { flex-wrap: wrap; padding-bottom: .8vh; }
+.lb-stats-filters .lb-h2h-chip,
+.lb-pstats .lb-h2h-chip { margin: 0; align-self: center; }
+.lb-stats-add { display: flex; align-items: center; gap: .5vh; }
+.lb-stats-add .lb-button { margin: 0; padding: .4vh 1vh; font-size: 1.5vh; }
+.lb-stats-chip-verb {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline dotted;
+  cursor: pointer;
 }
 .lb-stats-body {
   flex: 1;

@@ -10,8 +10,8 @@ use crate::card::CardHover;
 use dioxus::prelude::*;
 use dominion_protocol::lobby::{PlayedBy, SeatAgent, UserKind, UserRef, Venue};
 use dominion_protocol::stats::{
-    BoardTagInfo, CardStat, FilterRecord, GameShapeStats, GlobalStats, PlayerCardStat,
-    PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
+    BoardTagInfo, BoardTerm, CardStat, FilterRecord, GameShapeStats, GlobalStats, PlayerCardStat,
+    PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare, terms,
 };
 use std::cmp::Ordering;
 
@@ -161,6 +161,24 @@ fn cmp_u32(a: u32, b: u32, asc: bool) -> Ordering {
     if asc { a.cmp(&b) } else { b.cmp(&a) }
 }
 
+fn put_term(terms: &mut Vec<BoardTerm>, term: BoardTerm) {
+    if let Some(current) = terms.iter_mut().find(|t| t.same(&term.name)) {
+        *current = term;
+    } else {
+        terms.push(term);
+    }
+}
+
+fn cycle_tag(terms: &mut Vec<BoardTerm>, id: &str) {
+    match terms.iter().position(|t| t.same(id)) {
+        None => terms.push(BoardTerm::has(id)),
+        Some(i) if !terms[i].exclude => terms[i].exclude = true,
+        Some(i) => {
+            terms.remove(i);
+        }
+    }
+}
+
 fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
     match v {
         Some(x) if x > threshold => "lb-stats-pos",
@@ -171,80 +189,66 @@ fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
 
 #[component]
 pub fn StatsTab(player: Option<String>) -> Element {
-    let cards_db = use_cards();
     let nav = use_navigator();
     let mut sub = use_signal(|| StatsSubTab::Overview);
     let mut venue = use_signal(|| None::<Venue>);
     let mut players = use_signal(|| Some(2u8));
     let mut rated = use_signal(|| false);
-    let mut board_tag = use_signal(|| None::<String>);
-    let mut with_card_input = use_signal(String::new);
-    let mut with_card = use_signal(|| None::<String>);
+    let tags = use_signal(Vec::<BoardTerm>::new);
+    let mut cards = use_signal(Vec::<BoardTerm>::new);
     let mut last_stats = use_signal(|| None::<GlobalStats>);
     let mut last_error = use_signal(|| None::<String>);
     let mut last_player = use_signal(|| None::<PlayerStats>);
-    let mut player_error = use_signal(|| None::<String>);
 
     let query = use_memo(move || StatsQuery {
         venue: venue(),
         rated: rated(),
         players: players(),
-        board_tag: board_tag(),
-        with_card: with_card(),
+        tags: tags(),
+        cards: cards(),
     });
-
-    let data = use_resource(move || {
-        let q = query();
-        async move {
-            let res = api::global_stats(&q).await;
-            match &res {
-                Ok(s) => {
-                    last_stats.set(Some(s.clone()));
-                    last_error.set(None);
-                }
-                Err(e) => last_error.set(Some(e.message.clone())),
-            }
-            res
-        }
-    });
-
-    let player_data = use_resource(use_reactive!(|player| {
-        let q = query();
-        async move {
-            let Some(name) = player else {
-                last_player.set(None);
-                player_error.set(None);
-                return;
-            };
-            if last_player.peek().as_ref().is_some_and(|s| s.name != name) {
-                last_player.set(None);
-            }
-            match api::player_stats(&name, &q).await {
-                Ok(s) => {
-                    last_player.set(Some(s));
-                    player_error.set(None);
-                }
-                Err(e) => player_error.set(Some(e.message.clone())),
-            }
-        }
-    }));
 
     let viewing = player.is_some();
-    let loading = data.read().is_none() || (viewing && player_data.read().is_none());
-    let shown = last_stats.read().clone();
-    let err = last_error.read().clone();
-    let picked = last_player.read().clone();
+    let data = use_resource(use_reactive!(|player| async move {
+        let q = query();
+        let result = if let Some(name) = player {
+            if last_player
+                .peek()
+                .as_ref()
+                .is_some_and(|s| !s.name.eq_ignore_ascii_case(&name))
+            {
+                last_player.set(None);
+            }
+            api::player_stats(&name, &q)
+                .await
+                .map(|s| last_player.set(Some(s)))
+        } else {
+            last_player.set(None);
+            api::global_stats(&q).await.map(|s| last_stats.set(Some(s)))
+        };
+        last_error.set(result.err().map(|e| e.message));
+    }));
+
+    let loading = *data.state().read() == UseResourceState::Pending;
+    let shown = if viewing {
+        None
+    } else {
+        last_stats.read().clone()
+    };
+    let err = if loading {
+        None
+    } else {
+        last_error.read().clone()
+    };
+    let picked = if viewing {
+        last_player.read().clone()
+    } else {
+        None
+    };
     let filters = picked.as_ref().map(|p| p.filters.clone());
     let venue_rate = |v: Option<Venue>| filters.as_ref().and_then(|f| f.venue(v).cloned());
     let count_rate = |n: Option<u8>| filters.as_ref().and_then(|f| f.players(n).cloned());
     let rated_rate = filters.as_ref().map(|f| f.rated.clone());
-
-    let autocomplete_names: Vec<String> = cards_db
-        .all()
-        .iter()
-        .filter(|c| c.kind == "card" || c.kind != "boon")
-        .map(|c| c.name.clone())
-        .collect();
 
     let tab_on = if viewing {
         2
@@ -309,79 +313,26 @@ pub fn StatsTab(player: Option<String>) -> Element {
                             "Rated"
                             WinRate { record: rated_rate }
                         }
-                        input {
-                            class: "lb-input lb-stats-with-input",
-                            r#type: "search",
-                            list: "lb-stats-card-list",
-                            placeholder: "Board has card…",
-                            "aria-label": "Filter to boards containing a card",
-                            value: "{with_card_input}",
-                            oninput: {
-                                let db = cards_db.clone();
-                                move |e: Event<FormData>| {
-                                    let val = e.value();
-                                    let trimmed = val.trim();
-                                    if trimmed.is_empty() {
-                                        with_card.set(None);
-                                    } else if let Some(info) = db.get(trimmed) {
-                                        with_card.set(Some(info.name.clone()));
-                                    }
-                                    with_card_input.set(val);
-                                }
-                            },
-                            onkeydown: move |e: Event<KeyboardData>| {
-                                if e.key() == Key::Enter {
-                                    let trimmed = with_card_input().trim().to_string();
-                                    with_card.set((!trimmed.is_empty()).then_some(trimmed));
-                                }
-                            },
-                        }
-                        datalist { id: "lb-stats-card-list",
-                            for name in autocomplete_names {
-                                option { key: "{name}", value: "{name}" }
-                            }
-                        }
-                        if let Some(card) = with_card() {
-                            span { class: "lb-h2h-chip",
-                                "Board has "
-                                b { "{card}" }
-                                button {
-                                    class: "lb-h2h-clear",
-                                    title: "Clear card filter",
-                                    onclick: move |_| {
-                                        with_card_input.set(String::new());
-                                        with_card.set(None);
-                                    },
-                                    "✕"
-                                }
-                            }
-                        }
-                        if loading && shown.is_some() {
-                            span { class: "lb-caption", "Updating…" }
+                        CardFilters { cards }
+                        if loading && (shown.is_some() || picked.is_some()) {
+                            span { class: "lb-caption", role: "status", "Updating…" }
                         }
                     }
                     if let Some(ref p) = picked {
                         BoardTagBar {
                             tags: p.board_tags.clone(),
                             all: Some(p.filters.all_boards.clone()),
-                            active: board_tag(),
-                            onpick: move |t| board_tag.set(t),
+                            terms: tags,
                         }
                     } else if let Some(ref s) = shown {
-                        if !viewing {
-                            BoardTagBar {
-                                tags: s.board_tags.clone(),
-                                active: board_tag(),
-                                onpick: move |t| board_tag.set(t),
-                            }
-                        }
+                        BoardTagBar { tags: s.board_tags.clone(), terms: tags }
                     }
                     div { class: "lb-stats-body",
                         if let Some(name) = player {
                             PlayerDrill {
                                 name,
                                 stats: picked,
-                                error: player_error.read().clone(),
+                                error: err,
                             }
                         } else if let Some(e) = err {
                             p { class: "lb-error", "{e}" }
@@ -396,10 +347,10 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                     StatsSubTab::Cards => rsx! {
                                         CardMetaExplorer {
                                             cards: stats.cards,
+                                            games: stats.overview.games,
                                             detailed_games: stats.playstyle.detailed_games,
                                             on_filter_with: move |card: String| {
-                                                with_card_input.set(card.clone());
-                                                with_card.set(Some(card));
+                                                put_term(&mut cards.write(), BoardTerm::has(card));
                                             },
                                         }
                                     },
@@ -543,38 +494,134 @@ fn who_lines(user: &UserRef, agent: Option<&SeatAgent>) -> (String, Option<Strin
 fn BoardTagBar(
     tags: Vec<BoardTagInfo>,
     #[props(default)] all: Option<FilterRecord>,
-    active: Option<String>,
-    onpick: EventHandler<Option<String>>,
+    mut terms: Signal<Vec<BoardTerm>>,
 ) -> Element {
     rsx! {
         div { class: "lb-stats-tags",
             div { class: "lb-multibutton",
                 Oval {
-                    active: active.is_none(),
-                    onclick: move |_| onpick.call(None),
-                    "All boards"
+                    active: terms.read().is_empty(),
+                    title: "Clear board tags and keep the other filters",
+                    onclick: move |_| terms.write().clear(),
+                    "Any board"
                     WinRate { record: all }
                 }
                 for t in tags {
-                    if t.games > 0 || active.as_deref() == Some(t.id.as_str()) {
-                        Oval {
-                            key: "{t.id}",
-                            active: active.as_deref() == Some(t.id.as_str()),
-                            onclick: {
-                                let id = t.id.clone();
-                                let same = active.as_deref() == Some(t.id.as_str());
-                                move |_| onpick.call(if same { None } else { Some(id.clone()) })
-                            },
-                            "{t.label} "
-                            span { class: "lb-stats-tag-n", "{t.games}" }
-                            if let Some(rate) = t.win_rate {
-                                WinRate {
-                                    record: FilterRecord { games: t.games, win_rate: Some(rate) },
+                    {
+                        let selected = terms.read().iter().find(|x| x.same(&t.id)).map(|x| x.exclude);
+                        let excluded = selected == Some(true);
+                        let title = match selected {
+                            None => format!("Require {}", t.label),
+                            Some(false) => format!("Exclude {}", t.label),
+                            Some(true) => format!("Clear the {} filter", t.label),
+                        };
+                        rsx! {
+                            Oval {
+                                key: "{t.id}",
+                                active: selected.is_some(),
+                                "data-excluded": "{excluded}",
+                                title,
+                                onclick: move |_| cycle_tag(&mut terms.write(), &t.id),
+                                if excluded {
+                                    "No {t.label}"
+                                } else {
+                                    "{t.label}"
+                                    span { class: "lb-stats-tag-n", "{t.games}" }
+                                    if let Some(rate) = t.win_rate {
+                                        WinRate {
+                                            record: FilterRecord { games: t.games, win_rate: Some(rate) },
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
+            span { class: "lb-caption", "Click a tag to require, exclude, then clear it." }
+        }
+    }
+}
+
+#[component]
+fn CardFilters(mut cards: Signal<Vec<BoardTerm>>) -> Element {
+    let db = use_cards();
+    let mut input = use_signal(String::new);
+    let mut additions = terms::from_param(&input());
+    let valid = !additions.is_empty()
+        && additions.iter_mut().all(|term| {
+            let Some(card) = db.get(&term.name) else {
+                return false;
+            };
+            term.name.clone_from(&card.name);
+            true
+        });
+    rsx! {
+        form {
+            class: "lb-stats-add",
+            onsubmit: move |e| {
+                e.prevent_default();
+                if valid {
+                    let mut current = cards.write();
+                    for term in &additions {
+                        put_term(&mut current, term.clone());
+                    }
+                    input.set(String::new());
+                }
+            },
+            input {
+                class: "lb-input lb-stats-with-input",
+                r#type: "search",
+                list: "lb-stats-card-list",
+                placeholder: "Card or landscape…",
+                "aria-label": "Card or landscape to filter by",
+                title: "Separate names with commas. Prefix a name with ! to exclude it.",
+                value: "{input}",
+                oninput: move |e| input.set(e.value()),
+            }
+            CardOptions {}
+            button {
+                class: "lb-button lb-copper",
+                r#type: "submit",
+                disabled: !valid,
+                "Add"
+            }
+        }
+        for t in cards() {
+            span {
+                key: "{t.name}",
+                class: "lb-h2h-chip",
+                "data-excluded": "{t.exclude}",
+                button {
+                    class: "lb-stats-chip-verb",
+                    title: if t.exclude { "Require this card instead" } else { "Exclude this card instead" },
+                    onclick: {
+                        let name = t.name.clone();
+                        move |_| put_term(&mut cards.write(), BoardTerm { name: name.clone(), exclude: !t.exclude })
+                    },
+                    if t.exclude { "Without " } else { "With " }
+                    b { "{t.name}" }
+                }
+                button {
+                    class: "lb-h2h-clear",
+                    "aria-label": "Remove {t.name} filter",
+                    title: "Remove {t.name} filter",
+                    onclick: move |_| cards.write().retain(|term| !term.same(&t.name)),
+                    "✕"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CardOptions() -> Element {
+    let db = use_cards();
+    rsx! {
+        datalist { id: "lb-stats-card-list",
+            for c in db.all().iter().filter(|c| matches!(c.kind.as_str(), "card" | "randomizer" | "study")
+                || crate::cards::LANDSCAPE_KINDS.contains(&c.kind.as_str())) {
+                option { key: "{c.name}", value: "{c.name}" }
             }
         }
     }
@@ -596,7 +643,8 @@ fn GlobalOverview(stats: GlobalStats) -> Element {
                 KpiCard {
                     label: "Games",
                     value: format!("{}", o.games),
-                    sub: format!("{} decided · {} with buy data", o.decided_games, p.detailed_games),
+                    sub: format!("{} decided · buy data for {} of {} games (Arena only)",
+                        o.decided_games, p.detailed_games, o.games),
                 }
                 KpiCard {
                     label: "3-Pile Rate",
@@ -705,7 +753,7 @@ fn GlobalOverview(stats: GlobalStats) -> Element {
                     baseline: None,
                 }
             } else {
-                p { class: "lb-note", "Detailed buy/gain/play stats appear once Arena games are recorded." }
+                p { class: "lb-note", "No matching Arena games have detailed buy, gain or play data." }
             }
         }
     }
@@ -837,6 +885,7 @@ fn TypeSharesChart(
 #[component]
 fn CardMetaExplorer(
     cards: Vec<CardStat>,
+    games: u32,
     detailed_games: u32,
     on_filter_with: EventHandler<String>,
 ) -> Element {
@@ -959,7 +1008,7 @@ fn CardMetaExplorer(
                 oninput: move |e| search.set(e.value()),
             }
             span { class: "lb-caption",
-                "{rows.len()} cards · buy data from {detailed_games} Arena games"
+                "{rows.len()} cards shown · buy data for {detailed_games} of {games} matching games (Arena only)"
             }
         }
         div { class: "lb-stats-table-wrap",
@@ -1009,7 +1058,7 @@ fn CardMetaExplorer(
                                         "boards"
                                     }
                                 }
-                                span { class: "num", title: "{c.detailed_board_games} with buy data", "{c.board_games}" }
+                                span { class: "num", title: "Buy data for {c.detailed_board_games} of {c.board_games} games with {c.card} (Arena only)", "{c.board_games}" }
                                 span { class: "num", "{fmt_pct(c.bought_seat_rate)}" }
                                 span { class: "num", "{fmt_num(c.avg_bought, 2)}" }
                                 span { class: "num", "{fmt_pct(c.opening_rate)}" }
@@ -1214,7 +1263,8 @@ pub fn PlayerStatsPane(
     });
     let mut players = use_signal(|| None::<u8>);
     let mut rated = use_signal(move || initial_rated);
-    let mut board_tag = use_signal(|| None::<String>);
+    let cards = use_signal(Vec::<BoardTerm>::new);
+    let tags = use_signal(Vec::<BoardTerm>::new);
     let mut last_stats = use_signal(|| None::<PlayerStats>);
     let mut last_error = use_signal(|| None::<String>);
 
@@ -1226,8 +1276,8 @@ pub fn PlayerStatsPane(
         },
         rated: rated(),
         players: players(),
-        board_tag: board_tag(),
-        with_card: None,
+        tags: tags(),
+        cards: cards(),
     });
 
     let found = use_resource(use_reactive!(|name| {
@@ -1238,20 +1288,23 @@ pub fn PlayerStatsPane(
             } else {
                 api::player_stats(&name, &q).await
             };
-            match &res {
+            match res {
                 Ok(s) => {
-                    last_stats.set(Some(s.clone()));
+                    last_stats.set(Some(s));
                     last_error.set(None);
                 }
-                Err(e) => last_error.set(Some(e.message.clone())),
+                Err(e) => last_error.set(Some(e.message)),
             }
-            res
         }
     }));
 
-    let loading = found.read().is_none();
+    let loading = *found.state().read() == UseResourceState::Pending;
     let shown = last_stats.read().clone();
-    let err = last_error.read().clone();
+    let err = if loading {
+        None
+    } else {
+        last_error.read().clone()
+    };
     let filters = shown.as_ref().map(|p| p.filters.clone());
     let venue_rate = |v: Option<Venue>| filters.as_ref().and_then(|f| f.venue(v).cloned());
     let count_rate = |n: Option<u8>| filters.as_ref().and_then(|f| f.players(n).cloned());
@@ -1289,16 +1342,16 @@ pub fn PlayerStatsPane(
                     "Rated"
                     WinRate { record: rated_rate }
                 }
+                CardFilters { cards }
                 if loading && shown.is_some() {
-                    span { class: "lb-caption", "Updating…" }
+                    span { class: "lb-caption", role: "status", "Updating…" }
                 }
             }
             if let Some(ref s) = shown {
                 BoardTagBar {
                     tags: s.board_tags.clone(),
                     all: Some(s.filters.all_boards.clone()),
-                    active: board_tag(),
-                    onpick: move |t| board_tag.set(t),
+                    terms: tags,
                 }
             }
             div { class: "lb-pstats-scroll",
@@ -1622,5 +1675,43 @@ fn PlayerCardsTable(cards: Vec<PlayerCardStat>) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::dioxus_core::Mutation;
+
+    #[test]
+    fn changing_one_filter_keeps_the_others() {
+        let mut tags = vec![BoardTerm::has("trashing")];
+        cycle_tag(&mut tags, "curser");
+        assert_eq!(terms::to_param(&tags), "trashing,curser");
+        cycle_tag(&mut tags, "curser");
+        assert_eq!(terms::to_param(&tags), "trashing,!curser");
+        cycle_tag(&mut tags, "curser");
+        assert_eq!(terms::to_param(&tags), "trashing");
+
+        let mut cards = terms::from_param("Village Green, !Chapel");
+        put_term(&mut cards, BoardTerm::has("chapel"));
+        assert_eq!(terms::to_param(&cards), "Village Green,chapel");
+    }
+
+    #[test]
+    fn excluded_tags_stay_visible_when_no_boards_match() {
+        let mut dom = VirtualDom::new(|| {
+            let terms = use_signal(|| vec![BoardTerm::lacks("curser")]);
+            let tags = vec![BoardTagInfo {
+                id: "curser".into(),
+                label: "Curser".into(),
+                games: 0,
+                win_rate: None,
+            }];
+            rsx! { BoardTagBar { tags, terms } }
+        });
+        assert!(dom.rebuild_to_vec().edits.iter().any(|edit| {
+            matches!(edit, Mutation::CreateTextNode { value, .. } if value == "No Curser")
+        }));
     }
 }

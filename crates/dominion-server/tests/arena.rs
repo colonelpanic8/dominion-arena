@@ -1052,7 +1052,7 @@ fn an_account_has_a_picture_only_when_it_is_an_image_and_others_see_its_version(
 
 #[test]
 fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_store() {
-    use dominion_protocol::stats::StatsQuery;
+    use dominion_protocol::stats::{BoardTerm, StatsQuery};
 
     let dir = tempfile::tempdir().unwrap();
     let hub = Arc::new(Hub::open(dir.path(), Duration::from_secs(3600)).unwrap().0);
@@ -1104,7 +1104,7 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
 
     let with_chapel = arena
         .global_stats(&StatsQuery {
-            with_card: Some("Chapel".into()),
+            cards: vec![BoardTerm::has("Chapel")],
             ..StatsQuery::default()
         })
         .unwrap();
@@ -1112,7 +1112,7 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
 
     let with_witch = arena
         .global_stats(&StatsQuery {
-            with_card: Some("Witch".into()),
+            cards: vec![BoardTerm::has("Witch")],
             ..StatsQuery::default()
         })
         .unwrap();

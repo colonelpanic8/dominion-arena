@@ -5,7 +5,7 @@
 use dominion_engine::{Card, Counter, Event as LogEvent, Game, Kind, PlayerId, TrashedFrom, Types};
 use dominion_protocol::lobby::{PastGame, PastPlayer, PlayedBy, SeatAgent, UserRef, Venue};
 use dominion_protocol::stats::{
-    BoardTagInfo, CardStat, FilterRecord, FilterRecords, GameShapeStats, GlobalStats,
+    BoardTagInfo, BoardTerm, CardStat, FilterRecord, FilterRecords, GameShapeStats, GlobalStats,
     PlayerCardStat, PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
 };
 use serde::{Deserialize, Serialize};
@@ -249,13 +249,13 @@ fn is_junk(card: Card) -> bool {
 
 /// All recognized board tags `(id, label)`.
 pub const BOARD_TAGS: &[(&str, &str)] = &[
-    ("trashing", "Has Trashing"),
-    ("plus-buy", "Has +Buy"),
-    ("village", "Has Village"),
-    ("curser", "Has Curser"),
-    ("colonies", "Colony Games"),
-    ("shelters", "Shelter Games"),
-    ("landscapes", "Has Landscapes"),
+    ("trashing", "Trashing"),
+    ("plus-buy", "+Buy"),
+    ("village", "Village"),
+    ("curser", "Curser"),
+    ("colonies", "Colonies"),
+    ("shelters", "Shelters"),
+    ("landscapes", "Landscapes"),
 ];
 
 const TAG_TRASHING: u8 = 1 << 0;
@@ -1342,101 +1342,93 @@ fn board_entries(game: &PastGame) -> Vec<(String, bool)> {
     out
 }
 
-fn admits_base(game: &PastGame, query: &StatsQuery) -> bool {
-    if game.voided.is_some() {
-        return false;
-    }
-    if query.venue.is_some_and(|v| v != game.venue) {
-        return false;
-    }
-    if query.rated && !game.rated {
-        return false;
-    }
-    if query
-        .players
-        .is_some_and(|n| game.players.len() != usize::from(n))
-    {
-        return false;
-    }
-    if let Some(with) = query.with_card.as_deref()
-        && !board_has_card(game, with)
-    {
-        return false;
-    }
-    true
+fn matches_game(game: &PastGame, query: &StatsQuery) -> bool {
+    query.venue.is_none_or(|v| v == game.venue)
+        && (!query.rated || game.rated)
+        && query
+            .players
+            .is_none_or(|n| game.players.len() == usize::from(n))
 }
 
-fn admits_board_tag(game: &PastGame, query: &StatsQuery) -> bool {
-    let Some(tag) = query
-        .board_tag
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-    else {
-        return true;
-    };
-    board_tags_of(game)
-        .iter()
-        .any(|t| t.eq_ignore_ascii_case(tag))
+/// The board criteria shared by every filter option. Resolve card names and
+/// derive tags once per game, even when computing alternate player records.
+struct Board<'a> {
+    game: &'a PastGame,
+    tags: Vec<&'static str>,
 }
 
-fn count_board_tags<'a>(games: impl Iterator<Item = &'a PastGame>) -> Vec<BoardTagInfo> {
-    let mut counts: HashMap<&'static str, u32> = HashMap::new();
-    for game in games {
-        for tag in board_tags_of(game) {
-            *counts.entry(tag).or_insert(0) += 1;
+impl<'a> Board<'a> {
+    fn new(game: &'a PastGame, cards: &[BoardTerm]) -> Option<Self> {
+        if game.voided.is_some()
+            || !cards
+                .iter()
+                .all(|t| t.admits(board_has_card(game, &t.name)))
+        {
+            return None;
+        }
+        Some(Self {
+            game,
+            tags: board_tags_of(game),
+        })
+    }
+
+    fn matches_tags(&self, terms: &[BoardTerm], except: Option<&str>) -> bool {
+        terms.iter().all(|t| {
+            except.is_some_and(|id| t.same(id)) || t.admits(self.tags.iter().any(|id| t.same(id)))
+        })
+    }
+}
+
+/// A tag's count and score both require that tag in place of its current term.
+fn board_tag_stats<'a>(
+    boards: impl Iterator<Item = (&'a Board<'a>, Option<f64>)>,
+    terms: &[BoardTerm],
+) -> Vec<BoardTagInfo> {
+    let mut counts = vec![(0, None); BOARD_TAGS.len()];
+    for (board, score) in boards {
+        for (i, &(id, _)) in BOARD_TAGS.iter().enumerate() {
+            if board.tags.contains(&id) && board.matches_tags(terms, Some(id)) {
+                let (games, total) = &mut counts[i];
+                *games += 1;
+                if let Some(score) = score {
+                    *total.get_or_insert(0.0) += score;
+                }
+            }
         }
     }
     BOARD_TAGS
         .iter()
-        .map(|(id, label)| BoardTagInfo {
-            id: (*id).to_string(),
-            label: (*label).to_string(),
-            games: counts.get(id).copied().unwrap_or(0),
-            win_rate: None,
+        .zip(counts)
+        .map(|(&(id, label), (games, total))| BoardTagInfo {
+            id: id.into(),
+            label: label.into(),
+            games,
+            win_rate: total.and_then(|sum| mean(sum, games)),
         })
         .collect()
 }
 
-/// The record of the seat `seat_of` picks in each of `games` that `query` admits.
-fn filter_record<'a>(
-    games: &[&'a PastGame],
-    seat_of: impl Fn(&'a PastGame) -> Option<&'a PastPlayer>,
-    query: &StatsQuery,
-) -> FilterRecord {
-    let mut games_n = 0u32;
-    let mut score = 0.0;
-    for &game in games {
-        if !admits_base(game, query) || !admits_board_tag(game, query) {
-            continue;
-        }
-        let Some(me) = seat_of(game) else { continue };
-        games_n += 1;
-        score += seat_outcome(&game.players, me).1;
-    }
-    FilterRecord {
-        games: games_n,
-        win_rate: mean(score, games_n),
-    }
-}
-
-/// A player's record under each choice of the venue, player-count, rated and board-tag
-/// filters, the query's other filters kept.
-fn filter_records<'a>(
-    games: &[&'a PastGame],
-    seat_of: impl Fn(&'a PastGame) -> Option<&'a PastPlayer> + Copy,
+fn filter_records(
+    boards: &[(&Board<'_>, &PastPlayer)],
     query: &StatsQuery,
     official: bool,
-    board_tags: &mut [BoardTagInfo],
 ) -> FilterRecords {
     let with = |change: &dyn Fn(&mut StatsQuery)| {
         let mut q = query.clone();
         change(&mut q);
-        filter_record(games, seat_of, &q)
+        let mut games = 0;
+        let mut score = 0.0;
+        for &(board, me) in boards {
+            if matches_game(board.game, &q) && board.matches_tags(&q.tags, None) {
+                games += 1;
+                score += seat_outcome(&board.game.players, me).1;
+            }
+        }
+        FilterRecord {
+            games,
+            win_rate: mean(score, games),
+        }
     };
-    for tag in board_tags.iter_mut() {
-        tag.win_rate = with(&|q| q.board_tag = Some(tag.id.clone())).win_rate;
-    }
     let venues = if official {
         Vec::new()
     } else {
@@ -1452,7 +1444,7 @@ fn filter_records<'a>(
             .map(|n| (n, with(&|q| q.players = n)))
             .collect(),
         rated: with(&|q| q.rated = true),
-        all_boards: with(&|q| q.board_tag = None),
+        all_boards: with(&|q| q.tags.clear()),
     }
 }
 
@@ -1467,8 +1459,12 @@ pub fn compute_global(
     query: &StatsQuery,
     lookup: impl Fn(&str) -> Option<(UserRef, Option<SeatAgent>, Option<f64>)>,
 ) -> GlobalStats {
-    let base: Vec<&PastGame> = games.iter().filter(|g| admits_base(g, query)).collect();
-    let board_tags = count_board_tags(base.iter().copied());
+    let base: Vec<_> = games
+        .iter()
+        .filter(|g| matches_game(g, query))
+        .filter_map(|g| Board::new(g, &query.cards))
+        .collect();
+    let board_tags = board_tag_stats(base.iter().map(|b| (b, None)), &query.tags);
 
     let mut overview = ShapeAcc::default();
     let mut playstyle = PlaystyleAcc::default();
@@ -1476,7 +1472,8 @@ pub fn compute_global(
     // Per account, and for an agent account per model it played under.
     let mut by_player: HashMap<(String, Option<String>), PlayerAcc> = HashMap::new();
 
-    for game in base.into_iter().filter(|g| admits_board_tag(g, query)) {
+    for board in base.iter().filter(|b| b.matches_tags(&query.tags, None)) {
+        let game = board.game;
         let activity = activities.get(&game.id);
         overview.add_global(game);
 
@@ -1638,36 +1635,37 @@ pub fn compute_player(
         effective.venue = Some(Venue::Official);
     }
 
-    let base_all: Vec<&PastGame> = games
+    let boards: Vec<_> = games
         .iter()
-        .filter(|g| admits_base(g, &effective))
+        .filter_map(|g| Board::new(g, &effective.cards))
         .collect();
-
-    let player_base: Vec<&PastGame> = base_all
+    let mut player_boards: Vec<_> = boards
         .iter()
-        .copied()
-        .filter(|g| g.players.iter().any(matches_player))
+        .filter_map(|b| {
+            b.game
+                .players
+                .iter()
+                .find(|p| matches_player(p))
+                .map(|me| (b, me))
+        })
         .collect();
-    let mut board_tags = count_board_tags(player_base.iter().copied());
-    let player_games: Vec<&PastGame> = games
-        .iter()
-        .filter(|g| g.players.iter().any(matches_player))
-        .collect();
-    let filters = filter_records(
-        &player_games,
-        |g| g.players.iter().find(|p| matches_player(p)),
-        &effective,
-        official,
-        &mut board_tags,
+    let filters = filter_records(&player_boards, &effective, official);
+    player_boards.retain(|(b, _)| matches_game(b.game, &effective));
+    let board_tags = board_tag_stats(
+        player_boards
+            .iter()
+            .map(|&(b, me)| (b, Some(seat_outcome(&b.game.players, me).1))),
+        &effective.tags,
     );
 
     // Global baseline strictly excluding this player's own seats.
     let mut field_playstyle = PlaystyleAcc::default();
     let mut field_card_bought: HashMap<String, (u32, u32)> = HashMap::new();
-    for game in base_all
-        .into_iter()
-        .filter(|g| admits_board_tag(g, &effective))
+    for board in boards
+        .iter()
+        .filter(|b| matches_game(b.game, &effective) && b.matches_tags(&effective.tags, None))
     {
+        let game = board.game;
         let Some(act) = activities.get(&game.id) else {
             continue;
         };
@@ -1703,13 +1701,11 @@ pub fn compute_player(
     let mut playstyle = PlaystyleAcc::default();
     let mut cards: HashMap<String, PlayerCardAcc> = HashMap::new();
 
-    for game in player_base
+    for (board, me) in player_boards
         .into_iter()
-        .filter(|g| admits_board_tag(g, &effective))
+        .filter(|(b, _)| b.matches_tags(&effective.tags, None))
     {
-        let Some(me) = game.players.iter().find(|p| matches_player(p)) else {
-            continue;
-        };
+        let game = board.game;
         overview.add_player(game, me);
         let (_, score) = seat_outcome(&game.players, me);
 
@@ -2111,7 +2107,7 @@ mod tests {
         let games = vec![g1, g2, g3];
         let query = StatsQuery {
             players: Some(2),
-            board_tag: Some("curser".into()),
+            tags: vec![BoardTerm::has("curser")],
             ..StatsQuery::default()
         };
         let ada = compute_player("Ada", false, &games, &HashMap::new(), &query);
@@ -2131,6 +2127,119 @@ mod tests {
         assert_eq!(official.games, 0);
         assert_eq!(official.win_rate, None);
         assert_eq!(ada.overview.games, 1);
+    }
+
+    #[test]
+    fn combined_board_filters_scope_buy_data_tag_counts_and_player_records() {
+        let mut arena = base_game(
+            "arena",
+            "provinces-gone",
+            &["Province"],
+            vec![
+                seat_player(0, "Ada", 40, 1, 15, false, None),
+                seat_player(1, "Bob", 30, 2, 15, false, None),
+            ],
+        );
+        arena.kingdom[4] = "Festival".into();
+        let variant = |id: &str| PastGame {
+            id: id.into(),
+            ..arena.clone()
+        };
+        let mut official = variant("official");
+        official.venue = Venue::Official;
+        let mut curser = variant("curser");
+        curser.kingdom[4] = "Witch".into();
+        curser.players[0].rank = 2;
+        curser.players[1].rank = 1;
+        let mut no_landscapes = variant("no_landscapes");
+        no_landscapes.landscapes.clear();
+        let mut no_chapel = variant("no_chapel");
+        no_chapel.kingdom[2] = "Remodel".into();
+        let mut colony = variant("colony");
+        colony.others.push("Colony".into());
+        let missing = variant("missing");
+        let games = [
+            arena,
+            official,
+            missing,
+            curser,
+            no_landscapes,
+            no_chapel,
+            colony,
+        ];
+        let activities = games
+            .iter()
+            .filter(|g| g.venue == Venue::Arena && g.id != "missing")
+            .map(|g| {
+                (
+                    g.id.clone(),
+                    GameActivity {
+                        seats: vec![
+                            SeatActivity::default(),
+                            SeatActivity {
+                                seat: 1,
+                                ..Default::default()
+                            },
+                        ],
+                    },
+                )
+            })
+            .collect();
+
+        let query = StatsQuery {
+            tags: vec![BoardTerm::has("Landscapes"), BoardTerm::lacks("curser")],
+            cards: vec![BoardTerm::has("chapel"), BoardTerm::lacks("Colony")],
+            ..StatsQuery::default()
+        };
+        let global = compute_global(&games, &activities, &query, |_| None);
+        assert_eq!(global.overview.games, 3);
+        assert_eq!(global.playstyle.detailed_games, 1);
+        let chapel = global.cards.iter().find(|c| c.card == "Chapel").unwrap();
+        assert_eq!((chapel.board_games, chapel.detailed_board_games), (3, 1));
+        let ada = compute_player("Ada", false, &games, &activities, &query);
+        assert_eq!(ada.overview.games, 3);
+        assert_eq!(ada.playstyle.detailed_games, 1);
+        assert_eq!(ada.field_playstyle.unwrap().detailed_games, 1);
+        assert_eq!(ada.filters.all_boards.games, 5);
+        assert_eq!(ada.filters.venue(Some(Venue::Official)).unwrap().games, 1);
+        for tags in [&global.board_tags, &ada.board_tags] {
+            let count = |id| tags.iter().find(|t| t.id == id).unwrap().games;
+            assert_eq!(count("curser"), 1);
+            assert_eq!(count("landscapes"), 3);
+            assert_eq!(count("colonies"), 0);
+        }
+        let curser = ada.board_tags.iter().find(|t| t.id == "curser").unwrap();
+        approx(curser.win_rate, 0.0);
+        let query = StatsQuery {
+            venue: Some(Venue::Official),
+            ..query
+        };
+        let official = compute_global(&games, &activities, &query, |_| None);
+        assert_eq!(official.overview.games, 1);
+        assert_eq!(official.playstyle.detailed_games, 0);
+    }
+
+    #[test]
+    fn stats_query_accepts_encoded_lists_and_legacy_names() {
+        let parse = |params: &str| {
+            let uri = format!("/api/stats?{params}").parse().unwrap();
+            axum::extract::Query::<StatsQuery>::try_from_uri(&uri)
+                .unwrap()
+                .0
+        };
+        let q = parse("tags=trashing%2C!curser&cards=Village%20Green%2C%21Witch");
+        assert_eq!(
+            q.tags,
+            [BoardTerm::has("trashing"), BoardTerm::lacks("curser")]
+        );
+        assert_eq!(
+            q.cards,
+            [BoardTerm::has("Village Green"), BoardTerm::lacks("Witch")]
+        );
+        assert_eq!(
+            parse("boardTag=curser&withCard=Chapel"),
+            parse("tags=curser&cards=Chapel")
+        );
     }
 
     #[test]

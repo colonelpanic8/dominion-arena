@@ -20,13 +20,104 @@ pub struct StatsQuery {
     /// Restrict to games with this exact number of players (e.g. 2, 3, 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub players: Option<u8>,
-    /// Restrict card & overview stats to boards with this derived board tag
-    /// (`trashing`, `plus-buy`, `village`, `curser`, `colonies`, `shelters`, `landscapes`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board_tag: Option<String>,
-    /// Restrict to boards containing this card or landscape (case-insensitive exact match).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub with_card: Option<String>,
+    /// Board tags (`trashing`, `plus-buy`, `village`, `curser`, `colonies`, `shelters`,
+    /// `landscapes`) every game's board must have, or lack: `tags=trashing,!curser`.
+    #[serde(
+        default,
+        alias = "boardTag",
+        with = "terms",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tags: Vec<BoardTerm>,
+    /// Cards or landscapes every game's board must have, or lack (case-insensitive exact
+    /// names): `cards=Chapel,!Witch`.
+    #[serde(
+        default,
+        alias = "withCard",
+        with = "terms",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub cards: Vec<BoardTerm>,
+}
+
+/// A board must contain `name` or, for `!name`, omit it. All terms must match.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BoardTerm {
+    pub name: String,
+    pub exclude: bool,
+}
+
+impl BoardTerm {
+    pub fn has(name: impl Into<String>) -> Self {
+        BoardTerm {
+            name: name.into(),
+            exclude: false,
+        }
+    }
+
+    pub fn lacks(name: impl Into<String>) -> Self {
+        BoardTerm {
+            name: name.into(),
+            exclude: true,
+        }
+    }
+
+    /// Does the presence or absence of this card or tag satisfy the term?
+    pub fn admits(&self, has: bool) -> bool {
+        has != self.exclude
+    }
+
+    pub fn same(&self, name: &str) -> bool {
+        self.name.eq_ignore_ascii_case(name)
+    }
+}
+
+impl std::fmt::Display for BoardTerm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.exclude {
+            f.write_str("!")?;
+        }
+        f.write_str(&self.name)
+    }
+}
+
+/// Terms as one query parameter: `a,!b`.
+pub mod terms {
+    use super::BoardTerm;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn to_param(terms: &[BoardTerm]) -> String {
+        terms
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn from_param(param: &str) -> Vec<BoardTerm> {
+        param
+            .split(',')
+            .filter_map(|t| {
+                let t = t.trim();
+                let (exclude, name) = match t.strip_prefix('!') {
+                    Some(rest) => (true, rest.trim()),
+                    None => (false, t),
+                };
+                (!name.is_empty()).then(|| BoardTerm {
+                    name: name.to_string(),
+                    exclude,
+                })
+            })
+            .collect()
+    }
+
+    pub fn serialize<S: Serializer>(terms: &[BoardTerm], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&to_param(terms))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<BoardTerm>, D::Error> {
+        Ok(from_param(&String::deserialize(d)?))
+    }
 }
 
 /// Outcome, pacing, and turn-order stats derivable from finished game records (both Arena
@@ -330,6 +421,7 @@ pub struct PlayerComparisonRow {
 pub struct BoardTagInfo {
     pub id: String,
     pub label: String,
+    /// Games whose board has the tag, under the query's other filters and tag terms.
     pub games: u32,
     /// For player stats: the player's score rate (ties shared) in those games.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,7 +452,7 @@ pub struct FilterRecords {
     /// Rated games only.
     #[serde(default)]
     pub rated: FilterRecord,
-    /// Every board, the board-tag filter cleared.
+    /// Every board, the tag terms cleared.
     #[serde(default)]
     pub all_boards: FilterRecord,
 }
@@ -399,7 +491,7 @@ pub struct PlayerStats {
     pub name: String,
     pub overview: GameShapeStats,
     pub playstyle: PlaystyleStats,
-    /// Global playstyle under the same venue/rated/players filter, for side-by-side baseline.
+    /// Other players' seats under the same game and board filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_playstyle: Option<PlaystyleStats>,
     pub cards: Vec<PlayerCardStat>,
