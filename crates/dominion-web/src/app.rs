@@ -117,14 +117,18 @@ pub fn App() -> Element {
 }
 
 #[component]
+pub(crate) fn Wordmark() -> Element {
+    rsx! {
+        img { class: "arena-wordmark", src: asset!("/assets/dominion-arena.svg"), alt: "Dominion Arena" }
+    }
+}
+
+#[component]
 fn Shell() -> Element {
     let account = crate::account::use_account();
     rsx! {
         header { class: "topbar",
-            Link { class: "brand", to: Route::Lobby {},
-                img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
-                "Dominion" span { "Arena" }
-            }
+            Link { class: "brand", to: Route::Lobby {}, Wordmark {} }
             nav { "aria-label": "Main",
                 Link { to: Route::Lobby {}, active_class: "on", "Lobby" }
                 Link { to: Route::Gallery {}, active_class: "on", "Gallery" }

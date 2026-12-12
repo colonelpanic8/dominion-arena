@@ -600,12 +600,13 @@ pub fn GameOver(board: Rc<Board>) -> Element {
         0 => {
             return rsx! {
                 div { class: "dt-ended", "data-gameover": "1",
+                    img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
                     p { "The game has ended." }
                     for line in crate::game::meta::ended_lines(&players, board.ended.as_deref()) {
                         p { key: "{line}", "data-ended": "1", "{line}" }
                     }
                     button {
-                        class: "dt-ok",
+                        class: "lb-button lb-gold dt-ok",
                         "data-action": "ok",
                         onclick: move |_| {
                             crate::platform::run_js("window.__dtResultSound && window.__dtResultSound(); window.__dtResultSound = null;");
@@ -659,9 +660,8 @@ pub fn GameOver(board: Rc<Board>) -> Element {
     let study = use_signal(|| None::<String>);
     rsx! {
         div { class: "lb-page lb-score-page {painting}", "data-gameover": "1",
-            div { class: "lb-spear lb-spear-left" }
-            div { class: "lb-spear lb-spear-right" }
             ul { class: "lb-tabs",
+                crate::lobby::BrandBanner {}
                 li {
                     class: if focus_score() { "lb-tab selected" } else { "lb-tab" },
                     onclick: move |_| focus_score.set(true),

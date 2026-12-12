@@ -26,7 +26,9 @@ body:has(.dt-root) .topbar { display: none; }
     var(--dt-bg, linear-gradient(180deg, #6e8fa6 0%, #8aa77e 45%, #4f6b3c 100%)) right center / cover no-repeat;
   z-index: 0;
 }
-.dt-loading-text { position: absolute; left: 40%; top: 45%; }
+.dt-loading { background: var(--rail); }
+.dt-loading-text { position: absolute; inset: 0 23vw 0 0; display: flex; flex-direction: column; justify-content: center; align-items: center; color: var(--text-soft); }
+.dt-loading-text .arena-wordmark { width: min(55vw, 20em); }
 
 .dt-pc, .dt-lp { color: var(--pc); }
 
@@ -652,18 +654,19 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(3px);
-  border-left: calc(0.2 * var(--vh)) solid #aaa;
+  background: var(--rail);
+  color: var(--text);
+  border-left: 1px solid var(--line);
   z-index: 6000;
   font-size: calc(1.6 * var(--vh));
 }
 .dt-side-loading { right: 0; top: 0; width: 23vw; height: 100vh; }
-.dt-side-tabs { flex: none; display: flex; flex-wrap: wrap; font-size: calc(1.7 * var(--vh)); border-bottom: calc(0.2 * var(--vh)) solid #aaa; background: rgba(255, 255, 255, 0.05); }
-.dt-side-tabs button { flex: 1 0 min-content; max-width: 100%; height: 2.7em; padding: 0 0.2em; display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; border: 0; border-left: 1px solid rgba(255, 255, 255, 0.1); border-radius: 0; background: none; color: #cfc8b3; font: 700 1em/1 var(--ui); cursor: pointer; }
+.dt-side-tabs { flex: none; display: flex; flex-wrap: wrap; font-size: calc(1.7 * var(--vh)); border-bottom: 1px solid var(--line); background: var(--panel); }
+.dt-side-tabs button { flex: 1 0 min-content; max-width: 100%; height: 2.7em; padding: 0 0.2em; display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; border: 0; border-left: 1px solid rgba(255, 255, 255, 0.1); border-radius: 0; background: none; color: var(--text-soft); font: 700 1em/1 var(--ui); cursor: pointer; }
 .dt-side-tabs button:first-child { border-left: 0; }
 .dt-side-tabs button:hover { color: #fff; }
-.dt-side-tabs button.on { color: #fff; background: linear-gradient(rgba(236, 137, 41, 0.34), rgba(236, 137, 41, 0.08)); box-shadow: inset 0 calc(0.35 * var(--vh)) 0 #ec8929; }
+.dt-side-tabs button.on { color: var(--gold-pale); background: linear-gradient(var(--copper-dark), transparent); box-shadow: inset 0 .2em var(--ember); }
+
 .dt-unread { padding: 0.1em 0.45em; border-radius: 1em; color: #000; background: #f5bc34; font-size: 0.78em; }
 .dt-side-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: calc(0.8 * var(--vh)); padding: calc(1 * var(--vh)); }
 .dt-side-pane[hidden] { display: none; }
@@ -735,9 +738,9 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-root .transcript-pane-scroll { flex: 1; min-height: 0; max-height: none; }
 .dt-root .transcript-pane-bar button { font-size: calc(1.5 * var(--vh)); }
 /* The Game tab: which game, how it is seen, its connection, and at its foot the ways out. */
-.dt-side-game { gap: 0; }
-.dt-side-game .game-who { margin: calc(0.4 * var(--vh)) 0 calc(1 * var(--vh)); color: #ccc; }
-.dt-side-game .game-leave { justify-content: space-between; padding-top: calc(1 * var(--vh)); border-top: calc(0.2 * var(--vh)) solid #555; }
+.dt-side-game { gap: 0; overflow-y: auto; }
+.dt-side-game .game-who { margin: calc(0.4 * var(--vh)) 0 calc(1 * var(--vh)); color: var(--text-soft); }
+.dt-side-game .game-leave { justify-content: space-between; padding-top: calc(1 * var(--vh)); border-top: 1px solid var(--line); }
 .dt-root .resign-ask { font-family: var(--ui); border-width: calc(0.2 * var(--vh)); border-radius: calc(1 * var(--vh)); padding: calc(2 * var(--vh)) calc(3 * var(--vh)); }
 .dt-root .resign-ask p { font-size: calc(3.2 * var(--vh)); margin: 0 0 calc(1.5 * var(--vh)); }
 .dt-root .resign-buttons button { background: #000; color: #fff; border: calc(0.25 * var(--vh)) solid #fff; border-radius: 0; font-family: var(--ui); font-weight: 700; font-size: calc(2.6 * var(--vh)); padding: 0 0.5em; cursor: pointer; }
@@ -759,22 +762,26 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: calc(1 * var(--vw));
-  background: rgba(0, 0, 0, 0.9);
-  border: 2px solid #fff;
-  border-radius: 16px;
-  font-family: var(--ui);
-  font-size: calc(1.8 * var(--vw));
-  line-height: 1.2;
+  gap: .45em;
+  padding: 1.4em 2em;
+  background: var(--rail);
+  border: 1px solid var(--gold-deep);
+  outline: 1px solid var(--line);
+  outline-offset: -.36em;
+  box-shadow: 0 1em 3em rgba(0, 0, 0, .6);
+  color: var(--parchment);
+  font: 1.45vw/1.3 var(--ui);
   text-align: center;
   z-index: 26000;
 }
+.dt-ended > img { width: 3em; }
 .dt-ended p { margin: 0; }
+.dt-ended p:first-of-type { font: 700 1.15em var(--title); }
+.dt-ended .dt-ok { padding: .5em 2em; margin-top: .7em; font-size: .9em; }
 /* The score page stands in for the table, as dominion.games' replaces its game page. */
 .dt-root:has(> .lb-score-page) > :not(.lb-score-page) { visibility: hidden; }
-.dt-ok { display: inline-flex; align-items: center; box-sizing: border-box; height: calc(5 * var(--vh)); margin-top: calc(1.5 * var(--vh)); background: rgba(0, 0, 0, 0.6); color: #fff; border: 2px solid #fff; font-family: var(--ui); font-weight: 700; font-size: calc(3 * var(--vh)); padding: calc(0.7 * var(--vh)); cursor: pointer; }
 /* The score page, in dominion.games' measures (its score-panel styles). */
-.dt-score-label { width: 96%; font: 700 3vw var(--ui); margin: 2.55vh 0; text-align: center; color: #fff; }
+.dt-score-label { width: 96%; font: 700 3vw var(--title); margin: 2.55vh 0; text-align: center; color: var(--parchment); }
 .dt-fieldset-title {
   display: flex;
   align-items: center;
@@ -786,7 +793,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   font-feature-settings: "lnum";
   white-space: nowrap;
 }
-.dt-fieldset-title::before, .dt-fieldset-title::after { content: ""; display: inline-block; height: .5vmin; background: #bbb; }
+.dt-fieldset-title::before, .dt-fieldset-title::after { content: ""; display: inline-block; height: 1px; background: var(--line); }
 .dt-fieldset-title::before { width: 2vh; margin-right: 1.5vh; }
 .dt-fieldset-title::after { flex-grow: 1; width: 0; margin-left: 1.5vh; }
 .dt-score-summary { display: block; padding-bottom: 3vh; }
@@ -828,15 +835,14 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-score-turns { display: flex; align-items: center; width: 12vh; font-size: 2vh; }
 .dt-score-resigned { width: 3vh; height: 3vh; background: var(--dt-resigned, none) center / contain no-repeat; }
 .dt-score-content { display: flex; flex-direction: column; align-items: center; }
-.dt-score-fieldset { position: relative; width: 90%; min-height: 6vh; margin-bottom: 2vh; border-bottom: .5vh solid #bbb; }
+.dt-score-fieldset { position: relative; width: 90%; min-height: 6vh; margin-bottom: 2vh; border-bottom: 1px solid var(--line); }
 .dt-score-fieldset::before, .dt-score-fieldset::after {
   content: "";
   position: absolute;
   bottom: 0;
-  width: .5vmin;
+  width: 1px;
   height: calc(100% - 2vh);
-  background: #bbb;
-  box-shadow: 0 1px #bbb;
+  background: var(--line);
   z-index: 100;
 }
 .dt-score-fieldset::before { left: 0; }

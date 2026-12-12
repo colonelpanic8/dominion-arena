@@ -39,7 +39,12 @@
   --bg: #140e09;
   --panel: rgba(14, 9, 5, .62);
   --panel-2: #1f1812;
-  --line: rgba(214, 203, 182, .55);
+  --line: color-mix(in srgb, var(--gold-deep) 55%, transparent);
+  --rail: linear-gradient(165deg, var(--brand-ink), var(--bg));
+  --stone-face: linear-gradient(#43382f, #302720);
+  --copper-face: linear-gradient(var(--copper), #703c1f);
+  --gold-face: linear-gradient(#ffda86, #e9aa40);
+  --diamond: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
   --line-soft: rgba(214, 203, 182, .13);
   --rule: #8a6a2c;
   --muted: #c2b498;
