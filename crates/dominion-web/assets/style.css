@@ -4,22 +4,6 @@
    has a stand-in. */
 
 :root {
-  --bg: #140e09;
-  --panel: rgba(14, 9, 5, .62);
-  --panel-2: #1f1812;
-  --line: rgba(214, 203, 182, .55);
-  --line-soft: rgba(214, 203, 182, .13);
-  --rule: #8a6a2c;
-  --muted: #c2b498;
-  --accent: var(--gold);
-  --accent-2: var(--ember);
-  --seat-0: #7fb0e6;
-  --seat-1: #f0a050;
-  --seat-2: #93c47d;
-  --seat-3: #e6d36a;
-  --seat-4: #c99be0;
-  --seat-5: #e08a8a;
-  --radius: 3px;
   color-scheme: dark;
 }
 
@@ -173,6 +157,7 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
   text-transform: uppercase;
   white-space: nowrap;
 }
+.topbar .brand img { width: 1.65em; vertical-align: middle; margin-right: .45em; }
 .topbar .brand span { margin-left: .5em; font: 700 .55em var(--ui); letter-spacing: .32em; color: #d8cbb2; }
 .topbar nav { display: flex; flex-wrap: wrap; gap: 0 .2em; }
 .topbar nav a {
@@ -256,7 +241,7 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
 .turn-line .over { color: var(--bad); font-weight: 700; }
 
 .players { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 0 1.4em; }
-.player.you { --line: rgba(127, 176, 230, .75); }
+.player.you { --line: color-mix(in srgb, var(--seat-0) 75%, transparent); }
 .player h3 .muted { font-weight: 500; font-size: .85em; }
 .player .vp { margin-left: auto; font: 1em var(--num); color: var(--accent); }
 .player h3:first-child .vp { margin-right: .3em; }
@@ -296,7 +281,7 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
 }
 .decision button.option:not(:disabled):hover { border-color: var(--accent-2); box-shadow: 0 0 .3em var(--ember) inset; }
 .decision button.option.picked { color: #fff; background: #3a2615; border-color: var(--accent-2); box-shadow: 0 0 .9em var(--ember) inset; }
-.decision button.option.buy { border-color: #8a6a2c; }
+.decision button.option.buy { border-color: var(--rule); }
 .decision button.option:is(.end-phase, .decline, .no) { border-style: dashed; border-color: #6d5f4c; }
 .option .order { display: inline-block; background: var(--accent-2); color: #1d1408; border-radius: 999px; padding: 0 .45em; margin-right: .2em; font: .85em var(--num); }
 .order-list { margin: .6em 0 0; padding-left: 1.4em; }

@@ -5,6 +5,9 @@ Possession, played exactly by the current rules (second editions / Dominion Onli
 the cards removed in second editions). It ships no bots and no UI; anything that plays
 implements `Agent`.
 
+For brand, UI or visual design work, read [DESIGN.md](DESIGN.md) first. Keep shared
+design decisions there and the values in `crates/dominion-web/assets/tokens.css`.
+
 ## Checks
 
 From the repo root (direnv loads the Nix dev shell; otherwise prefix `nix develop -c`):
@@ -451,7 +454,7 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           leaderboard (`/api/online/leaderboard`, read through an official
                           account by `hosted.rs`), by rating type
   assets/lobby.css        lobby styles, in dominion.games' vh/vw
-  assets/tokens.css       the palette and fonts the other stylesheets take (see "Web styles")
+  assets/tokens.css       shared design tokens (see DESIGN.md)
   tests/lobby.rs          table rules and specs against the engine's cards, seats, the
                           Tables listing
   tests/style.rs          the stylesheets held to tokens.css
@@ -462,29 +465,6 @@ tools/import_cards.py     one-off importer that produced data/cards (kept for re
 tools/parity/             `just parity`: our table scored against dominion.games' own 2.3.7
                           client drawing the same Arena games (see its README)
 ```
-
-## Web styles
-
-- Colours and fonts come from `assets/tokens.css` (`var(--gold)`, `var(--text-soft)`,
-  `var(--ui)`, ...). `tests/style.rs` refuses a token's value, or a near-duplicate it
-  replaced, written out in any other stylesheet; `table.css` and `cards.css` keep
-  dominion.games' own colours and are exempt. Add a token only for a colour with a role;
-  a stand-in for a missing picture or a material's shading stays where it is used.
-- Buttons: gold (`lb-button lb-gold`) for a panel's one main action, copper for a row's
-  or a secondary action, stone for picking among equal choices. A toggle or filter is an
-  `Oval`; a small inline action (Copy, More games) may use its class too. On the game
-  page a `toggle` is the oval, and a few choices that exclude each other are joined in
-  a `seg` (the view, who is at a seat; a list of names that may wrap stays apart); upkeep
-  beside the status it
-  concerns is a `button.link`, and a status starts with a `dot`. Nothing opens only to
-  show one more control: no menu or disclosure for fewer than a screenful.
-- Shared pieces, before writing a new one: `Fieldset` for a tab's panels (a title, or tabs
-  as `after_title`; the Tables list alone keeps dominion.games' open layout), `Face` for a
-  player in a row of players, `SeatIcon` inline with a name, `OptionRow` and `Switch` for
-  options, and in CSS a list's `lb-list-head` (column names, a day), `lb-list` (its
-  scrolling well) and `lb-caption` (the line under a name). An agent is named by
-  `who::caption` under a name and `who::agent_title` in full; an effort reads as
-  `effort_title` gives it ("High", "XHigh").
 
 ## Card data
 

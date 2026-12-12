@@ -2,6 +2,7 @@
 //! one of the near-duplicates the tokens replaced, in place of the token. The game table
 //! and the cards keep dominion.games' own colours, and are not held to it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -76,29 +77,48 @@ fn colours(line: &str) -> Vec<String> {
     out
 }
 
+fn palette() -> impl Iterator<Item = (&'static str, String)> {
+    include_str!("../assets/tokens.css")
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.trim().split_once(':')?;
+            Some((
+                name.strip_prefix("--")?,
+                hex(value.trim().trim_end_matches(';'))?,
+            ))
+        })
+}
+
+#[test]
+fn standalone_logos_match_the_tokens() {
+    let palette: BTreeMap<_, _> = palette().collect();
+    let primary = &["brand-ink", "brand-orange"][..];
+    for (file, names) in [
+        ("assets/castle.svg", primary),
+        ("assets/dominion-arena.svg", primary),
+        ("assets/castle-on-dark.svg", &["text", "gold"]),
+        (
+            "public/favicon.svg",
+            &["brand-ink", "brand-orange", "parchment"],
+        ),
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        let svg = fs::read_to_string(path).unwrap();
+        let actual: BTreeSet<_> = colours(&svg).into_iter().collect();
+        let expected = names.iter().map(|name| palette[name].clone()).collect();
+        assert_eq!(actual, expected, "{file}");
+    }
+}
+
 #[test]
 fn stylesheets_use_the_tokens() {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let tokens = fs::read_to_string(assets.join("tokens.css")).unwrap();
-    let mut refused: Vec<(String, String)> = RETIRED
-        .iter()
-        .map(|(c, t)| (c.to_string(), t.to_string()))
-        .collect();
-    for line in tokens.lines() {
-        let Some((name, value)) = line.trim().split_once(':') else {
-            continue;
-        };
-        let (Some(name), Some(value)) = (
-            name.strip_prefix("--"),
-            hex(value.trim().trim_end_matches(';')),
-        ) else {
-            continue;
-        };
-        refused.push((value, name.to_string()));
-    }
-    assert!(
-        refused.len() > RETIRED.len(),
-        "tokens.css defines no colours"
+    let mut refused: Vec<_> = palette().map(|(name, value)| (value, name)).collect();
+    assert!(!refused.is_empty(), "tokens.css defines no colours");
+    refused.extend(
+        RETIRED
+            .iter()
+            .map(|&(colour, name)| (colour.to_owned(), name)),
     );
 
     let mut found = Vec::new();

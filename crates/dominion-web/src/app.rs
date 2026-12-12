@@ -104,7 +104,7 @@ pub fn App() -> Element {
     let assets = crate::assets::use_provide_assets();
     let asset_css = assets.read().css();
     rsx! {
-        document::Title { "Dominion" }
+        document::Title { "Dominion Arena" }
         document::Style { "{TOKENS_CSS}" }
         document::Style { "{CSS}" }
         document::Style { "{CARD_CSS}" }
@@ -121,7 +121,10 @@ fn Shell() -> Element {
     let account = crate::account::use_account();
     rsx! {
         header { class: "topbar",
-            Link { class: "brand", to: Route::Lobby {}, "Dominion" span { "Arena" } }
+            Link { class: "brand", to: Route::Lobby {},
+                img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
+                "Dominion" span { "Arena" }
+            }
             nav { "aria-label": "Main",
                 Link { to: Route::Lobby {}, active_class: "on", "Lobby" }
                 Link { to: Route::Gallery {}, active_class: "on", "Gallery" }
