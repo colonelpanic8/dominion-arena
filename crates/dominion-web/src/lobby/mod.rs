@@ -775,6 +775,9 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
                 ),
             }
             ul { class: "lb-tabs",
+                li { class: "lb-brand",
+                    img { src: asset!("/assets/castle.svg"), alt: "Dominion Arena" }
+                }
                 for (t, name, label, to) in tabs {
                     li {
                         key: "{name}",

@@ -4,6 +4,11 @@
    near-duplicates anywhere else. Pure black and white, at any opacity, need no token. */
 
 :root {
+  /* The castle and cards on parchment. On dark surfaces use text and gold. */
+  --brand-ink: #231b17;
+  --brand-orange: #b26712;
+  --parchment: #f6efdf;
+
   /* Gold, the accent: selected, current, the turn's seat, yours. */
   --gold: #f5bc34;
   /* A number worth reading: ratings, scores, records. */
@@ -29,6 +34,26 @@
 
   --good: #8fd07a;
   --bad: #f17878;
+
+  /* Arena panels and controls. */
+  --bg: #140e09;
+  --panel: rgba(14, 9, 5, .62);
+  --panel-2: #1f1812;
+  --line: rgba(214, 203, 182, .55);
+  --line-soft: rgba(214, 203, 182, .13);
+  --rule: #8a6a2c;
+  --muted: #c2b498;
+  --accent: var(--gold);
+  --accent-2: var(--ember);
+  --radius: 3px;
+
+  /* Seat order stays the same across views. */
+  --seat-0: #7fb0e6;
+  --seat-1: #f0a050;
+  --seat-2: #93c47d;
+  --seat-3: #e6d36a;
+  --seat-4: #c99be0;
+  --seat-5: #e08a8a;
 
   --ui: DomUi, Raleway, "Segoe UI", sans-serif;
   --title: DomTitle, "Trajan Pro", "Times New Roman", serif;

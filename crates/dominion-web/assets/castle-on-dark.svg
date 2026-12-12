@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -3 560 440">
+  <title>Dominion Arena</title>
+  <path id="cards" fill="#f5bc34" d="M156 434 H128 Q111 434 105 417 L3 137 Q-6 112 18 104
+      L112 70 Q118 68 119 74 Z
+      M396 434 H424 Q441 434 447 417 L549 137 Q558 112 534 104
+      L440 70 Q434 68 433 74 Z"/>
+  <path id="keep" fill="#eee8dc" fill-rule="evenodd" d="M176 434 135 22 Q133 0 155 0 H200 V44 H246 V0 H306 V44 H352 V0 H397 Q419 0 417 22 L376 434 Z
+      M212 400 V319 Q212 251 276 194 Q340 251 340 319 V400 Z
+      M276 75 302 111 276 147 250 111 Z"/>
+</svg>
