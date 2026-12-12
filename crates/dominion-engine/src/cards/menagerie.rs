@@ -471,16 +471,12 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         let turn_player = g.turn_player();
         match card {
-            Card::Fisherman if turn_player.is_some_and(|p| g.player(p).discard.is_empty()) => {
-                *cost = cost.minus_coins(3);
-            }
-            Card::Destrier if turn_player.is_some() => {
-                *cost = cost.minus_coins(g.turn.gained.len().min(255) as u8);
-            }
-            _ => {}
+            Card::Fisherman if turn_player.is_some_and(|p| g.player(p).discard.is_empty()) => 3,
+            Card::Destrier if turn_player.is_some() => g.turn.gained.len(),
+            _ => 0,
         }
     }
 
@@ -2053,76 +2049,37 @@ fn butterfly(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
 }
 
 fn chameleon(g: &mut Game, f: &mut CardFrame) -> Flow {
-    let p = f.player;
-    let id = f.this();
-    match f.pc {
-        0 => {
-            let play = g.plays.last().filter(|st| st.card == id);
-            // The card's instructions do nothing (Highwayman).
-            if play.is_some_and(|st| st.blocked) {
-                return Flow::done();
-            }
-            // The card's instructions were replaced (Enlightenment, Enchantress): follow
-            // the replacement, unchanged.
-            if let Some(plus) = play.and_then(|st| st.replaced) {
-                plus_actions(g, p, plus.actions as u32);
-                plus_buys(g, p, plus.buys as u32);
-                g.add_coins(p, plus.coins as u32);
-                f.pc = 3;
-                return Flow::Call(Frame::draw(p, plus.cards as usize));
-            }
-            let behavior = play.map_or(g.card(id), |st| st.behavior);
-            // The card's instructions are followed, so as often as they would be (Reckless):
-            // `f.s.i` runs are left, this one included.
-            if f.s.i == 0 {
-                f.s.i = 1 + super::extra_runs(g, p, id) as usize;
-            }
-            if f.s.card.replace(behavior).is_none()
-                && let Some(first) = super::prelude(behavior, p, id)
-            {
-                return Flow::Call(first);
-            }
-            let def = behavior.def();
-            let mut bonus = super::Bonus {
-                plus: def.plus,
-                coins: def.coins as u32,
-                potions: def.potions as u32,
-            };
-            super::modify_bonus(g, p, id, &mut bonus);
-            let plus = bonus.plus;
-            plus_actions(g, p, plus.actions as u32);
-            plus_buys(g, p, plus.buys as u32);
-            let pl = &mut g.players[p.index()];
-            pl.villagers += plus.villagers as u32;
-            pl.coffers += plus.coffers as u32;
-            pl.favors += plus.favors as u32;
-            if p == g.turn.player {
-                g.turn.potions += bonus.potions;
-            }
-            g.add_coins(p, plus.cards as u32);
-            f.pc = 1;
-            Flow::Call(Frame::draw(p, plus.coins as usize + bonus.coins as usize))
+    use crate::frame::{InstructionMode::Exchange, InstructionStep::*};
+
+    // Saved Ways count the current run and mark a completed prelude with its card.
+    let step = match f.pc {
+        0 if f.s.card.is_none() => Prelude,
+        0 => Bonuses,
+        1 => Main,
+        2 => Repeat,
+        _ => return Flow::done(),
+    };
+    let mut again = if f.s.i == 0 {
+        Exchange.extra_runs(g)
+    } else {
+        (f.s.i - 1) as u32
+    };
+    let (next, flow) = Exchange.resume(g, step, &mut again, &f.targets, &f.chain);
+    f.s.i = again as usize + 1;
+    f.pc = match next {
+        Prelude => {
+            f.s.card = None;
+            0
         }
-        1 => {
-            let behavior = f.s.card.expect("set in step 0");
-            let mut child = CardFrame::new(behavior, Hook::Main, p, Some(id));
-            child.targets = f.targets.clone();
-            child.chain = f.chain.clone();
-            child.exchange = true;
-            f.pc = 2;
-            Flow::Call(Frame::Card(Box::new(child)))
+        Bonuses => {
+            f.s.card = Some(g.plays.last().expect("play in progress").behavior);
+            0
         }
-        3 => Flow::done(),
-        _ => {
-            f.s.i -= 1;
-            if f.s.i > 0 {
-                f.s.card = None;
-                f.pc = 0;
-                return Flow::Continue;
-            }
-            Flow::done()
-        }
-    }
+        Main => 1,
+        Repeat => 2,
+        Done => 3,
+    };
+    flow
 }
 
 fn way_of_the_rat(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {

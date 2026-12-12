@@ -373,17 +373,15 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
-        let n: u8 = g
-            .lasting()
+        g.lasting()
             .iter()
             .filter(|l| matches!(l.card, Card::Renown | Card::Princess))
-            .map(|_| 2)
-            .sum();
-        *cost = cost.minus_coins(n);
+            .count()
+            * 2
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {

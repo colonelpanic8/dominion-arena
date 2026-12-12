@@ -718,6 +718,57 @@ impl GainState {
     }
 }
 
+/// What remains of a card's instructions after play triggers resolve.
+/// The player orders competing effects. Each resolution replaces the previous one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedInstructions", into = "SavedInstructions")]
+pub(crate) enum Instructions {
+    Original,
+    Suppressed,
+    Replacement {
+        source: Option<Card>,
+        plus: crate::Plus,
+    },
+}
+
+// Keep the snapshot fields of plays suspended before or during a Way choice.
+#[derive(Serialize, Deserialize)]
+struct SavedInstructions {
+    replaced: Option<crate::Plus>,
+    #[serde(default)]
+    replaced_by: Option<Card>,
+    blocked: bool,
+}
+
+impl From<SavedInstructions> for Instructions {
+    fn from(saved: SavedInstructions) -> Self {
+        if saved.blocked {
+            Self::Suppressed
+        } else if let Some(plus) = saved.replaced {
+            Self::Replacement {
+                source: saved.replaced_by,
+                plus,
+            }
+        } else {
+            Self::Original
+        }
+    }
+}
+
+impl From<Instructions> for SavedInstructions {
+    fn from(value: Instructions) -> Self {
+        let (replaced, replaced_by) = match value {
+            Instructions::Replacement { source, plus } => (Some(plus), source),
+            _ => (None, None),
+        };
+        Self {
+            replaced,
+            replaced_by,
+            blocked: value == Instructions::Suppressed,
+        }
+    }
+}
+
 /// A play in progress, until its `AfterPlay` window closes. "When you play" triggers may
 /// change it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -728,13 +779,8 @@ pub struct PlayState {
     pub behavior: Card,
     /// Use this Way's effect instead of the card's own.
     pub way: Option<Card>,
-    /// The card's own effect is replaced: do this instead (Enchantress: +1 Card +1 Action).
-    pub replaced: Option<crate::Plus>,
-    /// The card whose effect set `replaced`.
-    #[serde(default)]
-    pub replaced_by: Option<Card>,
-    /// Its own effect does nothing (Highwayman).
-    pub blocked: bool,
+    #[serde(flatten)]
+    pub(crate) instructions: Instructions,
     /// The log's length when the play began: effects set up later ("the next time you
     /// play ...") don't respond to it.
     pub since: usize,
@@ -754,6 +800,19 @@ pub struct PlayState {
     /// Its place in `Turn::played`.
     #[serde(default)]
     pub index: usize,
+}
+
+impl PlayState {
+    pub(crate) fn replace(&mut self, source: Card, plus: crate::Plus) {
+        self.instructions = Instructions::Replacement {
+            source: Some(source),
+            plus,
+        };
+    }
+
+    pub(crate) fn suppress(&mut self) {
+        self.instructions = Instructions::Suppressed;
+    }
 }
 
 impl Game {
@@ -1216,7 +1275,7 @@ impl Game {
     }
 
     fn cost_with(&self, card: Card, id: Option<CardId>) -> Cost {
-        let mut cost = card.cost().unwrap_or_default();
+        let cost = card.cost().unwrap_or_default();
         // Only cards change cost: an Event or a Project costs what it says.
         if card.kind().is_landscape() {
             return cost;
@@ -1224,8 +1283,7 @@ impl Game {
         if let Some(cost) = cards::fixed_cost(self, card, id) {
             return cost;
         }
-        cards::modify_cost(self, card, id, &mut cost);
-        cost
+        cost.minus_coins(cards::discount(self, card, id))
     }
 
     /// The types `id` currently has, with every type-changing effect applied.
@@ -1235,9 +1293,7 @@ impl Game {
 
     /// The types a card named `card` has right now, e.g. the cards of a pile.
     pub fn card_types(&self, card: Card) -> Types {
-        let mut types = card.types();
-        cards::modify_types(self, card, &mut types);
-        types
+        cards::card_types(self, card)
     }
 
     pub fn is(&self, id: CardId, types: Types) -> bool {

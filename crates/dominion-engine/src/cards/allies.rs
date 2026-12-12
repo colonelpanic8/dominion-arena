@@ -194,8 +194,7 @@ impl SetRules for Rules {
                 if let Some(st) = g.plays.last_mut()
                     && st.card == c
                 {
-                    st.blocked = true;
-                    st.replaced = None;
+                    st.suppress();
                 }
                 Flow::done()
             }
@@ -448,18 +447,19 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, id: Option<CardId>) -> usize {
         let tokens = &g.ext.allies.inventors;
         if tokens.is_empty() {
-            return;
+            return 0;
         }
         let pile = match id.map(|c| g.zone(c)) {
             Some(Zone::Pile(pile)) => Some(pile),
             _ => g.home_pile(card),
         };
-        if let Some(&(_, n)) = tokens.iter().find(|(p, _)| Some(*p) == pile) {
-            *cost = cost.minus_coins(n.min(u8::MAX as u32) as u8);
-        }
+        tokens
+            .iter()
+            .find(|(p, _)| Some(*p) == pile)
+            .map_or(0, |&(_, n)| n as usize)
     }
 
     fn modify_decision(g: &Game, f: &CardFrame, d: &mut Decision) {

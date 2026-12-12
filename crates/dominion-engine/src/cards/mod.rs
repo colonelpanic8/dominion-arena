@@ -32,9 +32,10 @@ pub(crate) trait SetRules {
     /// Adds this set's triggered abilities that respond to `occ`.
     fn triggers(g: &Game, occ: &Occasion, out: &mut Vec<Trigger>) {}
 
-    /// Applies this set's cost modifiers to `card` (the physical `id`, if any). Not asked
-    /// about landscapes: an Event or a Project costs what it says.
-    fn modify_cost(g: &Game, card: Card, id: Option<CardId>, cost: &mut Cost) {}
+    /// Coin discounts stack. The engine floors the sum against the printed cost once.
+    fn discount(g: &Game, card: Card, id: Option<CardId>) -> usize {
+        0
+    }
 
     /// A cost `card` has instead of its printed cost and every modifier (Wayfarer).
     fn fixed_cost(g: &Game, card: Card, id: Option<CardId>) -> Option<Cost> {
@@ -60,12 +61,20 @@ pub(crate) trait SetRules {
     /// [`CardFrame::hold`] defers the step's flow until after a frame it calls instead.
     fn after_step(g: &mut Game, f: &mut CardFrame, before: &Step, flow: &mut Flow) {}
 
-    /// Applies this set's type-changing effects to a card named `card`. Types depend on
-    /// what a card is, never on which copy it is or where.
-    fn modify_types(g: &Game, card: Card, types: &mut Types) {}
+    /// Grant types from the previous round's types. Grants must be monotone:
+    /// a type becoming present cannot invalidate another grant.
+    fn grant_types(g: &Game, card: Card, types: Types) -> Types {
+        Types::empty()
+    }
 
-    /// Changes the vanilla bonuses `p` gets from following `id`'s own instructions.
-    fn modify_bonus(g: &Game, p: PlayerId, id: CardId, bonus: &mut Bonus) {}
+    fn extra_coins(g: &Game, p: PlayerId, card: Card) -> u32 {
+        0
+    }
+
+    /// A replacement for the Treasure's value (Envious).
+    fn coin_value(g: &Game, p: PlayerId, card: Card) -> Option<u32> {
+        None
+    }
 
     /// How many more times a play of `id` by `p` follows its instructions (Reckless).
     fn extra_runs(g: &Game, p: PlayerId, id: CardId) -> u32 {
@@ -321,8 +330,9 @@ macro_rules! sets {
             $(<$module::Rules as SetRules>::triggers(g, occ, out);)*
         }
 
-        pub(crate) fn modify_cost(g: &Game, card: Card, id: Option<CardId>, cost: &mut Cost) {
-            $(<$module::Rules as SetRules>::modify_cost(g, card, id, cost);)*
+        pub(crate) fn discount(g: &Game, card: Card, id: Option<CardId>) -> u8 {
+            let total = 0 $(+ <$module::Rules as SetRules>::discount(g, card, id))*;
+            total.min(u8::MAX as usize) as u8
         }
 
         pub(crate) fn fixed_cost(g: &Game, card: Card, id: Option<CardId>) -> Option<Cost> {
@@ -337,12 +347,23 @@ macro_rules! sets {
             true $(&& <$module::Rules as SetRules>::can_use_way(g, id, way))*
         }
 
-        pub(crate) fn modify_types(g: &Game, card: Card, types: &mut Types) {
-            $(<$module::Rules as SetRules>::modify_types(g, card, types);)*
+        pub(crate) fn card_types(g: &Game, card: Card) -> Types {
+            let mut types = card.types();
+            loop {
+                // All sets see the same input. Charlatan can make a Curse a Treasure,
+                // which then qualifies for Enlightenment regardless of set order.
+                let next = types $(| <$module::Rules as SetRules>::grant_types(g, card, types))*;
+                if next == types {
+                    return types;
+                }
+                types = next;
+            }
         }
 
         pub(crate) fn modify_bonus(g: &Game, p: PlayerId, id: CardId, bonus: &mut Bonus) {
-            $(<$module::Rules as SetRules>::modify_bonus(g, p, id, bonus);)*
+            let card = g.card(id);
+            bonus.coins = None$(.or_else(|| <$module::Rules as SetRules>::coin_value(g, p, card)))*
+                .unwrap_or_else(|| bonus.coins $(+ <$module::Rules as SetRules>::extra_coins(g, p, card))*);
         }
 
         pub(crate) fn extra_runs(g: &Game, p: PlayerId, id: CardId) -> u32 {

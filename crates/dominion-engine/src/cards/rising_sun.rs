@@ -140,14 +140,14 @@ impl SetRules for Rules {
             }
             (Card::Enlightenment, Hook::Ability(ENLIGHTENMENT)) => {
                 if let Some(st) = g.plays.last_mut() {
-                    // Overrides a Highwayman resolved before it.
-                    st.blocked = false;
-                    st.replaced_by = Some(Card::Enlightenment);
-                    st.replaced = Some(Plus {
-                        cards: 1,
-                        actions: 1,
-                        ..Plus::default()
-                    });
+                    st.replace(
+                        Card::Enlightenment,
+                        Plus {
+                            cards: 1,
+                            actions: 1,
+                            ..Plus::default()
+                        },
+                    );
                 }
                 Flow::done()
             }
@@ -467,15 +467,15 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
-        if card.kind() == Kind::Card && g.prophecy_active(Card::FlourishingTrade) {
-            *cost = cost.minus_coins(1);
-        }
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
+        usize::from(card.kind() == Kind::Card && g.prophecy_active(Card::FlourishingTrade))
     }
 
-    fn modify_types(g: &Game, _card: Card, types: &mut Types) {
+    fn grant_types(g: &Game, _card: Card, types: Types) -> Types {
         if types.contains(Types::TREASURE) && g.prophecy_active(Card::Enlightenment) {
-            *types |= Types::ACTION;
+            Types::ACTION
+        } else {
+            Types::empty()
         }
     }
 

@@ -267,9 +267,12 @@ impl Game {
     }
 
     fn play_changes(&self) -> (Option<crate::Plus>, bool) {
-        self.plays
-            .last()
-            .map_or((None, false), |st| (st.replaced, st.blocked))
+        use crate::game::Instructions;
+        match self.plays.last().map(|st| st.instructions) {
+            Some(Instructions::Replacement { plus, .. }) => (Some(plus), false),
+            Some(Instructions::Suppressed) => (None, true),
+            _ => (None, false),
+        }
     }
 
     pub(crate) fn end_resolving(&mut self) {

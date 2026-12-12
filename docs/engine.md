@@ -82,14 +82,15 @@ them.
 ## Playing, gaining and buying
 
 - **Playing a card** (`Frame::play`, the only way): move it into play, `Play` window
-  (triggers may set `g.plays.last_mut()`'s `replaced` / `blocked`: they are the card's
-  player's, and the one resolved last applies), for an Attack one window holding an
+  (the player orders triggers that call `PlayState::replace` or `suppress`,
+  and the last one applies), for an Attack one window holding an
   `Attack` occasion per other player (they answer in turn order from the turn's player,
   and a Reaction one of them uses gives the others another chance; also when the play is
   replaced or blocked: Reactions answer the card being played), choose a Way if the game
-  has Ways (`Purpose::Way`; it can be used instead of either), then apply the
+  has Ways (`Purpose::Way`; it can be used instead of either). `InstructionMode::resume`
+  runs the instructions, including any repeats, within this one play. Apply the
   vanilla bonuses (`CardDef::plus`, Treasure `coins` / `potions`, through
-  `SetRules::modify_bonus`; a Way's own instead, unmodified; an Omen's +1 Sun comes
+  `SetRules::extra_coins / coin_value`; a Way's own instead, unmodified; an Omen's +1 Sun comes
   before them: `cards::prelude`) and run the card's `Hook::Main`, then the `AfterPlay`
   window. `chain` lists the cards playing it (Throne Room ...); pass
   `f.chain_for_child()` when a card plays another more than once (only then does it stay
@@ -190,13 +191,14 @@ them.
 
 ## Modifiers and state
 
-- **Modifiers.** Rules code asks the game, never the static data: `g.cost_of(id)` /
-  `g.cost(card)` (through `SetRules::modify_cost`; Events and Projects always cost what
-  they say), `g.types(id)` / `g.is(id, types)`, and `g.card_types(card)` for a card
-  asked by name, a cost modifier's included (through `modify_types`, which sees only the
-  card's name: types never depend on the copy or where it is), `g.card(id)` (what a card
-  currently is: `Game::masks` make Band of Misfits-style cards another card until they
-  leave play; `g.printed(id)` is what is printed). `SetRules::behavior` lets a card use another card's abilities
+- **Modifiers.** Ask the game for current costs (`g.cost_of(id)`, `g.cost(card)`).
+  `SetRules::fixed_cost` overrides discounts. Otherwise add the sets' coin
+  discounts and floor at zero. Events and Projects keep their printed cost.
+  Ask `g.types(id)` / `g.is(id, types)` or `g.card_types(card)` by name.
+  Each round of `SetRules::grant_types` sees the same input across sets and
+  adds types until stable. Types never depend on the copy or where it is.
+  `g.card(id)` gives the current identity. Masks change it for Band of Misfits-style cards until they
+  leave play. `g.printed(id)` is what is printed. `SetRules::behavior` lets a card use another card's abilities
   (Inheritance). Effects that look back at the turn ("the first Action you play", "the
   third Action you gain") count the types cards had then: `Turn::played_types` /
   `gained_types` (`played_of`, `gained_of`), never `Card::is` on `played` / `gained`.
@@ -255,8 +257,8 @@ them.
   keep it in `f.s.placed` over later steps and ask `g.still(placed)`. Agents never see
   marks.
 - **Way of the Chameleon** exchanges what the card's own instructions give its player
-  as +Cards and +$ during the turn of that play, and nothing else. Its frame gives the
-  vanilla bonuses exchanged and runs the card's `Hook::Main` marked
+  as +Cards and +$ during the turn of that play, and nothing else. Its frame uses
+  `InstructionMode::Exchange` to swap vanilla bonuses and run `Hook::Main` marked
   `CardFrame::exchange`; the lasting effects a step of an exchanged ability makes are
   listed for the turn (`menagerie::State::chameleon_effects`), and their abilities are
   exchanged until that turn ends, even once the lasting has. While a step of such an
@@ -373,8 +375,10 @@ them.
 ## Writing a set
 
 A set module (`src/cards/<set>.rs`) has `State`, `Rules: SetRules` and its card
-scripts. A card script is `fn(&mut Game, &mut CardFrame, Input) -> Flow` matching on
-`f.pc`; see `cards/base.rs`. Conventions:
+scripts. A card script is `fn(&mut Game, &mut CardFrame, Input) -> Flow`. Simple scripts
+match on `f.pc`. When different steps need different data, see `ThiefStep` in
+`cards/base.rs`. Its variants carry the cards each step needs, and `load` and `save`
+keep the existing snapshot layout. Conventions:
 
 - Number each card's abilities with module consts (`const HAVEN_START: u8 = 0;`); match
   `(f.card, f.hook)` in `run`.

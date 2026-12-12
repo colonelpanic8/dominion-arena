@@ -3062,6 +3062,37 @@ fn crown_under_highwayman_with_a_way() -> Game {
 }
 
 #[test]
+fn a_saved_way_choice_preserves_suppression_and_legacy_replacements() {
+    let mut g = crown_under_highwayman_with_a_way();
+    play(&mut g, Card::Crown);
+    assert_eq!(purpose(&g), Purpose::Way);
+    let mut saved = serde_json::to_value(&g).unwrap();
+    let play = &mut saved["plays"][0];
+    assert_eq!(play["blocked"], true);
+    // A block could leave the previous replacement's source in old snapshots.
+    play["replaced_by"] = serde_json::json!(Card::Enchantress);
+    let mut blocked: Game = serde_json::from_value(saved.clone()).unwrap();
+    respond(&mut blocked, Response::option(Opt::No));
+    assert_eq!(blocked.turn().actions, 0);
+
+    let play = saved["plays"][0].as_object_mut().unwrap();
+    play.remove("replaced_by");
+    play.insert("blocked".into(), false.into());
+    play.insert(
+        "replaced".into(),
+        serde_json::json!(Plus {
+            actions: 1,
+            cards: 1,
+            ..Plus::default()
+        }),
+    );
+    let mut replaced: Game = serde_json::from_value(saved).unwrap();
+    respond(&mut replaced, Response::option(Opt::No));
+    assert_eq!(replaced.turn().actions, 1);
+    assert_eq!(replaced.hand(P1).len(), 3);
+}
+
+#[test]
 fn an_action_treasure_highwayman_stops_can_still_be_played_as_a_way() {
     let mut g = crown_under_highwayman_with_a_way();
     play(&mut g, Card::Crown);

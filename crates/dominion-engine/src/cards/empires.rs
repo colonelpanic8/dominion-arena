@@ -831,10 +831,13 @@ fn enchant_triggers(g: &Game, player: PlayerId, card: CardId, out: &mut Vec<Trig
         && !g
             .plays_before(player, card)
             .any(|(_, t)| t.contains(Types::ACTION));
-    let open = g
-        .plays
-        .last()
-        .is_some_and(|st| st.card == card && st.replaced.is_none());
+    let open = g.plays.last().is_some_and(|st| {
+        st.card == card
+            && !matches!(
+                st.instructions,
+                crate::game::Instructions::Replacement { .. }
+            )
+    });
     let enchanted = g.lasting().iter().find(|l| {
         l.card == Card::Enchantress
             && l.until == Until::Removed
@@ -859,14 +862,14 @@ fn enchant(g: &mut Game, f: &mut CardFrame) -> Flow {
         && let Some(st) = g.plays.last_mut()
         && st.card == card
     {
-        // Overrides a Highwayman resolved before it.
-        st.blocked = false;
-        st.replaced_by = Some(Card::Enchantress);
-        st.replaced = Some(Plus {
-            cards: 1,
-            actions: 1,
-            ..Plus::default()
-        });
+        st.replace(
+            Card::Enchantress,
+            Plus {
+                cards: 1,
+                actions: 1,
+                ..Plus::default()
+            },
+        );
     }
     Flow::done()
 }

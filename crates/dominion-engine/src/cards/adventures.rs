@@ -558,12 +558,12 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
         let Some(p) = g.turn_player() else {
-            return;
+            return 0;
         };
         let player = g.player(p);
         let trolls = g
@@ -573,12 +573,13 @@ impl SetRules for Rules {
                 l.card == Card::BridgeTroll
                     && (l.data.n == 1 || (l.owner == p && player.turns_taken > l.turn))
             })
-            .count() as u8;
-        *cost = cost.minus_coins(trolls);
+            .count();
         if let Some(&Some(pile)) = player.tokens.get(&Token::MinusCost)
             && g.home_pile(card) == Some(pile)
         {
-            *cost = cost.minus_coins(2);
+            trolls + 2
+        } else {
+            trolls
         }
     }
 
@@ -593,9 +594,11 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_types(g: &Game, card: Card, types: &mut Types) {
+    fn grant_types(g: &Game, card: Card, _types: Types) -> Types {
         if card == Card::Estate && inherited(g) {
-            *types |= Types::ACTION | Types::COMMAND;
+            Types::ACTION | Types::COMMAND
+        } else {
+            Types::empty()
         }
     }
 

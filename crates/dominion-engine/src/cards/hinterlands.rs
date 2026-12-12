@@ -552,16 +552,14 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
-        let n = g
-            .lasting()
+        g.lasting()
             .iter()
             .filter(|l| l.card == Card::Highway)
-            .count();
-        *cost = cost.minus_coins(n.min(255) as u8);
+            .count()
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {
