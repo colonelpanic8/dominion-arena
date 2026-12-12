@@ -187,12 +187,13 @@ fn validate_catalog(
     Ok(())
 }
 
-const INSTRUCTIONS: &str = "You play one seat of Dominion. Play to win. The bridge supplies your legal view and executes one requested game tool per reply. Use only the observations supplied here for game information. Do not inspect files, run commands, delegate, or use other tools. Never resign or ask a person for help.
+const INSTRUCTIONS: &str = "You play one seat of Dominion. Play to win. The bridge supplies your legal view and executes one requested game tool per reply. Use only the observations supplied here for game information. Do not inspect files, run commands, delegate, or use other tools. Never ask a person for help. Resign only a two-player game you cannot win: when the VP you could still score before the game can end can't overcome the lead, or the opponent controls the ending from too far ahead for any plan of yours to catch up. Being behind is not enough, and never resign over a rejected request or a confusing position.
 Reply with exactly one JSON object (no prose), using one of these forms:
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"indices\":[0]}
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"name\":\"Copper\"}
 {\"tool\":\"play_treasures\",\"decision_id\":\"d1\"}
 {\"tool\":\"card\",\"name\":\"Village\"}
+{\"tool\":\"resign\",\"why\":\"the arithmetic that makes the game lost\"}
 An answer may also include \"way\":\"none\" or a Way's name. Use the actual decision id and option indices in your view; ordered choices are top first. A card lookup returns official card text, then you may answer. The conversation continues throughout the game. When a tool returns an error, correct your request.";
 
 #[derive(Debug, Deserialize)]
@@ -209,6 +210,9 @@ enum Action {
     },
     Card {
         name: String,
+    },
+    Resign {
+        why: String,
     },
 }
 
@@ -562,6 +566,7 @@ async fn play_inner(
                     ("play_treasures", json!({"decision_id":decision_id}))
                 }
                 Ok(Action::Card { name }) => ("card", json!({"name":name})),
+                Ok(Action::Resign { why }) => ("resign", json!({"why":why})),
                 Err(e) => {
                     errors += 1;
                     if errors >= 3 {

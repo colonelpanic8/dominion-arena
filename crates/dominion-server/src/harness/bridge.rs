@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
-/// The dominion/play@1 tools a seat is offered. The legacy ones (view, answer, ...) return
-/// the raw JSON view as their text, so they're left out.
-pub const TOOLS: [&str; 8] = [
+/// The dominion/play@1 tools a seat may be offered ([`offered`]). The legacy ones (view,
+/// answer, ...) return the raw JSON view as their text, so they're left out.
+pub const TOOLS: [&str; 9] = [
     "state",
     "step",
     "wait",
@@ -21,7 +21,19 @@ pub const TOOLS: [&str; 8] = [
     "log",
     "turns",
     "play_treasures",
+    "resign",
 ];
+
+/// The tools `job`'s seat is offered: all of [`TOOLS`] but `resign` where the game is
+/// someone else's to give up: an official account's, or a person's seat the agent is
+/// attached to.
+pub fn offered(job: &Job) -> Vec<&'static str> {
+    let resign = !job.official && !job.attached;
+    TOOLS
+        .into_iter()
+        .filter(|tool| resign || *tool != "resign")
+        .collect()
+}
 
 pub struct Record {
     kind: &'static str,
@@ -51,6 +63,7 @@ struct SeatBridge {
     token: String,
     journal: mpsc::Sender<Record>,
     official: bool,
+    tools: Vec<&'static str>,
     advice: Advice,
 }
 
@@ -68,8 +81,8 @@ impl SeatBridge {
     }
 }
 
-fn tools() -> Vec<Tool> {
-    TOOLS
+fn tools(offered: &[&str]) -> Vec<Tool> {
+    offered
         .iter()
         .map(|name| {
             let mut tool = crate::mcp::tool_definition(name).expect("game tool");
@@ -100,7 +113,7 @@ impl ServerHandler for SeatBridge {
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult {
-            tools: tools(),
+            tools: tools(&self.tools),
             ..Default::default()
         })
     }
@@ -110,8 +123,7 @@ impl ServerHandler for SeatBridge {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tool = TOOLS
-            .iter()
+        let tool = (self.tools.iter())
             .copied()
             .find(|name| *name == request.name)
             .ok_or_else(|| ErrorData::invalid_params("tool unavailable for this seat", None))?;
@@ -185,6 +197,7 @@ impl Bridge {
             token: job.token.clone(),
             journal,
             official: job.official,
+            tools: offered(job),
         };
         let path = format!("/seat/{:032x}/mcp", rand::random::<u128>());
         let service = StreamableHttpService::new(
@@ -232,5 +245,43 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_job(official: bool, attached: bool) -> Job {
+    Job {
+        options: Default::default(),
+        official,
+        official_account: None,
+        transcript: false,
+        configuration: None,
+        agent: "a".into(),
+        brief: None,
+        debrief: None,
+        game_id: "g1".into(),
+        seat: 0,
+        name: "a".into(),
+        token: "t".into(),
+        attached,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_agents_own_arena_seat_may_resign() {
+        let resigns =
+            |official, attached| offered(&test_job(official, attached)).contains(&"resign");
+        assert!(resigns(false, false));
+        assert!(!resigns(true, false));
+        assert!(!resigns(false, true));
+        let names: Vec<_> = tools(&offered(&test_job(false, false)))
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(names.iter().any(|n| n == "resign"));
     }
 }

@@ -61,7 +61,7 @@ const DEFAULT_CONTEXT_TOKENS: u64 = 160_000;
 /// Times the model may stop calling tools while the game still runs.
 pub(crate) const MAX_NUDGES: u32 = 3;
 
-pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never resign or ask a person for help.";
+pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never ask a person for help.";
 pub(crate) const CLOCKED_BRIEF_NOTE: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears.";
 pub(crate) const PLAYBOOK: &str = "The Dominion playbook is open to you, read-only: its AGENTS.md follows. read_file reads its other files and card_ratings is its `python3 data/card-ratings.py` lookup. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan.";
 
@@ -69,7 +69,7 @@ pub(crate) fn direct_instructions(
     playbook: Option<&Path>,
     clocked: bool,
 ) -> Result<String, String> {
-    let mut instructions = BRIEF.to_string();
+    let mut instructions = format!("{BRIEF} {}", crate::harness::RESIGNING);
     if let Some(dir) = playbook {
         let agents = std::fs::read_to_string(dir.join("AGENTS.md"))
             .map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -493,9 +493,10 @@ fn parse_stream(
     ))
 }
 
-/// The function tools the model gets: the game's, and the playbook's when there is one.
-pub(crate) fn tools(playbook: bool) -> Vec<Value> {
-    let mut tools: Vec<Value> = crate::harness::GAME_TOOLS
+/// The function tools the model gets: the `game` tools its seat is offered, and the
+/// playbook's when there is one.
+pub(crate) fn tools(game: &[&str], playbook: bool) -> Vec<Value> {
+    let mut tools: Vec<Value> = game
         .iter()
         .map(|name| {
             let definition = crate::mcp::tool_definition(name).expect("game tool");
@@ -550,6 +551,9 @@ fn description(tool: &str) -> &'static str {
         }
         "play_treasures" => {
             "In a Buy phase, play every Treasure the decision offers, one after another."
+        }
+        "resign" => {
+            "Resign a two-player game you cannot win: it ends at once and you lose. why gives the arithmetic that makes it lost."
         }
         _ => "",
     }
@@ -768,7 +772,7 @@ async fn converse(
     archive.record("direct_instructions", json!({"instructions": instructions}))?;
     let mut input = vec![];
     give(archive, &mut input, user_message(&first))?;
-    let tools = tools(playbook.is_some());
+    let tools = tools(&crate::harness::game_tools(job), playbook.is_some());
     let keep = spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS);
     let limit = context_limit(spec, &session.auth);
     let mut game_results: Vec<usize> = vec![];
@@ -910,9 +914,12 @@ async fn converse(
                     let result = card_ratings(sandbox, dir, &args).await;
                     playbook_call(archive, name, &args, result)?
                 }
-                _ => match crate::harness::GAME_TOOLS.iter().find(|t| **t == name) {
+                _ => match crate::harness::game_tools(job)
+                    .into_iter()
+                    .find(|t| *t == name)
+                {
                     Some(tool) => {
-                        let args = if matches!(*tool, "cards" | "log" | "turns") {
+                        let args = if matches!(tool, "cards" | "log" | "turns") {
                             args
                         } else {
                             token(job, args)

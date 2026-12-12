@@ -8,7 +8,7 @@ mod codex;
 pub(crate) mod process;
 pub mod sandbox;
 
-pub use bridge::TOOLS as GAME_TOOLS;
+pub use bridge::{TOOLS as GAME_TOOLS, offered as game_tools};
 pub use process::write_private;
 
 use crate::archive::{Archive, call};
@@ -18,10 +18,11 @@ use crate::house::Job;
 use serde_json::json;
 
 const INSTRUCTIONS: &str = "You play one assigned seat of Dominion. Play to win using only the dominion MCP tools. Follow dominion/play@1: read your observation, then call step with decision and indices (ordered: top first) or name only when nameAny is true. Give expect with each chosen option's label or card, in index order. step answers and waits for your next decision. When there is no decision for you (WAITING), call wait and continue. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. Finish only at GAME OVER. The initial observation includes the full view and official card reference; use cards with names for more text/current costs or log to reread log entries by seq. state shows the whole game again when needed. Do not refresh after a tool already returned the current view. play_treasures plays every Treasure offered in one call. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing this seat for the entire game in this conversation. Never print a JSON action in place of calling a tool. The server supplies your secret seat credentials and binds the bridge to this seat; do not override them or create another game. When a tool rejects a request, correct it using the returned error and open decision.";
-const NO_PLAYBOOK: &str =
-    "Do not inspect files, run commands, delegate, resign, or ask a person for help.";
-const CLOCKED_NO_PLAYBOOK: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears. Do not inspect files, run commands, delegate, resign, or ask a person for help.";
-const PLAYBOOK: &str = "Your working directory is the read-only Dominion playbook. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan. Read its files and run its lookup commands as needed. Do not delegate, resign, or ask a person for help.";
+const NO_PLAYBOOK: &str = "Do not inspect files, run commands, delegate, or ask a person for help.";
+const CLOCKED_NO_PLAYBOOK: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears. Do not inspect files, run commands, delegate, or ask a person for help.";
+const PLAYBOOK: &str = "Your working directory is the read-only Dominion playbook. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan. Read its files and run its lookup commands as needed. Do not delegate or ask a person for help.";
+/// When a seat may resign, for every player brief.
+pub(crate) const RESIGNING: &str = "If resign is among your tools, use it only in a two-player game you cannot win: when the VP you could still score before the game can end can't overcome the lead, or the opponent controls the ending from too far ahead for any plan of yours to catch up. Being behind is not enough, and never resign over a rejected request or a confusing position. Give the arithmetic in resign's why.";
 pub(crate) const CLOCKED_OPENING: &str = "Your clock may already be running. Use the supplied opening budget and any pre-fetched card ratings. Answer LOW TIME immediately. A BRIEF from the game's creator supplies the plan.";
 
 /// What a native seat runs with beyond its profile: the playbook it starts in, the tools
@@ -271,14 +272,14 @@ pub fn instructions(playbook: bool, clocked: bool) -> String {
     let guidance = match (playbook, clocked) {
         (true, true) => {
             return format!(
-                "{INSTRUCTIONS} Your working directory is the read-only Dominion playbook. {CLOCKED_OPENING} Read its files and run its lookup commands as needed. Do not delegate, resign, or ask a person for help."
+                "{INSTRUCTIONS} Your working directory is the read-only Dominion playbook. {CLOCKED_OPENING} Read its files and run its lookup commands as needed. Do not delegate or ask a person for help. {RESIGNING}"
             );
         }
         (true, false) => PLAYBOOK,
         (false, true) => CLOCKED_NO_PLAYBOOK,
         (false, false) => NO_PLAYBOOK,
     };
-    format!("{INSTRUCTIONS} {guidance}")
+    format!("{INSTRUCTIONS} {guidance} {RESIGNING}")
 }
 
 /// Supply the playbook's short table guidance without a model tool call on the clock.

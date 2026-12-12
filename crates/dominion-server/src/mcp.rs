@@ -113,6 +113,18 @@ pub struct TokenParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ResignParams {
+    /// Your seat token (optional in an MCP session that has joined a seat).
+    pub token: Option<String>,
+    /// What makes the game lost: the lead, the VP still within reach, how near the end
+    /// is. The server's agents must give it.
+    pub why: Option<String>,
+    #[serde(default)]
+    pub format: Format,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UndoParams {
     /// Your seat token (optional in an MCP session that has joined a seat).
     pub token: Option<String>,
@@ -917,17 +929,18 @@ impl Session {
     }
 
     #[tool(
-        description = "Resign: the game ends at once and you finish last. For a game you can't or won't finish."
+        description = "Resign: the game ends at once and you finish last. For a game you can't win or won't finish; why says what makes it lost. The server's agents resign only two-player games, and must give why."
     )]
     async fn resign(
         &self,
-        Parameters(p): Parameters<TokenParams>,
+        Parameters(p): Parameters<ResignParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let seat = match self.seat(p.token.as_deref()) {
             Ok(seat) => seat,
             Err(e) => return Ok(failure(e.to_string())),
         };
-        Ok(match self.hub.resign(&seat, "resigned") {
+        Ok(match self.hub.resign_seat(&seat, p.why.as_deref()) {
+            Ok(()) if self.plays(&seat) => self.play_result(&seat, false),
             Ok(()) => self.view_of(&seat, p.format),
             Err(e) => failure(format!("rejected: {e}")),
         })
