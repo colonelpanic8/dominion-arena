@@ -35,7 +35,7 @@ colours belong on light surfaces. In the dark client, use these roles.
 
 | Role | Tokens |
 | --- | --- |
-| Page, panel, opaque surface | `--bg`, `--panel`, `--panel-2` |
+| Page, translucent panel, overlay, opaque surface | `--bg`, `--surface`, `--panel`, `--panel-2` |
 | Names, body, captions, disabled text | `--text`, `--text-soft`, `--text-muted`, `--text-faint` |
 | Current seat or selection, important numbers, frames | `--gold`, `--gold-pale`, `--gold-deep` |
 | Focus and active toggles | `--ember`, `--copper` |
@@ -50,16 +50,21 @@ The official card and table renderers retain their own palettes.
 ## Building a screen
 
 Use the dark `--rail` for navigation. The selected tab gets an ember edge and
-gold label. The diamond from the tower window marks the current lobby tab and
-introduces fieldset titles. Use a single thin `--line` around panels. Preserve
-the painting between them. Buttons share `--gold-face`, `--copper-face` and
-`--stone-face` across the site.
+gold label. Pair navigation icons with their labels. Use `Fieldset` in the lobby
+and `.panel` with an initial `h2` or `h3` elsewhere. Both use a diamond, a title
+and a thin rule on one line. Let the painting show between panels. Buttons share
+`--gold-face`, `--copper-face` and `--stone-face` across the site.
 
-Start with the closest existing screen. Keep the lobby's viewport units and
-the table's computed layout. On regular pages, use a `.panel` with a heading
-in its top rule and wrapping `.row` groups. Keep a short action beside the
-state it changes. Keep controls visible when they fit on one screen. Reserve menus
-and disclosures for larger sets. Let a long list of player names wrap separately.
+Start with `--ui-size` for text and `--control-height` for actions. Use `--gap`
+between related controls and `--inset` for panel padding and the space between
+groups. Keep the main action beside its status. Wrap toolbars and forms before
+shrinking labels. Put each `Switch` inside a label so the text toggles it too.
+
+Let short lists and chat grow with their contents. Give long lists a scroll
+area and keep their actions reachable. On narrow screens, stack details below
+the list as in History, or move filters above the grid as in Cardlists. Keep
+wide data rows and their headings in one horizontal scroll area. Preserve card
+proportions and the game table's computed layout when tightening its controls.
 
 | Intent | Lobby | Other Arena pages |
 | --- | --- | --- |
@@ -70,7 +75,8 @@ and disclosures for larger sets. Let a long list of player names wrap separately
 | Small inline action | `Oval` | `button.link` |
 
 Reuse [Fieldset, OptionRow and Switch](crates/dominion-web/src/lobby/mod.rs)
-for options. A fieldset can put tabs in `after_title`. The Tables list keeps
+for options. Use [PaneTabs](crates/dominion-web/src/lobby/history.rs) for switching
+views within a panel. A fieldset accepts them in `after_title`. The Tables list keeps
 its open layout. Lists share `.lb-list-head`, `.lb-list` and `.lb-caption`.
 Use [Face and SeatIcon](crates/dominion-web/src/lobby/who.rs) for player identity.
 Use `who::caption`, `who::agent_title` and `effort_title` for agent labels.

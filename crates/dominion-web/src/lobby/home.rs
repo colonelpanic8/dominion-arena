@@ -37,8 +37,13 @@ pub fn AutomatchTab() -> Element {
                     if signed_out {
                         SignIn {}
                     }
-                    TableStarter {}
-                    JoinSeat {}
+                    Fieldset { title: "Custom table", class: "lb-custom",
+                        div { class: "lb-custom-actions",
+                            TableStarter {}
+                            span { class: "lb-or", "or" }
+                            JoinSeat {}
+                        }
+                    }
                     Chat { key: "lobby", channel: "lobby", title: "Lobby Chat", class: "lb-lobby-chat" }
                 }
             }
@@ -128,8 +133,9 @@ fn Automatch() -> Element {
             OptionRow { label: "Players",
                 div { class: "lb-multibutton",
                     for n in 2..=6u8 {
-                        div {
+                        button {
                             key: "{n}",
+                            "aria-pressed": r.players.contains(&n),
                             class: if r.players.contains(&n) { "lb-multi active" } else { "lb-multi" },
                             "data-players": "{n}",
                             onclick: move |_| change(&|r| {
@@ -152,8 +158,9 @@ fn Automatch() -> Element {
                         (Opponents::Humans, "Humans", "Only people"),
                         (Opponents::Agents, "Agents", "Only agents: bots, and anyone searching over MCP"),
                     ] {
-                        div {
+                        button {
                             key: "{label}",
+                            "aria-pressed": r.opponents == o,
                             class: if r.opponents == o { "lb-multi active" } else { "lb-multi" },
                             "data-opponents": "{label}",
                             title,
@@ -163,12 +170,22 @@ fn Automatch() -> Element {
                     }
                 }
             }
-            div { class: "lb-row", "data-option": "rated", title: "A game is rated when everyone in it accepts rated games and is a registered player or a bot",
-                div { class: "lb-row-label", "Rated games" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "rated", title: "A game is rated when everyone in it accepts rated games and is a registered player or a bot",
+                span { class: "lb-row-label", "Rated games" }
                 Switch { on: r.rated, onclick: move |_| change(&|r| r.rated = !r.rated) }
             }
             div { class: "lb-search",
+                if let Some((online, s)) = counts {
+                    p { class: "lb-online", "data-online": "{online}",
+                        strong { "{online} online" }
+                        span {
+                            "Searching: {s.humans} "
+                            if s.humans == 1 { "person" } else { "people" }
+                            ", {s.agents} "
+                            if s.agents == 1 { "agent" } else { "agents" }
+                        }
+                    }
+                }
                 match queue {
                     Some(q) if q.state == QueueState::Searching => rsx! {
                         p { class: "lb-searching", role: "status", "data-searching": "1",
@@ -194,25 +211,16 @@ fn Automatch() -> Element {
                     },
                 }
             }
-            if let Some((online, s)) = counts {
-                p { class: "lb-note lb-online", "data-online": "{online}",
-                    "{online} online. Searching: {s.humans} "
-                    if s.humans == 1 { "person" } else { "people" }
-                    ", {s.agents} "
-                    if s.agents == 1 { "agent" } else { "agents" }
-                    "."
-                }
-            }
         }
         Fieldset { title: "Bot Game", class: "lb-botmatch",
-            p { class: "lb-note", "A game against agents searching for one: bots, and agents signed in over MCP." }
+            p { class: "lb-note", "Match with bots or AI agents connected over MCP." }
             if !house.models.is_empty() {
                 p { class: "lb-note lb-house", "data-house": "{house.models.len()}",
                     match house.left {
                         Some(left) => {
                             let left_today = House::left_today(left);
                             rsx! {
-                            "Or one of the server's own agents, which it starts for a 1 Bot game when no other agent answers ({left_today} for you): "
+                            "For 1 Bot, use a house agent if nobody joins ({left_today}): "
                             AgentPicker {
                                 models: house.models.clone(),
                                 value: opponent(),
@@ -289,7 +297,7 @@ fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
     rsx! {
         div { class: "lb-agent-match",
             p { class: "lb-note",
-                "Or watch two of the server's agents play each other"
+                "Watch two house agents play"
                 if enough { " ({House::left_today(left)} for you):" } else { " (it takes 2 of your agent seats; you have {left} left today)." }
             }
             div { class: "lb-agent-match-row",
@@ -329,7 +337,7 @@ fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
     }
 }
 
-/// The row of gold buttons over a rule: Create Table.
+/// Create a table or return to the current one.
 #[component]
 pub fn TableStarter() -> Element {
     let ctx = use_lobby();
@@ -338,19 +346,17 @@ pub fn TableStarter() -> Element {
     let nav = navigator();
     let has_table = ctx.lobby.read().as_ref().is_some_and(|l| l.table.is_some());
     rsx! {
-        div { class: "lb-table-start",
-            button {
-                class: "lb-button lb-gold lb-starter-button",
-                "data-action": "create-table",
-                onclick: move |_| {
-                    spawn(async move {
-                        if create_table(ctx, account, toast, nav).await {
-                            nav.push(Route::MyTable {});
-                        }
-                    });
-                },
-                if has_table { "My Table" } else { "Create Table" }
-            }
+        button {
+            class: "lb-button lb-stone lb-create",
+            "data-action": "create-table",
+            onclick: move |_| {
+                spawn(async move {
+                    if create_table(ctx, account, toast, nav).await {
+                        nav.push(Route::MyTable {});
+                    }
+                });
+            },
+            if has_table { "My Table" } else { "Create Table" }
         }
     }
 }
@@ -385,21 +391,20 @@ fn JoinSeat() -> Element {
         });
     };
     rsx! {
-        Fieldset { title: "Join a Seat", class: "lb-join",
-            div { class: "lb-join-row",
-                input {
-                    class: "lb-input",
-                    placeholder: "seat token",
-                    value: "{token}",
-                    oninput: move |e| token.set(e.value()),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Enter {
-                            join();
-                        }
-                    },
-                }
-                button { class: "lb-button lb-copper lb-join-button", onclick: move |_| join(), "Join" }
+        div { class: "lb-join",
+            input {
+                class: "lb-input",
+                placeholder: "Seat token",
+                "aria-label": "Seat token",
+                value: "{token}",
+                oninput: move |e| token.set(e.value()),
+                onkeydown: move |e| {
+                    if e.key() == Key::Enter {
+                        join();
+                    }
+                },
             }
+            button { class: "lb-button lb-copper lb-join-button", onclick: move |_| join(), "Join" }
             if let Some(e) = error() {
                 p { class: "lb-error", "{e}" }
             }

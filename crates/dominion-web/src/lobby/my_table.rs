@@ -579,19 +579,19 @@ pub fn GameOptions() -> Element {
                     oninput: move |e| { let v = e.value(); ctx.edit(move |r| r.turn_limit = v); },
                 }
             }
-            div { class: "lb-row", "data-option": "rated", title: "The game counts for ratings when every seat is a different registered player or bot",
-                div { class: "lb-row-label", "Rated game" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "rated", title: "The game counts for ratings when every seat is a different registered player or bot",
+                span { class: "lb-row-label", "Rated game" }
+                span { class: "lb-row-rule" }
                 Switch { on: r.rated, fixed: !host, onclick: move |_| ctx.edit(|r| r.rated = !r.rated) }
             }
-            div { class: "lb-row", "data-option": "watchable", title: "Anyone may watch the game, signed in or not, with every player's hand and full deck visible",
-                div { class: "lb-row-label", "Spectators allowed" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "watchable", title: "Anyone may watch the game, signed in or not, with every player's hand and full deck visible",
+                span { class: "lb-row-label", "Spectators allowed" }
+                span { class: "lb-row-rule" }
                 Switch { on: r.watchable, fixed: !host, onclick: move |_| ctx.edit(|r| r.watchable = !r.watchable) }
             }
-            div { class: "lb-row", "data-option": "timed", title: "A player who must decide and has left, or takes too long, forfeits",
-                div { class: "lb-row-label", "Timed: leaving forfeits" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "timed", title: "A player who must decide and has left, or takes too long, forfeits",
+                span { class: "lb-row-label", "Timed: leaving forfeits" }
+                span { class: "lb-row-rule" }
                 Switch { on: r.timed, fixed: !host, onclick: move |_| ctx.edit(|r| r.timed = !r.timed) }
             }
             div { class: "lb-row", "data-option": "clock", title: "A chess clock: each player's time runs only while they must decide, and grows at the start of each of their turns. Whoever runs out forfeits",
@@ -1052,8 +1052,8 @@ pub fn Players() -> Element {
                     }
                 }
             }
-            div { class: "lb-row lb-randomize",
-                div { class: "lb-row-label", "Randomize Player Order" }
+            label { class: "lb-row lb-randomize",
+                span { class: "lb-row-label", "Randomize Player Order" }
                 Switch { on: randomize, fixed: !host, onclick: move |_| ctx.edit(|r| r.randomize_order = !r.randomize_order) }
             }
         }
@@ -1291,7 +1291,6 @@ fn TableButtons(table: TableInfo) -> Element {
     let can_watch = table.game.is_none() && !watching && table.spec.watchable;
     rsx! {
         div { class: "lb-table-buttons",
-            // Always present: it holds the column left of the buttons.
             p { class: "lb-table-note", role: "status", {note.unwrap_or_default()} }
             if let Some(game) = table.game.clone() {
                 button {

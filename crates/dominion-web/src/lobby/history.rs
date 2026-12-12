@@ -382,7 +382,7 @@ pub(super) fn PaneTabs(tabs: Vec<String>, on: usize, onpick: EventHandler<usize>
     rsx! {
         span { class: "lb-pane-tabs", role: "tablist",
             for (i, label) in tabs.into_iter().enumerate() {
-                span {
+                button {
                     key: "{i}",
                     class: if i == on { "lb-pane-tab on" } else { "lb-pane-tab" },
                     role: "tab",

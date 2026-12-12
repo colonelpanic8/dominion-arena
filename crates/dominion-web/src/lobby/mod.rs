@@ -57,6 +57,23 @@ pub enum Tab {
     Account,
 }
 
+impl Tab {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Automatch => "M20 20l-5-5 M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0Z",
+            Self::MyTable => "M5 3h14v18H5z M8.5 12h7 M12 8.5v7",
+            Self::Tables => "M3 4h7v6H3z M14 4h7v6h-7z M3 14h7v6H3z M14 14h7v6h-7z",
+            Self::Cardlists => "M8 4h12v16H8z M5 7l-3 1 3 11 M14 9l2 3-2 3-2-3z",
+            Self::Leaderboard => {
+                "M7 4h10v5a5 5 0 0 1-10 0z M7 6H3q0 6 5 6 M17 6h4q0 6-5 6 M12 14v6 M8 20h8"
+            }
+            Self::Stats => "M4 4v16h17 M9 16v-5 M14 16V5 M19 16V9",
+            Self::History => "M3 5v5h5 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2",
+            Self::Account => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z M4 21a8 6 0 0 1 16 0",
+        }
+    }
+}
+
 /// The lobby as the server last gave it, kept current over its change feed, and the
 /// rules of the table this account sits at.
 #[derive(Clone, Copy)]
@@ -734,6 +751,12 @@ pub(crate) fn BrandBanner() -> Element {
 
 #[component]
 pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
+    use_effect(use_reactive!(|tab| {
+        let _ = tab;
+        document::eval(
+            "document.querySelector('.lb-tabs [aria-current=page]')?.scrollIntoView({block:'nearest',inline:'nearest'})",
+        );
+    }));
     let ctx = use_lobby();
     let account = use_account();
     let toast = use_toast();
@@ -806,7 +829,15 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
                                 nav.push(to);
                             }
                         },
-                        button { class: "lb-tab-button", "aria-current": (tab == t).then_some("page"), "{label}" }
+                        button { class: "lb-tab-button", "aria-current": (tab == t).then_some("page"),
+                            svg {
+                                view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
+                                stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round",
+                                "aria-hidden": "true",
+                                path { d: t.icon() }
+                            }
+                            "{label}"
+                        }
                     }
                 }
                 Who {}
@@ -875,17 +906,18 @@ pub fn Oval(
     }
 }
 
-/// dominion.games' on/off switch.
+/// The surrounding label names the switch.
 #[component]
 pub fn Switch(on: bool, #[props(default)] fixed: bool, onclick: EventHandler<()>) -> Element {
     rsx! {
-        div {
+        button {
+            r#type: "button",
+            disabled: fixed,
             class: if on { "lb-switch active" } else { "lb-switch" },
             class: if fixed { "fixed" },
             role: "switch",
             "aria-checked": "{on}",
-            onclick: move |_| if !fixed { onclick.call(()) },
-            div { class: "lb-switch-knob" }
+            onclick: move |_| onclick.call(()),
         }
     }
 }

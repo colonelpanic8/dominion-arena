@@ -859,22 +859,13 @@ fn Body(kind: Kind, text: String, expand: bool) -> Element {
     }
 }
 
-/// A labelled on/off switch, the lobby's, over a rule.
 #[component]
 fn Switch(label: String, on: Signal<bool>) -> Element {
     let mut on = on;
     rsx! {
-        div { class:"transcript-switch-row",
-            span { "{label}" }
-            span { class:"transcript-rule" }
-            button {
-                class: if on() { "transcript-switch active" } else { "transcript-switch" },
-                role: "switch",
-                "aria-checked": "{on()}",
-                "aria-label": "{label}",
-                onclick: move |_| on.toggle(),
-                span { class:"transcript-knob" }
-            }
+        label { class: "transcript-switch-row",
+            "{label}"
+            crate::lobby::Switch { on: on(), onclick: move |_| on.toggle() }
         }
     }
 }

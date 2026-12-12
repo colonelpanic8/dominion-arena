@@ -18,7 +18,7 @@ use dioxus::prelude::*;
 use dominion_protocol::api::CardInfo;
 
 #[component]
-pub fn CardSelector(selector: Signal<bool>, study: Signal<Option<String>>) -> Element {
+pub fn CardSelector(mut selector: Signal<bool>, study: Signal<Option<String>>) -> Element {
     let cards = use_cards();
     let ctx = use_lobby();
     let assets = use_assets();
@@ -114,6 +114,9 @@ pub fn CardSelector(selector: Signal<bool>, study: Signal<Option<String>>) -> El
     rsx! {
         div { class: "lb-selector", onclick: move |e| e.stop_propagation(),
           Fieldset { title: "Select Cards", class: "lb-card-selector",
+            after_title: rsx! {
+                button { class: "lb-oval", onclick: move |_| selector.set(false), "Done" }
+            },
             div { class: "lb-selector-content",
                 div { class: "lb-selector-expansions",
                     for set in sets.iter().cloned() {

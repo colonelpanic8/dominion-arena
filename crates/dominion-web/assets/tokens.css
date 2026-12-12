@@ -38,6 +38,7 @@
   /* Arena panels and controls. */
   --bg: #140e09;
   --panel: rgba(14, 9, 5, .62);
+  --surface: color-mix(in srgb, var(--bg) 86%, transparent);
   --panel-2: #1f1812;
   --line: color-mix(in srgb, var(--gold-deep) 55%, transparent);
   --rail: linear-gradient(165deg, var(--brand-ink), var(--bg));
@@ -50,7 +51,11 @@
   --muted: #c2b498;
   --accent: var(--gold);
   --accent-2: var(--ember);
-  --radius: 3px;
+  --radius: 4px;
+  --gap: clamp(.6rem, 1.2vh, .9rem);
+  --inset: clamp(.9rem, 2vh, 1.4rem);
+  --ui-size: clamp(.94rem, 1.75vh, 1.16rem);
+  --control-height: clamp(2.25rem, 4.2vh, 2.75rem);
 
   /* Seat order stays the same across views. */
   --seat-0: #7fb0e6;
