@@ -183,17 +183,33 @@ fn recent_buys(log: &Value) -> Vec<PublicBuy> {
         .into_iter()
         .flatten()
         .rev()
-        .filter_map(|e| {
+        .flat_map(|e| {
+            let Some(kind) = e["type"].as_str() else {
+                return Vec::new();
+            };
             if !matches!(
-                e["type"].as_str()?,
-                "buy" | "official-buy" | "official-buy-and-gain"
+                kind,
+                "bought" | "bought-landscape" | "official-buy" | "official-buy-and-gain"
             ) {
-                return None;
+                return Vec::new();
             }
-            Some(PublicBuy {
-                seat: e["player"].as_u64()?,
-                card: e["card"].as_str()?.to_owned(),
-            })
+            let Some(seat) = e["player"].as_u64() else {
+                return Vec::new();
+            };
+            let text = e["text"].as_str().unwrap_or("");
+            let mut items = Vec::new();
+            for (card, count) in
+                dominion_agent::turns::entry_cards(kind, e["card"].as_str(), text, None)
+            {
+                for _ in 0..count {
+                    items.push(PublicBuy {
+                        seat,
+                        card: card.clone(),
+                    });
+                }
+            }
+            items.reverse();
+            items
         })
         .take(24)
         .collect();
@@ -336,10 +352,22 @@ mod tests {
         let buys = recent_buys(&json!([
             {"type":"official-draw","player":1,"card":"Secret"},
             {"type":"official-buy-and-gain","player":0,"card":"Search","text":"unused"},
-            {"type":"buy","player":1,"card":"Riverboat"}]));
+            {"type":"official-buy-and-gain","player":0,"text":"YoSniper buys and gains 2 Encampment."},
+            {"type":"official-buy","player":1,"card":"Amass","text":"SolDominion buys 1 Amass."},
+            {"type":"bought","player":1,"card":"Riverboat","text":"Ben buys Riverboat"},
+            {"type":"bought-landscape","player":0,"card":"Seaway","text":"Ann buys Seaway"},
+            {"type":"gained","player":1,"card":"Riverboat","text":"Ben gains Riverboat"}
+        ]));
         assert_eq!(
             serde_json::to_value(buys).unwrap(),
-            json!([{"seat":0,"card":"Search"},{"seat":1,"card":"Riverboat"}])
+            json!([
+                {"seat":0,"card":"Search"},
+                {"seat":0,"card":"Encampment"},
+                {"seat":0,"card":"Encampment"},
+                {"seat":1,"card":"Amass"},
+                {"seat":1,"card":"Riverboat"},
+                {"seat":0,"card":"Seaway"}
+            ])
         );
     }
 
