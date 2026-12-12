@@ -513,7 +513,7 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
         _ => "lb-h2h-num lb-h2h-pct",
     };
     let lines = seat_lines(&seat);
-    let met = format!("Last met {} at {}", day(last).to_lowercase(), clock(last));
+    let met = format!("met {} at {}", day(last).to_lowercase(), clock(last));
     let pick = matchup.clone();
     let key = matchup.clone();
     rsx! {
@@ -521,7 +521,6 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
             class: "lb-h2h-line lb-h2h-row",
             role: "button",
             tabindex: "0",
-            title: "{met}",
             "data-opponent": "{matchup.key}",
             onclick: move |_| onpick.call(pick.clone()),
             onkeydown: move |e: KeyboardEvent| {
@@ -548,7 +547,10 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
                         span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
                     }
                 }
-                span { class: "lb-caption", "{lines.caption}" }
+                span { class: "lb-caption",
+                    "{lines.caption}"
+                    span { class: "lb-h2h-met", " · {met}" }
+                }
             }
             span { class: "lb-h2h-record",
                 span { class: "lb-h2h-score",
