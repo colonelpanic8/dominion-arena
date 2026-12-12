@@ -51,12 +51,18 @@ pub struct Client {
     prompts_seen: Arc<AtomicUsize>,
 }
 
+// Use the same provider for rmcp's reqwest clients as for the game transports.
+pub(crate) fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 impl Client {
     pub async fn connect(url: &str) -> Result<Client, String> {
         Self::connect_authenticated(url, None).await
     }
 
     pub async fn connect_authenticated(url: &str, token: Option<String>) -> Result<Client, String> {
+        install_tls_provider();
         // A response stream that breaks is resumed a few times, not forever, so a call to
         // a server that is gone fails.
         let mut retry = FixedInterval::default();

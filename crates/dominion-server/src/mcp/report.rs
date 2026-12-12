@@ -154,9 +154,13 @@ pub fn render(report: &Report, detail: bool) -> (Value, String) {
     text.push('\n');
     text.push_str(&play::turns_text(&spans, detail));
     let turns: Vec<_> = (spans.iter())
-        .map(|(_, s)| {
-            json!({"player": s.player, "turn": s.turn, "first_seq": s.first_seq,
-                "last_seq": s.last_seq, "summary": s.summary})
+        .map(|(span, s)| {
+            let mut turn = json!({"player": s.player, "turn": s.turn, "first_seq": s.first_seq,
+                "last_seq": s.last_seq, "summary": s.summary});
+            if detail {
+                turn["entries"] = json!(span.entries.iter().map(|e| &e.text).collect::<Vec<_>>());
+            }
+            turn
         })
         .collect();
     let value = json!({

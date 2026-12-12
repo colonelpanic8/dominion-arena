@@ -723,6 +723,13 @@ async fn briefed_agents_debrief_before_they_leave_and_the_report_collects_it() {
     }
     assert!(value["seats"][0]["deck"]["Copper"].as_u64().unwrap() >= 7);
     assert!(!value["turns"].as_array().unwrap().is_empty());
+    assert!(value["turns"][0].get("entries").is_none());
+    let detailed = client
+        .call("game_report", json!({"game": id, "detail": true}))
+        .await
+        .unwrap();
+    let entry = &detailed.json.unwrap()["turns"][0]["entries"][0];
+    assert!(detailed.text.contains(entry.as_str().unwrap()));
     assert!(report.text.contains("DEBRIEF seat 1 (Test (2))"));
     // Each agent read its own brief and nobody else's.
     let launches: Vec<String> = (calls.lock().unwrap().iter())

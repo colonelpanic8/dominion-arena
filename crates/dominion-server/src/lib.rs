@@ -31,6 +31,7 @@ pub mod solo;
 pub mod stats;
 pub mod steps;
 pub mod store;
+pub mod study;
 pub mod t3;
 mod transcript;
 mod usage;

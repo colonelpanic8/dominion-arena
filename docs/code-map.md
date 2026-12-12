@@ -211,6 +211,11 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
   src/t3.rs               T3 MCP client bridge: per-seat conversations, game tool calls,
                           OAuth sign-in
   src/solo.rs             `dominion solo`: a game kept in a file, its other seats idle
+  src/study/              `dominion study` coordinates kingdom experiments from the CLI.
+                          `rounds.rs` collects proposals and critiques through `research.rs`,
+                          `deliberation.rs` selects matchups, `verify.rs` checks solo scripts
+                          and `games.rs` runs paired Arena games. `journal.rs` keeps the
+                          local evidence used for resuming and `report.rs` exports it.
   src/stats.rs            per-game `GameActivity` extraction from `dominion_engine::Game` and
                           aggregation over the history read model (`PastGame`) for `/api/stats`,
                           `/api/users/{name}/stats` and `/api/dominion.games/{name}/stats`.

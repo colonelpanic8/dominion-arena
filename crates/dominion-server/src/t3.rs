@@ -53,7 +53,7 @@ impl Settings {
         Client::connect_authenticated(&self.url, Some(token.trim().to_string())).await
     }
 
-    fn scoped(&self, mut args: Value) -> Value {
+    pub(crate) fn scoped(&self, mut args: Value) -> Value {
         if let Some(id) = &self.environment_id {
             args["environmentId"] = json!(id);
         }
@@ -61,7 +61,7 @@ impl Settings {
     }
 }
 
-fn structured(reply: Reply) -> Result<Value, String> {
+pub(crate) fn structured(reply: Reply) -> Result<Value, String> {
     if !reply.ok {
         return Err(reply.text);
     }
@@ -108,7 +108,7 @@ pub async fn validate(
     if caps["runtimeMode"] != "full-access" {
         return Err("the T3 MCP credential must have Full access; run dominion t3-login".into());
     }
-    validate_catalog(&caps, provider, model, spec)?;
+    validate_catalog(&caps, provider, model, &spec.name, &spec.options)?;
     let driver = caps["providers"]
         .as_array()
         .and_then(|ps| ps.iter().find(|p| p["providerInstanceId"] == provider))
@@ -138,11 +138,12 @@ pub async fn validate(
     Ok(json!({"provider": driver, "instanceId": provider, "model": model, "options": options}))
 }
 
-fn validate_catalog(
+pub(crate) fn validate_catalog(
     caps: &Value,
     provider: &str,
     model: &str,
-    spec: &AgentSpec,
+    name: &str,
+    options: &std::collections::BTreeMap<String, OptionValue>,
 ) -> Result<(), String> {
     let providers = caps["providers"]
         .as_array()
@@ -170,7 +171,7 @@ fn validate_catalog(
         .iter()
         .find(|m| m["id"] == model)
         .ok_or_else(|| format!("T3 model {model:?} is unavailable on {provider:?}"))?;
-    for (id, value) in &spec.options {
+    for (id, value) in options {
         let value = serde_json::to_value(value).expect("serializable");
         let valid = model["options"]
             .as_array()
@@ -178,10 +179,7 @@ fn validate_catalog(
             .and_then(|o| o["values"].as_array())
             .is_some_and(|values| values.contains(&value));
         if !valid {
-            return Err(format!(
-                "{}: unsupported T3 model option {id}={value}",
-                spec.name
-            ));
+            return Err(format!("{name}: unsupported T3 model option {id}={value}"));
         }
     }
     Ok(())
@@ -614,6 +612,7 @@ pub async fn login(url: &str, show_url: impl FnOnce(&str)) -> Result<String, Str
         "http://{}/callback",
         listener.local_addr().map_err(|e| e.to_string())?
     );
+    crate::client::install_tls_provider();
     let mut manager = AuthorizationManager::new_allowing_private_addresses(url)
         .await
         .map_err(|e| e.to_string())?;
