@@ -613,23 +613,28 @@ pub fn TablesTab() -> Element {
     rsx! {
         LobbyFrame { tab: Tab::Tables,
             div { class: "lb-tables-page",
-                TableStarter {}
-                div { class: "lb-table-line lb-sort-line",
+                div { class: "lb-sort-line",
+                    TableStarter {}
                     input {
                         class: "lb-host-input",
                         placeholder: "Host",
+                        "aria-label": "Filter by host",
                         value: "{host}",
                         oninput: move |e| host.set(e.value()),
                     }
-                    div {
+                    button {
                         class: "lb-refresh",
                         title: "Refresh",
+                        "aria-label": "Refresh tables",
                         onclick: move |_| {
                             spawn(async move {
                                 ctx.refresh().await;
                                 load().await;
                             });
                         },
+                        svg { view_box: "0 0 24 24", "aria-hidden": "true",
+                            path { d: "M20 4v6h-6 M20 10a8 8 0 1 0-1 7" }
+                        }
                     }
                     div { class: "lb-sort-control",
                         select {
@@ -653,14 +658,22 @@ pub fn TablesTab() -> Element {
                                 }
                             }
                         }
-                        div {
+                        button {
                             class: sort_class,
+                            "aria-label": "{order.direction_title()}",
                             title: "{order.direction_title()}",
                             onclick: move |_| {
                                 let next = order.flip();
                                 sort.set(next);
                                 store::set_tables_sort(next);
                             },
+                            svg { view_box: "0 0 24 24", "aria-hidden": "true",
+                                if order == TablesOrder::default() {
+                                    path { d: "M7 20V4L3 8 M7 4l4 4 M17 4v16l4-4 M17 20l-4-4" }
+                                } else {
+                                    path { d: "M12 20V4 M5 11l7-7 7 7" }
+                                }
+                            }
                         }
                     }
                     for (i, label) in ["2P", "3P", "4P+"].into_iter().enumerate() {
@@ -730,7 +743,7 @@ pub fn TablesTab() -> Element {
                                         span { class: "lb-table-rules", "{l.note}" }
                                     }
                                     if action != Action::None {
-                                        div {
+                                        button {
                                             class: "lb-button lb-copper lb-table-play",
                                             "data-action": "{action.label().to_lowercase()}",
                                             onclick: move |_| {

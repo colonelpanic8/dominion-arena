@@ -25,9 +25,11 @@
     .palette code { display: grid; gap: .3em; color: var(--text-soft); }
     .palette code::before { content: ""; height: 2.5rem; background: var(--sample); border: 1px solid var(--line-soft); }
     .palette strong { color: var(--text); }
-    .panel { margin-top: 2rem; }
     .rating { font: 700 1.2em var(--num); color: var(--gold-pale); }
-    .row + .row { margin-top: 1em; }
+    .panel { margin-top: 2rem; --pad: var(--inset); }
+    .row { gap: var(--gap); }
+    .row + .row { margin-top: var(--gap); }
+    .row > button { min-height: var(--control-height); }
   </style>
 </head>
 <body>

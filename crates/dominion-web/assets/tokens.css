@@ -50,7 +50,10 @@
   --muted: #c2b498;
   --accent: var(--gold);
   --accent-2: var(--ember);
-  --radius: 3px;
+  --radius: 4px;
+  --gap: clamp(.6rem, 1.2vh, .9rem);
+  --inset: clamp(.9rem, 2vh, 1.4rem);
+  --control-height: clamp(2.25rem, 4.2vh, 2.75rem);
 
   /* Seat order stays the same across views. */
   --seat-0: #7fb0e6;

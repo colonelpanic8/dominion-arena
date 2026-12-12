@@ -50,16 +50,23 @@ The official card and table renderers retain their own palettes.
 ## Building a screen
 
 Use the dark `--rail` for navigation. The selected tab gets an ember edge and
-gold label. The diamond from the tower window marks the current lobby tab and
-introduces fieldset titles. Use a single thin `--line` around panels. Preserve
-the painting between them. Buttons share `--gold-face`, `--copper-face` and
+gold label. Pair navigation icons with their labels. Use the diamond from the
+tower window to introduce fieldset titles. Use a single thin `--line` around panels.
+Preserve the painting between them. Buttons share `--gold-face`, `--copper-face` and
 `--stone-face` across the site.
+
+For compact screens, size controls with `--control-height`. Use `--gap` between
+related controls and `--inset` for panel padding and the space between groups.
+Keep the main action next to its status. Let forms and toolbars wrap before
+shrinking their labels. Let empty lists and chat take only the space they need.
+In the lobby, Automatch and Tables show these patterns. A switch belongs in a
+label so its name is also a click target.
 
 Start with the closest existing screen. Keep the lobby's viewport units and
 the table's computed layout. On regular pages, use a `.panel` with a heading
-in its top rule and wrapping `.row` groups. Keep a short action beside the
-state it changes. Keep controls visible when they fit on one screen. Reserve menus
-and disclosures for larger sets. Let a long list of player names wrap separately.
+in its top rule and wrapping `.row` groups. Keep controls visible when they fit on
+one screen. Reserve menus and disclosures for larger sets. Let a long list of player
+names wrap separately.
 
 | Intent | Lobby | Other Arena pages |
 | --- | --- | --- |
