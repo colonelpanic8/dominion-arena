@@ -90,25 +90,59 @@ payload!(Scorigami {
     cells: Vec<ScorigamiCell> = |r| array(r, ScorigamiCell::parse)
 });
 
-payload!(StatsProfiles {
-    player_name: String = Reader::string,
-    since_day: String = Reader::string,
-    through_day: String = Reader::string,
-    type_keys: Vec<String> = strings,
-    playstyle_keys: Vec<String> = strings,
-    profiles: Vec<StatsProfile> = |r| array(r, StatsProfile::parse),
-    card_stats: Vec<StatsCardStatVariant> = |r| array(r, StatsCardStatVariant::parse),
-    player_since_day: String = Reader::string,
-    player_through_day: String = Reader::string
-});
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatsProfiles {
+    pub player_name: String,
+    pub since_day: String,
+    pub through_day: String,
+    pub type_keys: Vec<String>,
+    pub playstyle_keys: Vec<String>,
+    pub profiles: Vec<StatsProfile>,
+    pub card_stats: Vec<StatsCardStatVariant>,
+    pub player_since_day: String,
+    pub player_through_day: String,
+}
+impl StatsProfiles {
+    pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
+        Self::parse_for(r, false)
+    }
+    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
+        Ok(Self {
+            player_name: r.string()?,
+            since_day: r.string()?,
+            through_day: r.string()?,
+            type_keys: strings(r)?,
+            playstyle_keys: strings(r)?,
+            profiles: array(r, |r| StatsProfile::parse_for(r, live))?,
+            card_stats: array(r, StatsCardStatVariant::parse)?,
+            player_since_day: r.string()?,
+            player_through_day: r.string()?,
+        })
+    }
+}
 
-payload!(StatsComparison {
-    subject_player: String = Reader::string,
-    subject_level: f64 = Reader::double,
-    reference_player: String = Reader::string,
-    reference_level: f64 = Reader::double,
-    variants: Vec<StatsComparisonVariant> = |r| array(r, StatsComparisonVariant::parse)
-});
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatsComparison {
+    pub subject_player: String,
+    pub subject_level: f64,
+    pub reference_player: String,
+    pub reference_level: f64,
+    pub variants: Vec<StatsComparisonVariant>,
+}
+impl StatsComparison {
+    pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
+        Self::parse_for(r, false)
+    }
+    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
+        Ok(Self {
+            subject_player: r.string()?,
+            subject_level: r.double()?,
+            reference_player: r.string()?,
+            reference_level: r.double()?,
+            variants: array(r, |r| StatsComparisonVariant::parse_for(r, live))?,
+        })
+    }
+}
 
 payload!(StatsView {
     name: String = Reader::string,
@@ -222,15 +256,32 @@ payload!(ScorigamiCell {
     last_loser: String = Reader::string
 });
 
-payload!(StatsProfile {
-    min_level: f64 = Reader::double,
-    player_name: String = Reader::string,
-    reference_min_level: f64 = Reader::double,
-    provinces_games: i64 = Reader::long,
-    three_piles_games: i64 = Reader::long,
-    resigned_games: i64 = Reader::long,
-    variants: Vec<StatsProfileVariant> = |r| array(r, StatsProfileVariant::parse)
-});
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatsProfile {
+    pub min_level: f64,
+    pub player_name: String,
+    pub reference_min_level: f64,
+    pub provinces_games: i64,
+    pub three_piles_games: i64,
+    pub resigned_games: i64,
+    pub variants: Vec<StatsProfileVariant>,
+}
+impl StatsProfile {
+    pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
+        Self::parse_for(r, false)
+    }
+    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
+        Ok(Self {
+            min_level: r.double()?,
+            player_name: r.string()?,
+            reference_min_level: r.double()?,
+            provinces_games: r.long()?,
+            three_piles_games: r.long()?,
+            resigned_games: r.long()?,
+            variants: array(r, |r| StatsProfileVariant::parse_for(r, live))?,
+        })
+    }
+}
 
 payload!(StatsCardStatVariant {
     min_level: f64 = Reader::double,
@@ -239,14 +290,52 @@ payload!(StatsCardStatVariant {
     stats: Vec<StatsCardStatList> = |r| array(r, StatsCardStatList::parse)
 });
 
-payload!(StatsComparisonVariant {
-    filter_key: String = Reader::string,
-    outcome: String = Reader::string,
-    favorites: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse),
-    least_favorites: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse),
+payload!(StatsOpenerBucket {
+    cost_key: String = Reader::string,
     openers: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse),
     least_openers: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse)
 });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatsComparisonVariant {
+    pub filter_key: String,
+    pub outcome: String,
+    pub favorites: Vec<StatsFavoriteCard>,
+    pub least_favorites: Vec<StatsFavoriteCard>,
+    pub openers: Vec<StatsFavoriteCard>,
+    pub least_openers: Vec<StatsFavoriteCard>,
+    #[serde(default)]
+    pub opener_buckets: Vec<StatsOpenerBucket>,
+}
+impl StatsComparisonVariant {
+    pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
+        Self::parse_for(r, false)
+    }
+    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
+        let filter_key = r.string()?;
+        let outcome = r.string()?;
+        let favorites = array(r, StatsFavoriteCard::parse)?;
+        let least_favorites = array(r, StatsFavoriteCard::parse)?;
+        let (openers, least_openers, opener_buckets) = if live {
+            (vec![], vec![], array(r, StatsOpenerBucket::parse)?)
+        } else {
+            (
+                array(r, StatsFavoriteCard::parse)?,
+                array(r, StatsFavoriteCard::parse)?,
+                vec![],
+            )
+        };
+        Ok(Self {
+            filter_key,
+            outcome,
+            favorites,
+            least_favorites,
+            openers,
+            least_openers,
+            opener_buckets,
+        })
+    }
+}
 
 payload!(CardStatRow {
     card_id: i32 = Reader::int,
@@ -279,25 +368,71 @@ payload!(CardStatRow {
     skip_win_pct: f64 = Reader::double
 });
 
-payload!(StatsProfileVariant {
-    filter_key: String = Reader::string,
-    outcome: String = Reader::string,
-    games: i64 = Reader::long,
-    gains: Vec<f64> = |r| array(r, |r| r.double()),
-    playstyle: Vec<f64> = |r| array(r, |r| r.double()),
-    favorites: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse),
-    least_favorites: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse),
-    openers: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse),
-    least_openers: Vec<StatsFavoriteCard> = |r| array(r, StatsFavoriteCard::parse),
-    coins_per_turn: Vec<f64> = |r| array(r, |r| r.double()),
-    actions_per_turn: Vec<f64> = |r| array(r, |r| r.double()),
-    trashes_per_turn: Vec<f64> = |r| array(r, |r| r.double()),
-    plays_per_turn: Vec<f64> = |r| array(r, |r| r.double()),
-    games_active: Vec<i32> = Reader::ints,
-    provinces_games: i64 = Reader::long,
-    three_piles_games: i64 = Reader::long,
-    resigned_games: i64 = Reader::long
-});
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatsProfileVariant {
+    pub filter_key: String,
+    pub outcome: String,
+    pub games: i64,
+    pub gains: Vec<f64>,
+    pub playstyle: Vec<f64>,
+    pub favorites: Vec<StatsFavoriteCard>,
+    pub least_favorites: Vec<StatsFavoriteCard>,
+    pub openers: Vec<StatsFavoriteCard>,
+    pub least_openers: Vec<StatsFavoriteCard>,
+    #[serde(default)]
+    pub opener_buckets: Vec<StatsOpenerBucket>,
+    pub coins_per_turn: Vec<f64>,
+    pub actions_per_turn: Vec<f64>,
+    pub trashes_per_turn: Vec<f64>,
+    pub plays_per_turn: Vec<f64>,
+    pub games_active: Vec<i32>,
+    pub provinces_games: i64,
+    pub three_piles_games: i64,
+    pub resigned_games: i64,
+}
+impl StatsProfileVariant {
+    pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
+        Self::parse_for(r, false)
+    }
+    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
+        let filter_key = r.string()?;
+        let outcome = r.string()?;
+        let games = r.long()?;
+        let gains = array(r, |r| r.double())?;
+        let playstyle = array(r, |r| r.double())?;
+        let favorites = array(r, StatsFavoriteCard::parse)?;
+        let least_favorites = array(r, StatsFavoriteCard::parse)?;
+        let (openers, least_openers, opener_buckets) = if live {
+            (vec![], vec![], array(r, StatsOpenerBucket::parse)?)
+        } else {
+            (
+                array(r, StatsFavoriteCard::parse)?,
+                array(r, StatsFavoriteCard::parse)?,
+                vec![],
+            )
+        };
+        Ok(Self {
+            filter_key,
+            outcome,
+            games,
+            gains,
+            playstyle,
+            favorites,
+            least_favorites,
+            openers,
+            least_openers,
+            opener_buckets,
+            coins_per_turn: array(r, |r| r.double())?,
+            actions_per_turn: array(r, |r| r.double())?,
+            trashes_per_turn: array(r, |r| r.double())?,
+            plays_per_turn: array(r, |r| r.double())?,
+            games_active: r.ints()?,
+            provinces_games: r.long()?,
+            three_piles_games: r.long()?,
+            resigned_games: r.long()?,
+        })
+    }
+}
 
 payload!(StatsCardStatList {
     key: String = Reader::string,
@@ -440,9 +575,19 @@ pub enum Message {
     StatsViews(Vec<StatsView>),
     StatsProfiles(StatsProfiles),
     StatsComparison(StatsComparison),
+    ReportPrefill {
+        reported_player_id: i32,
+        game_id: Option<i64>,
+    },
+    MuteState {
+        muted_until_millis: i64,
+    },
 }
 impl Message {
     pub fn parse(opcode: i32, r: &mut Reader<'_>) -> Result<Self> {
+        Self::parse_for(opcode, r, false)
+    }
+    pub fn parse_for(opcode: i32, r: &mut Reader<'_>, live: bool) -> Result<Self> {
         Ok(match opcode {
             17 => Self::PurchasePrice {
                 package: r.int()?,
@@ -497,8 +642,19 @@ impl Message {
                 player: NamedId::parse(r)?,
             },
             59 => Self::StatsViews(array(r, StatsView::parse)?),
-            60 => Self::StatsProfiles(StatsProfiles::parse(r)?),
-            61 => Self::StatsComparison(StatsComparison::parse(r)?),
+            60 => Self::StatsProfiles(StatsProfiles::parse_for(r, live)?),
+            61 => Self::StatsComparison(StatsComparison::parse_for(r, live)?),
+            62 if live => {
+                let reported_player_id = r.int()?;
+                let game_id = r.long()?;
+                Self::ReportPrefill {
+                    reported_player_id,
+                    game_id: (game_id != -1).then_some(game_id),
+                }
+            }
+            63 if live => Self::MuteState {
+                muted_until_millis: r.long()?,
+            },
             _ => return Err(crate::Error::Unsupported(format!("server opcode {opcode}"))),
         })
     }

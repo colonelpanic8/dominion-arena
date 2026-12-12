@@ -98,14 +98,10 @@ pub fn online_cards(config: &Config, host: Option<&crate::official_host::Host>) 
     let read = || -> Option<Catalog> {
         let (path, version) = match &config.official_server_catalog_file {
             Some(path) => (path.clone(), HOST_VERSION),
-            None => {
-                let live = cache_file(config, VERSION).ok()?;
-                if live.exists() {
-                    (live, VERSION)
-                } else {
-                    (cache_file(config, HOST_VERSION).ok()?, HOST_VERSION)
-                }
-            }
+            None => [VERSION, "2.3.8", HOST_VERSION].into_iter().find_map(|v| {
+                let path = cache_file(config, v).ok()?;
+                path.exists().then_some((path, v))
+            })?,
         };
         let bytes = std::fs::read(&path).ok()?;
         Catalog::from_bundle_for(version, &bytes)
