@@ -5,7 +5,7 @@
 use super::{Error, Login, Result, User};
 use crate::hub::lock;
 use crate::rating::Rating;
-use dominion_protocol::lobby::{GameRecord, Source, UserKind, UserRef, Venue};
+use dominion_protocol::lobby::{GameRecord, Ranked, Source, UserKind, UserRef, Venue};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use std::collections::HashMap;
 use std::path::Path;
@@ -1000,10 +1000,18 @@ impl Db {
     }
 
     /// The rated accounts, best first.
-    pub fn leaders(&self, limit: usize) -> Result<Vec<User>> {
+    pub fn leaders(&self, only: Option<Ranked>, limit: usize) -> Result<Vec<User>> {
         let conn = lock(&self.conn);
-        let sql =
-            format!("SELECT {USER} FROM users WHERE rated_games > 0 ORDER BY rating DESC LIMIT ?1");
+        let only = match only {
+            None => "",
+            Some(Ranked::People) => " AND kind <> 'bot'",
+            Some(Ranked::Machines) => " AND kind = 'bot'",
+            Some(Ranked::Agents) => " AND kind = 'bot' AND owner IS NULL",
+            Some(Ranked::Bots) => " AND kind = 'bot' AND owner IS NOT NULL",
+        };
+        let sql = format!(
+            "SELECT {USER} FROM users WHERE rated_games > 0{only} ORDER BY rating DESC LIMIT ?1"
+        );
         let mut query = conn.prepare_cached(&sql)?;
         let rows = query.query_map([limit as i64], read_user)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

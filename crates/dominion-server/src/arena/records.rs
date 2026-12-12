@@ -8,9 +8,9 @@ use crate::hub::{Ended, Hub, lock, now_ms};
 use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    KeptAccount, Leader, Leaderboard, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
-    Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind,
-    Venue,
+    KeptAccount, Leader, Leaderboard, LeaderboardQuery, OfficialName, OfficialPlayer, PastGame,
+    PastPlayer, PlayedBy, Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter,
+    Source, UserKind, Venue,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -354,9 +354,10 @@ impl Arena {
         })
     }
 
-    /// The rated players, best first.
-    pub fn leaderboard(&self, limit: usize) -> Result<Leaderboard> {
-        let leaders = self.db.leaders(limit.clamp(1, 200))?;
+    /// The rated players `q` asks for, best first.
+    pub fn leaderboard(&self, q: &LeaderboardQuery) -> Result<Leaderboard> {
+        let limit = q.limit.unwrap_or(50).clamp(1, 200);
+        let leaders = self.db.leaders(q.only, limit)?;
         let scale = self.skill_scale();
         let setups = lock(&self.state).house.setups();
         let mut players = vec![];

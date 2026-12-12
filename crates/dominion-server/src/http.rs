@@ -22,9 +22,9 @@ use dominion_protocol::api::{
 };
 use dominion_protocol::lobby::{
     BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
-    HistoryQuery, Invite, JoinTable, Leaderboard, Lobby, LobbyChange, MatchRequest, Me, MyGame,
-    NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready, Say,
-    SeatEdit, TableInfo, TableSpec,
+    HistoryQuery, Invite, JoinTable, Leaderboard, LeaderboardQuery, Lobby, LobbyChange,
+    MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile,
+    QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
@@ -1718,17 +1718,10 @@ async fn profile(State(api): State<Api>, Path(name): Path<String>) -> Json<Profi
     Ok(axum::Json(blocking(move || arena.profile(&name)).await?))
 }
 
-#[derive(Deserialize, Default)]
-struct ListQuery {
-    limit: Option<usize>,
-}
-
-async fn leaderboard(State(api): State<Api>, list: Queried<ListQuery>) -> Json<Leaderboard> {
-    let limit = query(list)?.limit.unwrap_or(50);
+async fn leaderboard(State(api): State<Api>, q: Queried<LeaderboardQuery>) -> Json<Leaderboard> {
+    let q = query(q)?;
     let arena = api.arena.clone();
-    Ok(axum::Json(
-        blocking(move || arena.leaderboard(limit)).await?,
-    ))
+    Ok(axum::Json(blocking(move || arena.leaderboard(&q)).await?))
 }
 
 async fn opponents(

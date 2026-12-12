@@ -1188,7 +1188,7 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-board .lb-board-line { min-width: 44rem; }
 .lb-board .lb-board-line:is(.lb-board-official, .lb-board-online) { min-width: 51rem; }
 .lb-page .lb-board-line { box-sizing: border-box; }
-.lb-board :is(.lb-fieldset-title, .lb-board-foot) { position: sticky; left: 0; }
+.lb-board :is(.lb-fieldset-title, .lb-board-filters, .lb-board-foot) { position: sticky; left: 0; }
 
 .lb-board-line {
   display: grid;

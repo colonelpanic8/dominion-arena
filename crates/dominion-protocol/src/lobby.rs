@@ -1367,6 +1367,31 @@ pub struct Leaderboard {
     pub players: Vec<Leader>,
 }
 
+/// Which players a leaderboard ranks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ranked {
+    /// Registered players and guests.
+    People,
+    /// Bots and the server's agents.
+    Machines,
+    /// The server's agents.
+    Agents,
+    /// Players' bots.
+    Bots,
+}
+
+/// `GET /api/leaderboard`'s query.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaderboardQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// Only these players, ranked among themselves; everyone otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Ranked>,
+}
+
 /// Where a game was played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
