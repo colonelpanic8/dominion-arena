@@ -1141,6 +1141,9 @@ pub struct Playbook {
     /// Files differ from that commit.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dirty: bool,
+    /// The supplements added to it (`supplements/<name>/`) for the agent given it, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplements: Vec<String>,
     /// SHA-256 of its files' paths and contents, `.git` aside: what the agent could read.
     pub digest: String,
 }

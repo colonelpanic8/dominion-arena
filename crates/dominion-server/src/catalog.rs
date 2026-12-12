@@ -208,6 +208,7 @@ impl CatalogSpec {
             history_turns: None,
             auth_dir: self.auth_dir.clone(),
             playbook_dir: None,
+            playbook_supplements: vec![],
             conversations_dir: self.conversations_dir.clone(),
             provider_instance: None,
             options: BTreeMap::new(),

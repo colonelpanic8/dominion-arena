@@ -170,6 +170,10 @@ pub struct AgentSpec {
     /// Optional per-agent dominion-playbook checkout, overriding the runner's `playbook_dir`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playbook_dir: Option<PathBuf>,
+    /// Supplements of the playbook for this agent alone, added in order: each
+    /// `supplements/<name>/` (`harness::compose`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playbook_supplements: Vec<String>,
     /// antigravity: where seats keep their conversations, a folder each, so what counts
     /// Antigravity's usage from them counts the seats' (default
     /// `<auth_dir>/antigravity-cli/conversations/dominion-arena`).
@@ -192,6 +196,11 @@ pub struct AgentSpec {
 }
 
 impl Program {
+    /// Whether its seats are given the playbook.
+    pub(crate) fn reads_playbook(self) -> bool {
+        !matches!(self, Self::T3Code | Self::External)
+    }
+
     /// Whether it can ask for a speed other than standard, for the models that have one.
     pub(crate) fn selects_speed(self) -> bool {
         matches!(
@@ -301,6 +310,14 @@ impl AgentSpec {
         if self.name.trim().is_empty() || self.name.trim() != self.name {
             return Err("agent name must be nonempty without surrounding whitespace".into());
         }
+        if !self.playbook_supplements.is_empty() && !self.program.reads_playbook() {
+            return Err(format!("{}: its program is given no playbook", self.name));
+        }
+        for (i, name) in self.playbook_supplements.iter().enumerate() {
+            if self.playbook_supplements[..i].contains(name) {
+                return Err(format!("{}: playbook supplement {name:?} twice", self.name));
+            }
+        }
         if self.speed() != InferenceSpeed::Standard && !self.program.selects_speed() {
             return Err(format!(
                 "{}: a speed requires openai, codex, claude or anthropic",
@@ -406,6 +423,7 @@ pub fn default_agents() -> Vec<AgentSpec> {
         context_results: None,
         auth_dir: None,
         playbook_dir: None,
+        playbook_supplements: vec![],
         conversations_dir: None,
         provider_instance: None,
         options: BTreeMap::new(),
@@ -455,6 +473,23 @@ pub async fn run(settings: Settings) -> Result<(), String> {
 pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<(), String> {
     let logs = settings.dir.join("archives");
     std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    for spec in &settings.agents {
+        if spec.playbook_supplements.is_empty() {
+            continue;
+        }
+        let dir = (spec.playbook_dir.as_ref())
+            .or(settings.sandbox.playbook.as_ref())
+            .ok_or_else(|| format!("{}: playbook supplements need a playbook", spec.name))?;
+        for name in &spec.playbook_supplements {
+            if !dir.join(crate::harness::SUPPLEMENTS).join(name).is_dir() {
+                return Err(format!(
+                    "{}: the playbook {} has no supplement {name:?}",
+                    spec.name,
+                    dir.display()
+                ));
+            }
+        }
+    }
     if settings.agents.iter().any(|a| a.program == Program::T3Code) {
         let t3 = settings
             .t3code
@@ -714,6 +749,8 @@ async fn keep_playing(
     if let Some(dir) = spec.playbook_dir.clone() {
         sandbox.playbook = Some(dir);
     }
+    let source = sandbox.playbook.clone();
+    let playbooks = dir.join("playbooks");
     let notices = clock_guard::Notices::default();
     let guarding = stop.child_token();
     let _guarding = guarding.clone().drop_guard();
@@ -741,7 +778,18 @@ async fn keep_playing(
                 job.game_id,
                 archive.dir.display()
             );
-            let setup = setup(&spec, &sandbox, job.options).await;
+            let mut sandbox = sandbox.clone();
+            if let Some(source) = source.as_ref().filter(|_| spec.program.reads_playbook()) {
+                let supplements = spec.playbook_supplements.clone();
+                let (source, cache) = (source.clone(), playbooks.clone());
+                let given = tokio::task::spawn_blocking(move || {
+                    crate::harness::compose(&source, &supplements, &cache)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                sandbox.playbook = Some(given);
+            }
+            let setup = setup(&spec, &sandbox, source.as_deref(), job.options).await;
             archive.record("setup", serde_json::to_value(&setup).expect("serializable"))?;
             archived = (archive.dir.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
@@ -837,21 +885,27 @@ async fn keep_playing(
 async fn setup(
     spec: &AgentSpec,
     sandbox: &crate::harness::Sandbox,
+    source: Option<&Path>,
     options: dominion_protocol::lobby::LaunchOptions,
 ) -> AgentSetup {
     let spec = spec.with_external_metadata();
     let dir = sandbox
         .playbook
         .clone()
-        .filter(|_| spec.program != Program::T3Code && spec.program != Program::External);
+        .filter(|_| spec.program.reads_playbook());
+    let source = source.map(Path::to_path_buf);
+    let supplements = spec.playbook_supplements.clone();
     let playbook = match dir {
         None => None,
-        Some(dir) => tokio::task::spawn_blocking(move || crate::harness::playbook(&dir))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-            .inspect_err(|e| eprintln!("dominion agents: {e}"))
-            .ok(),
+        Some(dir) => tokio::task::spawn_blocking(move || {
+            let source = source.unwrap_or_else(|| dir.clone());
+            crate::harness::playbook(&source, &dir, &supplements)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .inspect_err(|e| eprintln!("dominion agents: {e}"))
+        .ok(),
     };
     AgentSetup {
         agent: spec.name.clone(),

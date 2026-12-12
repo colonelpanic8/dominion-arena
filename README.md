@@ -707,6 +707,15 @@ to make the plan before their first decision. `sandbox_path` lists directories p
 first on PATH there (a shell, python3, coreutils). Without `playbook_dir`, seats have
 no shell or file tools and the profile's `instructions` carry the guidance.
 
+A playbook may keep supplements for particular agents under `supplements/<name>/`. An
+agent with `playbook_supplements = ["claude", "opus"]` is given a copy of the playbook
+with each added in order: a supplement's `AGENTS.md` is appended to the playbook's, so
+it is loaded with it at the start, and its other files are added at their paths (a
+supplement can't replace a file of the playbook). Every other agent is given the
+playbook without `supplements/`, so no seat sees another's. The copies are written once
+each under `agents_dir/playbooks`, by digest, and a seat's record names its supplements
+beside the checkout's commit and the digest of what it read.
+
 Every seat attempt gets a private directory under `agents_dir/archives`. Its
 `interactions.jsonl` starts with the attempt's `setup` (what the runner reports to the
 server, see "Ratings and records"), then records resolved game configuration, agent settings, every game
@@ -1226,6 +1235,7 @@ network_allow = []             # agents: hosts seats may reach beyond their prov
 # response_seconds = 300      # maximum model inactivity; MCP waits are excluded
 # speed = "fast"              # plays at it unless a seat asks for another (default standard)
 # speeds = ["fast"]           # what its model offers, where no catalog lists the model
+# playbook_supplements = ["claude"]  # the playbook's supplements/claude/ added, for it alone
 # [[agents]]
 # name = "Gemini"
 # program = "antigravity"
