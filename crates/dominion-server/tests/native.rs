@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+mod common;
+
 use dominion_server::arena::{Arena, Ident};
 use dominion_server::config::Config;
 use dominion_server::house::{Job, Offer, ToRunner};
@@ -561,7 +563,7 @@ async fn http_creation_assigns_only_requested_seats_and_respects_privacy() {
     request.agents = vec![None, Some("Test".into())];
     request.watchable = Some(false);
     let base = h.config.server().trim_end_matches("/mcp").to_string();
-    let response = reqwest::Client::new()
+    let response = common::http_client()
         .post(format!("{base}/api/games"))
         .bearer_auth(&h.token)
         .body(serde_json::to_string(&request).unwrap())
@@ -1161,7 +1163,7 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     };
     let base = h.config.server().trim_end_matches("/mcp").to_string();
     let url = format!("{base}/api/games/{}/transcript", created.game_id);
-    let http = reqwest::Client::new();
+    let http = common::http_client();
     let (_, viewer) = h
         .arena
         .guest("127.0.0.2".parse().unwrap(), Some("Viewer"))

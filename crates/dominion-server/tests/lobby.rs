@@ -1,5 +1,7 @@
 //! The account and lobby routes of the HTTP API.
 
+mod common;
+
 use dominion_protocol::api::{SeatView, WebSettings};
 use dominion_protocol::lobby::{ChatLog, Lobby, Me, QueueState, QueueStatus, UserKind};
 use dominion_server::Options;
@@ -74,7 +76,7 @@ async fn start_with_hub(options: Options, hub: Arc<Hub>) -> Server {
     tokio::spawn(dominion_server::serve(listener, hub, options, stop.clone()));
     Server {
         base,
-        http: reqwest::Client::new(),
+        http: common::http_client(),
         stop,
     }
 }

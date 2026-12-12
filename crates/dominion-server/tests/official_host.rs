@@ -1,4 +1,6 @@
 //! Offline socket acceptance: `nix develop -c cargo test -p dominion-server --test official_host`.
+mod common;
+
 use dominion_agent::{AgentView, Answer};
 use dominion_engine::{Card, GameConfig};
 use dominion_online::{
@@ -198,7 +200,7 @@ impl Server {
             arena,
             catalog,
             stop,
-            http: reqwest::Client::new(),
+            http: common::http_client(),
         }
     }
     fn url(&self, path: &str) -> String {
