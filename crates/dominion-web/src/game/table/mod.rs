@@ -1,6 +1,6 @@
 //! The graphical table, laid out and behaving like dominion.games' game screen: player
 //! bars and basic piles on the left, the kingdom with the play row under it, the status
-//! bar and buttons, your hand at the bottom and the log on the right, every zone a box
+//! bar and buttons, your hand at the bottom and the log beside or below the board. Each zone is a box
 //! measured from the window ([`layout`]). It draws the [`board`](super::board) model and
 //! answers through the [`interaction`](super::interaction) model: every target of the
 //! open decision has one [`Spot`] where it is clicked.
@@ -629,15 +629,9 @@ fn table_css(assets: &crate::assets::AssetDb, background: &str) -> String {
     let bg = format!("images/large/{background}.webp");
     for (name, path) in [
         ("bg", bg.as_str()),
-        ("btn-copper", "images/materials/copper_button.jpg"),
-        ("btn-gold", "images/materials/gold_button.jpg"),
-        ("btn-stone", "images/materials/stone_button.png"),
-        ("tab", "images/elements/tab-bg.png"),
-        ("tab-active", "images/elements/active-tab-bg.png"),
         ("trash-mat", "images/mats/trash_mat.png"),
         ("tavern-mat", "images/mats/tavern_mat.png"),
         ("exile-mat", "images/mats/exile_mat.png"),
-        ("counter", "images/elements/card-counter.png"),
         ("coin", "images/elements/coin.png"),
         ("potion", "images/elements/potion-square.png"),
         ("debt", "images/elements/debt_130.png"),

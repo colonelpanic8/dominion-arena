@@ -45,7 +45,8 @@ colours belong on light surfaces. In the dark client, use these roles.
 Use `--title` for display headings, `--ui` for controls and prose, `--num` for
 scores, clocks and ratings. Preserve the fallbacks for clients without the asset
 cache. Add a token for a reusable role. Keep one-off material shading local.
-The official card and table renderers retain their own palettes.
+Keep the card faces and their type colours intact. Use the Arena palette for
+controls, counts, and player indicators around the cards.
 
 ## Building a screen
 
@@ -82,6 +83,20 @@ Use [Face and SeatIcon](crates/dominion-web/src/lobby/who.rs) for player identit
 Use `who::caption`, `who::agent_title` and `effort_title` for agent labels.
 Pair a status `.dot` with words. Give controls a visible focus state and expose
 the selected state to assistive technology.
+
+## At the table
+
+Use the seat colour for the stripe on each player bar and for names in the log.
+Use slate for the log, player bars and prompt. Copper marks the current turn.
+Keep stack counts near a fifth of the card width, with a thin gold edge and
+extra room on small piles. The gold plus marks an available purchase or gain.
+Use gold for the primary action and stone for ending the phase when autoplay
+is available.
+
+Keep the prompt legible while cards move. A stack of identical cards moving
+together gets one animation with a count. Keep separate slots and reveals
+distinct. Respect reduced motion. In portrait, put the log and its tabs below
+the board. Use the same board measurements for card placement and motion.
 
 ## Changing the system
 

@@ -36,6 +36,8 @@
   --bad: #f17878;
 
   /* Arena panels and controls. */
+  --slate: #20262c;
+  --slate-deep: #11161b;
   --bg: #140e09;
   --panel: rgba(14, 9, 5, .62);
   --surface: color-mix(in srgb, var(--bg) 86%, transparent);
@@ -68,4 +70,13 @@
   --ui: DomUi, Raleway, "Segoe UI", sans-serif;
   --title: DomTitle, "Trajan Pro", "Times New Roman", serif;
   --num: DomCount, Montserrat, "Segoe UI", sans-serif;
+}
+
+/* Cooler surfaces around the cards, with the same gold and copper actions. */
+.dt-root:not(:has(> .lb-score-page)), .dt-theme {
+  --panel: color-mix(in srgb, var(--slate-deep) 60%, transparent);
+  --surface: color-mix(in srgb, var(--slate-deep) 90%, transparent);
+  --panel-2: var(--slate);
+  --rail: linear-gradient(165deg, var(--slate), var(--slate-deep));
+  --stone-face: linear-gradient(#394149, #272e35);
 }
