@@ -1,114 +1,31 @@
-use super::{Feed, Kind, Show};
+use super::{Feed, Show};
 use dioxus::prelude::*;
-use dominion_protocol::transcript::{TokenUsage, Usage};
-use std::collections::BTreeMap;
-
-// Each auxiliary reply has its own CLI total, independent of the playing session.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Source {
-    Player,
-    Analyst(u64),
-    Aside(u64),
-}
-
-impl Source {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Player => "Player",
-            Self::Analyst(_) => "Analyst",
-            Self::Aside(_) => "Side question",
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Ledger(BTreeMap<(u8, String, Source), Usage>);
-
-impl Ledger {
-    pub fn add(&mut self, seat: u8, attempt: &str, kind: Kind, offset: u64, delta: Usage) {
-        if !delta.is_empty() {
-            let source = match kind {
-                Kind::Evaluation => Source::Analyst(offset),
-                Kind::Asked | Kind::Answered => Source::Aside(offset),
-                _ => Source::Player,
-            };
-            let usage = self
-                .0
-                .entry((seat, attempt.to_string(), source))
-                .or_default();
-            usage.samples.extend(delta.samples);
-            usage.reported_micros = delta.reported_micros.or(usage.reported_micros);
-        }
-    }
-
-    fn samples(&self, seat: u8) -> impl Iterator<Item = (Source, &TokenUsage)> {
-        self.0
-            .iter()
-            .filter(move |((p, _, _), _)| *p == seat)
-            .flat_map(|((_, _, source), usage)| usage.samples.iter().map(move |s| (*source, s)))
-    }
-
-    fn totals(&self, selected: Option<u8>) -> Totals {
-        let mut totals = Totals::default();
-        for ((seat, _, _), usage) in &self.0 {
-            if selected.is_some_and(|s| s != *seat) {
-                continue;
-            }
-            if let Some(cost) = usage.reported_micros {
-                totals.micros += u128::from(cost);
-                totals.reported = true;
-            }
-            for sample in &usage.samples {
-                totals.tokens += tokens(sample);
-                if usage.reported_micros.is_none() {
-                    if let Some(cost) = sample.estimated_micros {
-                        totals.micros += u128::from(cost);
-                        totals.estimated = true;
-                    } else {
-                        totals.unpriced = true;
-                    }
-                }
-            }
-        }
-        totals
-    }
-}
+use dominion_protocol::transcript::{TokenUsage, UsageTotals, usage_totals};
 
 fn tokens(s: &TokenUsage) -> u128 {
     u128::from(s.uncached) + u128::from(s.cached) + u128::from(s.written) + u128::from(s.output)
 }
 
-#[derive(Default)]
-struct Totals {
-    tokens: u128,
-    micros: u128,
-    reported: bool,
-    estimated: bool,
-    unpriced: bool,
+pub(crate) fn label(t: UsageTotals) -> String {
+    let source = match (t.fallback_micros.is_some(), t.reported_micros.is_some()) {
+        (false, false) => return format!("{} tokens · Unpriced", number(t.tokens())),
+        (false, true) => "reported",
+        (true, false) => "estimated",
+        (true, true) => "reported + estimated",
+    };
+    let partial = if t.unpriced_tokens > 0 {
+        " · Some usage unpriced"
+    } else {
+        ""
+    };
+    format!(
+        "{} tokens · {} {source}{partial}",
+        number(t.tokens()),
+        dollars(t.cost().unwrap_or_default().into())
+    )
 }
 
-impl Totals {
-    fn label(&self) -> String {
-        let source = match (self.estimated, self.reported) {
-            (false, false) => return format!("{} tokens · Unpriced", number(self.tokens)),
-            (false, true) => "reported",
-            (true, false) => "estimated",
-            (true, true) => "reported + estimated",
-        };
-        let partial = if self.unpriced {
-            " · Some usage unpriced"
-        } else {
-            ""
-        };
-        format!(
-            "{} tokens · {} {source}{partial}",
-            number(self.tokens),
-            dollars(self.micros)
-        )
-    }
-}
-
-fn number(n: impl Into<u128>) -> String {
+pub(crate) fn number(n: impl Into<u128>) -> String {
     let mut s = n.into().to_string();
     for i in (1..s.len()).rev().skip(2).step_by(3) {
         s.insert(i, ',');
@@ -116,7 +33,7 @@ fn number(n: impl Into<u128>) -> String {
     s
 }
 
-fn dollars(micros: u128) -> String {
+pub(crate) fn dollars(micros: u128) -> String {
     if (1..1000).contains(&micros) {
         return "<$0.001".into();
     }
@@ -137,25 +54,26 @@ pub(super) fn Panel(feed: Feed, show: Show) -> Element {
     let timeline = feed.timeline.read();
     let ledger = &timeline.usage;
     let selected = (show.seat)();
-    let total = ledger.totals(selected);
-    if total.tokens == 0 {
+    let rows = ledger.summaries();
+    let total = usage_totals(&rows, selected);
+    if total.tokens() == 0 && total.cost().is_none() {
         return rsx! {};
     }
     let seats: Vec<_> = super::agents(&timeline)
         .into_iter()
         .filter(|(seat, _)| selected.is_none_or(|s| s == *seat))
-        .map(|(seat, name)| (seat, name, ledger.totals(Some(seat))))
+        .map(|(seat, name)| (seat, name, usage_totals(&rows, Some(seat))))
         .collect();
     rsx! {
         details { class:"panel transcript-usage",
-            summary { "Model usage · {total.label()}" }
+            summary { "Model usage · {label(total)}" }
             p { "Usage through the last reported turn. Output includes reasoning. Turn estimates use current list prices. A provider’s reported cost takes precedence in totals." }
             for (seat, name, subtotal) in seats {
                 h3 { style:"--seat: var(--seat-{seat % 6})",
                     span { class:"seat-dot" } "P{seat + 1} · {name}"
-                    if subtotal.tokens > 0 { " · {subtotal.label()}" } else { " · No usage reported" }
+                    if subtotal.tokens() > 0 || subtotal.cost().is_some() { " · {label(subtotal)}" } else { " · No usage reported" }
                 }
-                if subtotal.tokens > 0 {
+                if subtotal.tokens() > 0 || subtotal.cost().is_some() {
                     div { class:"usage-scroll",
                         table { "aria-label":"Model usage for {name}",
                             thead { tr {
@@ -191,6 +109,7 @@ mod tests {
     use super::*;
     use crate::transcript::{Page, Timeline, tests::entry};
     use dominion_protocol::lobby::InferenceSpeed;
+    use dominion_protocol::transcript::TranscriptKind as Kind;
 
     #[test]
     fn retries_and_shared_game_lines_keep_each_seats_usage_once() {
@@ -228,16 +147,25 @@ mod tests {
         };
         timeline.merge(page.clone());
         timeline.merge(page);
+        let rows = timeline.usage.summaries();
+        let totals = usage_totals(&rows, None);
+        assert_eq!(totals.input(), 3720);
+        assert_eq!(totals.output, 280);
+        assert_eq!(totals.reasoning, 200);
+        assert_eq!(totals.reported_micros, Some(35000));
+        assert_eq!(totals.fallback_micros, Some(25000));
+        assert_eq!(totals.list_micros, Some(75000));
+        assert_eq!(totals.unpriced_tokens, 1000);
         assert_eq!(
-            timeline.usage.totals(Some(0)).label(),
+            label(usage_totals(&rows, Some(0))),
             "3,000 tokens · $0.060 reported + estimated"
         );
         assert_eq!(
-            timeline.usage.totals(Some(1)).label(),
+            label(usage_totals(&rows, Some(1))),
             "1,000 tokens · Unpriced"
         );
         assert_eq!(
-            timeline.usage.totals(None).label(),
+            label(usage_totals(&rows, None)),
             "4,000 tokens · $0.060 reported + estimated · Some usage unpriced"
         );
     }

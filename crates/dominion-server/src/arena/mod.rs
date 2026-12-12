@@ -337,6 +337,7 @@ pub struct Arena {
     stats_generation: std::sync::atomic::AtomicU64,
     /// Cached snapshot of finished games (via `history`) + `game_stats` for fast stats queries.
     stats_cache: Mutex<Option<records::StatsCache>>,
+    pub(crate) prices: crate::usage::PriceCache,
 }
 
 pub(crate) type StartCheck = dyn Fn(&dominion_engine::GameConfig, &crate::hub::Meta) -> std::result::Result<(), String>
@@ -416,6 +417,7 @@ impl Arena {
             start_checks: Mutex::default(),
             stats_generation: std::sync::atomic::AtomicU64::new(0),
             stats_cache: Mutex::new(None),
+            prices: Default::default(),
         });
         let (on_end, users, ratings, announce) = (
             Arc::downgrade(&arena),
@@ -630,9 +632,8 @@ impl Arena {
     /// Called every few seconds.
     pub fn sweep(&self) {
         self.hub.notice_presence();
-        for (seat, cause) in self.hub.overdue() {
-            let _ = self.hub.resign(&seat, cause);
-        }
+        self.hub.retry_snapshots();
+        self.hub.forfeit_overdue();
         let changed = {
             let mut state = lock(&self.state);
             let left = state.drop_absent(&self.db);

@@ -24,7 +24,10 @@ test:
 build:
     cargo build --workspace
 
-check: fmt-check clippy test
+test-web-finalizer:
+    python3 -B tools/test_finalize_web.py
+
+check: fmt-check clippy test-web-finalizer test
 
 # Write the example streams of protocol/events.md again from the current code.
 events-examples:

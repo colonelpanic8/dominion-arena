@@ -5,16 +5,36 @@
 
 use super::Result;
 use dominion_protocol::lobby::{History, Matchup, PastGame, PastPlayer, PlayedBy, Venue};
+use std::cmp::Reverse;
 use std::collections::HashMap;
+
+/// A timestamp alone excludes all games at that time. A page cursor resumes
+/// within ties in ascending game ID order.
+#[derive(Clone, Debug)]
+pub struct Cursor {
+    pub before: u64,
+    pub after_id: Option<String>,
+}
+impl From<u64> for Cursor {
+    fn from(before: u64) -> Self {
+        Self {
+            before,
+            after_id: None,
+        }
+    }
+}
+
+fn key_of(game: &PastGame) -> (Reverse<u64>, &str) {
+    (Reverse(game.ended), &game.id)
+}
 
 /// One place finished games are kept.
 pub trait GameSource: Send + Sync {
     /// Where its games were played.
     fn venue(&self) -> Venue;
 
-    /// Up to `limit` of its games that ended before `before`, newest first: account
-    /// `user`'s, or everyone's.
-    fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>>;
+    /// Up to `limit` games after the cursor, ordered by end time descending then ID ascending.
+    fn page(&self, user: Option<&str>, cursor: &Cursor, limit: usize) -> Result<Vec<PastGame>>;
 
     /// How many games account `user` played.
     fn count(&self, user: &str) -> Result<u32>;
@@ -99,28 +119,29 @@ impl HistoryModel {
         HistoryModel { sources }
     }
 
-    /// Up to `limit` games `ask` admits that ended before `before`, newest first, and
-    /// where to go on from.
-    pub fn find(&self, ask: &Ask<'_>, before: u64, limit: usize) -> Result<History> {
+    /// Up to `limit` matches beyond the cursor, and where to resume the scan.
+    pub fn find(&self, ask: &Ask<'_>, before: impl Into<Cursor>, limit: usize) -> Result<History> {
+        let before = before.into();
         let text = ask
             .text
             .map(|t| t.trim().to_lowercase())
             .filter(|t| !t.is_empty());
         let mut found = vec![];
-        // The oldest moment every source has been read back to.
-        let mut frontier: Option<u64> = None;
+        // The last key reached by every source that still has unread games.
+        let mut frontier: Option<(Reverse<u64>, String)> = None;
         for source in &self.sources {
             if ask.venue.is_some_and(|v| v != source.venue()) {
                 continue;
             }
-            let mut cursor = before;
+            let mut cursor = before.clone();
             let (mut read, mut matched) = (0, 0);
             let complete = loop {
-                let page = source.page(ask.user, cursor, PAGE.min(SCAN - read))?;
+                let page = source.page(ask.user, &cursor, PAGE.min(SCAN - read))?;
                 let full = page.len() == PAGE.min(SCAN - read);
                 read += page.len();
                 for mut game in page {
-                    cursor = game.ended;
+                    cursor.before = game.ended;
+                    cursor.after_id = Some(game.id.clone());
                     if let Some(complete) = ask.complete {
                         complete(&mut game);
                     }
@@ -140,28 +161,46 @@ impl HistoryModel {
                 }
             };
             if !complete {
-                frontier = Some(frontier.map_or(cursor, |f| f.max(cursor)));
+                let end = (Reverse(cursor.before), cursor.after_id.unwrap());
+                if frontier.as_ref().is_none_or(|f| end < *f) {
+                    frontier = Some(end);
+                }
             }
         }
-        found.retain(|g| frontier.is_none_or(|f| g.ended >= f));
-        found.sort_by(|a, b| b.ended.cmp(&a.ended).then_with(|| a.id.cmp(&b.id)));
+        if let Some((time, id)) = &frontier {
+            found.retain(|g| key_of(g) <= (*time, id.as_str()));
+        }
+        found.sort_by(|a, b| key_of(a).cmp(&key_of(b)));
         let next = if found.len() >= limit {
             found.truncate(limit);
-            found.last().map(|g| g.ended)
+            found.last().map(|g| (Reverse(g.ended), g.id.clone()))
         } else {
             frontier
         };
-        Ok(History { games: found, next })
+        let (next, next_id) = next
+            .map(|(Reverse(t), id)| (Some(t), Some(id)))
+            .unwrap_or_default();
+        Ok(History {
+            games: found,
+            next,
+            next_id,
+        })
     }
 
     /// Every game `ask` admits, newest first.
     pub fn all(&self, ask: &Ask<'_>) -> Result<Vec<PastGame>> {
-        let (mut games, mut before) = (vec![], u64::MAX);
+        let mut games = vec![];
+        let mut cursor = Cursor::from(u64::MAX);
         loop {
-            let page = self.find(ask, before, PAGE)?;
+            let page = self.find(ask, cursor, PAGE)?;
             games.extend(page.games);
             match page.next {
-                Some(next) => before = next,
+                Some(before) => {
+                    cursor = Cursor {
+                        before,
+                        after_id: page.next_id,
+                    }
+                }
                 None => return Ok(games),
             }
         }
@@ -254,25 +293,26 @@ mod tests {
             self.venue
         }
 
-        fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>> {
+        fn page(&self, user: Option<&str>, cursor: &Cursor, limit: usize) -> Result<Vec<PastGame>> {
             let theirs = |g: &&PastGame| {
                 user.is_none_or(|u| g.players.iter().any(|p| p.account.as_deref() == Some(u)))
             };
-            let games = self
-                .games
-                .iter()
-                .filter(theirs)
-                .filter(|g| g.ended < before);
+            let games = self.games.iter().filter(theirs).filter(|g| {
+                g.ended < cursor.before
+                    || (g.ended == cursor.before
+                        && cursor.after_id.as_ref().is_some_and(|id| g.id > *id))
+            });
             Ok(games.take(limit).cloned().collect())
         }
 
         fn count(&self, user: &str) -> Result<u32> {
-            Ok(self.page(Some(user), u64::MAX, usize::MAX)?.len() as u32)
+            Ok(self.page(Some(user), &u64::MAX.into(), usize::MAX)?.len() as u32)
         }
     }
 
     fn game(venue: Venue, ended: u64, players: &[&str], card: &str, rated: bool) -> PastGame {
         PastGame {
+            usage: vec![],
             id: format!("{venue:?}{ended}"),
             venue,
             arranged: None,
@@ -382,6 +422,63 @@ mod tests {
             .collect();
         all.sort_by(|a, b| b.cmp(a));
         assert_eq!(seen, all);
+    }
+
+    #[test]
+    fn equal_end_times_survive_source_pages_merge_and_empty_scan_pages() {
+        let source = |venue, start| Fake {
+            venue,
+            games: (start..=2100)
+                .step_by(2)
+                .map(|i| {
+                    let mut row = game(
+                        venue,
+                        555,
+                        &["Ada"],
+                        if i >= 2050 { "Witch" } else { "Village" },
+                        false,
+                    );
+                    row.id = format!("g{i:04}");
+                    row
+                })
+                .collect(),
+        };
+        let model = HistoryModel::new(vec![
+            Box::new(source(Venue::Arena, 0)),
+            Box::new(source(Venue::Official, 1)),
+        ]);
+        for user in [None, Some("ada")] {
+            let ask = Ask {
+                user,
+                ..Ask::default()
+            };
+            let ids = |ask: &Ask<'_>| {
+                model
+                    .all(ask)
+                    .unwrap()
+                    .into_iter()
+                    .map(|g| g.id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                ids(&ask),
+                (0..=2100).map(|i| format!("g{i:04}")).collect::<Vec<_>>()
+            );
+            assert!(model.find(&ask, 555, 1).unwrap().games.is_empty());
+            let rare = Ask {
+                text: Some("Witch"),
+                ..ask
+            };
+            let first = model.find(&rare, u64::MAX, 1).unwrap();
+            assert!(first.games.is_empty());
+            assert_eq!(first.next_id.as_deref(), Some("g1998"));
+            assert_eq!(
+                ids(&rare),
+                (2050..=2100)
+                    .map(|i| format!("g{i:04}"))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

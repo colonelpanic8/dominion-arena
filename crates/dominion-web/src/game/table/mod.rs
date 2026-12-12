@@ -1,6 +1,6 @@
 //! The graphical table, laid out and behaving like dominion.games' game screen: player
 //! bars and basic piles on the left, the kingdom with the play row under it, the status
-//! bar and buttons, your hand at the bottom and the log on the right, every zone a box
+//! bar and buttons, your hand at the bottom and the log beside or below the board. Each zone is a box
 //! measured from the window ([`layout`]). It draws the [`board`](super::board) model and
 //! answers through the [`interaction`](super::interaction) model: every target of the
 //! open decision has one [`Spot`] where it is clicked.
@@ -192,6 +192,23 @@ pub enum DecksView {
     Counts,
 }
 
+/// How long the pointer must rest on a card name before its preview opens.
+const HOVER_DELAY_MS: u32 = 400;
+
+/// A card preview opened by an extended hover on a card name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoveredCard {
+    pub name: String,
+    pub at: (f64, f64),
+}
+
+#[derive(Clone, Debug, Default)]
+struct HoverPending {
+    token: u64,
+    card: Option<HoveredCard>,
+    task: Option<dioxus::core::Task>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Run {
     run: TreasureRun,
@@ -207,6 +224,9 @@ pub struct TableCtx {
     pub selection: Memo<Selection>,
     /// The card shown in the study view.
     pub studied: Signal<Option<String>>,
+    /// The card preview shown from an extended hover on a card name.
+    pub hovered: Signal<Option<HoveredCard>>,
+    hover_pending: Signal<HoverPending>,
     /// The window a tab or pile opened, and whether a click keeps it open.
     pub popup: Signal<Option<(Popup, bool)>>,
     /// The opponent whose hand, deck and discard peek in from the top, when chosen.
@@ -531,6 +551,7 @@ impl TableCtx {
     }
 
     pub fn study(&self, name: &str) {
+        self.hover_clear();
         let mut s = self.studied;
         s.set(Some(name.to_string()));
     }
@@ -542,8 +563,103 @@ impl TableCtx {
         }
     }
 
+    /// Starts waiting to preview `name` after an extended hover at `(x, y)`. Returns a
+    /// token for `hover_move` and `hover_leave` (0 if suppressed).
+    pub fn hover_enter(&self, name: &str, x: f64, y: f64) -> u64 {
+        if self.studied.peek().is_some() {
+            return 0;
+        }
+        let mut pending = self.hover_pending;
+        let mut hovered = self.hovered;
+        let studied = self.studied;
+        let token = {
+            let mut p = pending.write();
+            if let Some(t) = p.task.take() {
+                t.cancel();
+            }
+            p.token = p.token.wrapping_add(1).max(1);
+            p.card = Some(HoveredCard {
+                name: name.to_string(),
+                at: (x.round(), y.round()),
+            });
+            p.token
+        };
+        if hovered.peek().is_some() {
+            hovered.set(None);
+        }
+        let task = spawn(async move {
+            platform::sleep(HOVER_DELAY_MS).await;
+            if studied.try_peek().is_ok_and(|s| s.is_some()) {
+                return;
+            }
+            let card = pending
+                .try_peek()
+                .ok()
+                .and_then(|p| (p.token == token).then(|| p.card.clone()).flatten());
+            if let Some(card) = card
+                && let Ok(mut h) = hovered.try_write()
+            {
+                *h = Some(card);
+            }
+        });
+        if let Ok(mut p) = pending.try_write()
+            && p.token == token
+        {
+            p.task = Some(task);
+        }
+        token
+    }
+
+    /// Updates the pointer position while waiting for a hovered card preview to open.
+    pub fn hover_move(&self, token: u64, x: f64, y: f64) {
+        if self.hovered.peek().is_some() {
+            return;
+        }
+        let mut pending = self.hover_pending;
+        let mut p = pending.write();
+        if p.token == token
+            && let Some(card) = p.card.as_mut()
+        {
+            card.at = (x.round(), y.round());
+        }
+    }
+
+    /// Ends the hover identified by `token`, cancelling its delay or hiding its preview.
+    pub fn hover_leave(&self, token: u64) {
+        if self
+            .hover_pending
+            .try_peek()
+            .is_ok_and(|p| p.token == token)
+        {
+            self.hover_clear();
+        }
+    }
+
+    /// Cancels any pending card-name hover and hides its preview.
+    pub fn hover_clear(&self) {
+        let mut pending = self.hover_pending;
+        let mut hovered = self.hovered;
+        let Ok(mut p) = pending.try_write() else {
+            return;
+        };
+        let shown = hovered.try_peek().is_ok_and(|h| h.is_some());
+        if !shown && p.card.is_none() && p.task.is_none() {
+            return;
+        }
+        if let Some(t) = p.task.take() {
+            t.cancel();
+        }
+        p.token = p.token.wrapping_add(1).max(1);
+        p.card = None;
+        drop(p);
+        if shown && let Ok(mut h) = hovered.try_write() {
+            *h = None;
+        }
+    }
+
     /// Opens a window; a click on what is already open closes it.
     pub fn open(&self, p: Popup) {
+        self.hover_clear();
         let mut popup = self.popup;
         let same = popup
             .peek()
@@ -568,6 +684,7 @@ impl TableCtx {
     }
 
     pub fn close(&self) {
+        self.hover_clear();
         let mut popup = self.popup;
         popup.set(None);
     }
@@ -578,6 +695,7 @@ impl TableCtx {
     }
 
     fn key(&self, key: &str) {
+        self.hover_clear();
         match key {
             "Enter" => self.confirm(),
             "Escape" => {
@@ -629,15 +747,9 @@ fn table_css(assets: &crate::assets::AssetDb, background: &str) -> String {
     let bg = format!("images/large/{background}.webp");
     for (name, path) in [
         ("bg", bg.as_str()),
-        ("btn-copper", "images/materials/copper_button.jpg"),
-        ("btn-gold", "images/materials/gold_button.jpg"),
-        ("btn-stone", "images/materials/stone_button.png"),
-        ("tab", "images/elements/tab-bg.png"),
-        ("tab-active", "images/elements/active-tab-bg.png"),
         ("trash-mat", "images/mats/trash_mat.png"),
         ("tavern-mat", "images/mats/tavern_mat.png"),
         ("exile-mat", "images/mats/exile_mat.png"),
-        ("counter", "images/elements/card-counter.png"),
         ("coin", "images/elements/coin.png"),
         ("potion", "images/elements/potion-square.png"),
         ("debt", "images/elements/debt_130.png"),
@@ -813,6 +925,8 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         sel: sel_sig,
         selection,
         studied: Signal::new(None),
+        hovered: Signal::new(None),
+        hover_pending: Signal::new(HoverPending::default()),
         popup: Signal::new(None),
         chosen_opponent: Signal::new(None),
         decks_view: Signal::new(DecksView::default()),
@@ -962,11 +1076,13 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
             "data-decision": ui_now.as_ref().map(|u| u.decision.id.clone()).unwrap_or_default(),
             "data-seat": seat.map(|s| s.to_string()).unwrap_or_default(),
             onclick: move |_| {
+                ctx.hover_clear();
                 let locked = ctx.popup.peek().as_ref().is_some_and(|(_, l)| *l);
                 if locked {
                     ctx.close();
                 }
             },
+            onmouseleave: move |_| ctx.hover_clear(),
             div { class: "dt-bg" }
             supply::SupplyArea { board: b.clone(), g: g.clone(), ui: ui_now.clone() }
             players::Opponents { board: b.clone(), g: g.clone() }
@@ -1046,6 +1162,7 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                 side::GameOver { board: b.clone() }
             }
             super::menu::ResignDialog {}
+            pieces::HoverLayer { side: g.side }
             pieces::StudyLayer {}
             motion::GhostPool { flight }
         }

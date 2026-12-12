@@ -115,7 +115,6 @@ body:has(.lb-page) .topbar { display: none; }
 @media (aspect-ratio > 6/5) {
   .lb-page:not(.lb-score-page) .lb-tabs { justify-content: flex-start; padding-top: 20vh; }
   .lb-tab[data-tab] { height: min(6.6vh, 3.3rem); }
-  .lb-tab[data-tab="cardlists"] { margin-top: 1.6vh; }
   .lb-tab[data-tab] .lb-tab-button { display: flex; align-items: center; gap: .75em; padding-left: 1.45vw; }
 }
 /* Who is signed in, at the foot of the tab column: their card and Log out, or Log in. */
@@ -1189,7 +1188,7 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-board .lb-board-line { min-width: 44rem; }
 .lb-board .lb-board-line:is(.lb-board-official, .lb-board-online) { min-width: 51rem; }
 .lb-page .lb-board-line { box-sizing: border-box; }
-.lb-board :is(.lb-fieldset-title, .lb-board-foot) { position: sticky; left: 0; }
+.lb-board :is(.lb-fieldset-title, .lb-board-filters, .lb-board-foot) { position: sticky; left: 0; }
 
 .lb-board-line {
   display: grid;
@@ -2276,3 +2275,26 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   font: 2.4vh var(--num);
   color: var(--gold);
 }
+
+/* Public model usage in History and Stats. */
+.lb-history-cost { flex: none; margin-left: auto; color: var(--gold-pale); font-variant-numeric: tabular-nums; }
+.lb-usage { flex: none; min-width: 0; border-block: 1px solid var(--line-soft); }
+.lb-usage > summary { cursor: pointer; color: var(--gold); font-weight: 700; padding-block: var(--gap); }
+.lb-usage-content { display: flex; flex: none; flex-direction: column; gap: var(--gap); min-width: 0; padding-block: var(--gap); }
+.lb-usage-content .lb-stats-kpi { overflow-wrap: anywhere; }
+.lb-usage-content a, .lb-usage-mean { color: var(--gold-pale); }
+.lb-usage-mix { display: flex; height: .65rem; border-radius: var(--radius); overflow: hidden; }
+.lb-usage-fresh { background: var(--seat-0); }
+.lb-usage-read { background: var(--good); }
+.lb-usage-write { background: var(--gold); }
+.lb-usage-out { background: var(--ember); }
+.lb-usage-key { display: flex; flex-wrap: wrap; gap: .4em 1em; color: var(--text-soft); font-size: .88rem; }
+.lb-usage-key i { display: inline-block; margin-right: .4em; width: .65em; height: .65em; border-radius: 50%; }
+.lb-usage-scroll { overflow: auto; max-height: 48vh; }
+.lb-usage-scroll table { border-spacing: 0; width: 100%; font: .88rem var(--ui); font-variant-numeric: tabular-nums; }
+.lb-usage-scroll :is(th, td) { padding: .55em .8em; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line-soft); }
+.lb-usage-scroll th { background: var(--panel-2); position: sticky; }
+.lb-usage-scroll th:first-child { left: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: min(10rem, 30vw); max-width: 15rem; }
+.lb-usage-scroll thead th { top: 0; z-index: 1; color: var(--gold); }
+.lb-usage-scroll thead th:first-child { z-index: 2; }
+.lb-usage-note { margin: 0; color: var(--text-muted); font-size: .84rem; line-height: 1.45; }

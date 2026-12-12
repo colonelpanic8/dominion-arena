@@ -3,7 +3,7 @@
 
 mod analyst;
 mod opening;
-mod usage;
+pub(crate) mod usage;
 
 use crate::api;
 use crate::app::Route;
@@ -39,7 +39,7 @@ pub struct Timeline {
     pub blocks: Vec<Rc<Block>>,
     pub next: u64,
     index: HashMap<String, usize>,
-    usage: usage::Ledger,
+    usage: dominion_protocol::transcript::UsageLedger,
 }
 
 impl Timeline {

@@ -1,7 +1,5 @@
-//! Where everything on the table goes, in pixels, from the window's size: dominion.games'
-//! layout, in which every zone is a fixed box measured in hundredths of the window's
-//! height (cards scale with it) and width (horizontal ranges). Pure, so that the worst
-//! boards are checked natively.
+//! Table zones in pixels. On wide screens, units follow the window's width and
+//! height. In portrait, the board gets the whole width and the log sits below it.
 
 /// Height over width of a full card, a mini (pile: art and name), a landscape and a
 /// micro strip.
@@ -95,7 +93,7 @@ pub struct Row {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Geometry {
-    /// 1vw and 1vh in pixels.
+    /// Units for horizontal ranges and card heights in pixels.
     pub vw: f64,
     pub vh: f64,
     /// Basic piles: the Victory column top to bottom, then the Treasure column.
@@ -138,7 +136,7 @@ pub struct Geometry {
     pub opp_hand_h: f64,
     /// [`Shape::spectator`]: the active opponent's area is drawn the right way up.
     pub spectator: bool,
-    /// The right-hand column: its tabs, and the pane of the one picked.
+    /// The tabs and active pane beside or below the board.
     pub side: Rect,
 }
 
@@ -482,8 +480,15 @@ fn kingdom_layout(shape: &Shape, b: Rect) -> (Vec<Rect>, Vec<Rect>, Vec<Rect>) {
 
 /// The whole table for a window of `width` × `height` pixels.
 pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
-    let vw = width.max(1.0) / 100.0;
-    let vh = height.max(1.0) / 100.0;
+    // In portrait the board's 77 columns fill the width. Leave room underneath
+    // for the log and cap the card scale so controls still fit across the board.
+    let stacked = width < height;
+    let (vw, vh) = if stacked {
+        let vw = width.max(1.0) / (100.0 - RIGHT_COLUMN);
+        (vw, (height * 0.72 / 100.0).min(vw))
+    } else {
+        (width.max(1.0) / 100.0, height.max(1.0) / 100.0)
+    };
     let opps = shape.opponents;
     let base_rows = shape.victory.max(shape.treasures).max(1) as f64;
     let bw = (50.0 * vh / base_rows / MINI).min(7.5 * vw);
@@ -513,12 +518,12 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         (false, true, false) => 10.0,
     };
     // Lowered, it ends above the status bar (dominion.games lets the two overlap).
-    let height = match (shape.lowered && opps > 0, spec) {
+    let kingdom_height = match (shape.lowered && opps > 0, spec) {
         (true, _) => 65.0 - top,
         (false, true) => 30.0,
         (false, false) => 35.0,
     };
-    let kingdom_box = Rect::new(r, top * vh, right - r, height * vh);
+    let kingdom_box = Rect::new(r, top * vh, right - r, kingdom_height * vh);
     let (kingdom, landscapes, non_supply) = kingdom_layout(shape, kingdom_box);
 
     let play_y = match (shape.lowered, spec) {
@@ -530,9 +535,9 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
     let hand_h = if spec { 20.0 } else { 24.5 } * vh;
     // Watched, the active opponent's piles and hand lie face up below the top edge.
     let opp_y = if spec { 4.0 } else { -10.0 } * vh;
-    let your_card_h = 18.0 * vh;
+    let your_card_h = (18.0 * vh).min(7.25 * vw * FULL);
     let your_card_w = your_card_h / FULL;
-    let your_bar_y = (79.5 * vh).max(base_y + base_rows * bh);
+    let your_bar_y = (if stacked { 75.0 } else { 79.5 } * vh).max(base_y + base_rows * bh);
     let your_piles_y = your_bar_y + 6.5 * vh;
     let opp_card_h = 17.0 * vh;
     let opp_card_w = opp_card_h / FULL;
@@ -578,7 +583,11 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         opp_hand_y: if spec { 3.5 } else { -12.0 } * vh,
         opp_hand_h: if spec { 18.0 } else { 20.0 } * vh,
         spectator: spec,
-        side: Rect::new(right, 0.0, RIGHT_COLUMN * vw, 100.0 * vh),
+        side: if stacked {
+            Rect::new(0.0, 100.0 * vh, width, height - 100.0 * vh)
+        } else {
+            Rect::new(right, 0.0, RIGHT_COLUMN * vw, 100.0 * vh)
+        },
     }
 }
 
@@ -639,6 +648,34 @@ pub fn study_members(n: usize, study_x: f64, vh: f64) -> Vec<Rect> {
             Rect::new(left + col as f64 * step, top + row as f64 * (h + gap), w, h)
         })
         .collect()
+}
+
+/// Where a hovered card preview sits on screen: beside the side column's left edge (or
+/// above it in the stacked portrait layout) when the pointer is inside the side pane so
+/// it never covers the log, else beside the pointer. Kept inside the viewport with a
+/// small margin to spare.
+pub fn hover_card_rect(at: (f64, f64), landscape: bool, side: Rect, viewport: (f64, f64)) -> Rect {
+    let (x, y) = at;
+    let (vw, vh) = viewport;
+    let margin = 8.0;
+    let ratio = if landscape { WIDE } else { FULL };
+    let base_w: f64 = if landscape { 420.0 } else { 280.0 };
+    let max_w = (vw - 2.0 * margin).max(1.0);
+    let max_h = (vh - 2.0 * margin).max(1.0);
+    let w = base_w.min(max_w).min(max_h / ratio);
+    let h = w * ratio;
+    let (left, top) = if side.x > 0.0 && x >= side.x {
+        (side.x - 12.0 - w, y - h / 2.0)
+    } else if side.y > 0.0 && y >= side.y {
+        (x - w / 2.0, side.y - 12.0 - h)
+    } else if x + 18.0 + w <= vw - margin {
+        (x + 18.0, y - h / 2.0)
+    } else {
+        (x - 18.0 - w, y - h / 2.0)
+    };
+    let left = left.min(vw - w - margin).max(margin);
+    let top = top.min(vh - h - margin).max(margin);
+    Rect::new(left, top, w, h)
 }
 
 #[cfg(test)]
@@ -819,6 +856,20 @@ mod tests {
     }
 
     #[test]
+    fn portrait_keeps_the_hand_and_phase_controls_clear_of_the_log() {
+        for (w, h) in [(320.0, 568.0), (390.0, 844.0), (768.0, 1024.0)] {
+            let g = geometry(w, h, &shape(10, 2, 0));
+            assert_eq!(g.side.w, w);
+            assert!((g.side.bottom() - h).abs() < 0.1);
+            assert!(g.hand_y + g.hand_h < g.side.y);
+            assert!(g.your_deck.right() <= g.hand_x);
+            assert!(g.your_deck.bottom() <= g.side.y);
+            assert!(g.end_button.x - g.status.x >= 30.0 * g.vh);
+            assert!(g.status.right() <= w && g.status.bottom() <= g.hand_y);
+        }
+    }
+
+    #[test]
     fn rows_stay_in_their_range() {
         let g = geometry(1280.0, 720.0, &shape(10, 0, 0));
         for n in [1, 5, 9, 20] {
@@ -856,5 +907,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hovered_log_card_sits_beside_the_log_column_inside_the_viewport() {
+        let g = geometry(1280.0, 800.0, &shape(10, 0, 0));
+        // Hovering inside the log column puts the preview to its left, never covering it.
+        let r = hover_card_rect((1100.0, 400.0), false, g.side, (1280.0, 800.0));
+        assert!(r.right() <= g.side.x - 11.9, "{r:?} side={:?}", g.side);
+        assert!(r.x >= 8.0 && r.y >= 8.0 && r.bottom() <= 792.0, "{r:?}");
+        // Hovering near the bottom clamps vertically inside the viewport.
+        let low = hover_card_rect((1100.0, 780.0), false, g.side, (1280.0, 800.0));
+        assert!(low.bottom() <= 792.0 + 1e-6 && low.y >= 8.0, "{low:?}");
+        // Landscapes keep their wider aspect ratio and stay beside the log.
+        let wide = hover_card_rect((1100.0, 300.0), true, g.side, (1280.0, 800.0));
+        assert!(
+            wide.w > wide.h && wide.right() <= g.side.x - 11.9,
+            "{wide:?}"
+        );
+        // Hovering outside the side column places the card beside the pointer.
+        let table = hover_card_rect((300.0, 300.0), false, g.side, (1280.0, 800.0));
+        assert!((table.x - 318.0).abs() < 0.01, "{table:?}");
+        // In stacked portrait layout, hovering the bottom log pane puts the preview above it.
+        let portrait = geometry(720.0, 1100.0, &shape(10, 0, 0));
+        assert_eq!(portrait.side.x, 0.0);
+        assert!(portrait.side.y > 0.0);
+        let above = hover_card_rect(
+            (360.0, portrait.side.y + 80.0),
+            false,
+            portrait.side,
+            (720.0, 1100.0),
+        );
+        assert!(
+            above.bottom() <= portrait.side.y - 11.9 && above.y >= 8.0,
+            "{above:?} side={:?}",
+            portrait.side
+        );
+        // Even on a tiny viewport, the preview scales to stay on screen.
+        let tiny = hover_card_rect(
+            (450.0, 200.0),
+            false,
+            Rect::new(385.0, 0.0, 115.0, 400.0),
+            (500.0, 400.0),
+        );
+        assert!(
+            tiny.x >= 8.0 && tiny.right() <= 492.0 && tiny.y >= 8.0 && tiny.bottom() <= 392.0,
+            "{tiny:?}"
+        );
     }
 }

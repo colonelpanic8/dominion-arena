@@ -35,6 +35,7 @@ enum StatsSubTab {
     Overview,
     Cards,
     Players,
+    Usage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,6 +258,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
             StatsSubTab::Overview => 0,
             StatsSubTab::Cards => 1,
             StatsSubTab::Players => 2,
+            StatsSubTab::Usage => 3,
         }
     };
 
@@ -271,12 +273,14 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                 "Overview".to_string(),
                                 "Card Meta".to_string(),
                                 "Players & Agents".to_string(),
+                                "Model usage".to_string(),
                             ],
                             on: tab_on,
                             onpick: move |i| {
                                 sub.set(match i {
                                     1 => StatsSubTab::Cards,
                                     2 => StatsSubTab::Players,
+                                    3 => StatsSubTab::Usage,
                                     _ => StatsSubTab::Overview,
                                 });
                                 if viewing {
@@ -352,6 +356,11 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                             on_filter_with: move |card: String| {
                                                 put_term(&mut cards.write(), BoardTerm::has(card));
                                             },
+                                        }
+                                    },
+                                    StatsSubTab::Usage => rsx! {
+                                        div { class: "lb-stats-scroll",
+                                            super::usage::UsageReport { usage: stats.usage, games: stats.overview.games }
                                         }
                                     },
                                     StatsSubTab::Players => rsx! {
@@ -1423,6 +1432,13 @@ fn PlayerStatsBody(stats: PlayerStats) -> Element {
                 label: "Turn Order (2p)",
                 value: format!("1st {} · 2nd {}", fmt_pct(p1_wr), fmt_pct(p2_wr)),
                 sub: format!("{} as P1 · {} as P2", o.first_seat_games, o.second_seat_games),
+            }
+        }
+
+        if stats.usage.all.games > 0 {
+            details { class: "lb-usage",
+                summary { "Model usage · {crate::transcript::usage::label(stats.usage.all.totals)}" }
+                super::usage::UsageReport { usage: stats.usage.clone(), games: o.games }
             }
         }
 

@@ -8,9 +8,9 @@ use crate::hub::{Ended, Hub, lock, now_ms};
 use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    KeptAccount, Leader, Leaderboard, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
-    Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind,
-    Venue,
+    KeptAccount, Leader, Leaderboard, LeaderboardQuery, OfficialName, OfficialPlayer, PastGame,
+    PastPlayer, PlayedBy, Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter,
+    Source, UserKind, Venue,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -331,8 +331,15 @@ impl Arena {
             player: q.player.as_deref(),
             complete: Some(&complete),
         };
-        let before = q.before.unwrap_or(u64::MAX);
-        (self.history).find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))
+        let before = history::Cursor {
+            before: q.before.unwrap_or(u64::MAX),
+            after_id: q.after_id.clone(),
+        };
+        let mut page = self
+            .history
+            .find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))?;
+        self.add_usage(&mut page.games)?;
+        Ok(page)
     }
 
     /// A player's record against everyone they played, over their finished games `q`
@@ -354,9 +361,10 @@ impl Arena {
         })
     }
 
-    /// The rated players, best first.
-    pub fn leaderboard(&self, limit: usize) -> Result<Leaderboard> {
-        let leaders = self.db.leaders(limit.clamp(1, 200))?;
+    /// The rated players `q` asks for, best first.
+    pub fn leaderboard(&self, q: &LeaderboardQuery) -> Result<Leaderboard> {
+        let limit = q.limit.unwrap_or(50).clamp(1, 200);
+        let leaders = self.db.leaders(q.only, limit)?;
         let scale = self.skill_scale();
         let setups = lock(&self.state).house.setups();
         let mut players = vec![];
@@ -413,6 +421,7 @@ impl Arena {
         let mut games = self.history.all(&Ask::default())?;
         let setups = lock(&self.state).house.setups();
         complete_agents(&mut games, &setups);
+        self.add_usage(&mut games)?;
         let activities = self.db.game_stats_map(crate::stats::STATS_VERSION)?;
         let games = Arc::new(games);
         let activities = Arc::new(activities);
@@ -430,27 +439,37 @@ impl Arena {
         Ok((games, activities))
     }
 
-    /// Indexes per-game activity in `game_stats` for any finished Arena game on disk whose
-    /// stats row is missing or older than [`crate::stats::STATS_VERSION`]. Missing or
-    /// unreadable snapshots are marked skipped at this version so startup does not retry
-    /// them forever. Returns how many games were indexed.
+    /// Returns the number of games indexed. Leave failures eligible for the next run.
     pub fn index_game_stats(&self) -> Result<usize> {
-        let ids = self
-            .db
-            .arena_games_needing_stats(crate::stats::STATS_VERSION)?;
-        let mut indexed = 0;
+        use crate::hub::ActivityError;
+        let version = crate::stats::STATS_VERSION;
+        let ids = self.db.arena_games_needing_stats(version)?;
+        let (mut indexed, mut missing, mut unreadable, mut invalid) = (0, 0, 0, 0);
         for id in ids {
             match self.hub.game_activity(&id) {
-                Some(activity) => {
-                    self.db
-                        .set_game_stats(&id, crate::stats::STATS_VERSION, &activity)?;
+                Ok(activity) => {
+                    if let Err(error) = self.db.set_game_stats(&id, version, &activity) {
+                        if indexed > 0 {
+                            self.invalidate_stats();
+                        }
+                        return Err(error);
+                    }
                     indexed += 1;
                 }
-                None => {
-                    self.db
-                        .mark_game_stats_skipped(&id, crate::stats::STATS_VERSION)?;
+                Err(ActivityError::Missing) => missing += 1,
+                Err(error) => {
+                    match error {
+                        ActivityError::Read(_) => unreadable += 1,
+                        _ => invalid += 1,
+                    }
+                    eprintln!("indexing stats for {id}: {error}");
                 }
             }
+        }
+        if missing + unreadable + invalid > 0 {
+            eprintln!(
+                "stats skipped {missing} missing, {unreadable} unreadable, {invalid} invalid snapshots"
+            );
         }
         if indexed > 0 {
             self.invalidate_stats();
@@ -636,6 +655,7 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
     // A game made directly has accounts only in the seats the server's agents played.
     let agents = record.players.iter().any(|p| p.kind.is_some());
     PastGame {
+        usage: vec![],
         venue,
         arranged: match record.source {
             Source::Automatch => Some(Arranged::Automatch),
@@ -709,8 +729,13 @@ impl GameSource for ArenaRecords {
         Venue::Arena
     }
 
-    fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>> {
-        let records = self.db.games(Venue::Arena, user, before, limit)?;
+    fn page(
+        &self,
+        user: Option<&str>,
+        cursor: &super::history::Cursor,
+        limit: usize,
+    ) -> Result<Vec<PastGame>> {
+        let records = self.db.games(Venue::Arena, user, cursor, limit)?;
         let games = records.into_iter().map(|r| {
             let mut game = past_game(r, Venue::Arena, &|name| recall(&self.db, name));
             game.open = self.hub.meta(&game.id).is_ok();

@@ -16,7 +16,8 @@ use crate::platform;
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use dominion_protocol::lobby::{
-    Arranged, HeadToHeadQuery, HistoryQuery, Matchup, PastGame, PastPlayer, PlayedBy, Venue,
+    Arranged, HeadToHeadQuery, History, HistoryQuery, Matchup, PastGame, PastPlayer, PlayedBy,
+    Venue,
 };
 
 /// Games asked for at a time.
@@ -85,8 +86,8 @@ pub fn GameBrowser(
         }
     });
     let mut picked = use_signal(|| None::<String>);
-    let mut more = use_signal(Vec::<PastGame>::new);
-    let mut more_next = use_signal(|| None::<Option<u64>>);
+    let mut more = use_signal(|| None::<History>);
+    let mut loading = use_signal(|| None::<dioxus::core::Task>);
     // A player's page only: right pane tab, with opponent filter state.
     let mut main_pane = use_signal(|| MainPane::Game);
     let mut rivals_venue = use_signal(|| None::<Venue>);
@@ -113,34 +114,50 @@ pub fn GameBrowser(
         vs_model: vs().map(|(_, model, _)| model),
         limit: Some(PAGE),
         before: None,
+        after_id: None,
     });
     let first = use_resource(move || {
         let q = query();
-        more.set(vec![]);
-        more_next.set(None);
+        if let Some(task) = loading.take() {
+            task.cancel();
+        }
+        more.set(None);
         async move { api::history(&q).await }
     });
     let (games, next, error) = match &*first.read() {
         Some(Ok(h)) => {
             let mut games = h.games.clone();
-            games.extend(more.read().iter().cloned());
-            (games, more_next().unwrap_or(h.next), None)
+            let more = more.read();
+            if let Some(page) = more.as_ref() {
+                games.extend(page.games.iter().cloned());
+            }
+            let last = more.as_ref().unwrap_or(h);
+            (games, last.next.map(|t| (t, last.next_id.clone())), None)
         }
         Some(Err(e)) => (vec![], None, Some(e.message.clone())),
         None => (vec![], None, None),
     };
+    let has_more = next.is_some();
     let load_more = move |_| {
-        let Some(before) = next else {
+        let Some((before, after_id)) = next.clone() else {
             return;
         };
         let mut q = query();
         q.before = Some(before);
-        spawn(async move {
-            if let Ok(h) = api::history(&q).await {
-                more.write().extend(h.games);
-                more_next.set(Some(h.next));
+        q.after_id = after_id;
+        if loading.peek().is_some() {
+            return;
+        }
+        loading.set(Some(spawn(async move {
+            if let Ok(page) = api::history(&q).await {
+                let mut more = more.write();
+                let history = more.get_or_insert_with(History::default);
+                history.games.extend(page.games);
+                history.next = page.next;
+                history.next_id = page.next_id;
             }
-        });
+            loading.set(None);
+        })));
     };
     let shown = (picked.read().as_ref())
         .and_then(|id| games.iter().find(|g| &g.id == id))
@@ -260,7 +277,7 @@ pub fn GameBrowser(
                                     }
                                 }
                             }
-                            if next.is_some() {
+                            if has_more {
                                 div { class: "lb-oval lb-history-more", onclick: load_more, "More games" }
                             }
                         }
@@ -988,6 +1005,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let rest_ratings: Vec<Option<SeatRating>> =
         rest.iter().map(|p| seat_rating(&game, p)).collect();
     let facts = facts(&game, end.why.clone());
+    let usage = dominion_protocol::transcript::usage_totals(&game.usage, None);
     rsx! {
         div {
             class,
@@ -1073,6 +1091,11 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                 }
                 span { class: "lb-history-how",
                     span { class: "lb-history-facts", "{facts}" }
+                    if !game.usage.is_empty() {
+                        span { class:"lb-history-cost", title: crate::transcript::usage::label(usage),
+                            "{super::usage::short(usage)}"
+                        }
+                    }
                     span { class: "lb-history-time", "{clock(game.ended)}" }
                 }
             }
@@ -1392,6 +1415,9 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                     }
                 }
             }
+            if !game.usage.is_empty() {
+                super::usage::GameUsage { game: game.clone() }
+            }
             div { class: "lb-sheet-actions",
                 if game.open {
                     Link { class: "lb-button lb-gold", to: Route::Game { id: game.id.clone() }, "Review game" }
@@ -1480,6 +1506,7 @@ mod tests {
 
     fn game(venue: Venue, reason: &str, players: Vec<PastPlayer>) -> PastGame {
         PastGame {
+            usage: vec![],
             id: "g".into(),
             venue,
             arranged: None,

@@ -619,7 +619,10 @@ mod tests {
     };
 
     fn record(arena: &Arena, id: &str) -> GameRecord {
-        let games = arena.db.games(Venue::Arena, None, u64::MAX, 10).unwrap();
+        let games = arena
+            .db
+            .games(Venue::Arena, None, &u64::MAX.into(), 10)
+            .unwrap();
         games.into_iter().find(|g| g.game_id == id).unwrap()
     }
 

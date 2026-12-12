@@ -2152,16 +2152,4 @@ impl Game {
         }
         true
     }
-
-    /// Whether `card` is a landscape, Boon, Hex or other non-physical object in play this game.
-    pub(crate) fn in_game(&self, card: Card) -> bool {
-        match card.kind() {
-            Kind::Card | Kind::Randomizer => self.pile_of(card).is_some(),
-            _ => {
-                self.landscapes.contains(&card)
-                    || self.artifacts.iter().any(|(a, _)| *a == card)
-                    || self.prophecy.is_some_and(|(p, _)| p == card)
-            }
-        }
-    }
 }

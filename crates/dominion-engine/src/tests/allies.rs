@@ -132,17 +132,6 @@ fn top(g: &Game, name: Card) -> Option<Card> {
     g.pile_top(g.pile_of(name).unwrap()).map(|c| g.card(c))
 }
 
-fn choose_one_pile(g: &mut Game, top_card: Card) {
-    let DecisionKind::Pile { piles, .. } = &g.pending().unwrap().kind else {
-        panic!("expected a pile decision, got {:?}", g.pending());
-    };
-    let pile = *piles
-        .iter()
-        .find(|&&p| g.pile_top(p).is_some_and(|t| g.card(t) == top_card))
-        .unwrap_or_else(|| panic!("no pile topped by {top_card} offered"));
-    respond(g, Response::Pile(Some(pile)));
-}
-
 // ---- Setup, Favors, split piles ----
 
 #[test]

@@ -187,9 +187,8 @@ pub fn StatusBar(
             }
         }
     } else {
-        // dominion.games says nothing while another player decides.
         match &s.deciding {
-            Some(_) => rsx! {},
+            Some(who) => rsx! { "Waiting for {who.name}" },
             None => rsx! { "Waiting…" },
         }
     };
@@ -244,8 +243,8 @@ pub fn StatusBar(
                     span { class: "dt-sep" }
                     span { class: "dt-counter dt-icon dt-favors", title: "Favors", "{favors}" }
                 }
-                span { class: "dt-sep" }
                 if held {
+                    span { class: "dt-sep" }
                     span { class: "dt-status-held", "data-held": "1",
                         Badges { badges }
                         for (c, n) in reminders.iter() {
@@ -794,6 +793,15 @@ pub fn Buttons(
             x += w + gap;
         }
     }
+    // Leave at least 34vh for the prompt and counters beside the two actions.
+    let docked = can_treasures
+        && row.len() == 1
+        && side.is_empty()
+        && g.end_button.x - g.status.x >= width(&row[0]) + 35.0 * g.vh;
+    if docked {
+        let w = width(&row[0]);
+        placed[0].1 = Rect::new(g.end_button.x - g.vh - w, g.end_button.y, w, bh);
+    }
     let undo = (!u.click_answers && picks > 0)
         .then(|| Rect::new(69.0 * g.vw, 60.5 * g.vh, 14.0 * g.vh, 5.0 * g.vh));
     let refuse = assets.file_url("images/buttons/refuse.png");
@@ -841,6 +849,7 @@ pub fn Buttons(
                     button {
                         key: "{i}{b.label}",
                         class: "dt-btn",
+                        class: if docked { "dt-docked" },
                         class: if b.on { "dt-on" },
                         class: if b.icon.is_some() { "dt-btn-icon" },
                         style: "{r.style()}",

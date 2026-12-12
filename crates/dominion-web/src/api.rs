@@ -9,7 +9,7 @@ use dominion_protocol::lobby::{
     BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
     Invite, JoinTable, Leaderboard, Lobby, LobbyChange, MatchRequest, Me, MyGame, NewBot,
     NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer, Profile, QueueStatus,
-    Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
+    Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery, terms};
 use std::fmt;
@@ -382,8 +382,16 @@ pub async fn official_player(name: &str) -> Result<OfficialPlayer> {
     imp::get(&format!("/api/dominion.games/{}", encode(name)), None).await
 }
 
-pub async fn leaderboard() -> Result<Leaderboard> {
-    imp::get("/api/leaderboard", None).await
+/// The rated players, best first: only those `only` names, ranked among themselves.
+pub async fn leaderboard(only: Option<Ranked>) -> Result<Leaderboard> {
+    let only = match only {
+        None => "",
+        Some(Ranked::People) => "?only=people",
+        Some(Ranked::Machines) => "?only=machines",
+        Some(Ranked::Agents) => "?only=agents",
+        Some(Ranked::Bots) => "?only=bots",
+    };
+    imp::get(&format!("/api/leaderboard{only}"), None).await
 }
 
 /// Finished games, newest first, as `q` asks.
@@ -394,6 +402,9 @@ pub async fn history(q: &HistoryQuery) -> Result<History> {
     }
     if let Some(before) = q.before {
         url.push_str(&format!("&before={before}"));
+        if let Some(id) = &q.after_id {
+            url.push_str(&format!("&afterId={}", encode(id)));
+        }
     }
     match q.venue {
         Some(Venue::Arena) => url.push_str("&venue=arena"),

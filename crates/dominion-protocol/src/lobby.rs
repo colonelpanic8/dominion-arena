@@ -1367,6 +1367,31 @@ pub struct Leaderboard {
     pub players: Vec<Leader>,
 }
 
+/// Which players a leaderboard ranks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ranked {
+    /// Registered players and guests.
+    People,
+    /// Bots and the server's agents.
+    Machines,
+    /// The server's agents.
+    Agents,
+    /// Players' bots.
+    Bots,
+}
+
+/// `GET /api/leaderboard`'s query.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaderboardQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// Only these players, ranked among themselves; everyone otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Ranked>,
+}
+
 /// Where a game was played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1386,6 +1411,9 @@ pub struct HistoryQuery {
     /// Games that ended before this, in milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
+    /// With `before`, also include games at that millisecond with a greater ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1471,6 +1499,9 @@ pub enum Arranged {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PastGame {
+    /// Published model usage, grouped by seat, role and model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<crate::transcript::SeatUsage>,
     /// Its id in the history.
     pub id: String,
     pub venue: Venue,
@@ -1586,7 +1617,9 @@ pub enum PlayedBy {
 #[serde(rename_all = "camelCase")]
 pub struct History {
     pub games: Vec<PastGame>,
-    /// Ask again with this as `before` for more; none when there are no more.
+    /// Continue with `before=next` and `afterId=nextId`, including after an empty page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_id: Option<String>,
 }

@@ -4,7 +4,7 @@
 
 use super::history::{GameBrowser, rival_route, seat_of};
 use super::who::{Face, SeatIcon, agent_caption, agent_title, caption, effort_title, model_title};
-use super::{Fieldset, LobbyFrame, Tab};
+use super::{Fieldset, LobbyFrame, Oval, Tab};
 use crate::api;
 use crate::app::Route;
 use crate::rating::{OnlineRatingCard, OnlineRatingSelect, RecordedLevelCard};
@@ -12,15 +12,37 @@ use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
     Beyond, Leader, Leaderboard, Matchup, OfficialPlayer, OfficialSkill, PastGame, PlayedBy,
-    Profile, RecordedLevels, Sitter, UserKind,
+    Profile, Ranked, RecordedLevels, Sitter, UserKind,
 };
 
 const OFFICIAL_TITLE: &str =
     "Skill on dominion.games' scale (mu, not level), read off agents rated on both servers";
 
+/// The leaderboard's filters: which players it ranks.
+const RANKED: [(Option<Ranked>, &str, &str); 5] = [
+    (None, "Everyone", "Every rated player"),
+    (
+        Some(Ranked::People),
+        "People",
+        "Registered players and guests: no bots or agents",
+    ),
+    (
+        Some(Ranked::Machines),
+        "Bots & agents",
+        "Players' bots and the server's agents",
+    ),
+    (Some(Ranked::Agents), "Agents", "The server's own agents"),
+    (
+        Some(Ranked::Bots),
+        "Bots",
+        "Bots that players run with an API key",
+    ),
+];
+
 #[component]
 pub fn LeaderboardTab() -> Element {
-    let board = use_resource(|| async { api::leaderboard().await });
+    let mut only = use_signal(|| None::<Ranked>);
+    let board = use_resource(move || async move { api::leaderboard(only()).await });
     // dominion.games' board is offered when this server keeps an official account.
     let official = use_resource(|| async { api::online_accounts().await });
     let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
@@ -44,10 +66,26 @@ pub fn LeaderboardTab() -> Element {
                     if online {
                         super::online_board::OnlineBoard {}
                     } else {
+                        div { class: "lb-history-filters lb-board-filters",
+                            div { class: "lb-multibutton", role: "group", "aria-label": "Players ranked",
+                                for (r, label, title) in RANKED {
+                                    Oval {
+                                        key: "{label}",
+                                        active: only() == r,
+                                        title,
+                                        "data-ranked": "{label}",
+                                        onclick: move |_| only.set(r),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
                         match &*board.read() {
                             None => rsx! {},
                             Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
-                            Some(Ok(Leaderboard { players })) => rsx! { Standings { players: players.clone() } },
+                            Some(Ok(Leaderboard { players })) => rsx! {
+                                Standings { players: players.clone(), filtered: only().is_some() }
+                            },
                         }
                     }
                 }
@@ -58,7 +96,7 @@ pub fn LeaderboardTab() -> Element {
 
 /// The rated players' lines under their heading, and how to read them.
 #[component]
-fn Standings(players: Vec<Leader>) -> Element {
+fn Standings(players: Vec<Leader>, filtered: bool) -> Element {
     let official = players.iter().any(|p| p.rating.official.is_some());
     let line = if official {
         "lb-board-line lb-board-official"
@@ -79,7 +117,9 @@ fn Standings(players: Vec<Leader>) -> Element {
             span { class: "lb-board-num", "Win rate" }
         }
         div { class: "lb-list lb-board-list",
-            if players.is_empty() {
+            if players.is_empty() && filtered {
+                p { class: "lb-note", "No rated players of this kind yet." }
+            } else if players.is_empty() {
                 p { class: "lb-note", "Nobody has played a rated game yet. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
             }
             for p in players.iter() {
@@ -87,6 +127,7 @@ fn Standings(players: Vec<Leader>) -> Element {
             }
         }
         p { class: "lb-board-foot",
+            if filtered { "Ranked among the players shown. " }
             "Rated games only. Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Faded players are provisional (deviation over 150)."
         }
     }

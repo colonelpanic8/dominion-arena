@@ -11,6 +11,8 @@ use crate::game::board::Badge;
 use crate::platform;
 use dioxus::prelude::*;
 use dominion_protocol::Cost;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// A player's colour, by seat.
 pub fn seat_class(seat: u8) -> String {
@@ -291,26 +293,63 @@ pub fn Reminder(name: String, count: u32) -> Element {
     }
 }
 
-/// A card name in text, coloured by type; clicking or right-clicking it studies the card.
+/// A card name in text, coloured by type; resting the pointer on it previews the card,
+/// and clicking or right-clicking studies it.
 #[component]
 pub fn CardName(name: String, #[props(default)] label: Option<String>) -> Element {
     let ctx = use_table();
     let cards = use_cards();
     let class = type_class(&cards, &name);
     let shown = label.unwrap_or_else(|| name.clone());
-    let n1 = name.clone();
-    let n2 = name.clone();
+    let token = use_hook(|| Rc::new(Cell::new(0u64)));
+    {
+        let token = token.clone();
+        use_drop(move || {
+            let id = token.get();
+            if id != 0 {
+                ctx.hover_leave(id);
+            }
+        });
+    }
+    let n_click = name.clone();
+    let n_menu = name.clone();
+    let n_enter = name;
+    let t_enter = token.clone();
+    let t_move = token.clone();
+    let t_leave = token.clone();
+    let t_down = token;
     rsx! {
         span {
             class: "dt-name {class}",
+            onmouseenter: move |e| {
+                let p = e.client_coordinates();
+                t_enter.set(ctx.hover_enter(&n_enter, p.x, p.y));
+            },
+            onmousemove: move |e| {
+                let id = t_move.get();
+                if id != 0 {
+                    let p = e.client_coordinates();
+                    ctx.hover_move(id, p.x, p.y);
+                }
+            },
+            onmouseleave: move |_| {
+                let id = t_leave.replace(0);
+                if id != 0 {
+                    ctx.hover_leave(id);
+                }
+            },
+            onmousedown: move |_| {
+                t_down.set(0);
+                ctx.hover_clear();
+            },
             onclick: move |e| {
                 e.stop_propagation();
-                ctx.study(&n1);
+                ctx.study(&n_click);
             },
             oncontextmenu: move |e| {
                 e.prevent_default();
                 e.stop_propagation();
-                ctx.study(&n2);
+                ctx.study(&n_menu);
             },
             "{shown}"
         }
@@ -409,8 +448,6 @@ pub fn TableCard(
     let open = opens.clone();
     let cross_url = super::super::interaction::cross(tone)
         .and_then(|c| assets.file_url(&format!("images/elements/{c}.png")));
-    let counter_url = assets.file_url("images/elements/card-counter.png");
-    let plus_url = assets.file_url("images/elements/plus-sign.png");
     let red_cross = assets.file_url("images/elements/red-cross.png");
     // Their button shows the Way's "Card of the ..." picture, else its own art.
     let way_art = |w: &str| {
@@ -564,7 +601,6 @@ pub fn TableCard(
                     },
                     {face(true)}
                     span { class: if n_picked < 2 { "dt-count dt-gone" } else { "dt-count" },
-                        if let Some(src) = counter_url.clone() { img { src: src, alt: "", draggable: "false" } }
                         span { "{n_picked}" }
                     }
                 }
@@ -572,9 +608,6 @@ pub fn TableCard(
             div { class: "dt-ov",
                 if let Some(n) = shown_count {
                     span { class: if splits && n < 2 { "dt-count dt-gone" } else { "dt-count" },
-                        if let Some(src) = counter_url.clone() {
-                            img { src, alt: "", draggable: "false" }
-                        }
                         span { "{n}" }
                     }
                 }
@@ -582,13 +615,7 @@ pub fn TableCard(
                     span { class: "dt-order-n", "{t}" }
                 }
                 if plus {
-                    span { class: "dt-plus",
-                        if let Some(src) = plus_url.clone() {
-                            img { src, alt: "+", draggable: "false" }
-                        } else {
-                            "+"
-                        }
-                    }
+                    span { class: "dt-plus", "+" }
                 }
                 if !way_buttons.is_empty() {
                     div { class: "dt-ways",
@@ -664,6 +691,27 @@ pub fn TableCard(
             if let Some(l) = label {
                 div { class: "dt-label", "{l}" }
             }
+        }
+    }
+}
+
+/// The card preview opened by an extended hover on a card name, mounted at the root so
+/// the side column's `backdrop-filter` and `overflow: hidden` never clip or trap it.
+#[component]
+pub fn HoverLayer(side: Rect) -> Element {
+    let ctx = use_table();
+    let Some(card) = ctx.hovered.read().clone() else {
+        return rsx! {};
+    };
+    let cards = use_cards();
+    let landscape = cards.get(&card.name).is_some_and(crate::card::is_landscape);
+    let at = super::layout::hover_card_rect(card.at, landscape, side, platform::viewport());
+    rsx! {
+        div {
+            class: "dt-hover-card",
+            "data-hover-card": "{card.name}",
+            style: "left:{at.x:.0}px;top:{at.y:.0}px;width:{at.w:.0}px;",
+            CardView { name: card.name.clone(), size: CardSize::Full }
         }
     }
 }

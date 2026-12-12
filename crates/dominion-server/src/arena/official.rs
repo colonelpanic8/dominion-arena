@@ -42,8 +42,13 @@ impl GameSource for OfficialRecords {
         Venue::Official
     }
 
-    fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>> {
-        let records = self.db.games(Venue::Official, user, before, limit)?;
+    fn page(
+        &self,
+        user: Option<&str>,
+        cursor: &super::history::Cursor,
+        limit: usize,
+    ) -> Result<Vec<PastGame>> {
+        let records = self.db.games(Venue::Official, user, cursor, limit)?;
         let games = records.into_iter().map(|r| {
             let mut game = past_game(r, Venue::Official, &|name| recall(&self.db, name));
             game.official_id = game

@@ -329,10 +329,27 @@ async fn two_people_are_matched_and_play_through_their_sessions() {
     assert_eq!(profile["recent"][0]["id"], json!(game));
     assert_eq!(profile["stats"], json!({ "games": 1, "wins": 0 }));
     let history: Value = server
-        .get("/api/history?user=Ada&limit=5", None)
+        .get("/api/history?user=Ada&limit=1", None)
         .await
         .json();
     assert_eq!(history["games"].as_array().unwrap().len(), 1);
+    let ended = history["games"][0]["ended"].as_u64().unwrap();
+    assert_eq!(history["next"], ended);
+    assert_eq!(history["nextId"], json!(game));
+    for (suffix, count) in [
+        (String::new(), 0),
+        ("&afterId=a".into(), 1),
+        (format!("&afterId={game}"), 0),
+    ] {
+        let page: Value = server
+            .get(
+                &format!("/api/history?user=Ada&before={ended}{suffix}"),
+                None,
+            )
+            .await
+            .json();
+        assert_eq!(page["games"].as_array().unwrap().len(), count);
+    }
     for (query, games) in [("venue=arena&rated=true&q=bo", 1), ("venue=official", 0)] {
         let history: Value = server
             .get(&format!("/api/history?{query}"), None)

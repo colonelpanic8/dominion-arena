@@ -5,11 +5,12 @@
 use super::{Error, Login, Result, User};
 use crate::hub::lock;
 use crate::rating::Rating;
-use dominion_protocol::lobby::{GameRecord, Source, UserKind, UserRef, Venue};
+use dominion_protocol::lobby::{GameRecord, Ranked, Source, UserKind, UserRef, Venue};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const FILE: &str = "dominion.sqlite";
 
@@ -76,6 +77,8 @@ CREATE TABLE IF NOT EXISTS agent_transcript (
     UNIQUE (game, seat, attempt, offset)
 );
 CREATE INDEX IF NOT EXISTS agent_transcript_game ON agent_transcript (game, sequence);
+CREATE INDEX IF NOT EXISTS agent_transcript_usage ON agent_transcript (game, sequence)
+    WHERE json_type(activity, '$.usage') = 'object';
 -- An account's picture: a small image its owner uploaded, PNG, JPEG or WebP.
 CREATE TABLE IF NOT EXISTS avatars (
     user INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
@@ -352,6 +355,7 @@ pub(super) struct Tally<'a> {
 }
 
 pub(super) struct Db {
+    has_usage: AtomicBool,
     conn: Mutex<Connection>,
     /// Accounts as others see them, by id: cleared whenever an account changes.
     refs: Mutex<HashMap<String, Option<UserRef>>>,
@@ -450,29 +454,36 @@ impl Db {
         add_allowed_cards(&conn)?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS games_venue ON games (venue, ended DESC)")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        let has_usage = conn
+            .prepare(
+                "SELECT 1 FROM agent_transcript WHERE json_type(activity, '$.usage') = 'object'",
+            )?
+            .exists([])?;
         Ok(Db {
+            has_usage: AtomicBool::new(has_usage),
             conn: Mutex::new(conn),
             refs: Mutex::default(),
         })
     }
 
     /// Adds `activity` to `game`'s transcript in order, all of it or none; an entry
-    /// already there (a retry) is left as it is.
+    /// already there (a retry) is left as it is. Returns whether a finished game gained usage.
     pub fn append_transcript(
         &self,
         game: &str,
         seat: u8,
         agent: &str,
         activity: &[dominion_protocol::transcript::TranscriptInput],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut conn = lock(&self.conn);
         let tx = conn.transaction()?;
+        let mut added_usage = false;
         {
             let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO agent_transcript (game,seat,agent,attempt,offset,activity) VALUES (?1,?2,?3,?4,?5,?6)")?;
             for entry in activity {
                 let text =
                     serde_json::to_string(entry).map_err(|e| Error::Storage(e.to_string()))?;
-                insert.execute(params![
+                let inserted = insert.execute(params![
                     game,
                     seat,
                     agent,
@@ -480,10 +491,45 @@ impl Db {
                     entry.offset,
                     text
                 ])?;
+                added_usage |= inserted > 0 && !entry.usage.is_empty();
             }
         }
+        let late = added_usage && recorded(&tx, game)?;
         tx.commit()?;
-        Ok(())
+        if added_usage {
+            self.has_usage.store(true, Ordering::Release);
+        }
+        Ok(late)
+    }
+
+    pub fn has_usage(&self) -> bool {
+        self.has_usage.load(Ordering::Acquire)
+    }
+
+    /// The partial index visits only entries carrying usage, including backfilled rows.
+    pub fn game_usage(
+        &self,
+        game: &str,
+        prices: &crate::usage::Prices,
+    ) -> Result<Vec<dominion_protocol::transcript::SeatUsage>> {
+        use dominion_protocol::transcript::{TranscriptInput, UsageLedger};
+        let entries = {
+            let conn = lock(&self.conn);
+            let mut query = conn.prepare_cached(
+                "SELECT seat, activity FROM agent_transcript
+                WHERE game=?1 AND json_type(activity, '$.usage') = 'object' ORDER BY sequence",
+            )?;
+            query
+                .query_map([game], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut ledger = UsageLedger::default();
+        for (seat, text) in entries {
+            let entry: TranscriptInput =
+                serde_json::from_str(&text).map_err(|e| Error::Storage(e.to_string()))?;
+            ledger.add(seat, &entry.attempt, entry.kind, entry.offset, entry.usage);
+        }
+        Ok(ledger.summaries_with(|s| prices.breakdown(s)))
     }
 
     /// A page of `game`'s transcript after `after`; with `notes`, only the entries its
@@ -964,26 +1010,27 @@ impl Db {
         &self,
         venue: Venue,
         user: Option<&str>,
-        before: u64,
+        cursor: &super::history::Cursor,
         limit: usize,
     ) -> Result<Vec<GameRecord>> {
         let conn = lock(&self.conn);
-        let before = before.min(i64::MAX as u64) as i64;
+        let before = cursor.before.min(i64::MAX as u64) as i64;
         let limit = limit.min(i64::MAX as usize) as i64;
         let venue = venue_name(venue);
         Ok(match user {
             Some(user) => records(
                 &conn,
                 "SELECT games.record FROM game_players JOIN games ON games.id = game_players.game \
-                 WHERE game_players.user = ?1 AND games.venue = ?2 AND game_players.ended < ?3 \
-                 ORDER BY game_players.ended DESC LIMIT ?4",
-                params![row_of(user), venue, before, limit],
+                 WHERE game_players.user = ?1 AND games.venue = ?2 AND game_players.ended <= ?3 \
+                 AND (game_players.ended < ?3 OR game_players.game > ?4) \
+                 ORDER BY game_players.ended DESC, game_players.game LIMIT ?5",
+                params![row_of(user), venue, before, cursor.after_id, limit],
             )?,
             None => records(
                 &conn,
-                "SELECT record FROM games WHERE venue = ?1 AND ended < ?2 \
-                 ORDER BY ended DESC LIMIT ?3",
-                params![venue, before, limit],
+                "SELECT record FROM games WHERE venue = ?1 AND ended <= ?2 \
+                 AND (ended < ?2 OR id > ?3) ORDER BY ended DESC, id LIMIT ?4",
+                params![venue, before, cursor.after_id, limit],
             )?,
         })
     }
@@ -1000,10 +1047,18 @@ impl Db {
     }
 
     /// The rated accounts, best first.
-    pub fn leaders(&self, limit: usize) -> Result<Vec<User>> {
+    pub fn leaders(&self, only: Option<Ranked>, limit: usize) -> Result<Vec<User>> {
         let conn = lock(&self.conn);
-        let sql =
-            format!("SELECT {USER} FROM users WHERE rated_games > 0 ORDER BY rating DESC LIMIT ?1");
+        let only = match only {
+            None => "",
+            Some(Ranked::People) => " AND kind <> 'bot'",
+            Some(Ranked::Machines) => " AND kind = 'bot'",
+            Some(Ranked::Agents) => " AND kind = 'bot' AND owner IS NULL",
+            Some(Ranked::Bots) => " AND kind = 'bot' AND owner IS NOT NULL",
+        };
+        let sql = format!(
+            "SELECT {USER} FROM users WHERE rated_games > 0{only} ORDER BY rating DESC LIMIT ?1"
+        );
         let mut query = conn.prepare_cached(&sql)?;
         let rows = query.query_map([limit as i64], read_user)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1239,18 +1294,6 @@ impl Db {
         self.transaction(|tx| set_game_stats_in(tx, game_id, version, activity))
     }
 
-    /// Records that `game_id`'s snapshot was missing or unreadable at `version`, so startup
-    /// indexing does not retry it on every server restart.
-    pub fn mark_game_stats_skipped(&self, game_id: &str, version: i32) -> Result<()> {
-        self.transaction(|tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO game_stats (game, version, stats) VALUES (?1, ?2, '')",
-                params![game_id, version],
-            )?;
-            Ok(())
-        })
-    }
-
     /// Cached [`crate::stats::GameActivity`] rows at exact `version`, keyed by game id.
     /// Reads raw JSON strings under the SQLite lock and parses them only after releasing it.
     pub fn game_stats_map(
@@ -1276,13 +1319,13 @@ impl Db {
         Ok(map)
     }
 
-    /// Arena game ids whose cached `game_stats` row is absent or older than `version`.
+    /// Arena game ids whose cached `game_stats` row is absent, a legacy skip, or older than `version`.
     pub fn arena_games_needing_stats(&self, version: i32) -> Result<Vec<String>> {
         let conn = lock(&self.conn);
         let mut query = conn.prepare_cached(
             "SELECT g.id FROM games g \
              LEFT JOIN game_stats s ON s.game = g.id \
-             WHERE g.venue = 'arena' AND (s.game IS NULL OR s.version < ?1) \
+             WHERE g.venue = 'arena' AND (s.game IS NULL OR s.version < ?1 OR s.stats = '') \
              ORDER BY g.ended DESC",
         )?;
         let rows = query.query_map([version], |r| r.get::<_, String>(0))?;
@@ -1490,6 +1533,35 @@ mod venue_tests {
     }
 
     #[test]
+    fn history_resumes_within_a_millisecond_for_both_indexes() {
+        let db = Db::open(None).unwrap();
+        db.transaction(|tx| {
+            for (id, time) in [("g2", 7), ("g1", 7), ("g10", 7), ("g3", 6)] {
+                tx.execute(
+                    "INSERT INTO games (id, number, ended, record) VALUES (?1, 0, ?2, ?3)",
+                    params![id, time, record(id, Source::Table, time)],
+                )?;
+                add_player(tx, "u1", time, id)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        for user in [None, Some("u1")] {
+            let mut cursor = super::super::history::Cursor::from(7);
+            let ids = |cursor: &super::super::history::Cursor| {
+                db.games(Venue::Arena, user, cursor, 5)
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| r.game_id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(&cursor), ["g3"]);
+            cursor.after_id = Some("g1".into());
+            assert_eq!(ids(&cursor), ["g10", "g2", "g3"]);
+        }
+    }
+
+    #[test]
     fn records_from_before_venues_are_given_theirs() {
         let dir = tempfile::tempdir().unwrap();
         {
@@ -1512,7 +1584,7 @@ mod venue_tests {
         }
         let db = Db::open(Some(dir.path())).unwrap();
         let ids = |venue| -> Vec<String> {
-            let games = db.games(venue, None, u64::MAX, 10).unwrap();
+            let games = db.games(venue, None, &u64::MAX.into(), 10).unwrap();
             games.into_iter().map(|g| g.game_id).collect()
         };
         assert_eq!(ids(Venue::Arena), ["g1"]);
@@ -1541,7 +1613,7 @@ mod venue_tests {
             .unwrap();
         }
         let db = Db::open(Some(dir.path())).unwrap();
-        let games = db.games(Venue::Arena, None, u64::MAX, 10).unwrap();
+        let games = db.games(Venue::Arena, None, &u64::MAX.into(), 10).unwrap();
         let game = super::super::records::past_game(games[0].clone(), Venue::Arena, &|_| None);
         assert_eq!((game.seed, game.version.as_deref()), (Some(7), Some("abc")));
         let run = game.players[0].agent.as_ref().unwrap();

@@ -80,7 +80,7 @@ fn reread(
                 call[key] = v.clone();
             }
         }
-        return crate::openai::read_file(&snapshot.dir, &call);
+        return crate::runner::direct::read_file(&snapshot.dir, &call);
     }
     let content = std::fs::read_to_string(snapshot.dir.join(path))
         .map_err(|_| format!("{path}: no such file in the playbook"))?;

@@ -1060,6 +1060,89 @@ async fn reasoning_reaches_the_server_before_the_native_response_finishes() {
 }
 
 #[tokio::test]
+async fn history_and_stats_include_late_public_usage_once_and_exclude_private_games() {
+    use dominion_protocol::transcript::{TokenUsage, TranscriptInput, TranscriptKind, Usage};
+    let mut h = setup("codex").await;
+    for watchable in [false, true] {
+        let mut req = request();
+        req.watchable = Some(watchable);
+        let game = h.arena.create_game(Some(&h.who), &req).unwrap();
+        let job = dispatched(&mut h.jobs)
+            .into_iter()
+            .find(|j| j.game_id == game.game_id)
+            .unwrap();
+        let seat = h.arena.hub.claim(&game.game_id, &job.token).unwrap();
+        h.arena.hub.resign(&seat, "finished").unwrap();
+        assert_eq!(
+            h.arena
+                .global_stats(&Default::default())
+                .unwrap()
+                .usage
+                .all
+                .games,
+            0
+        );
+        let input = TranscriptInput {
+            attempt: "run".into(),
+            offset: 1,
+            time: 100,
+            kind: TranscriptKind::Action,
+            block: "move".into(),
+            append: false,
+            text: "move".into(),
+            evaluation: None,
+            usage: Usage {
+                samples: vec![TokenUsage {
+                    model: "example".into(),
+                    speed: dominion_protocol::lobby::InferenceSpeed::Standard,
+                    turn: Some(1),
+                    player: Some(0),
+                    uncached: 2,
+                    cached: 6,
+                    written: 2,
+                    output: 4,
+                    reasoning: 3,
+                    estimated_micros: None,
+                }],
+                reported_micros: None,
+            },
+        };
+        let end = TranscriptInput {
+            offset: 2,
+            kind: TranscriptKind::Status,
+            block: "seat/end".into(),
+            usage: Usage {
+                reported_micros: Some(5000),
+                ..Default::default()
+            },
+            ..input.clone()
+        };
+        h.arena
+            .append_transcript(&seat, vec![input.clone()])
+            .unwrap();
+        let interim = h.arena.global_stats(&Default::default()).unwrap();
+        assert_eq!(
+            interim.usage.all.totals.unpriced_tokens,
+            if watchable { 14 } else { 0 }
+        );
+        h.arena.append_transcript(&seat, vec![input, end]).unwrap();
+        let history = h.arena.history(&Default::default()).unwrap();
+        let row = history.games.iter().find(|g| g.id == game.game_id).unwrap();
+        let stats = h.arena.global_stats(&Default::default()).unwrap();
+        if watchable {
+            assert_eq!(row.usage.len(), 1);
+            assert_eq!(row.usage[0].totals, stats.usage.all.totals);
+            assert_eq!(stats.usage.all.totals.tokens(), 14);
+            assert_eq!(stats.usage.all.totals.cost(), Some(5000));
+            assert_eq!(stats.usage.all.totals.unpriced_tokens, 0);
+        } else {
+            assert!(row.usage.is_empty());
+            assert_eq!(stats.usage.all.games, 0);
+        }
+    }
+}
+
+#[tokio::test]
 async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries() {
     use dominion_protocol::transcript::{TranscriptInput, TranscriptKind, TranscriptPage};
     let mut h = setup("codex").await;

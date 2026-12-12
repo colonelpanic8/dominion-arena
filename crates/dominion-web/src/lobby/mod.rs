@@ -19,6 +19,7 @@ mod selector;
 mod stats;
 pub mod store;
 pub mod tables;
+mod usage;
 pub mod who;
 
 use crate::account::{Account, use_account};

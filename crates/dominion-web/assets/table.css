@@ -1,6 +1,6 @@
 /* The game table, dominion.games' layout: every zone is placed in pixels by layout.rs
-   (left/top/width/height inline), and sizes inside are in --vh / --vw, a hundredth of
-   the window's height and width. Images from the asset cache come in through --dt-*
+   (left/top/width/height inline), and sizes inside are in --vh / --vw, the table scales
+   computed there. Images from the asset cache come in through --dt-*
    variables; each has a drawn stand-in. */
 
 body:has(.dt-root) .topbar { display: none; }
@@ -23,6 +23,7 @@ body:has(.dt-root) .topbar { display: none; }
   position: absolute;
   inset: 0;
   background:
+    radial-gradient(ellipse at 38% 43%, transparent, var(--panel)),
     var(--dt-bg, linear-gradient(180deg, #6e8fa6 0%, #8aa77e 45%, #4f6b3c 100%)) right center / cover no-repeat;
   z-index: 0;
 }
@@ -34,12 +35,12 @@ body:has(.dt-root) .topbar { display: none; }
 
 /* Card names in text, by type. */
 .dt-t-action { color: #fff; }
-.dt-t-victory { color: #66cd00; }
+.dt-t-victory { color: var(--good); }
 .dt-t-event { color: #c1acd5; }
 .dt-t-duration { color: #ff9900; }
 .dt-t-reserve { color: #e6bf7f; }
-.dt-t-treasure { color: #ffff33; }
-.dt-t-reaction { color: #507ec5; }
+.dt-t-treasure { color: var(--gold-pale); }
+.dt-t-reaction { color: var(--seat-0); }
 .dt-t-curse { color: #db4cdb; }
 .dt-t-hex { color: #6b61e7; }
 .dt-t-boon { color: #e4e050; }
@@ -69,9 +70,8 @@ body:has(.dt-root) .topbar { display: none; }
 .dt-at > .dt-face { position: absolute; inset: 0; }
 .dt-at > .dt-face > .dc-card { height: 100%; }
 .dt-click, .dt-target { cursor: pointer; }
-.dt-target:hover { --bc: var(--bh); }
-.dt-tone-play.dt-target { --bc: #32cd32; --bh: #32a932; }
-.dt-tone-buy.dt-target { --bc: #111; --bh: #eee; }
+.dt-tone-play.dt-target { --bc: var(--good); --bh: var(--parchment); }
+.dt-tone-buy.dt-target { --bc: var(--gold-deep); --bh: var(--gold-glow); }
 .dt-tone-trash.dt-target { --bc: #d00; --bh: #f00; }
 .dt-tone-discard.dt-target { --bc: #ffa500; --bh: #ffa500; }
 .dt-tone-name.dt-target { --bc: #6a5acd; --bh: #6a5acd; }
@@ -79,6 +79,7 @@ body:has(.dt-root) .topbar { display: none; }
 .dt-tone-pass.dt-target { --bc: #87cefa; --bh: #468bb6; }
 .dt-tone-react.dt-target { --bc: #507ec5; --bh: #3a547c; }
 .dt-tone-exile.dt-target { --bc: #9b0000; --bh: #672424; }
+.dt-target:hover { --bc: var(--bh); }
 .dt-empty .dc-art { filter: sepia(1) contrast(50%) brightness(150%); }
 .dt-empty-x { position: absolute; left: 20%; top: 20%; width: 60%; height: 70%; z-index: 22; pointer-events: none; }
 .dt-empty-x img { width: 100%; height: 100%; object-fit: fill; }
@@ -100,32 +101,43 @@ body:has(.dt-root) .topbar { display: none; }
   position: absolute;
   top: 0;
   left: 0;
-  width: 23cqw;
-  height: 23cqw;
+  width: clamp(20cqw, 18px, 23cqw);
+  aspect-ratio: 1;
   max-height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  font-family: var(--num);
-  font-size: 15cqw;
-  line-height: 1;
+  font: 700 clamp(12cqw, 11px, 14cqw)/1 var(--num);
   pointer-events: none;
-  background: #c4161c;
-  border-radius: 12%;
+  border-radius: 22% 0 24% 0;
 }
-.dt-count:has(img) { background: none; }
+.dt-count, .dt-tab-n, .dt-ghost-n {
+  color: var(--parchment);
+  background: var(--slate-deep);
+  box-shadow: inset 0 0 0 1px var(--line), 0 1px 2px #000;
+}
 .dt-count.dt-gone { opacity: 0; }
-.dt-count img { position: absolute; inset: 0; width: 100%; height: 100%; }
-.dt-count span { position: relative; }
-.dt-micro .dt-count { width: auto; min-width: 0; height: 100%; aspect-ratio: 1; font-size: 16cqw; }
+.dt-micro .dt-count { width: auto; min-width: 0; height: 100%; font-size: 14cqw; }
 .dt-inverted .dt-count { top: auto; left: auto; bottom: 0; right: 0; }
 /* dominion.games' sign: a fifth of the card's shorter side, in its corner. */
-.dt-plus { position: absolute; right: 0; bottom: 0; height: min(20%, 20cqw); aspect-ratio: 1; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; pointer-events: none; }
-.dt-plus img { width: 100%; height: 100%; }
-.dt-micro .dt-plus { width: auto; height: 50%; }
+.dt-plus {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  height: min(20%, 20cqw);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  color: var(--brand-ink);
+  background: var(--gold-face);
+  border-radius: 24% 0 20% 0;
+  font: 700 17cqw/1 var(--ui);
+  box-shadow: 0 0 0 1px var(--brand-ink);
+  pointer-events: none;
+}
+.dt-micro .dt-plus { width: auto; height: 50%; font-size: 8cqw; }
 /* Upstream's sign is a fifth of the card's shorter side, in its corner. */
-.dt-wide .dt-plus { width: 12.7cqw; right: 0; bottom: 0; }
+.dt-wide .dt-plus { width: 12.7cqw; font-size: 11cqw; right: 0; bottom: 0; }
 /* Upstream's box in the card's corner, the word fitted in it up to 1em. */
 .dt-all {
   position: absolute;
@@ -137,14 +149,14 @@ body:has(.dt-root) .topbar { display: none; }
   align-items: center;
   justify-content: center;
   padding: 0;
-  background: rgba(0, 0, 0, 0.8);
-  color: #fff;
-  font-family: var(--num);
-  font-weight: 700;
-  font-size: min(16px, 17.9cqw);
+  background: var(--copper-face);
+  border: 1px solid var(--gold-deep);
+  border-radius: var(--radius);
+  color: var(--parchment);
+  font: 700 min(16px, 17.9cqw)/1 var(--ui);
   cursor: pointer;
 }
-.dt-all:hover { background: rgba(80, 80, 80, 0.9); }
+.dt-all:hover { background: var(--gold-face); color: var(--brand-ink); }
 /* dominion.games' Way button: a band over the art of a playable Action card. */
 .dt-ways { position: absolute; left: 21%; top: 57%; width: 58%; height: 27%; display: flex; gap: 2cqw; }
 .dt-way { flex: 1; min-width: 0; padding: 0; border: max(1px, 1.5cqw) solid #ccc; border-radius: 4cqw; background: #2a4a5e center / cover no-repeat; color: #fff; font-family: var(--num); font-size: 11cqw; cursor: pointer; }
@@ -241,20 +253,15 @@ body:has(.dt-root) .topbar { display: none; }
   padding: 0 calc(0.6 * var(--vh));
   border-radius: calc(1 * var(--vh)) calc(1 * var(--vh)) 0 0;
   overflow: hidden;
-  /* dominion.games' slate tab, a little lighter along its top. */
-  background: linear-gradient(#646e77, #55606a 15%, #55606a);
+  background: var(--rail);
+  box-shadow: inset 0 0 0 1px var(--line);
   cursor: pointer;
   font-family: var(--title);
-  font-size: calc(2.4 * var(--vh));
-  color: #fff;
-  -webkit-text-stroke: 0.04em #000;
-  box-shadow: 0 0 3px #000;
+  color: var(--parchment);
 }
-/* The mat's picture as dominion.games paints it on the tab's canvas: dimmed and blurred. */
-.dt-tab-art { position: absolute; inset: 0; background-size: cover; background-position: center; filter: contrast(0.5) brightness(0.6) blur(1px); }
+.dt-tab-art { position: absolute; inset: 0; background-size: cover; background-position: center; opacity: .2; }
 .dt-tab-label, .dt-tab-n { position: relative; z-index: 1; }
-/* Bold, stroked a tenth of its size under the fill, as dominion.games draws it. */
-.dt-tab-label { flex: 1; min-width: 0; text-align: center; white-space: nowrap; font-weight: 700; -webkit-text-stroke: 0.1em #000; paint-order: stroke fill; }
+.dt-tab-label { flex: 1; min-width: 0; text-align: center; white-space: nowrap; font-weight: 700; }
 .dt-tab-n {
   min-width: calc(2.8 * var(--vh));
   height: calc(2.8 * var(--vh));
@@ -263,8 +270,8 @@ body:has(.dt-root) .topbar { display: none; }
   justify-content: center;
   font-family: var(--num);
   -webkit-text-stroke: 0;
-  font-size: calc(2 * var(--vh));
-  background: var(--dt-counter, #c4161c) center / 100% 100%;
+  font-size: calc(1.8 * var(--vh));
+  font-weight: 700;
   border-radius: 3px;
   order: 1;
 }
@@ -277,16 +284,23 @@ body:has(.dt-root) .topbar { display: none; }
   box-sizing: border-box;
   /* dominion.games: a 0.4vh stripe, the name 0.9vh in and the counters 1.1vh. */
   padding: 0 calc(0.6 * var(--vh)) 0 calc(0.5 * var(--vh));
-  background: var(--dt-tab, linear-gradient(90deg, rgba(10, 30, 50, 0.9), rgba(10, 30, 50, 0.6)));
-  background-size: 100% 100%;
+  color: var(--parchment);
+  background: var(--surface);
   border-left: calc(0.4 * var(--vh)) solid var(--pc);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  box-shadow: inset 0 0 0 1px var(--line);
   cursor: pointer;
   z-index: 50;
   overflow: hidden;
 }
-.dt-bar-active { background-image: var(--dt-tab-active, var(--dt-tab, linear-gradient(90deg, rgba(70, 45, 10, 0.9), rgba(10, 30, 50, 0.6)))); }
+.dt-bar-active, .dt-bar:hover { background: var(--rail); }
+.dt-bar.dt-turn {
+  background: linear-gradient(100deg, var(--copper-dark), var(--panel-2) 85%);
+  box-shadow: inset 0 0 0 1px var(--gold-deep);
+}
+.dt-turn .dt-pname { color: var(--gold-pale); }
 .dt-bar-top { display: flex; align-items: center; justify-content: space-between; height: 50%; gap: 0.3em; }
-.dt-pname { font-size: calc(2.5 * var(--vh)); font-weight: 700; text-shadow: 2px 2px 0 #000, -1px -1px 0 #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-pname { font-size: calc(2.5 * var(--vh)); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dt-vp {
   flex: none;
   min-width: calc(2.6 * var(--vh));
@@ -309,14 +323,15 @@ body:has(.dt-root) .topbar { display: none; }
   flex-direction: column;
   width: calc(33 * var(--vh));
   max-height: 80%;
-  background: rgba(12, 10, 8, 0.96);
-  border: calc(0.2 * var(--vh)) solid #eee;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   border-left: calc(0.6 * var(--vh)) solid var(--pc);
   font-size: calc(1.8 * var(--vh));
   z-index: 13100;
 }
 .dt-vpw-head { display: flex; align-items: center; gap: calc(1 * var(--vh)); padding: calc(0.6 * var(--vh)) calc(1.2 * var(--vh)); border-bottom: 1px solid rgba(211, 185, 119, 0.45); }
-.dt-vpw-name { flex: 1; min-width: 0; font-size: calc(2.3 * var(--vh)); font-weight: 700; text-shadow: 2px 2px 0 #000, -1px -1px 0 #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-vpw-name { flex: 1; min-width: 0; font-size: calc(2.3 * var(--vh)); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dt-vpw-shield {
   flex: none;
   display: inline-flex;
@@ -405,30 +420,23 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-play > .dt-c { pointer-events: auto; }
 .dt-hand { position: absolute; z-index: 2000; }
 
-/* The status bar, in dominion.games' measures: its minimizer strip, the counters 3vh
-   tall from 0.8vh, the ticker 2.5vh tall 0.8vh from the bottom, both 3vh in. */
+/* Counters and prompt share the measured bar with the phase action. */
 .dt-status {
   position: absolute;
   box-sizing: border-box;
-  padding: calc(0.8 * var(--vh)) calc(2 * var(--vh)) 0 calc(3 * var(--vh));
-  background: rgba(0, 0, 0, 0.8);
-  border-radius: calc(0.8 * var(--vh));
+  padding: calc(.75 * var(--vh)) calc(1.8 * var(--vh));
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--line), 0 2px 8px var(--panel);
   z-index: 1000;
 }
-.dt-status::before {
-  content: "";
-  position: absolute;
-  left: calc(1.3 * var(--vh));
-  top: calc(0.8 * var(--vh));
-  width: calc(0.5 * var(--vh));
-  height: calc(6 * var(--vh));
-  background: #333;
-}
+.dt-status:has(.dt-end) { padding-right: calc(22 * var(--vh) + 1 * var(--vw)); }
+.dt-deciding .dt-status { box-shadow: inset 3px 0 var(--ember), inset 0 0 0 1px var(--line); }
 .dt-counters { display: flex; align-items: center; height: calc(3 * var(--vh)); }
-.dt-counter { font-family: var(--num); font-weight: 700; font-size: calc(3 * var(--vh)); line-height: 1; white-space: nowrap; }
-.dt-actions { color: #bfb; }
-.dt-buys { color: #fdb; }
-.dt-zero { color: #666; }
+.dt-counter { font: 700 calc(2.45 * var(--vh))/1 var(--num); white-space: nowrap; }
+.dt-actions { color: var(--parchment); }
+.dt-buys { color: var(--gold-pale); }
+.dt-zero { color: var(--text-muted); }
 .dt-status-held { display: inline-flex; align-items: center; gap: calc(0.45 * var(--vh)); min-width: 0; overflow: hidden; }
 /* dominion.games' status bar reminders: 3vh square, the number 95% of that. */
 .dt-status-held .dt-reminder { width: calc(3 * var(--vh)); height: calc(3 * var(--vh)); font-size: calc(2.85 * var(--vh)); }
@@ -442,7 +450,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-status-held .dt-bar-held { font-size: calc(2 * var(--vh)); }
 /* Each counter 0.5vh after the last; a block's line 1vh after it, the next 1.5vh. */
 .dt-counters > :not(.dt-sep) { margin-left: calc(0.5 * var(--vh)); }
-.dt-sep { flex: none; width: max(1px, calc(0.2 * var(--vh))); height: calc(3 * var(--vh)); margin: 0 calc(0.3 * var(--vh)) 0 calc(1 * var(--vh)); background: #999; }
+.dt-sep { flex: none; width: max(1px, calc(0.2 * var(--vh))); height: 70%; margin: 0 calc(.65 * var(--vh)) 0 calc(1.15 * var(--vh)); background: var(--line); }
 .dt-counters .dt-coin { font-family: DomNum, var(--num); font-size: calc(3 * var(--vh)); }
 .dt-coin, .dt-icon {
   display: inline-flex;
@@ -465,72 +473,53 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-favors { background-image: var(--dt-favors, none); color: #fff; }
 .dt-icon { text-shadow: 0 0 2px #000; }
 .dt-ticker {
-  height: calc(2.5 * var(--vh));
-  line-height: calc(2.5 * var(--vh));
-  margin-top: calc(0.9 * var(--vh));
-  /* Trajan's lower case is already small capitals; synthesizing them shrinks it. */
-  font-family: var(--title);
-  font-size: calc(2 * var(--vh));
-  color: #91acff;
+  margin: calc(.6 * var(--vh)) 0 0 calc(.5 * var(--vh));
+  font: 600 calc(2 * var(--vh))/1.3 var(--ui);
+  color: var(--text-soft);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: calc(45 * var(--vw) - 6 * var(--vh));
 }
-.dt-ticker .dt-name, .dt-ticker .dt-pc { font-family: var(--title); }
+.dt-deciding .dt-ticker { color: var(--parchment); }
 .dt-error { color: #ff7f7f; }
 .dt-forfeit { color: #ffb347; margin-left: 0.8em; }
 .dt-ticker > .dt-forfeit:first-child { margin-left: 0; }
-.dt-end {
+.dt-end, .dt-btn {
   position: absolute;
   box-sizing: border-box;
-  border: 0;
-  border-radius: calc(0.5 * var(--vh));
-  font-family: var(--ui);
-  font-weight: 700;
-  font-size: calc(2.9 * var(--vh));
-  white-space: nowrap;
-  color: #111;
-  -webkit-text-stroke: 1px #eee;
+  padding: 0 calc(1 * var(--vh));
+  border: 1px solid var(--gold-deep);
+  border-radius: var(--radius);
+  background: var(--stone-face);
+  box-shadow: 0 2px 5px var(--panel);
+  color: var(--parchment);
+  font: 700 calc(2.35 * var(--vh))/1.05 var(--ui);
   cursor: pointer;
-  background: center / 100% 100% no-repeat;
-  box-shadow: 0 0 4px #000;
 }
-.dt-end-stone { background-image: var(--dt-btn-stone, linear-gradient(#ccc, #888)); }
-.dt-end-gold { background-image: var(--dt-btn-gold, linear-gradient(#f7d77a, #b98b2b)); }
-.dt-end-copper { background-image: var(--dt-btn-copper, linear-gradient(#d49a6a, #8a4f2b)); }
-.dt-end:hover { filter: sepia(0.4) saturate(1.4); }
-
-/* Buttons: black boxes over the table. */
+.dt-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(.8 * var(--vh));
+  z-index: 14000;
+}
 .dt-start-game {
   transform: translate(-50%, -100%);
   width: calc(21 * var(--vh));
   height: calc(7 * var(--vh));
-  font-size: calc(3.6 * var(--vh));
-  cursor: pointer;
   z-index: 20;
 }
-.dt-btn {
-  position: absolute;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: calc(0.8 * var(--vh));
-  padding: 0 calc(1 * var(--vh));
-  background: rgba(0, 0, 0, 0.8);
-  border: calc(0.23 * var(--vh)) solid #fff;
-  color: #fff;
-  font-family: var(--title);
-  font-size: calc(2.5 * var(--vh));
-  line-height: 1.05;
-  text-align: center;
-  cursor: pointer;
-  z-index: 14000;
+.dt-btn.dt-on, .dt-end-copper { background: var(--copper-face); }
+.dt-end-gold, .dt-start-game, .dt-btn:is([data-action="confirm"], [data-action="play-treasures"]):enabled {
+  background: var(--gold-face);
+  color: var(--brand-ink);
 }
-.dt-btn:hover:not(:disabled) { background: rgba(0, 0, 0, 0.95); }
-.dt-btn:disabled { opacity: 1; color: #777; border-color: transparent; cursor: default; }
-.dt-btn.dt-on { background: #fff; color: #000; }
+.dt-root:has([data-action="play-treasures"]) .dt-end-gold { background: var(--stone-face); color: var(--parchment); }
+.dt-root:has(.dt-docked) .dt-status { padding-right: calc(51 * var(--vh) + 1 * var(--vw)); }
+.dt-btn[data-action="play-treasures"]:enabled img { filter: brightness(.16); }
+:is(.dt-btn, .dt-end):hover:enabled { filter: brightness(1.14); }
+.dt-btn:disabled { color: var(--text-muted); border-color: var(--line); cursor: default; }
+
 .dt-btn-label { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; white-space: nowrap; }
 .dt-btn-line { line-height: 1.05; }
 .dt-btn-img { position: relative; flex: none; height: 80%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; }
@@ -548,20 +537,20 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-ability-name { position: absolute; left: 0; right: 0; top: 0; padding: calc(0.3 * var(--vh)) calc(1 * var(--vh)); background: rgba(0, 0, 0, 0.5); font-size: calc(2 * var(--vh)); text-align: left; white-space: nowrap; overflow: hidden; text-shadow: 1px 1px 0 #000; }
 .dt-ability-detail { position: absolute; left: 0; right: 0; bottom: 0; padding: calc(0.3 * var(--vh)) calc(1 * var(--vh)); background: rgba(0, 0, 0, 0.5); font-size: calc(2 * var(--vh)); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 1px 1px 0 #000; }
 /* dominion.games' number picker (NumericButtonView), drawn in its proportions. */
-.dt-slider { position: absolute; box-sizing: border-box; background: rgba(0, 0, 0, 0.8); border: 0 solid rgba(255, 255, 255, 0.85); z-index: 14000; cursor: pointer; user-select: none; }
+.dt-slider { position: absolute; box-sizing: border-box; background: var(--surface); border: 0 solid var(--line); border-radius: var(--radius); z-index: 14000; cursor: pointer; user-select: none; }
 .dt-slider > * { position: absolute; box-sizing: border-box; }
 .dt-slider-pad { left: 0; top: 0; bottom: 0; z-index: 1; touch-action: none; }
 .dt-slider-line, .dt-slider-tick, .dt-slider-end, .dt-slider-knob { pointer-events: none; }
-.dt-slider-line { background: #2d4064; }
-.dt-slider-done { background: #28f0ff; }
+.dt-slider-line { background: var(--text-faint); }
+.dt-slider-done { background: var(--gold); }
 .dt-slider-tick { background: #2d4164; }
-.dt-slider-tick-done { background: #28f0ff; }
-.dt-slider-tick-on { background: #c84150; }
+.dt-slider-tick-done { background: var(--gold); }
+.dt-slider-tick-on { background: var(--ember); }
 .dt-slider-end { display: flex; align-items: center; justify-content: center; color: #aaa; font-family: var(--title); line-height: 1; white-space: nowrap; }
-.dt-slider-knob { border-radius: 50%; background: #2d3750; border-style: solid; border-color: #fff; }
-.dt-slider-knob-held { background: #2dcd32; }
-.dt-slider-go { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 2%; background: #141414; border-radius: 0; border-style: solid; border-color: #fff; color: #fff; font-family: var(--title); line-height: 1; white-space: nowrap; overflow: hidden; cursor: pointer; z-index: 2; }
-.dt-slider-go:hover:not(:disabled) { background: #41c850; }
+.dt-slider-knob { border-radius: 50%; background: var(--copper-face); border-style: solid; border-color: var(--gold-pale); }
+.dt-slider-knob-held { background: var(--gold-face); }
+.dt-slider-go { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 2%; background: var(--stone-face); border-radius: var(--radius); border-style: solid; border-color: var(--gold-deep); color: var(--parchment); font-family: var(--title); line-height: 1; white-space: nowrap; overflow: hidden; cursor: pointer; z-index: 2; }
+.dt-slider-go:hover:not(:disabled) { background: var(--copper-face); }
 .dt-slider-go:disabled { color: #777; cursor: default; }
 .dt-tray-show { z-index: 14000; }
 
@@ -569,11 +558,13 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-window {
   position: absolute;
   box-sizing: border-box;
-  background: rgba(0, 0, 0, 0.8);
-  border: calc(0.2 * var(--vh)) solid #eee;
+  background: var(--surface);
+  border: 1px solid var(--gold-deep);
+  box-shadow: 0 .5em 1.5em var(--panel);
+  border-radius: var(--radius);
   z-index: 13100;
 }
-.dt-window-title { position: absolute; left: 0; right: 0; top: calc(0.6 * var(--vh)); font-family: var(--title); font-size: calc(3.6 * var(--vh)); text-align: center; text-shadow: 2px 2px 0 #000; pointer-events: none; }
+.dt-window-title { position: absolute; left: 0; right: 0; top: calc(.65 * var(--vh)); font: 700 calc(3 * var(--vh))/1.2 var(--title); text-align: center; color: var(--parchment); pointer-events: none; }
 .dt-window-title-sub { top: calc(1 * var(--vh)); font-size: calc(2.5 * var(--vh)); }
 .dt-window-subtitle { position: absolute; left: 0; right: 0; top: calc(4.3 * var(--vh)); font-family: var(--title); font-size: calc(1.5 * var(--vh)); text-align: center; text-shadow: 1px 1px 0 #000; pointer-events: none; }
 .dt-window-end { position: absolute; bottom: calc(1.1 * var(--vh)); font-family: var(--title); font-size: calc(2.2 * var(--vh)); color: #fff; }
@@ -597,16 +588,16 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   justify-content: center;
   border: 0;
   border-radius: 3px;
-  background: #b00;
-  color: #fff;
+  background: var(--stone-face);
+  color: var(--parchment);
   font-size: calc(2 * var(--vh));
   line-height: 1;
   cursor: pointer;
   z-index: 2;
 }
 .dt-order, .dt-name-any { position: absolute; left: calc(1 * var(--vh)); right: calc(1 * var(--vh)); bottom: calc(1 * var(--vh)); display: flex; flex-wrap: wrap; gap: calc(0.6 * var(--vh)); align-items: center; font-size: calc(1.7 * var(--vh)); }
-.dt-order-chip { display: inline-flex; gap: 0.3em; align-items: center; padding: 0.1em 0.4em; background: #222; border-radius: 3px; }
-.dt-arrow { background: #444; color: #fff; border: 0; cursor: pointer; }
+.dt-order-chip { display: inline-flex; gap: 0.3em; align-items: center; padding: 0.1em 0.4em; background: var(--panel-2); border-radius: var(--radius); }
+.dt-arrow { background: var(--stone-face); color: var(--parchment); border: 0; cursor: pointer; }
 .dt-search { flex: 0 0 30%; font: inherit; padding: 0.2em 0.4em; }
 .dt-results { display: flex; flex-wrap: wrap; gap: calc(0.5 * var(--vh)); flex: 1; }
 .dt-result { width: calc(16 * var(--vh)); cursor: pointer; }
@@ -619,17 +610,16 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   height: calc(6 * var(--vh));
   padding: 0 0 0 calc(1 * var(--vw));
   z-index: 2000;
-  background: rgba(0, 0, 0, 0.9);
-  opacity: 0.8;
-  border: none;
-  border-bottom: 2px solid #fff;
-  color: #fff;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text);
   font-family: var(--title);
   font-size: calc(2.4 * var(--vh));
   text-transform: uppercase;
 }
 .dt-name-entry::placeholder { color: inherit; }
-.dt-name-entry:hover, .dt-name-entry:focus { opacity: 1; outline: none; }
+.dt-name-entry:hover, .dt-name-entry:focus { border-color: var(--ember); }
 .dt-name-gallery {
   position: absolute;
   left: calc(17 * var(--vw));
@@ -642,8 +632,9 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   align-content: center;
   justify-content: center;
   gap: calc(0.5 * var(--vh));
-  background: rgba(0, 0, 0, 0.4);
-  border: 2px solid #fff;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 
 /* The right-hand column: its tabs across the top and, under them, the pane of the one
@@ -660,12 +651,26 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   z-index: 6000;
   font-size: calc(1.6 * var(--vh));
 }
+@media (orientation: portrait) {
+  .dt-root .dt-side {
+    --vh: clamp(7.5px, 1vh, 9px);
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .dt-side .dt-log-meta { margin-block: .2em; }
+  .dt-root .dt-ticker { font-size: max(11px, calc(2 * var(--vh))); }
+  .dt-root .dt-status { padding-inline-start: var(--vh); }
+  .dt-root .dt-bar-top { gap: .15em; }
+}
+@media (max-height: 600px) and (orientation: landscape) {
+  .dt-root .dt-side { --vh: 6.5px; }
+}
 .dt-side-loading { right: 0; top: 0; width: 23vw; height: 100vh; }
 .dt-side-tabs { flex: none; display: flex; flex-wrap: wrap; font-size: calc(1.7 * var(--vh)); border-bottom: 1px solid var(--line); background: var(--panel); }
 .dt-side-tabs button { flex: 1 0 min-content; max-width: 100%; height: 2.45em; padding: 0 0.2em; display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; border: 0; border-left: 1px solid rgba(255, 255, 255, 0.1); border-radius: 0; background: none; color: var(--text-soft); font: 700 1em/1 var(--ui); cursor: pointer; }
 .dt-side-tabs button:first-child { border-left: 0; }
 .dt-side-tabs button:hover { color: #fff; }
-.dt-side-tabs button.on { color: var(--gold-pale); background: var(--brand-ink); box-shadow: inset 0 -2px var(--ember); }
+.dt-side-tabs button.on { color: var(--gold-pale); background: var(--slate); box-shadow: inset 0 -2px var(--ember); }
 
 .dt-unread { padding: 0.1em 0.45em; border-radius: 1em; color: #000; background: #f5bc34; font-size: 0.78em; }
 .dt-side-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: calc(0.8 * var(--vh)); padding: calc(1 * var(--vh)); }
@@ -690,10 +695,12 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   overflow-x: hidden;
   user-select: text;
 }
-.dt-log-line { color: #c8c8c8; margin: calc(0.1 * var(--vh)) 0 0 2%; width: 96%; box-sizing: border-box; white-space: pre-wrap; font-size: calc(1.9 * var(--vh)); line-height: 1.2; }
-.dt-log-turn { font-size: calc(2 * var(--vh)); font-weight: 700; margin-top: calc(1.5 * var(--vh)); color: #c8c8c8; }
-.dt-log-meta-last { margin-bottom: calc(1.5 * var(--vh)); }
-.dt-log-shuffled { color: #ff7f7f; font-style: italic; }
+.dt-log-line { color: var(--text-soft); margin: .14em 3% 0; box-sizing: border-box; white-space: pre-wrap; font-size: calc(1.8 * var(--vh)); line-height: 1.32; }
+.dt-log-meta { display: flex; gap: .7em; align-items: center; margin: .55em 3% .75em; font-size: 1em; color: var(--text-muted); overflow-wrap: anywhere; }
+.dt-log-meta img { width: 2.25em; }
+.dt-log-meta strong { color: var(--parchment); }
+.dt-log-turn { font-weight: 700; margin-top: .7em; padding: .5em 0 .15em; border-top: 1px solid var(--line); color: var(--gold-pale); }
+.dt-log-shuffled { color: var(--text-muted); font-style: italic; }
 .dt-log-note-mark { margin-left: 0.4em; padding: 0 0.2em; border: 0; background: none; color: #d8b55a; font: inherit; line-height: 1; cursor: pointer; opacity: 0.7; }
 .dt-log-note-mark:hover, .dt-log-note-mark.on { opacity: 1; color: #ffe2a0; }
 .dt-log-undo { margin-left: 0.4em; padding: 0 0.2em; border: 0; background: none; color: #d8b55a; font: inherit; line-height: 1; cursor: pointer; opacity: 0; }
@@ -706,7 +713,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-log-group, .dt-log-body { list-style: none; margin: 0; padding: 0; }
 .dt-log-head { cursor: pointer; user-select: none; }
 .dt-log-head:hover { color: #fff; }
-.dt-log-caret { display: inline-block; width: 1.1em; color: #888; }
+.dt-log-caret { display: inline-block; width: 1.1em; color: var(--gold-deep); }
 .dt-log-gains { margin: 0 0 calc(0.4 * var(--vh)) calc(2% + 1.1em); font-size: calc(1.8 * var(--vh)); color: #a8a8a8; }
 .dt-log-plus > span:not(.dt-name) { color: #8fc98f; }
 .dt-log-minus > span:not(.dt-name) { color: #e08a8a; }
@@ -741,10 +748,18 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-side-game { gap: 0; overflow-y: auto; }
 .dt-side-game .game-who { margin: calc(0.4 * var(--vh)) 0 calc(1 * var(--vh)); color: var(--text-soft); }
 .dt-side-game .game-leave { justify-content: space-between; padding-top: calc(1 * var(--vh)); border-top: 1px solid var(--line); }
-.dt-root .resign-ask { font-family: var(--ui); border-width: calc(0.2 * var(--vh)); border-radius: calc(1 * var(--vh)); padding: calc(2 * var(--vh)) calc(3 * var(--vh)); }
-.dt-root .resign-ask p { font-size: calc(3.2 * var(--vh)); margin: 0 0 calc(1.5 * var(--vh)); }
-.dt-root .resign-buttons button { background: #000; color: #fff; border: calc(0.25 * var(--vh)) solid #fff; border-radius: 0; font-family: var(--ui); font-weight: 700; font-size: calc(2.6 * var(--vh)); padding: 0 0.5em; cursor: pointer; }
-.dt-root .resign-buttons button:hover { background: #333; }
+.dt-root .resign-ask { padding: var(--inset); border-radius: var(--radius); background: var(--panel-2); border: 1px solid var(--line); }
+.dt-root .resign-ask p { font-size: var(--ui-size); margin: 0 0 var(--gap); }
+.dt-root .resign-buttons button { background: var(--stone-face); color: var(--parchment); border: 1px solid var(--line); }
+.dt-root .resign-buttons .copper { background: var(--copper-face); }
+
+/* The card preview opened by an extended hover on a card name. */
+.dt-hover-card {
+  position: fixed;
+  z-index: 20000;
+  pointer-events: none;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.6));
+}
 
 /* The study view. */
 .dt-study { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 25000; }
@@ -884,28 +899,21 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 }
 .dt-strip-n { font-family: var(--num); }
 .dt-strip-text { font-size: 2vh; }
-.dt-big {
-  min-width: calc(15 * var(--vh));
-  padding: calc(1.5 * var(--vh)) calc(2 * var(--vh));
-  border: calc(0.3 * var(--vh)) solid #222;
-  font-family: var(--ui);
-  font-weight: 700;
-  font-size: calc(2.8 * var(--vh));
-  color: #111;
-  text-decoration: none;
-  text-align: center;
-  cursor: pointer;
-  background: center / 100% 100% no-repeat;
-}
-.dt-big-stone { background-image: var(--dt-btn-stone, linear-gradient(#ccc, #888)); }
-.dt-big-copper { background-image: var(--dt-btn-copper, linear-gradient(#d49a6a, #8a4f2b)); color: #eee; }
+
 .dt-show-result { right: calc(24 * var(--vw)); bottom: calc(1 * var(--vh)); width: calc(14 * var(--vh)); height: calc(5 * var(--vh)); }
 
 /* Ghost cards in flight, and the faces they are cloned from. */
 #dt-ghost-pool { position: fixed; left: -10000px; top: 0; width: 200px; visibility: hidden; }
-.dt-ghost { visibility: visible; }
+.dt-ghost {
+  position: fixed;
+  inset: 0 auto auto 0;
+  margin: 0;
+  pointer-events: none;
+  z-index: 12000;
+}
+.dt-ghost-play { z-index: 900; }
 .dt-ghost > .dc-card { border-radius: 4.5% / 2.85%; box-shadow: 0 0 0 1px #000; }
-.dt-ghost-n { position: absolute; right: 4%; top: 4%; background: #c4161c; color: #fff; font-family: var(--num); font-size: 24px; padding: 0 6px; border-radius: 4px; }
+.dt-ghost-n { position: absolute; z-index: 25; left: 0; top: 0; font: 700 12cqw/1.67 var(--num); padding: 0 3cqw; border-radius: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   .dt-ghost { display: none; }
@@ -923,7 +931,7 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
   box-sizing: border-box;
   border: calc(0.25 * var(--vh)) solid rgba(211, 185, 119, 0.85);
   border-radius: calc(0.8 * var(--vh));
-  background: rgba(31, 25, 18, 0.96);
+  background: color-mix(in srgb, var(--panel-2) 96%, transparent);
   box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.55), 0 calc(1.6 * var(--vh)) calc(5 * var(--vh)) rgba(0, 0, 0, 0.55);
   color: #f5f1e8;
   z-index: 15000;

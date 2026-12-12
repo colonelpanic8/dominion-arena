@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod usage;
+pub use usage::{ListCost, SeatUsage, UsageLedger, UsageRole, UsageTotals, usage_totals};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TranscriptKind {

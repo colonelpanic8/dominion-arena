@@ -203,7 +203,7 @@ async fn poll_beside(
     let mut last_aside_id = 0_u32;
     let mut last_prompt_count = 0_usize;
     loop {
-        let args = crate::openai::token(
+        let args = crate::runner::direct::token(
             &job,
             json!({
                 "after": last_aside_id,
@@ -324,7 +324,7 @@ async fn answer_loop(
                 (format!("(No answer: {error}.)"), None)
             }
         };
-        let args = crate::openai::token(
+        let args = crate::runner::direct::token(
             &job,
             json!({"id": target_id, "text": text, "suggest": suggest, "timeout_s": 0}),
         );
