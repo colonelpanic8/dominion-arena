@@ -3,7 +3,7 @@
 //! `/api/users/{name}` as the protocol's `PastGame`s.
 
 use super::rules::{Pick, TableRules, Ternary};
-use super::who::{SeatIcon, agent_title, caption};
+use super::who::{SeatIcon, agent_title, caption, seat_lines};
 use super::{
     Fieldset, LobbyCtx, LobbyFrame, Oval, Tab, clock, create_table, day, flash, store, use_lobby,
     use_toast,
@@ -335,9 +335,11 @@ pub fn GameBrowser(
                                 rated: rivals_rated(),
                                 who: who(),
                                 onpick: move |m: Matchup| {
-                                    let against = match &m.model {
-                                        Some(_) => format!("{} ({})", m.seat.name, caption(&m.seat)),
-                                        None => m.seat.name.clone(),
+                                    let lines = seat_lines(&m.seat);
+                                    let against = match (&m.model, lines.effort) {
+                                        (Some(_), Some(e)) => format!("{} {e} ({})", lines.title, m.seat.name),
+                                        (Some(_), None) => format!("{} ({})", lines.title, m.seat.name),
+                                        (None, _) => m.seat.name.clone(),
                                     };
                                     vs.set(Some((m.key, m.model.unwrap_or_default(), against)));
                                     venue.set(rivals_venue());
@@ -426,7 +428,13 @@ fn Rivals(
     let who = who.trim().to_lowercase();
     let shown: Vec<Matchup> = match &*found.read() {
         Some(Ok(h)) => (h.opponents.iter())
-            .filter(|m| who.is_empty() || m.seat.name.to_lowercase().contains(&who))
+            .filter(|m| {
+                let title = seat_lines(&m.seat).title;
+                who.is_empty()
+                    || [&m.seat.name, &title]
+                        .iter()
+                        .any(|n| n.to_lowercase().contains(&who))
+            })
             .cloned()
             .collect(),
         _ => vec![],
@@ -504,6 +512,7 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
         w if w <= 40.0 => "lb-h2h-num lb-h2h-pct low",
         _ => "lb-h2h-num lb-h2h-pct",
     };
+    let lines = seat_lines(&seat);
     let met = format!("Last met {} at {}", day(last).to_lowercase(), clock(last));
     let pick = matchup.clone();
     let key = matchup.clone();
@@ -523,17 +532,23 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
             },
             SeatIcon { played_by: seat.played_by.clone() }
             span { class: "lb-h2h-who",
-                match rival_route(&seat) {
-                    Some(to) => rsx! {
-                        span {
-                            onclick: |e| e.stop_propagation(),
-                            onkeydown: |e| e.stop_propagation(),
-                            Link { class: "lb-h2h-name", to, "{seat.name}" }
-                        }
-                    },
-                    None => rsx! { span { class: "lb-h2h-name", "{seat.name}" } },
+                span { class: "lb-h2h-title",
+                    match rival_route(&seat) {
+                        Some(to) => rsx! {
+                            span {
+                                class: "lb-h2h-name-wrap",
+                                onclick: |e| e.stop_propagation(),
+                                onkeydown: |e| e.stop_propagation(),
+                                Link { class: "lb-h2h-name", to, "{lines.title}" }
+                            }
+                        },
+                        None => rsx! { span { class: "lb-h2h-name", "{lines.title}" } },
+                    }
+                    if let Some(e) = lines.effort {
+                        span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
+                    }
                 }
-                span { class: "lb-caption", "{caption(&seat)}" }
+                span { class: "lb-caption", "{lines.caption}" }
             }
             span { class: "lb-h2h-record",
                 span { class: "lb-h2h-score",

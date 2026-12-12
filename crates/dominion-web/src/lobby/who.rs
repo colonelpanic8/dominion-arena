@@ -219,6 +219,35 @@ pub fn agent_caption(account: &str, a: &SeatAgent) -> String {
         .join(" · ")
 }
 
+/// A listed seat's title, effort and caption. One of the server's agents is titled by its
+/// model, as on the leaderboard, since its account's name may not carry the version.
+pub struct SeatLines {
+    pub title: String,
+    pub effort: Option<String>,
+    pub caption: String,
+}
+
+pub fn seat_lines(p: &PastPlayer) -> SeatLines {
+    match &p.played_by {
+        PlayedBy::Agent(a) => {
+            let mut caption = agent_caption(p.account.as_deref().unwrap_or(&p.name), a);
+            if let Some(holder) = &p.held_by {
+                caption.push_str(&format!(" · with {holder}"));
+            }
+            SeatLines {
+                title: model_title(a),
+                effort: a.effort.as_deref().map(effort_title),
+                caption,
+            }
+        }
+        _ => SeatLines {
+            title: p.name.clone(),
+            effort: None,
+            caption: caption(p),
+        },
+    }
+}
+
 /// One of the server's agents in a line: "Claude Opus 5.5 · High effort · Anthropic ·
 /// Claude Code".
 pub fn agent_title(a: &SeatAgent) -> String {

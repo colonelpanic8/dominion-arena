@@ -3,7 +3,9 @@
 //! here, their record, their games).
 
 use super::history::{GameBrowser, rival_route, seat_of};
-use super::who::{Face, SeatIcon, agent_caption, agent_title, caption, effort_title, model_title};
+use super::who::{
+    Face, SeatIcon, agent_caption, agent_title, caption, effort_title, model_title, seat_lines,
+};
 use super::{Fieldset, LobbyFrame, Oval, Tab};
 use crate::api;
 use crate::app::Route;
@@ -552,15 +554,20 @@ fn RecordRow(matchup: Matchup) -> Element {
     } else {
         format!("{wins}–{losses}")
     };
+    let lines = seat_lines(&seat);
+    let title = match lines.effort {
+        Some(e) => format!("{} {e}", lines.title),
+        None => lines.title,
+    };
     rsx! {
         div { class: "lb-dg-row",
             SeatIcon { played_by: seat.played_by.clone() }
             span { class: "lb-dg-who",
                 match rival_route(&seat) {
-                    Some(to) => rsx! { Link { class: "lb-seat-link lb-dg-name", to, "{seat.name}" } },
-                    None => rsx! { span { class: "lb-dg-name", "{seat.name}" } },
+                    Some(to) => rsx! { Link { class: "lb-seat-link lb-dg-name", to, "{title}" } },
+                    None => rsx! { span { class: "lb-dg-name", "{title}" } },
                 }
-                span { class: "lb-caption", "{caption(&seat)}" }
+                span { class: "lb-caption", "{lines.caption}" }
             }
             span { class: "lb-dg-num", title: "Won – lost – tied", "{record}" }
         }
