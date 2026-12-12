@@ -115,7 +115,6 @@ body:has(.lb-page) .topbar { display: none; }
 @media (aspect-ratio > 6/5) {
   .lb-page:not(.lb-score-page) .lb-tabs { justify-content: flex-start; padding-top: 20vh; }
   .lb-tab[data-tab] { height: min(6.6vh, 3.3rem); }
-  .lb-tab[data-tab="cardlists"] { margin-top: 1.6vh; }
   .lb-tab[data-tab] .lb-tab-button { display: flex; align-items: center; gap: .75em; padding-left: 1.45vw; }
 }
 /* Who is signed in, at the foot of the tab column: their card and Log out, or Log in. */
