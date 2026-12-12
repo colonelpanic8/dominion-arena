@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use dominion_protocol::api::{GameSummary, Replay, SeatView};
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
 
-/// How long autoplay shows each step, in milliseconds.
+/// Minimum time autoplay shows each step, in milliseconds.
 const AUTOPLAY_MS: u32 = 800;
 
 /// The step to go to for a move of the replay's controls.
@@ -115,16 +115,16 @@ pub fn ReplayPage(id: String) -> Element {
         });
     });
 
-    use_future(move || async move {
-        loop {
-            platform::sleep(AUTOPLAY_MS).await;
-            if !*playing.peek() || *shown.peek() != Some((*step.peek(), *watch_as.peek())) {
-                continue;
-            }
-            match replay.peek().as_ref() {
-                Some(r) if *step.peek() < r.steps => step += 1,
-                _ => playing.set(false),
-            }
+    // Restart the delay when a view arrives. Pausing or seeking cancels the wait.
+    use_resource(move || async move {
+        if !playing() || shown() != Some((step(), watch_as())) {
+            return;
+        }
+        platform::sleep(AUTOPLAY_MS).await;
+        table::wait_for_motion().await;
+        match replay.peek().as_ref() {
+            Some(r) if *step.peek() < r.steps => step += 1,
+            _ => playing.set(false),
         }
     });
 

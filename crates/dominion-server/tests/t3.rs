@@ -1,3 +1,5 @@
+mod common;
+
 use dominion_server::archive::Archive;
 use dominion_server::arena::{Arena, Ident};
 use dominion_server::client::Client;
@@ -378,7 +380,7 @@ async fn normal_game_creation_runs_two_agents_through_t3_with_complete_archives(
     assert_eq!(jobs[0].configuration.as_ref().unwrap().seed, 42);
     assert!(h.arena.hub.watch_view(id, 0, None).unwrap().view.spectating);
     let prompt = "Favor Village in this game.";
-    reqwest::Client::new()
+    common::http_client()
         .post(format!(
             "{}/api/games/{id}/model",
             h.config.server().trim_end_matches("/mcp")
@@ -530,7 +532,7 @@ async fn http_creation_assigns_only_requested_seats_and_respects_privacy() {
     request.agents = vec![None, Some("Test".into())];
     request.watchable = Some(false);
     let base = h.config.server().trim_end_matches("/mcp").to_string();
-    let response = reqwest::Client::new()
+    let response = common::http_client()
         .post(format!("{base}/api/games"))
         .bearer_auth(&h.token)
         .body(serde_json::to_string(&request).unwrap())
@@ -655,7 +657,7 @@ async fn login_uses_oauth_pkce_and_returns_the_token_without_a_credential_file()
     let token = t3::login(&format!("{base}/mcp"), |url| {
         let url = url.to_string();
         tokio::spawn(async move {
-            reqwest::Client::new()
+            common::http_client()
                 .get(url)
                 .send()
                 .await

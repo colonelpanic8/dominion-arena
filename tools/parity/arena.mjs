@@ -33,11 +33,11 @@ export class Arena {
       `guests = false`,
       `web_animations = ${webAnimations}`,
       `web_sounds = false`,
-      `official_server_enabled = true`,
-      `official_server_catalog_file = ${JSON.stringify(catalog)}`,
-      `official_server_root_socket = true`,
+      `official_server_enabled = ${!!catalog}`,
+      `official_server_root_socket = ${!!catalog}`,
       `official_preferences_dir = ${JSON.stringify(path.join(dir, 'prefs'))}`,
     ];
+    if (catalog) lines.push(`official_server_catalog_file = ${JSON.stringify(catalog)}`);
     if (seed !== undefined) lines.push(`table_seed = ${seed}`);
     // Cards the transport has no reviewed rules for still draw; scenarios stop before
     // any of their questions.
