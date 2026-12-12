@@ -199,6 +199,8 @@ pub struct Config {
     pub network_allow: Option<Vec<String>>,
     /// Where `dominion solo` keeps its games (default `$XDG_STATE_HOME/dominion/solo`).
     pub solo_dir: Option<PathBuf>,
+    /// Durable kingdom study journals.
+    pub studies_dir: Option<PathBuf>,
     /// Connection and workspace used by T3 Code agents.
     pub t3code: Option<crate::t3::Settings>,
     /// What `dominion serve` writes new games' recorded event streams in: `jsonl`
@@ -370,6 +372,12 @@ impl Config {
         self.solo_dir
             .clone()
             .or_else(|| Some(xdg_dir("XDG_STATE_HOME", ".local/state")?.join("dominion/solo")))
+    }
+
+    pub fn studies_dir(&self) -> Option<PathBuf> {
+        self.studies_dir
+            .clone()
+            .or_else(|| Some(xdg_dir("XDG_STATE_HOME", ".local/state")?.join("dominion/studies")))
     }
 
     pub fn keep_finished(&self) -> Duration {

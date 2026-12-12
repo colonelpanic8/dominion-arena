@@ -1,0 +1,42 @@
+[researchers.astra]
+provider_instance = "codex"
+model = "gpt-6.3-astra"
+options = { reasoningEffort = "high" }
+
+[researchers.opus]
+provider_instance = "claudeAgent"
+model = "claude-opus-5-5"
+options = { effort = "high" }
+
+[researchers.neon]
+provider_instance = "antigravity"
+model = "gemini-4-neon"
+options = { thought_level = "high" }
+
+[kingdom]
+cards = [
+  "Cursed Village", "Wharf", "Jewelled Egg", "Siren", "Farrier",
+  "Destrier", "Den of Sin", "City", "Hamlet", "Wheelwright",
+]
+landscapes = ["Transport", "Trade"]
+colonies = false
+shelters = false
+setup = {}
+
+[participants]
+propose = ["astra", "opus", "neon"]
+critique = ["opus", "neon"]
+play = ["Astra High"]
+validate = ["Astra High", "Opus High"]
+
+[decision]
+mode = "voting"
+voters = ["astra", "opus", "neon"]
+quorum = 2
+
+[budget]
+rounds = 3
+pairs_per_player_per_round = 2
+validation_pairs_per_player = 2
+max_games = 22 # includes two replacement games
+max_research_calls = 42

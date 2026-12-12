@@ -1563,6 +1563,23 @@ A step that belongs to a later phase ends the current one first. `do` prints wha
 happened, your cards and the open question; `--full` adds the Supply, the landscapes and
 the idle seats, as `show` does. A step that can't be done says what is open instead.
 
+## Kingdom studies
+
+`dominion study` tests strategies on one kingdom across repeated, seat-swapped
+games. Researchers in T3 Code or local sandboxes propose and critique plans,
+then vote or let a named decider pick the matchup. Arena agents play from
+private briefs. The study saves its evidence between rounds and reserves fresh
+deals for validation. It can also [check a claimed finish](examples/studies/README.md#check-a-claimed-finish)
+against an idle opponent before selection. Export [a private offline report](examples/studies/README.md#inspect-the-evidence)
+with `dominion study report NAME --html study.html` to inspect prompts, replies,
+votes and turn logs, even for a partial study.
+
+Start with [a four-game study](examples/studies/quick.toml) that pauses after
+planning. See [running a study](examples/studies/README.md) for higher reasoning
+during planning, reusing proposals and the [dictator](examples/studies/dictator.toml)
+and [voting](examples/studies/voting.toml) examples. Preview a schedule with
+`dominion study check FILE --offline`.
+
 ## Benchmarks
 
 `dominion bench` runs [dominion-bench](https://github.com/colonelpanic8/dominion-bench)'s
