@@ -11,9 +11,12 @@ use crate::{Error, Result};
 pub const VERSION: &str = "2.3.7";
 pub const BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.3.7.min.js";
 pub const BODY_SHA256: &str = "53f5163219f75d782e971d9dd96337a016c1f4d2c23a51476f50700ec6a816dc";
-pub const LIVE_VERSION: &str = "2.3.8";
-pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.3.8.min.js";
-const LIVE_BODY_SHA256: &str = "e05c44d51d6c147f7e8fcbc12d6b2a17ebc4c80baf002a2751d1c889fb516151";
+const PREV_2_3_8_VERSION: &str = "2.3.8";
+const PREV_2_3_8_BODY_SHA256: &str =
+    "e05c44d51d6c147f7e8fcbc12d6b2a17ebc4c80baf002a2751d1c889fb516151";
+pub const LIVE_VERSION: &str = "2.4.0";
+pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.4.0.min.js";
+const LIVE_BODY_SHA256: &str = "6614fd6585879cff8b102b2aed92203f570fbc95470252bdae3ec0faa46ffa4b";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CardInfo {
@@ -55,6 +58,7 @@ impl Catalog {
     pub fn from_bundle_for(version: &str, bytes: &[u8]) -> Result<Self> {
         let expected = match version {
             VERSION => BODY_SHA256,
+            PREV_2_3_8_VERSION => PREV_2_3_8_BODY_SHA256,
             LIVE_VERSION => LIVE_BODY_SHA256,
             _ => return Err(Error::Unsupported(format!("client version {version}"))),
         };
@@ -533,10 +537,15 @@ mod tests {
     use super::*;
     #[test]
     fn drift_is_rejected_before_extraction() {
-        assert!(matches!(
-            Catalog::from_bundle(b"CardNames={}"),
-            Err(Error::Unsupported(_))
-        ));
+        for version in [VERSION, PREV_2_3_8_VERSION, LIVE_VERSION] {
+            let err = Catalog::from_bundle_for(version, b"CardNames={}").unwrap_err();
+            assert!(
+                matches!(err, Error::Unsupported(ref msg) if msg.contains("client bundle hash")),
+                "unexpected error for {version}: {err:?}"
+            );
+        }
+        let err = Catalog::from_bundle_for("2.3.9", b"CardNames={}").unwrap_err();
+        assert!(matches!(err, Error::Unsupported(ref msg) if msg.contains("client version 2.3.9")));
     }
     #[test]
     fn literal_boundaries_do_not_split_strings_or_nested_data() {
@@ -592,7 +601,9 @@ mod tests {
     #[ignore = "requires downloaded public pinned bundle; no network in tests"]
     fn extracts_verified_bundle() {
         let path = std::env::var("DOMINION_ONLINE_TEST_BUNDLE").expect("test bundle path");
-        let catalog = Catalog::from_bundle(&std::fs::read(path).unwrap()).unwrap();
+        let version =
+            std::env::var("DOMINION_ONLINE_TEST_VERSION").unwrap_or_else(|_| VERSION.into());
+        let catalog = Catalog::from_bundle_for(&version, &std::fs::read(path).unwrap()).unwrap();
         assert_eq!(catalog.cards.len(), 881);
         assert_eq!(catalog.enums["ZoneNames"].len(), 35);
         for (index, name) in [

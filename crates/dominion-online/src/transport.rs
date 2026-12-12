@@ -218,6 +218,12 @@ impl Decoder {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn live() -> Self {
+        Self {
+            live: true,
+            ..Self::default()
+        }
+    }
     pub fn probe() -> Self {
         Self {
             probe: true,
@@ -254,8 +260,9 @@ impl Decoder {
                 r.finish()?;
                 break;
             }
-            let message = parse_message(&mut r)?;
+            let message = parse_message_for(&mut r, self.live)?;
             if self.live && matches!(message, Message::Login(_)) {
+                let _muted_until_millis = r.long()?;
                 let _league_division = r.string()?;
             }
             out.push(message);
@@ -275,6 +282,9 @@ fn checked(r: &mut Reader<'_>, n: i32, name: &str) -> Result<i32> {
     }
 }
 pub(crate) fn parse_message(r: &mut Reader<'_>) -> Result<Message> {
+    parse_message_for(r, false)
+}
+fn parse_message_for(r: &mut Reader<'_>, live: bool) -> Result<Message> {
     Ok(match r.int()? {
         0 => Message::Chat {
             receiver: r.string()?,
@@ -387,7 +397,10 @@ pub(crate) fn parse_message(r: &mut Reader<'_>) -> Result<Message> {
         },
         45 => Message::AnimationCompensation,
         opcode @ (17 | 18 | 21 | 23..=25 | 30 | 31 | 42 | 46..=61) => {
-            Message::Ancillary(ancillary::Message::parse(opcode, r)?)
+            Message::Ancillary(ancillary::Message::parse_for(opcode, r, live)?)
+        }
+        opcode @ (62 | 63) if live => {
+            Message::Ancillary(ancillary::Message::parse_for(opcode, r, live)?)
         }
         x => return Err(Error::Unsupported(format!("server opcode {x}"))),
     })
@@ -827,13 +840,15 @@ mod tests {
             w.int(0);
             w.int(0);
             if live {
+                w.long(-1);
                 w.string("Gold");
             }
             w.int(1);
             w.int(36);
-            let mut decoder = Decoder {
-                live,
-                ..Decoder::new()
+            let mut decoder = if live {
+                Decoder::live()
+            } else {
+                Decoder::new()
             };
             let messages = decoder.decode(&w.finish()).unwrap();
             assert!(!format!("{messages:?}").contains("private-fixture-token"));
@@ -842,6 +857,192 @@ mod tests {
             };
             assert_eq!(login.session_id(), "private-fixture-token");
         }
+
+        // A 2.3.8 login (league_division without leading muted_until_millis) must fail on 2.4.0 live.
+        let mut w = Writer::new();
+        w.int(0);
+        w.int(2);
+        w.int(42);
+        w.string("fixture-user");
+        w.boolean(false);
+        w.int(0);
+        w.int(0);
+        w.string("private-fixture-token");
+        w.int(0);
+        for _ in 0..4 {
+            w.int(0);
+        }
+        w.int(0);
+        w.int(0);
+        w.int(0);
+        w.string("Gold");
+        assert!(Decoder::live().decode(&w.finish()).is_err());
+    }
+    #[test]
+    fn report_prefill_and_mute_state_decode_on_live_and_reject_on_pinned() {
+        let mut w = Writer::new();
+        w.int(0);
+        w.int(62);
+        w.int(123);
+        w.long(-1);
+        w.int(1);
+        w.int(62);
+        w.int(456);
+        w.long(987_654_321);
+        w.int(2);
+        w.int(63);
+        w.long(-2);
+        w.int(3);
+        w.int(63);
+        w.long(1_760_000_000_000);
+        w.int(4);
+        w.int(36);
+        let bytes = w.finish();
+        let messages = Decoder::live().decode(&bytes).unwrap();
+        assert!(matches!(
+            messages.as_slice(),
+            [
+                Message::Ancillary(ancillary::Message::ReportPrefill {
+                    reported_player_id: 123,
+                    game_id: None,
+                }),
+                Message::Ancillary(ancillary::Message::ReportPrefill {
+                    reported_player_id: 456,
+                    game_id: Some(987_654_321),
+                }),
+                Message::Ancillary(ancillary::Message::MuteState {
+                    muted_until_millis: -2,
+                }),
+                Message::Ancillary(ancillary::Message::MuteState {
+                    muted_until_millis: 1_760_000_000_000,
+                }),
+                Message::Pong,
+            ]
+        ));
+
+        for opcode in [62, 63] {
+            let mut w = Writer::new();
+            w.int(0);
+            w.int(opcode);
+            if opcode == 62 {
+                w.int(1);
+            }
+            w.long(-1);
+            assert!(matches!(
+                Decoder::new().decode(&w.finish()),
+                Err(Error::Unsupported(_))
+            ));
+        }
+    }
+    #[test]
+    fn live_stats_messages_decode_opener_buckets_and_stay_aligned() {
+        fn write_fav(w: &mut Writer, card_id: i32) {
+            w.int(card_id);
+            w.double(1.25);
+            w.double(0.5);
+            w.double(0.4);
+            w.long(10);
+        }
+        fn write_bucket(w: &mut Writer, cost_key: &str) {
+            w.string(cost_key);
+            w.int(1);
+            write_fav(w, 31);
+            w.int(1);
+            write_fav(w, 2);
+        }
+
+        // Opcode 60: StatsProfiles (2.4.0 openerBuckets layout)
+        let mut profiles_payload = Writer::new();
+        profiles_payload.string("alice");
+        profiles_payload.string("2026-01-01");
+        profiles_payload.string("2026-12-01");
+        profiles_payload.int(1);
+        profiles_payload.string("action");
+        profiles_payload.int(1);
+        profiles_payload.string("engine");
+        profiles_payload.int(1); // 1 StatsProfile
+        profiles_payload.double(45.0);
+        profiles_payload.string("alice");
+        profiles_payload.double(40.0);
+        profiles_payload.long(10);
+        profiles_payload.long(3);
+        profiles_payload.long(1);
+        profiles_payload.int(1); // 1 StatsProfileVariant
+        profiles_payload.string("all");
+        profiles_payload.string("all");
+        profiles_payload.long(14);
+        profiles_payload.int(1);
+        profiles_payload.double(2.5);
+        profiles_payload.int(1);
+        profiles_payload.double(0.8);
+        profiles_payload.int(1);
+        write_fav(&mut profiles_payload, 31);
+        profiles_payload.int(0); // least_favorites
+        profiles_payload.int(1); // opener_buckets
+        write_bucket(&mut profiles_payload, "5/2");
+        for _ in 0..4 {
+            profiles_payload.int(1);
+            profiles_payload.double(1.0);
+        }
+        profiles_payload.ints(&[14]);
+        profiles_payload.long(10);
+        profiles_payload.long(3);
+        profiles_payload.long(1);
+        profiles_payload.int(0); // card_stats
+        profiles_payload.string("2026-01-01");
+        profiles_payload.string("2026-12-01");
+        let profiles_payload = profiles_payload.finish();
+
+        for end in 0..profiles_payload.len() {
+            assert!(
+                ancillary::Message::parse_for(60, &mut Reader::new(&profiles_payload[..end]), true)
+                    .is_err()
+            );
+        }
+
+        // Opcode 61: StatsComparison (2.4.0 openerBuckets layout)
+        let mut cmp_payload = Writer::new();
+        cmp_payload.string("alice");
+        cmp_payload.double(50.0);
+        cmp_payload.string("bob");
+        cmp_payload.double(48.0);
+        cmp_payload.int(1); // 1 StatsComparisonVariant
+        cmp_payload.string("all");
+        cmp_payload.string("win");
+        cmp_payload.int(0); // favorites
+        cmp_payload.int(0); // least_favorites
+        cmp_payload.int(1); // opener_buckets
+        write_bucket(&mut cmp_payload, "4/3");
+        let cmp_payload = cmp_payload.finish();
+
+        for end in 0..cmp_payload.len() {
+            assert!(
+                ancillary::Message::parse_for(61, &mut Reader::new(&cmp_payload[..end]), true)
+                    .is_err()
+            );
+        }
+
+        let mut frame = packet(0, 60);
+        frame.extend(&profiles_payload);
+        frame.extend(packet(1, 61));
+        frame.extend(&cmp_payload);
+        frame.extend(packet(2, 36));
+        let messages = Decoder::live().decode(&frame).unwrap();
+        let [
+            Message::Ancillary(ancillary::Message::StatsProfiles(profiles)),
+            Message::Ancillary(ancillary::Message::StatsComparison(cmp)),
+            Message::Pong,
+        ] = messages.as_slice()
+        else {
+            panic!("stats profiles, stats comparison, and pong expected");
+        };
+        assert_eq!(profiles.profiles[0].variants[0].opener_buckets.len(), 1);
+        assert_eq!(
+            profiles.profiles[0].variants[0].opener_buckets[0].cost_key,
+            "5/2"
+        );
+        assert_eq!(cmp.variants[0].opener_buckets.len(), 1);
+        assert_eq!(cmp.variants[0].opener_buckets[0].cost_key, "4/3");
     }
     #[test]
     fn private_table_does_not_enable_spectators_or_ratings() {
@@ -1080,6 +1281,24 @@ mod coverage_tests {
                 .unwrap_err()
                 .to_string()
                 .contains("server opcode 62")
+        );
+
+        for opcode in 0_i32..64 {
+            let bytes = opcode.to_be_bytes();
+            let result = parse_message_for(&mut Reader::new(&bytes), true);
+            if let Err(error) = result {
+                assert!(
+                    !error.to_string().contains("server opcode"),
+                    "missing live handler {opcode}"
+                );
+            }
+        }
+        let bytes = 64_i32.to_be_bytes();
+        assert!(
+            parse_message_for(&mut Reader::new(&bytes), true)
+                .unwrap_err()
+                .to_string()
+                .contains("server opcode 64")
         );
     }
 }
