@@ -168,10 +168,14 @@ fn tool_call_answer(raw: &str, parsed: Option<Map<String, Value>>) -> Response {
     }
 }
 
-/// The tools of a direct replay: the direct agent's own (the game's and the playbook's),
-/// each other tool the prefix called as it was named, and in a clean replay only `step`.
+/// The tools of a direct replay: the direct agent's own (the game's and the playbook's;
+/// not `resign`, which answers no decision), each other tool the prefix called as it was
+/// named, and in a clean replay only `step`.
 fn direct_tools(case: &DecisionCase, mode: Mode) -> Vec<Value> {
-    let mut tools: Vec<Value> = crate::openai::tools(true);
+    let game: Vec<&str> = (crate::harness::GAME_TOOLS.into_iter())
+        .filter(|t| *t != "resign")
+        .collect();
+    let mut tools: Vec<Value> = crate::openai::tools(&game, true);
     if mode == Mode::Clean {
         tools.retain(|t| t["name"] == STEP_TOOL_NAME);
         return tools;

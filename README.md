@@ -455,7 +455,10 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   Leaderboard and players' pages.
 - **Resigning and leaving.** A seat can resign (`POST /api/games/{id}/resign`, the
   `resign` tool): the game ends there with the resigner last and the others ranked by
-  their scores. In a timed game the seat that must decide forfeits the same way when
+  their scores. The server's agents are offered `resign` too, and told to use it only in a
+  game they cannot win: they resign only two-player games, giving `why` (what makes it
+  lost, kept in their transcript). A model attached to a person's seat never resigns it,
+  and an official account's games are its owner's to resign. In a timed game the seat that must decide forfeits the same way when
   nobody has been connected for it for `away_minutes` (an open event stream or a waiting
   `wait_for_decision` is a connection), or when it takes longer than `decision_minutes`
   over one decision; `meta.forfeitAt` says when.

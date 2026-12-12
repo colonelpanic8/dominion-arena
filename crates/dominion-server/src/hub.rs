@@ -3025,6 +3025,32 @@ impl Hub {
         Ok(())
     }
 
+    /// `seat`'s player resigning through a game tool, refused where an agent may not: a
+    /// model attached to a person's seat never resigns it, and the server's agents
+    /// resign only a two-player game (resigning ends it for everyone) and say why.
+    pub fn resign_seat(&self, seat: &Seat, why: Option<&str>) -> Result<(), HubError> {
+        if seat.model {
+            return Err(HubError::Forbidden(
+                "the seat is a person's: only they resign it".into(),
+            ));
+        }
+        let game = self.game(&seat.game)?;
+        let agent = lock(&game.meta).agents.get(seat.seat.index()) == Some(&true);
+        if agent {
+            if game.tokens.len() > 2 {
+                return Err(HubError::Forbidden(
+                    "the server's agents resign only a two-player game".into(),
+                ));
+            }
+            if why.is_none_or(|w| w.trim().is_empty()) {
+                return Err(HubError::BadRequest(
+                    "give why: what makes the game lost".into(),
+                ));
+            }
+        }
+        self.resign(seat, "resigned")
+    }
+
     /// Wakes the followers of every running game in which a seat has come or gone, or
     /// the number watching has changed: neither changes the game, so nothing else says.
     pub fn notice_presence(&self) {
@@ -3865,6 +3891,43 @@ mod archive_tests {
         assert_eq!(after(true, 1, "resigned"), (true, false));
         assert_eq!(after(true, 1, "timeout"), (true, false));
         assert_eq!(after(false, 1, "abandoned"), (false, false));
+    }
+
+    #[test]
+    fn the_servers_agents_resign_only_two_player_games_and_say_why() {
+        let hub = Hub::default();
+        let resign = |players: u8, agent: bool, why: Option<&str>| {
+            let req = NewGame {
+                players,
+                kingdom: vec!["Village".into()],
+                seed: Some(1),
+                ..NewGame::default()
+            };
+            let meta = Meta {
+                agents: vec![agent; usize::from(players)],
+                ..Meta::default()
+            };
+            let game = (hub.host(config(&req).unwrap(), names(&req).unwrap(), meta)).unwrap();
+            let seat = hub.claim(&game.game_id, &game.seats[0].token).unwrap();
+            let result = hub.resign_seat(&seat, why);
+            let over = !hub.seat_view(&seat, Some(0)).unwrap().view.game.running;
+            assert_eq!(result.is_ok(), over);
+            result
+        };
+        assert!(resign(2, true, Some("down 30 VP, one Province left")).is_ok());
+        assert!(matches!(
+            resign(2, true, None),
+            Err(HubError::BadRequest(_))
+        ));
+        assert!(matches!(
+            resign(2, true, Some(" ")),
+            Err(HubError::BadRequest(_))
+        ));
+        assert!(matches!(
+            resign(3, true, Some("lost")),
+            Err(HubError::Forbidden(_))
+        ));
+        assert!(resign(3, false, None).is_ok());
     }
 
     #[test]

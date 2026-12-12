@@ -7,6 +7,7 @@
 //! itself (`clear_tool_uses`) where the OpenAI agent replaces them in its input.
 
 use crate::archive::{Archive, call};
+use crate::house::Job;
 use crate::openai::{
     CANCELLED, DEFAULT_KEEP_RESULTS, MAX_NUDGES, card_ratings, direct_instructions, list_files,
     playbook_call, read_body_cancellable, read_file, token, user_message,
@@ -281,8 +282,8 @@ fn parse_stream(text: &str) -> Result<Reply, StreamError> {
 }
 
 /// The direct OpenAI agent's tools, as Messages API tools.
-fn tools(playbook: bool) -> Vec<Value> {
-    crate::openai::tools(playbook)
+fn tools(job: &Job, playbook: bool) -> Vec<Value> {
+    crate::openai::tools(&crate::harness::game_tools(job), playbook)
         .iter()
         .map(messages_tool)
         .collect()
@@ -441,7 +442,7 @@ async fn converse(
     say(archive, &mut messages, &first)?;
     let system =
         json!([{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]);
-    let tools = tools(playbook.is_some());
+    let tools = tools(job, playbook.is_some());
     let context = context_management(
         spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS),
         spec.context_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS),
@@ -602,9 +603,12 @@ async fn converse(
                     let result = card_ratings(sandbox, dir, &args).await;
                     playbook_call(archive, name, &args, result)?
                 }
-                _ => match crate::harness::GAME_TOOLS.iter().find(|t| **t == name) {
+                _ => match crate::harness::game_tools(job)
+                    .into_iter()
+                    .find(|t| *t == name)
+                {
                     Some(tool) => {
-                        let mut args = if matches!(*tool, "cards" | "log" | "turns") {
+                        let mut args = if matches!(tool, "cards" | "log" | "turns") {
                             args
                         } else {
                             token(job, args)
@@ -742,7 +746,7 @@ mod tests {
 
     #[test]
     fn tools_take_the_messages_api_shape_and_clearing_spares_the_playbook() {
-        let tools = tools(true);
+        let tools = tools(&crate::harness::bridge::test_job(false, false), true);
         let step = tools.iter().find(|t| t["name"] == "step").unwrap();
         assert!(step["input_schema"]["properties"]["token"].is_null());
         assert!(step.get("parameters").is_none());
