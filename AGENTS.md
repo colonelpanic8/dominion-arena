@@ -541,7 +541,8 @@ them.
   `Attack` occasion per other player (they answer in turn order from the turn's player,
   and a Reaction one of them uses gives the others another chance; also when the play is
   replaced or blocked: Reactions answer the card being played), choose a Way if the game
-  has Ways (`Purpose::Way`; it can be used instead of either), then apply the
+  has Ways (`Purpose::Way`; it can be used instead of either). `InstructionMode::resume`
+  runs the instructions, including any repeats, within this one play. Apply the
   vanilla bonuses (`CardDef::plus`, Treasure `coins` / `potions`, through
   `SetRules::extra_coins / coin_value`; a Way's own instead, unmodified; an Omen's +1 Sun comes
   before them: `cards::prelude`) and run the card's `Hook::Main`, then the `AfterPlay`
@@ -701,8 +702,8 @@ them.
   keep it in `f.s.placed` over later steps and ask `g.still(placed)`. Agents never see
   marks.
 - **Way of the Chameleon** exchanges what the card's own instructions give its player
-  as +Cards and +$ during the turn of that play, and nothing else. Its frame gives the
-  vanilla bonuses exchanged and runs the card's `Hook::Main` marked
+  as +Cards and +$ during the turn of that play, and nothing else. Its frame uses
+  `InstructionMode::Exchange` to swap vanilla bonuses and run `Hook::Main` marked
   `CardFrame::exchange`; the lasting effects a step of an exchanged ability makes are
   listed for the turn (`menagerie::State::chameleon_effects`), and their abilities are
   exchanged until that turn ends, even once the lasting has. While a step of such an
