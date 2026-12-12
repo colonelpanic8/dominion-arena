@@ -27,8 +27,8 @@ pub enum Route {
     Cardlists {},
     #[route("/leaderboard")]
     Leaderboard {},
-    #[route("/stats?:player")]
-    Stats { player: Option<String> },
+    #[route("/stats?:player&:vs&:vs_model")]
+    Stats { player: Option<String>, vs: Option<String>, vs_model: Option<String> },
     #[route("/history")]
     History {},
     #[route("/account")]
@@ -169,8 +169,8 @@ fn Leaderboard() -> Element {
 }
 
 #[component]
-fn Stats(player: Option<String>) -> Element {
-    rsx! { crate::lobby::StatsTab { player } }
+fn Stats(player: Option<String>, vs: Option<String>, vs_model: Option<String>) -> Element {
+    rsx! { crate::lobby::StatsTab { player, vs, vs_model } }
 }
 
 #[component]

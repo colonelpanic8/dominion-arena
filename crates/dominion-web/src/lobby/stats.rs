@@ -109,14 +109,14 @@ enum PlayerCardSort {
     WinBought,
 }
 
-fn fmt_pct(v: Option<f64>) -> String {
+pub(super) fn fmt_pct(v: Option<f64>) -> String {
     match v {
         Some(x) => format!("{:.1}%", x * 100.0),
         None => "—".into(),
     }
 }
 
-fn fmt_pct_val(x: f64) -> String {
+pub(super) fn fmt_pct_val(x: f64) -> String {
     format!("{:.1}%", x * 100.0)
 }
 
@@ -147,7 +147,7 @@ fn ratio(num: u32, den: u32) -> Option<f64> {
     (den > 0).then(|| f64::from(num) / f64::from(den))
 }
 
-fn cmp_opt_f64(a: Option<f64>, b: Option<f64>, asc: bool) -> Ordering {
+pub(super) fn cmp_opt_f64(a: Option<f64>, b: Option<f64>, asc: bool) -> Ordering {
     match (a, b) {
         (Some(x), Some(y)) => {
             let ord = x.partial_cmp(&y).unwrap_or(Ordering::Equal);
@@ -159,7 +159,7 @@ fn cmp_opt_f64(a: Option<f64>, b: Option<f64>, asc: bool) -> Ordering {
     }
 }
 
-fn cmp_u32(a: u32, b: u32, asc: bool) -> Ordering {
+pub(super) fn cmp_u32(a: u32, b: u32, asc: bool) -> Ordering {
     if asc { a.cmp(&b) } else { b.cmp(&a) }
 }
 
@@ -181,7 +181,7 @@ fn cycle_tag(terms: &mut Vec<BoardTerm>, id: &str) {
     }
 }
 
-fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
+pub(super) fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
     match v {
         Some(x) if x > threshold => "lb-stats-pos",
         Some(x) if x < -threshold => "lb-stats-neg",
@@ -190,7 +190,7 @@ fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
 }
 
 #[component]
-pub fn StatsTab(player: Option<String>) -> Element {
+pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<String>) -> Element {
     let nav = use_navigator();
     let mut sub = use_signal(|| StatsSubTab::Overview);
     let mut venue = use_signal(|| None::<Venue>);
@@ -208,11 +208,16 @@ pub fn StatsTab(player: Option<String>) -> Element {
         players: players(),
         tags: tags(),
         cards: cards(),
+        ..StatsQuery::default()
     });
 
     let viewing = player.is_some();
-    let data = use_resource(use_reactive!(|player| async move {
-        let q = query();
+    let data = use_resource(use_reactive!(|player, vs, vs_model| async move {
+        let mut q = query();
+        if player.is_some() {
+            q.vs = vs;
+            q.vs_model = vs_model;
+        }
         let result = if let Some(name) = player {
             if last_player
                 .peek()
@@ -287,7 +292,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                     _ => StatsSubTab::Overview,
                                 });
                                 if viewing {
-                                    nav.push(Route::Stats { player: None });
+                                    nav.push(Route::Stats { player: None, vs: None, vs_model: None });
                                 }
                             },
                         }
@@ -432,7 +437,7 @@ fn PlayerDrill(name: String, stats: Option<Rc<PlayerStats>>, error: Option<Strin
         div { class: "lb-stats-drill-head",
             Link {
                 class: "lb-oval",
-                to: Route::Stats { player: None },
+                to: Route::Stats { player: None, vs: None, vs_model: None },
                 "← All players"
             }
             span { class: "lb-stats-who",
@@ -451,7 +456,17 @@ fn PlayerDrill(name: String, stats: Option<Rc<PlayerStats>>, error: Option<Strin
                     }
                 }
             }
-            if let Some(r) = rating {
+            if let Some(v) = stats.as_ref().and_then(|s| s.versus.as_ref()) {
+                span { class: "lb-stats-drill-vs",
+                    "vs "
+                    b { "{super::matchup::seat_title(&v.opponent)}" }
+                }
+                Link {
+                    class: "lb-oval",
+                    to: Route::Stats { player: Some(name.clone()), vs: None, vs_model: None },
+                    "Every opponent"
+                }
+            } else if let Some(r) = rating {
                 span { class: "lb-stats-drill-rating", title: "Arena rating", "{r:.0}" }
             }
             Link {
@@ -770,7 +785,7 @@ fn GlobalOverview(stats: Rc<GlobalStats>) -> Element {
 }
 
 #[component]
-fn KpiCard(label: String, value: String, sub: String) -> Element {
+pub(super) fn KpiCard(label: String, value: String, sub: String) -> Element {
     rsx! {
         div { class: "lb-stats-kpi",
             span { class: "lb-stats-kpi-label", "{label}" }
@@ -1219,7 +1234,7 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
                             Link {
                                 key: "{p.user.name}/{p.agent.as_ref().and_then(|a| a.model_key()).unwrap_or_default()}",
                                 class: "lb-stats-grid lb-stats-players-grid lb-stats-row lb-stats-player-link",
-                                to: Route::Stats { player: Some(p.user.name.clone()) },
+                                to: Route::Stats { player: Some(p.user.name.clone()), vs: None, vs_model: None },
                                 span { class: "lb-stats-who",
                                     Face { user: p.user.clone(), played_by, size: "3.2vh" }
                                     span { class: "lb-stats-who-text",
@@ -1262,6 +1277,9 @@ pub fn PlayerStatsPane(
     #[props(default)] official: bool,
     #[props(default)] initial_venue: Option<Venue>,
     #[props(default)] initial_rated: bool,
+    /// Only games against this opponent: a `Matchup::key` and its `model`, empty for none.
+    #[props(default)]
+    vs: Option<(String, String)>,
 ) -> Element {
     let mut venue = use_signal(move || {
         if official {
@@ -1287,10 +1305,15 @@ pub fn PlayerStatsPane(
         players: players(),
         tags: tags(),
         cards: cards(),
+        ..StatsQuery::default()
     });
 
-    let found = use_resource(use_reactive!(|name| {
-        let q = query();
+    let found = use_resource(use_reactive!(|name, vs| {
+        let mut q = query();
+        if let Some((key, model)) = vs {
+            q.vs = Some(key);
+            q.vs_model = (!model.is_empty()).then_some(model);
+        }
         async move {
             let res = if official {
                 api::official_player_stats(&name, &q).await
@@ -1393,7 +1416,14 @@ fn PlayerStatsBody(stats: Rc<PlayerStats>) -> Element {
     let p1_wr = ratio(o.first_seat_wins, o.first_seat_games);
     let p2_wr = ratio(o.second_seat_wins, o.second_seat_games);
 
+    let versus = stats.versus.clone();
+    let against = versus
+        .as_ref()
+        .map(|v| super::matchup::seat_title(&v.opponent));
     rsx! {
+        if let Some(v) = versus.clone() {
+            super::matchup::MatchupHead { versus: v, overview: o.clone() }
+        }
         div { class: "lb-stats-kpis lb-stats-kpis-compact",
             KpiCard {
                 label: "Record",
@@ -1444,12 +1474,27 @@ fn PlayerStatsBody(stats: Rc<PlayerStats>) -> Element {
 
         EndingsBar { shape: o.clone() }
 
-        if p.detailed_games > 0 {
-            h4 { class: "lb-stats-subhead",
-                "Playstyle vs Field "
-                span { class: "lb-stats-heading-note", "({p.detailed_games} recorded Arena games · field excludes this player)" }
+        if let Some(v) = versus.clone() {
+            super::matchup::MarginStrip { versus: v.clone() }
+            div { class: "lb-mu-pair",
+                super::matchup::RecordBars { title: "Record by Length", buckets: v.by_length.clone() }
+                super::matchup::RecordBars { title: "Record by Ending", buckets: v.by_ending.clone() }
             }
-            PlaystyleVsField { player: p.clone(), field: field.cloned() }
+        }
+
+        if p.detailed_games > 0 {
+            if let Some(name) = against.clone() {
+                h4 { class: "lb-stats-subhead",
+                    "Playstyle vs {name} "
+                    span { class: "lb-stats-heading-note", "({p.detailed_games} recorded Arena games)" }
+                }
+            } else {
+                h4 { class: "lb-stats-subhead",
+                    "Playstyle vs Field "
+                    span { class: "lb-stats-heading-note", "({p.detailed_games} recorded Arena games · field excludes this player)" }
+                }
+            }
+            PlaystyleVsField { player: p.clone(), field: field.cloned(), against: against.clone() }
 
             TypeSharesChart {
                 title: "Purchase Mix by Card Type",
@@ -1457,15 +1502,29 @@ fn PlayerStatsBody(stats: Rc<PlayerStats>) -> Element {
                 baseline: field.map(|f| f.type_shares.clone()),
             }
 
-            if !stats.cards.is_empty() {
+            if versus.is_none() && !stats.cards.is_empty() {
                 PlayerCardsTable { cards: stats.cards.clone() }
+            }
+        }
+        if let Some(v) = versus {
+            super::matchup::VersusCards {
+                cards: v.cards.clone(),
+                player: super::matchup::seat_title(&v.player),
+                opponent: super::matchup::seat_title(&v.opponent),
             }
         }
     }
 }
 
 #[component]
-fn PlaystyleVsField(player: PlaystyleStats, field: Option<PlaystyleStats>) -> Element {
+fn PlaystyleVsField(
+    player: PlaystyleStats,
+    field: Option<PlaystyleStats>,
+    /// The one opponent the field is, if it is one.
+    #[props(default)]
+    against: Option<String>,
+) -> Element {
+    let field_title = against.unwrap_or_else(|| "Field".to_string());
     let rows: Vec<(&str, Option<f64>, Option<f64>, &str)> = vec![
         (
             "Kingdom cards bought / game",
@@ -1570,7 +1629,7 @@ fn PlaystyleVsField(player: PlaystyleStats, field: Option<PlaystyleStats>) -> El
             div { class: "lb-stats-vs-row lb-stats-head",
                 span { "Metric" }
                 span { class: "num", "Player" }
-                span { class: "num", "Field" }
+                span { class: "num", "{field_title}" }
                 span { class: "num", "Delta" }
             }
             for (label, pv, fv, kind) in rows {
