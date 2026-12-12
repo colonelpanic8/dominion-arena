@@ -1386,6 +1386,8 @@ div.lb-board-player:has(.first) { border-left-color: var(--gold); background: li
 .lb-h2h-who { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
 .lb-h2h-title { display: flex; align-items: center; gap: .9vh; min-width: 0; }
 .lb-h2h-name-wrap { display: flex; min-width: 0; }
+.lb-h2h-who .lb-caption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-h2h-met { opacity: .75; }
 .lb-h2h-name { font: 700 1.7vh var(--ui); color: #fff; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.lb-h2h-name:hover { text-decoration: underline; }
 .lb-h2h-record { display: flex; flex-direction: column; gap: .45vh; }
