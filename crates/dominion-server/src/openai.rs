@@ -500,11 +500,11 @@ pub(crate) fn tools(game: &[&str], playbook: bool) -> Vec<Value> {
         .iter()
         .map(|name| {
             let definition = crate::mcp::tool_definition(name).expect("game tool");
-            let mut parameters = Value::Object((*definition.input_schema).clone());
-            if let Some(properties) = parameters["properties"].as_object_mut() {
+            let mut parameters = (*definition.input_schema).clone();
+            if let Some(Value::Object(properties)) = parameters.get_mut("properties") {
                 properties.remove("token");
             }
-            if let Some(required) = parameters["required"].as_array_mut() {
+            if let Some(Value::Array(required)) = parameters.get_mut("required") {
                 required.retain(|v| v != "token");
             }
             json!({"type": "function", "name": name, "parameters": parameters,
@@ -1031,6 +1031,15 @@ pub(crate) fn playbook_call(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn tool_schemas_omit_absent_requirements_and_keep_required_arguments() {
+        let tools = super::tools(&["resign", "step"], false);
+        let resign = &tools[0]["parameters"];
+        assert!(resign.get("required").is_none());
+        assert!(resign["properties"].get("token").is_none());
+        assert_eq!(tools[1]["parameters"]["required"], json!(["decision"]));
+    }
 
     #[test]
     fn game_results_are_replaced_only_past_the_limit_and_a_batch_at_a_time() {
