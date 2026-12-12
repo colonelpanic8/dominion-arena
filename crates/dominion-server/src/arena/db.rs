@@ -964,26 +964,27 @@ impl Db {
         &self,
         venue: Venue,
         user: Option<&str>,
-        before: u64,
+        cursor: &super::history::Cursor,
         limit: usize,
     ) -> Result<Vec<GameRecord>> {
         let conn = lock(&self.conn);
-        let before = before.min(i64::MAX as u64) as i64;
+        let before = cursor.before.min(i64::MAX as u64) as i64;
         let limit = limit.min(i64::MAX as usize) as i64;
         let venue = venue_name(venue);
         Ok(match user {
             Some(user) => records(
                 &conn,
                 "SELECT games.record FROM game_players JOIN games ON games.id = game_players.game \
-                 WHERE game_players.user = ?1 AND games.venue = ?2 AND game_players.ended < ?3 \
-                 ORDER BY game_players.ended DESC LIMIT ?4",
-                params![row_of(user), venue, before, limit],
+                 WHERE game_players.user = ?1 AND games.venue = ?2 AND game_players.ended <= ?3 \
+                 AND (game_players.ended < ?3 OR game_players.game > ?4) \
+                 ORDER BY game_players.ended DESC, game_players.game LIMIT ?5",
+                params![row_of(user), venue, before, cursor.after_id, limit],
             )?,
             None => records(
                 &conn,
-                "SELECT record FROM games WHERE venue = ?1 AND ended < ?2 \
-                 ORDER BY ended DESC LIMIT ?3",
-                params![venue, before, limit],
+                "SELECT record FROM games WHERE venue = ?1 AND ended <= ?2 \
+                 AND (ended < ?2 OR id > ?3) ORDER BY ended DESC, id LIMIT ?4",
+                params![venue, before, cursor.after_id, limit],
             )?,
         })
     }
@@ -1247,18 +1248,6 @@ impl Db {
         self.transaction(|tx| set_game_stats_in(tx, game_id, version, activity))
     }
 
-    /// Records that `game_id`'s snapshot was missing or unreadable at `version`, so startup
-    /// indexing does not retry it on every server restart.
-    pub fn mark_game_stats_skipped(&self, game_id: &str, version: i32) -> Result<()> {
-        self.transaction(|tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO game_stats (game, version, stats) VALUES (?1, ?2, '')",
-                params![game_id, version],
-            )?;
-            Ok(())
-        })
-    }
-
     /// Cached [`crate::stats::GameActivity`] rows at exact `version`, keyed by game id.
     /// Reads raw JSON strings under the SQLite lock and parses them only after releasing it.
     pub fn game_stats_map(
@@ -1284,13 +1273,13 @@ impl Db {
         Ok(map)
     }
 
-    /// Arena game ids whose cached `game_stats` row is absent or older than `version`.
+    /// Arena game ids whose cached `game_stats` row is absent, a legacy skip, or older than `version`.
     pub fn arena_games_needing_stats(&self, version: i32) -> Result<Vec<String>> {
         let conn = lock(&self.conn);
         let mut query = conn.prepare_cached(
             "SELECT g.id FROM games g \
              LEFT JOIN game_stats s ON s.game = g.id \
-             WHERE g.venue = 'arena' AND (s.game IS NULL OR s.version < ?1) \
+             WHERE g.venue = 'arena' AND (s.game IS NULL OR s.version < ?1 OR s.stats = '') \
              ORDER BY g.ended DESC",
         )?;
         let rows = query.query_map([version], |r| r.get::<_, String>(0))?;
@@ -1498,6 +1487,35 @@ mod venue_tests {
     }
 
     #[test]
+    fn history_resumes_within_a_millisecond_for_both_indexes() {
+        let db = Db::open(None).unwrap();
+        db.transaction(|tx| {
+            for (id, time) in [("g2", 7), ("g1", 7), ("g10", 7), ("g3", 6)] {
+                tx.execute(
+                    "INSERT INTO games (id, number, ended, record) VALUES (?1, 0, ?2, ?3)",
+                    params![id, time, record(id, Source::Table, time)],
+                )?;
+                add_player(tx, "u1", time, id)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        for user in [None, Some("u1")] {
+            let mut cursor = super::super::history::Cursor::from(7);
+            let ids = |cursor: &super::super::history::Cursor| {
+                db.games(Venue::Arena, user, cursor, 5)
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| r.game_id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(&cursor), ["g3"]);
+            cursor.after_id = Some("g1".into());
+            assert_eq!(ids(&cursor), ["g10", "g2", "g3"]);
+        }
+    }
+
+    #[test]
     fn records_from_before_venues_are_given_theirs() {
         let dir = tempfile::tempdir().unwrap();
         {
@@ -1520,7 +1538,7 @@ mod venue_tests {
         }
         let db = Db::open(Some(dir.path())).unwrap();
         let ids = |venue| -> Vec<String> {
-            let games = db.games(venue, None, u64::MAX, 10).unwrap();
+            let games = db.games(venue, None, &u64::MAX.into(), 10).unwrap();
             games.into_iter().map(|g| g.game_id).collect()
         };
         assert_eq!(ids(Venue::Arena), ["g1"]);
@@ -1549,7 +1567,7 @@ mod venue_tests {
             .unwrap();
         }
         let db = Db::open(Some(dir.path())).unwrap();
-        let games = db.games(Venue::Arena, None, u64::MAX, 10).unwrap();
+        let games = db.games(Venue::Arena, None, &u64::MAX.into(), 10).unwrap();
         let game = super::super::records::past_game(games[0].clone(), Venue::Arena, &|_| None);
         assert_eq!((game.seed, game.version.as_deref()), (Some(7), Some("abc")));
         let run = game.players[0].agent.as_ref().unwrap();

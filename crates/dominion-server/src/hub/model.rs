@@ -162,8 +162,7 @@ impl Hub {
     ) -> Result<(), HubError> {
         use dominion_protocol::api::ModelAction;
         let game = self.game(id)?;
-        self.in_time(&game, id)?;
-        let mut table = lock(&game.table);
+        let mut table = self.timely_table(&game)?;
         let seat = PlayerId(req.seat);
         let standing = {
             let meta = lock(&game.meta);

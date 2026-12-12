@@ -1411,6 +1411,9 @@ pub struct HistoryQuery {
     /// Games that ended before this, in milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
+    /// With `before`, also include games at that millisecond with a greater ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1611,7 +1614,9 @@ pub enum PlayedBy {
 #[serde(rename_all = "camelCase")]
 pub struct History {
     pub games: Vec<PastGame>,
-    /// Ask again with this as `before` for more; none when there are no more.
+    /// Continue with `before=next` and `afterId=nextId`, including after an empty page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_id: Option<String>,
 }

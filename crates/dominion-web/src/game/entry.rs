@@ -545,6 +545,9 @@ pub fn parse(e: &LogEntry, names: &[String]) -> Option<Entry> {
         return Some(Entry::TableCounter(c, delta, at));
     }
     let p = e.player?;
+    if e.kind == "turn-start" {
+        return e.turn_number().map(Entry::TurnStart);
+    }
     let name = seat_name(names, p);
     if e.kind == "resolved" {
         let card = e
@@ -563,7 +566,6 @@ pub fn parse(e: &LogEntry, names: &[String]) -> Option<Entry> {
     let after = |prefix: &str| s.strip_prefix(prefix);
     let card_after = |prefix: &str| after(prefix).and_then(|c| the_card(e, c));
     Some(match e.kind.as_str() {
-        "turn-start" => Entry::TurnStart(after("starts turn ").and_then(number)?),
         "turn-skipped" if s == "skips a turn" && e.card.is_none() => Entry::TurnSkipped(None),
         "turn-skipped" => Entry::TurnSkipped(Some(card_after("skips the extra turn from ")?)),
         "extra-turn-lost" => Entry::ExtraTurnLost(

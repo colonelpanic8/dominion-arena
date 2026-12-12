@@ -441,14 +441,6 @@ fn some_landscapes(rng: &mut ChaCha8Rng, max: usize) -> Vec<Card> {
     deal_landscapes(rng, &[], &landscapes(DEALT), n)
 }
 
-fn stack(rng: &mut ChaCha8Rng, forced: &[Card], core: &[Card], n_core: usize) -> Kingdom {
-    Kingdom {
-        cards: kingdom(rng, forced, core, n_core),
-        landscapes: some_landscapes(rng, 3),
-        ..Kingdom::default()
-    }
-}
-
 fn fam_mixed(rng: &mut ChaCha8Rng, seed: u64) -> Kingdom {
     let config = GameConfig::random(2, IMPLEMENTED, seed);
     let mut cards = config.kingdom;

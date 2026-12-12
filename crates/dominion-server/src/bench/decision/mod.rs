@@ -175,7 +175,7 @@ fn direct_tools(case: &DecisionCase, mode: Mode) -> Vec<Value> {
     let game: Vec<&str> = (crate::harness::GAME_TOOLS.into_iter())
         .filter(|t| *t != "resign")
         .collect();
-    let mut tools: Vec<Value> = crate::openai::tools(&game, true);
+    let mut tools: Vec<Value> = crate::runner::direct::tools(&game, true);
     if mode == Mode::Clean {
         tools.retain(|t| t["name"] == STEP_TOOL_NAME);
         return tools;

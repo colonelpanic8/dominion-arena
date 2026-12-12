@@ -5,9 +5,6 @@
 //! with only one meaningful answer are resolved automatically. Card data (official text,
 //! cost, types) is available through [`Card`] without a game.
 
-// Helpers for card scripts are used by whichever sets need them.
-#![allow(dead_code)]
-
 mod agent;
 mod card;
 mod cards;

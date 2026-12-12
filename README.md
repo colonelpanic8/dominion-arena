@@ -312,8 +312,8 @@ it plays several). Errors are `{"error": "..."}` with 400 (bad request), 401 (no
 in, or a missing or wrong token), 403 (not yours to do; a request another site's page
 made), 404 (unknown game, table, player or route), 409 (stale decision, not this seat's,
 or it doesn't fit the state of things), 413 (a body over 64 KiB), 422 (invalid answer),
-429 (too many lately, with `Retry-After`), 503 (the server hosts as many games as it
-will) or 500.
+429 (too many lately, with `Retry-After`), 503 (the server is at capacity or a game is
+waiting for snapshot recovery) or 500.
 
 | Route | Body | Returns |
 | --- | --- | --- |
@@ -366,7 +366,7 @@ will) or 500.
 | `GET /api/users/{name}/avatar` | | their picture; `UserRef.avatar` is the `v` that versions its URL |
 | `GET /api/users/{name}/opponents[?venue=arena\|official][&rated=true]` | | their record against everyone they played, most games together first: `{opponents}`, each a `Matchup` (a win is finishing ahead of them, a loss behind); one of the server's agents that played under more than one model is a `Matchup` for each, its `model` saying which |
 | `GET /api/leaderboard[?limit=N][&only=people\|machines\|agents\|bots]` | | the rated players, best first; `only` ranks just those among themselves: people (registered and guests), bots and agents, the server's agents, or players' bots |
-| `GET /api/history[?user=name][&venue=arena\|official][&rated=true][&voided=true][&q=text][&vs=key[&vsModel=model]][&player=name][&before=ended][&limit=N]` | | finished games here and on dominion.games, newest first: `{games, next?}`; voided games are left out unless `voided=true` (never with `rated=true`), and a voided game has `voided` (when); `q` matches a player, the account behind a seat, an agent's model or program, or a card; `vs` keeps the games against one opponent (a `Matchup`'s `key`), and `vsModel` those where it was played by one model (its `model`; empty for none); `player` those with a seat of that name (a player on dominion.games); ask again with `before=next` for more |
+| `GET /api/history[?user=name][&venue=arena\|official][&rated=true][&voided=true][&q=text][&vs=key[&vsModel=model]][&player=name][&before=ended[&afterId=id]][&limit=N]` | | finished games here and on dominion.games, newest first: `{games, next?, nextId?}`; voided games are left out unless `voided=true` (never with `rated=true`), and a voided game has `voided` (when); `q` matches a player, the account behind a seat, an agent's model or program, or a card; `vs` keeps the games against one opponent (a `Matchup`'s `key`), and `vsModel` those where it was played by one model (its `model`; empty for none); `player` those with a seat of that name (a player on dominion.games); continue with `before=next&afterId=nextId` even after an empty page. A timestamp alone skips all games at that millisecond |
 | `GET /api/dominion.games/{name}` | | a player on dominion.games as the games recorded here know them: `{name, kept?, games, level?, playedBy, opponents}`; `kept` (`{id, owner}`) for one of the official accounts the server keeps, `playedBy` the agents and people here who played as it (`{seat, games, wins}`), `opponents` their record against each opponent (`Matchup`s). A player's `/api/users/{name}` lists the names they played under there as `officialNames` |
 
 `POST /api/deal` deals the way a dominion.games table does: the required `kingdom` piles
@@ -1192,9 +1192,11 @@ is, and if the game is undone first the server sets it aside as
 `<game id>.stale.events.<jsonl|cbor>`, never serves it, and the game has no stream until
 a backfill writes it afresh.
 
-A game's snapshot is written, and synced, before a change to it is acknowledged: a
-change that can't be saved (a full or failing disk) is refused, and the game is as it
-was.
+The server acknowledges a change only after writing and syncing the snapshot.
+A failure before the file is replaced leaves the game unchanged. If the file was
+replaced but the directory could not be synced, the server reports an uncertain
+save and pauses that game while it retries. Fetch the current view before
+submitting another move. See [snapshot recovery](docs/recording.md).
 
 Accounts, sessions and finished games' records are kept in a SQLite database beside the
 games, `dominion.sqlite` under `state_dir` (in memory with `--ephemeral`): a game's

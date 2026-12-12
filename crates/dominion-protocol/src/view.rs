@@ -478,6 +478,17 @@ pub struct LogEntry {
     pub text: String,
 }
 
+impl LogEntry {
+    /// The player's own turn count, including extra turns, in an agent-view@2 log.
+    pub fn turn_number(&self) -> Option<u32> {
+        if self.kind != "turn-start" {
+            return None;
+        }
+        let (_, number) = self.text.rsplit_once(" starts turn ")?;
+        number.strip_suffix('.').unwrap_or(number).parse().ok()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDecision {

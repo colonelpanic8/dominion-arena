@@ -630,9 +630,8 @@ impl Arena {
     /// Called every few seconds.
     pub fn sweep(&self) {
         self.hub.notice_presence();
-        for (seat, cause) in self.hub.overdue() {
-            let _ = self.hub.resign(&seat, cause);
-        }
+        self.hub.retry_snapshots();
+        self.hub.forfeit_overdue();
         let changed = {
             let mut state = lock(&self.state);
             let left = state.drop_absent(&self.db);

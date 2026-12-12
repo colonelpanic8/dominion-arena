@@ -1079,14 +1079,11 @@ impl Session {
         };
         let searching = (self.arena.queue_status(&ident))
             .is_some_and(|q| q.state == QueueState::Searching && (!asked || q.request == request));
-        if !searching && self.started(&ident).is_none() {
-            let (arena, who) = (self.arena.clone(), ident.clone());
-            let search = tokio::task::spawn_blocking(move || arena.search(&who, &request));
-            match search.await {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => return Ok(failure(e.to_string())),
-                Err(_) => return Ok(failure("the search failed inside the server")),
-            }
+        if !searching
+            && self.started(&ident).is_none()
+            && let Err(e) = self.arena.search(&ident, &request)
+        {
+            return Ok(failure(e.to_string()));
         }
         let game = self.await_game(&ident, self.timeout(p.timeout_ms)).await;
         Ok(self.game_result(
@@ -1162,15 +1159,12 @@ impl Session {
             Ok(ident) => ident,
             Err(e) => return Ok(failure(e)),
         };
-        let (arena, who, id) = (self.arena.clone(), ident.clone(), p.table_id.clone());
-        let sat = tokio::task::spawn_blocking(move || {
-            arena.join_table(&who, &id, None)?;
-            arena.ready(&who, &id, true)
-        });
-        match sat.await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => return Ok(failure(e.to_string())),
-            Err(_) => return Ok(failure("sitting down failed inside the server")),
+        if let Err(e) = self
+            .arena
+            .join_table(&ident, &p.table_id, None)
+            .and_then(|_| self.arena.ready(&ident, &p.table_id, true))
+        {
+            return Ok(failure(e.to_string()));
         }
         let game = self.await_game(&ident, self.timeout(p.timeout_ms)).await;
         Ok(self.game_result(
@@ -1370,19 +1364,22 @@ impl ServerHandler for Session {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let tool = request.name.to_string();
-        if let Some(parts) = context.extensions.get::<Parts>() {
-            self.greet(parts);
-        }
         let session = Self {
             clock_cues: play::show_clock_cues(&context.meta),
             note_cues: play::show_note_cues(&context.meta),
             prompts_seen: play::prompts_seen(&context.meta),
             ..self.clone()
         };
-        let router = Self::tool_router();
         answered(
             &tool,
-            router.call(ToolCallContext::new(&session, request, context)),
+            crate::blocking::drive(async move {
+                if let Some(parts) = context.extensions.get::<Parts>() {
+                    session.greet(parts);
+                }
+                Self::tool_router()
+                    .call(ToolCallContext::new(&session, request, context))
+                    .await
+            }),
         )
         .await
     }
