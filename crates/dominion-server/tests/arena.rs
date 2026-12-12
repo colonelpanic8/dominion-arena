@@ -3,9 +3,9 @@
 use dominion_agent::Answer;
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{
-    Arranged, Beyond, ChatKind, Credentials, History, HistoryQuery, MatchRequest, NewInvite,
-    NewTable, Opponents, PlayedBy, QueueState, SeatEdit, SeatKind, Source, TableSpec, UndoRule,
-    UserKind, Venue,
+    Arranged, Beyond, ChatKind, Credentials, History, HistoryQuery, Leader, LeaderboardQuery,
+    MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState, Ranked, SeatEdit, SeatKind,
+    Source, TableSpec, UndoRule, UserKind, Venue,
 };
 use dominion_server::arena::{Arena, Error, Ident, Settings, SkillAnchor};
 use dominion_server::hub::{Hub, Seat, Timing};
@@ -581,6 +581,20 @@ fn a_users_bot_is_recorded_with_its_owner() {
     let owner = Some("Ada".to_string());
     assert_eq!(by_name("Adabot"), PlayedBy::Bot { owner });
     assert_eq!(by_name("Bo"), PlayedBy::Person);
+    let ranked = |only| {
+        let q = LeaderboardQuery {
+            only,
+            ..LeaderboardQuery::default()
+        };
+        let board = arena.leaderboard(&q).unwrap();
+        let line = |p: &Leader| format!("{} {}", p.rank, p.user.name);
+        board.players.iter().map(line).collect::<Vec<_>>()
+    };
+    assert_eq!(ranked(None), ["1 Bo", "2 Adabot"]);
+    assert_eq!(ranked(Some(Ranked::People)), ["1 Bo"]);
+    assert_eq!(ranked(Some(Ranked::Machines)), ["1 Adabot"]);
+    assert_eq!(ranked(Some(Ranked::Bots)), ["1 Adabot"]);
+    assert!(ranked(Some(Ranked::Agents)).is_empty());
 }
 
 #[test]
@@ -625,7 +639,7 @@ fn a_rated_game_moves_ratings_and_is_recorded() {
     assert_eq!(bo_row.account.as_deref(), Some("Bo"));
     let (before, after) = bo_row.rating.unwrap();
     assert_eq!((before, after), (1500.0, loser.rating.rating));
-    let board = arena.leaderboard(10).unwrap();
+    let board = arena.leaderboard(&Default::default()).unwrap();
     let names: Vec<&str> = board.players.iter().map(|p| p.user.name.as_str()).collect();
     assert_eq!(names, ["Ada", "Bo"]);
     assert_eq!(arena.profile("ADA").unwrap().recent.len(), 1);
@@ -679,7 +693,7 @@ fn ratings_are_read_off_on_dominion_games_scale_once_the_anchors_are_settled() {
     rated_win(&arena, &bo, &cy);
     let cy_skill = official("Cy").unwrap();
     assert_eq!(cy_skill.beyond, Some(Beyond::Below));
-    let board = arena.leaderboard(10).unwrap();
+    let board = arena.leaderboard(&Default::default()).unwrap();
     assert!(board.players.iter().all(|p| p.rating.official.is_some()));
     assert_eq!(arena.me(&cy).unwrap().rating.official, Some(cy_skill));
 }
@@ -705,7 +719,13 @@ fn a_guests_game_is_recorded_and_moves_no_rating() {
         (false, "turn-limit")
     );
     assert!(record.players.iter().all(|p| p.rating.is_none()));
-    assert!(arena.leaderboard(10).unwrap().players.is_empty());
+    assert!(
+        arena
+            .leaderboard(&Default::default())
+            .unwrap()
+            .players
+            .is_empty()
+    );
     // The table is free for another game.
     let table = arena.lobby(Some(&ada)).table.unwrap();
     let info = arena.table(&table.id).unwrap();
