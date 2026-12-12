@@ -3066,6 +3066,7 @@ async fn exercise_hosted_pair(host_loses_connection: bool) {
             fast_mode: false,
             speeds: vec![dominion_protocol::lobby::InferenceSpeed::Fast],
             supports_clock_aware: true,
+            supplements: vec![],
         }),
         ..Default::default()
     };

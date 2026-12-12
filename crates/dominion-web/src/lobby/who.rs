@@ -53,10 +53,10 @@ fn played_by(p: &PastPlayer) -> String {
             let product = (a.name.clone())
                 .or(a.model.clone())
                 .unwrap_or(a.agent.clone());
-            match &a.effort {
-                Some(effort) => format!("{product} · {}", effort_title(effort)),
-                None => product,
-            }
+            let mut parts = vec![product];
+            parts.extend(a.effort.as_deref().map(effort_title));
+            parts.extend(playbook_title(a));
+            parts.join(" · ")
         }
     }
 }
@@ -199,6 +199,26 @@ pub fn makers_line(a: &SeatAgent) -> String {
     parts.join(" · ")
 }
 
+/// The playbook supplements an agent reads beside the shared playbook: "Playbook + claude,
+/// opus".
+pub fn playbook_title(a: &SeatAgent) -> Option<String> {
+    supplements_title(&a.supplements)
+}
+
+pub fn supplements_title(supplements: &[String]) -> Option<String> {
+    (!supplements.is_empty()).then(|| format!("Playbook + {}", supplements.join(", ")))
+}
+
+/// An agent's caption where its model is its title: the account it plays as (a profile's
+/// own name: two profiles may run one model) and who makes and runs it.
+pub fn agent_caption(account: &str, a: &SeatAgent) -> String {
+    [account.to_string(), makers_line(a)]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// One of the server's agents in a line: "Claude Opus 5.5 · High effort · Anthropic ·
 /// Claude Code".
 pub fn agent_title(a: &SeatAgent) -> String {
@@ -208,6 +228,7 @@ pub fn agent_title(a: &SeatAgent) -> String {
             .as_deref()
             .map(|e| format!("{} effort", effort_title(e))),
     );
+    parts.extend(playbook_title(a));
     parts.push(makers_line(a));
     parts.retain(|p| !p.is_empty());
     parts.join(" · ")

@@ -827,15 +827,25 @@ pub struct HouseChoice {
     /// Its reasoning effort; none where the model has none to choose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The playbook supplements it plays with, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplements: Vec<String>,
     /// The agent's name, which seats it: its account's.
     pub agent: String,
 }
 
 impl HouseModel {
-    /// The choice seated when only the model is picked: high effort, else the first.
+    /// The choice seated when only the model is picked: high effort, else the first,
+    /// preferring one at standard speed with the plain playbook.
     pub fn default_choice(&self) -> Option<&HouseChoice> {
+        let plain = |c: &&HouseChoice| !c.fast_mode && c.supplements.is_empty();
         (self.choices.iter())
-            .find(|c| !c.fast_mode && c.effort.as_deref() == Some("high"))
+            .filter(plain)
+            .find(|c| c.effort.as_deref() == Some("high"))
+            .or_else(|| self.choices.iter().find(plain))
+            .or_else(|| {
+                (self.choices.iter()).find(|c| !c.fast_mode && c.effort.as_deref() == Some("high"))
+            })
             .or_else(|| self.choices.iter().find(|c| !c.fast_mode))
             .or_else(|| {
                 self.choices
@@ -1171,6 +1181,9 @@ pub struct SeatAgent {
     /// Its reasoning effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The playbook supplements it plays with, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplements: Vec<String>,
 }
 
 impl From<&AgentSetup> for SeatAgent {
@@ -1183,6 +1196,9 @@ impl From<&AgentSetup> for SeatAgent {
             model: s.model.clone(),
             name: s.model_name.clone(),
             effort: s.effort.clone(),
+            supplements: (s.playbook.as_ref())
+                .map(|p| p.supplements.clone())
+                .unwrap_or_default(),
         }
     }
 }

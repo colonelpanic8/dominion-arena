@@ -569,6 +569,7 @@ fn an_agent_keeps_its_first_model_and_a_new_version_is_an_agent_of_its_own() {
             fast_mode: false,
             supports_clock_aware: true,
             speeds: vec![],
+            supplements: vec![],
         }),
         on_demand,
         ..Default::default()
@@ -634,6 +635,7 @@ fn an_agent_offered_on_demand_has_an_account_once_seated_and_after_its_runner_re
             id: "claude-opus-5-5".into(),
             name: "Opus 5.5".into(),
             effort: Some(effort.into()),
+            supplements: vec![],
         }),
         on_demand: name != "Opus High",
     };
@@ -709,6 +711,7 @@ fn an_agent_offered_on_demand_has_an_account_once_seated_and_after_its_runner_re
         model: Some("claude-opus-5-5".into()),
         name: Some("Opus 5.5".into()),
         effort: Some("max".into()),
+        supplements: vec![],
     };
     let query = HistoryQuery {
         q: Some("claude-opus".into()),
@@ -747,6 +750,7 @@ fn a_seat_may_ask_only_for_the_speeds_its_model_offers() {
             id: id.into(),
             name: id.into(),
             effort: Some("high".into()),
+            supplements: vec![],
         }),
         on_demand: false,
     };
@@ -827,6 +831,7 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
             id: "gpt-6.2-sol".into(),
             name: "GPT-6.2-Sol".into(),
             effort: Some("high".into()),
+            supplements: vec![],
         }),
         on_demand: false,
     };
@@ -839,6 +844,7 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
         model: Some("gpt-6.2-sol".into()),
         name: Some("GPT-6.2-Sol".into()),
         effort: Some("high".into()),
+        supplements: vec![],
     };
     assert_eq!(sol(), PlayedBy::Agent(full.clone()));
     assert_eq!(arena.profile("Sol High").unwrap().agent, Some(full));
@@ -858,6 +864,7 @@ fn a_search_for_any_agent_gets_one_when_none_has_an_account_yet() {
             id: "claude-opus-5-5".into(),
             name: "Opus 5.5".into(),
             effort: Some(effort.into()),
+            supplements: vec![],
         }),
         on_demand: true,
     };

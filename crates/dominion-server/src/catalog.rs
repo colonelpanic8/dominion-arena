@@ -533,6 +533,7 @@ pub fn offers(
             spec.fast_mode = false;
         }
         model.fast_mode = spec.speed() != InferenceSpeed::Standard;
+        model.supplements = spec.playbook_supplements.clone();
         let offer = Offer {
             name: spec.name.clone(),
             about: spec.about(),
@@ -547,6 +548,7 @@ pub fn offers(
         name: model.name.clone(),
         effort: effort.map(String::from),
         fast_mode: false,
+        supplements: vec![],
         supports_clock_aware: program.supports_clock_aware(),
         speeds: model.speeds.clone(),
     };
@@ -604,6 +606,7 @@ pub fn offers(
                     .into(),
                 effort: profile.effort.clone(),
                 fast_mode: false,
+                supplements: vec![],
                 supports_clock_aware: profile.program.supports_clock_aware(),
                 speeds: match (profile.program, id) {
                     (Program::Anthropic, Some(id)) if profile.speeds.is_empty() => {

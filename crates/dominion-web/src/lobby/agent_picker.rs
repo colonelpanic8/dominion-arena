@@ -1,6 +1,6 @@
 //! Selects a house agent and its seat's runner strategy.
 
-use super::who::effort_title;
+use super::who::{effort_title, supplements_title};
 use dioxus::prelude::*;
 use dominion_protocol::lobby::{
     AgentSelection, HouseModel, InferenceSpeed, LaunchOptions, RunnerStrategy, house_choice,
@@ -66,18 +66,23 @@ pub fn AgentPicker(
             .filter(|c| {
                 !c.fast_mode
                     || c.speeds.is_empty()
-                    || !m
-                        .choices
-                        .iter()
-                        .any(|other| !other.fast_mode && other.effort == c.effort)
+                    || !m.choices.iter().any(|other| {
+                        !other.fast_mode
+                            && other.effort == c.effort
+                            && other.supplements == c.supplements
+                    })
             })
             .map(|c| {
                 let mut label = c.effort.as_deref().map_or(c.agent.clone(), effort_title);
                 if c.fast_mode && c.speeds.is_empty() {
                     label.push_str(" · Fast");
                 }
+                if let Some(s) = supplements_title(&c.supplements) {
+                    label = format!("{label} · {s}");
+                }
                 let selected = if c.effort.is_some() {
                     c.effort == current.effort
+                        && c.supplements == current.supplements
                         && (!current.speeds.is_empty() || c.fast_mode == current.fast_mode)
                 } else {
                     c.agent == current.agent
