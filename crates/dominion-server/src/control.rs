@@ -16,6 +16,10 @@ use tokio_util::sync::CancellationToken;
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Request {
     List,
+    SeedRating {
+        agent: String,
+        from: String,
+    },
     Retire {
         games: Vec<String>,
     },
@@ -44,6 +48,10 @@ pub enum Request {
 pub enum Reply {
     Games {
         games: Vec<Hosting>,
+    },
+    Seeded {
+        agent: String,
+        rating: f64,
     },
     Retired {
         retired: Vec<String>,
@@ -120,6 +128,12 @@ async fn answer(arena: Arc<Arena>, stream: UnixStream) {
 
 fn handle(arena: &Arena, request: Request) -> Reply {
     match request {
+        Request::SeedRating { agent, from } => match arena.seed_agent_rating(&agent, &from) {
+            Ok(rating) => Reply::Seeded { agent, rating },
+            Err(e) => Reply::Error {
+                message: e.to_string(),
+            },
+        },
         Request::List => Reply::Games {
             games: arena.hub.hosting(),
         },

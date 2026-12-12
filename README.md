@@ -1362,10 +1362,15 @@ count for, and works every rating out again from the rated records, these among 
 the order the games ended. A voided game's seat may be given another account: void a game
 rated with the wrong account on a seat, then rate it again. It refuses a game left with a seat of no account, or with one
 account in two seats, and, like a void, unless the records give exactly the ratings kept.
+`dominion games seed-rating AGENT --from ACCOUNT` gives a house agent with no rated
+games the current rating of an account with rated games. It copies only the rating,
+leaving the agent with a new player's uncertainty and no inherited results. Arena
+stores the starting value once and uses it when recalculating ratings, even if the
+source account's rating changes.
 Before a planned restart, `dominion games drain --wait` stops official
 accounts starting games and returns once none is running: the official server's clock
 runs while ours is down, and a restart mid-game can cost a seat the game. A restarted
-server starts undrained (`--cancel` stops draining without one). All five talk to
+server starts undrained (`--cancel` stops draining without one). These commands talk to
 `control_socket`, which only the server's user can reach; the NixOS module sets it and
 installs `dominion-games` for root: `sudo dominion-games list`.
 

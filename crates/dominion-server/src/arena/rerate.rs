@@ -65,6 +65,31 @@ struct Standing {
 const EPSILON: f64 = 1e-6;
 
 impl Arena {
+    /// Copy only the point estimate, keeping a fresh agent's uncertainty and tallies.
+    pub fn seed_agent_rating(&self, agent: &str, from: &str) -> Result<f64> {
+        let source = self.account_id(from)?.0;
+        self.summon(agent)?;
+        let target = self.account_id(agent)?.0;
+        let rating = self.db.transaction(|tx| {
+            let get = |id: &str| {
+                db::user_in(tx, id)?
+                    .ok_or_else(|| Error::NotFound("account no longer exists".into()))
+            };
+            let source = get(&source)?;
+            let target = get(&target)?;
+            if source.rated_games == 0 {
+                return super::bad("the source has no rated games");
+            }
+            if !matches!(target.login, super::Login::House) || target.rated_games != 0 {
+                return super::conflict("only a house agent without rated games can be seeded");
+            }
+            db::seed_rating(tx, &target.id, source.rating.rating)?;
+            Ok(source.rating.rating)
+        })?;
+        self.bump();
+        Ok(rating)
+    }
+
     /// Voids `games`, rated games: marks them so, takes them off their players' tallies,
     /// and makes every rating what the other rated games make it. Refuses unless the
     /// records as they stand give exactly the ratings kept, so that nothing the records
@@ -114,7 +139,8 @@ impl Arena {
             }
             let keys = rated_keys(&played, &names)?;
             let kept = kept_standings(&mut played, &keys, &accounts, at)?;
-            let after = replay(&mut played, &keys, &void, at, false).map_err(Error::Conflict)?;
+            let after =
+                replay(&mut played, &keys, &accounts, &void, at, false).map_err(Error::Conflict)?;
             let ratings = apply_ratings(tx, &accounts, &kept, &after, dry_run)?;
             if !dry_run {
                 for (record, _) in &played {
@@ -265,8 +291,8 @@ impl Arena {
                 r.voided = None;
             }
             let keys = rated_keys(&played, &names)?;
-            let after =
-                replay(&mut played, &keys, &HashSet::new(), at, false).map_err(Error::Conflict)?;
+            let after = replay(&mut played, &keys, &accounts, &HashSet::new(), at, false)
+                .map_err(Error::Conflict)?;
             let ratings = apply_ratings(tx, &accounts, &kept, &after, dry_run)?;
             if !dry_run {
                 for (record, _) in &played {
@@ -321,7 +347,8 @@ fn kept_standings(
     accounts: &[db::Rated],
     at: u64,
 ) -> Result<HashMap<String, Standing>> {
-    let kept = replay(played, keys, &HashSet::new(), at, true).map_err(Error::Conflict)?;
+    let kept =
+        replay(played, keys, accounts, &HashSet::new(), at, true).map_err(Error::Conflict)?;
     for a in accounts {
         let stored = Standing {
             rating: a.rating,
@@ -464,11 +491,26 @@ fn seat_keys(
 fn replay(
     played: &mut [(GameRecord, Vec<String>)],
     keys: &[Vec<Option<String>>],
+    accounts: &[db::Rated],
     void: &HashSet<&str>,
     at: u64,
     check: bool,
 ) -> std::result::Result<HashMap<String, Standing>, String> {
-    let mut standings: HashMap<String, Standing> = HashMap::new();
+    let mut standings = HashMap::new();
+    for account in accounts {
+        if let Some(rating) = account.seed {
+            standings.insert(
+                account.id.clone(),
+                Standing {
+                    rating: Rating {
+                        rating,
+                        ..Rating::default()
+                    },
+                    ..Standing::default()
+                },
+            );
+        }
+    }
     for ((record, _), keys) in played.iter_mut().zip(keys) {
         if !record.rated {
             continue;
@@ -642,6 +684,33 @@ mod tests {
                 .collect()
         };
         (ids(false), ids(true))
+    }
+
+    #[test]
+    fn agent_seed_survives_rating_and_voiding_its_first_game() {
+        let arena = arena();
+        arena.db.add_user("New", &Login::House, 0).unwrap();
+        let seed = standing(&arena, "Ada").0;
+        assert_ne!(seed, Rating::default().rating);
+        assert!(arena.seed_agent_rating("Bo", "Ada").is_err());
+        assert_eq!(arena.seed_agent_rating("New", "Ada").unwrap(), seed);
+        assert!(arena.seed_agent_rating("New", "Bo").is_err());
+        let fresh = Rating {
+            rating: seed,
+            ..Rating::default()
+        };
+        assert_eq!(arena.db.user_by_name("New").unwrap().unwrap().rating, fresh);
+        arena.void_ratings(&["g1".into()], VOID).unwrap();
+        let seat = Seating {
+            game: "g1".into(),
+            seat: 0,
+            account: "New".into(),
+        };
+        arena.rate_games(&["g1".into()], &[seat], false).unwrap();
+        assert_eq!(record(&arena, "g1").players[0].rating.unwrap().0, seed);
+        arena.void_ratings(&["g1".into()], VOID).unwrap();
+        assert_eq!(standing(&arena, "New"), (seed, 0, 0));
+        assert_eq!(arena.db.user_by_name("New").unwrap().unwrap().rating, fresh);
     }
 
     #[test]

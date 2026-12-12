@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS users (
 );
 CREATE INDEX IF NOT EXISTS users_owner ON users (owner);
 CREATE INDEX IF NOT EXISTS users_rating ON users (rating DESC) WHERE rated_games > 0;
+CREATE TABLE IF NOT EXISTS rating_seeds (
+    user INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    rating REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     -- The SHA-256 of the session's token.
     token TEXT PRIMARY KEY,
@@ -1146,8 +1150,32 @@ pub(super) fn official_records(tx: &Transaction<'_>) -> Result<Vec<GameRecord>> 
     Ok(out)
 }
 
+pub(super) fn seed_rating(tx: &Transaction<'_>, id: &str, rating: f64) -> Result<()> {
+    if tx.execute(
+        "INSERT INTO rating_seeds (user, rating) VALUES (?1, ?2) ON CONFLICT(user) DO NOTHING",
+        params![row_of(id), rating],
+    )? == 0
+    {
+        return Err(Error::Conflict(
+            "agent already has a starting rating".into(),
+        ));
+    }
+    set_rating(
+        tx,
+        id,
+        Rating {
+            rating,
+            ..Rating::default()
+        },
+        0,
+        0,
+        0,
+    )
+}
+
 /// An account's rating, rated games, rated wins and rated ties.
 pub(super) struct Rated {
+    pub seed: Option<f64>,
     pub id: String,
     pub name: String,
     pub rating: Rating,
@@ -1160,7 +1188,7 @@ pub(super) struct Rated {
 pub(super) fn ratings(tx: &Transaction<'_>) -> Result<Vec<Rated>> {
     let mut query = tx.prepare(
         "SELECT id, name, rating, deviation, volatility, rated_at, rated_games, rated_wins, \
-         rated_ties FROM users",
+         rated_ties, (SELECT rating FROM rating_seeds WHERE user = users.id) FROM users",
     )?;
     let rows = query.query_map([], |r| {
         Ok(Rated {
@@ -1175,6 +1203,7 @@ pub(super) fn ratings(tx: &Transaction<'_>) -> Result<Vec<Rated>> {
             games: r.get(6)?,
             wins: r.get(7)?,
             ties: r.get(8)?,
+            seed: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
