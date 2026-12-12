@@ -14,6 +14,15 @@ use std::path::{Path, PathBuf};
 /// The subdirectory of the state directory holding games no longer hosted.
 pub const EXPIRED: &str = "expired";
 
+/// A published snapshot must remain the live position even when its durability is unknown.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SaveError {
+    #[error("{0}")]
+    Before(#[from] io::Error),
+    #[error("directory sync after rename: {0}")]
+    Published(io::Error),
+}
+
 pub struct Store {
     dir: PathBuf,
     /// Held locked while the directory is in use, so two servers never share it.
@@ -22,7 +31,16 @@ pub struct Store {
     shared: bool,
     /// Test hooks: how many of the next snapshot and stream writes fail.
     #[cfg(test)]
+    pub(crate) pause_save: std::sync::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
+    #[cfg(test)]
     pub(crate) fail_saves: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    pub(crate) fail_syncs: std::sync::atomic::AtomicU32,
     #[cfg(test)]
     pub(crate) fail_streams: std::sync::atomic::AtomicU32,
 }
@@ -76,7 +94,11 @@ impl Store {
             _lock: lock,
             shared: false,
             #[cfg(test)]
+            pause_save: Default::default(),
+            #[cfg(test)]
             fail_saves: Default::default(),
+            #[cfg(test)]
+            fail_syncs: Default::default(),
             #[cfg(test)]
             fail_streams: Default::default(),
         })
@@ -107,17 +129,56 @@ impl Store {
     /// Writes `<key>.json` holding `bytes`, atomically and durably: once it returns, the
     /// new file survives a power loss.
     pub fn save_bytes(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        #[cfg(test)]
-        injected(&self.fail_saves)?;
+        self.save_snapshot(key, bytes).map_err(|e| match e {
+            SaveError::Before(e) | SaveError::Published(e) => e,
+        })
+    }
+
+    pub(crate) fn save_snapshot(&self, key: &str, bytes: &[u8]) -> Result<(), SaveError> {
+        match self.publish(key, bytes) {
+            // Recreate and sync both files after a failed directory sync.
+            // Even a failure before the second rename leaves the first visible.
+            Err(first @ SaveError::Published(_)) => self.publish(key, bytes).map_err(|_| first),
+            result => result,
+        }
+    }
+
+    fn publish(&self, key: &str, bytes: &[u8]) -> Result<(), SaveError> {
+        #[cfg(unix)]
+        let dir = fs::File::open(&self.dir)?;
         let tmp = self.dir.join(format!(".{key}.json.tmp"));
         let file = new_file(&tmp, if self.shared { 0o640 } else { 0o600 })?;
         let mut out = BufWriter::new(&file);
         out.write_all(bytes)?;
         out.flush()?;
         drop(out);
-        file.sync_all()?;
+        #[cfg(test)]
+        {
+            let pause = self.pause_save.lock().unwrap().take();
+            if let Some((entered, release)) = pause {
+                entered.send(()).unwrap();
+                release
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+            }
+        }
+        {
+            #[cfg(test)]
+            let _sync = crate::blocking::cost::Timer::start(|c| &mut c.sync);
+            file.sync_all()?;
+        }
+        #[cfg(test)]
+        injected(&self.fail_saves)?;
         fs::rename(&tmp, self.dir.join(format!("{key}.json")))?;
-        sync_dir(&self.dir)
+        #[cfg(unix)]
+        {
+            #[cfg(test)]
+            let _sync = crate::blocking::cost::Timer::start(|c| &mut c.sync);
+            #[cfg(test)]
+            injected(&self.fail_syncs).map_err(SaveError::Published)?;
+            dir.sync_all().map_err(SaveError::Published)?;
+        }
+        Ok(())
     }
 
     /// Deletes `<key>.json`. Never used for a game: see [`Store::retire`].

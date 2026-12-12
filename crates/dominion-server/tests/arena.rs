@@ -1144,6 +1144,41 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
     assert!(ada_stats.field_playstyle.is_some());
     assert!(ada_stats.cards.iter().any(|c| c.card == "Village"));
 
+    // A legacy skip must remain retryable, even across several failed repairs.
+    use dominion_server::hub::ActivityError;
+    use std::fs;
+    arena.hub.retire(&game).unwrap();
+    let path = dir.path().join("expired").join(format!("{game}.json"));
+    let bytes = fs::read(&path).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("dominion.sqlite")).unwrap();
+    conn.execute("UPDATE game_stats SET stats = ''", [])
+        .unwrap();
+    drop(conn);
+    fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        arena.hub.game_activity(&game),
+        Err(ActivityError::Missing)
+    ));
+    assert_eq!(arena.index_game_stats().unwrap(), 0);
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        arena.hub.game_activity(&game),
+        Err(ActivityError::Read(_))
+    ));
+    assert_eq!(arena.index_game_stats().unwrap(), 0);
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, b"{").unwrap();
+    assert!(matches!(
+        arena.hub.game_activity(&game),
+        Err(ActivityError::Invalid(_))
+    ));
+    assert_eq!(arena.index_game_stats().unwrap(), 0);
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(arena.index_game_stats().unwrap(), 1);
+    assert_eq!(arena.index_game_stats().unwrap(), 0);
+    let restored = arena.global_stats(&StatsQuery::default()).unwrap();
+    assert_eq!(restored.playstyle.seat_games, 2);
+
     // Simulate a legacy DB without cached game_stats, then verify index_game_stats rebuilds it.
     drop(arena);
     {

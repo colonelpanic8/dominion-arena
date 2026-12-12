@@ -745,6 +745,8 @@ fn log_entries_carry_turns_players_and_entry_names() {
         }],
     };
     let entry = r.log_entry(4, &turn(0)).unwrap();
+    assert_eq!(entry.turn_number(), Some(3));
+    assert_eq!(r.log_entry(5, &turn(2)).unwrap().turn_number(), Some(3));
     assert_eq!(
         (
             entry.seq,

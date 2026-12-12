@@ -6,14 +6,14 @@
 //! only ever appended to: once it has outgrown its limit the API clears old game updates
 //! itself (`clear_tool_uses`) where the OpenAI agent replaces them in its input.
 
-use crate::archive::{Archive, call};
-use crate::house::Job;
-use crate::openai::{
-    CANCELLED, DEFAULT_KEEP_RESULTS, MAX_NUDGES, card_ratings, direct_instructions, list_files,
-    playbook_call, read_body_cancellable, read_file, token, user_message,
-};
+use crate::archive::Archive;
+use crate::openai::user_message;
 use crate::runner::AgentSpec;
 use crate::runner::aside::Fork;
+use crate::runner::direct::{
+    CANCELLED, DEFAULT_KEEP_RESULTS, Direct, Next, Output, direct_instructions,
+    read_body_cancellable,
+};
 use crate::runner::provider::{PlayerOpening, Seat};
 use crate::usage::Tally;
 use dominion_protocol::lobby::InferenceSpeed;
@@ -281,14 +281,6 @@ fn parse_stream(text: &str) -> Result<Reply, StreamError> {
     Ok(reply)
 }
 
-/// The direct OpenAI agent's tools, as Messages API tools.
-fn tools(job: &Job, playbook: bool) -> Vec<Value> {
-    crate::openai::tools(&crate::harness::game_tools(job), playbook)
-        .iter()
-        .map(messages_tool)
-        .collect()
-}
-
 /// A Responses API function tool as a Messages API tool.
 pub(crate) fn messages_tool(t: &Value) -> Value {
     json!({"name": t["name"], "description": t["description"], "input_schema": t["parameters"]})
@@ -415,6 +407,10 @@ pub(crate) async fn play_player(
     tally.finish(archive, played)
 }
 
+pub(crate) fn tool_call(item: &Value) -> (&str, Value) {
+    (item["name"].as_str().unwrap_or(""), item["input"].clone())
+}
+
 async fn converse(
     seat: &Seat<'_>,
     archive: &mut Archive,
@@ -427,7 +423,7 @@ async fn converse(
         guidance,
         clocked,
         advice,
-        mut seen_prompts,
+        seen_prompts,
     } = opening;
     let playbook = sandbox.playbook.as_deref();
     let mut instructions = direct_instructions(playbook, clocked)?;
@@ -442,16 +438,13 @@ async fn converse(
     say(archive, &mut messages, &first)?;
     let system =
         json!([{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]);
-    let tools = tools(job, playbook.is_some());
+    let mut direct = Direct::new(client, job, sandbox, advice, seen_prompts);
+    let tools: Vec<_> = direct.tools().iter().map(messages_tool).collect();
     let context = context_management(
         spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS),
         spec.context_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS),
     );
     let mut cleared = 0;
-    let mut nudges = 0;
-    let mut over = false;
-    let mut debrief = crate::harness::debrief_request(job).filter(|_| !job.official);
-    let mut asked = false;
     let mut steer_rx = seat.asides.prompts();
     loop {
         let mut body = json!({
@@ -481,14 +474,11 @@ async fn converse(
         let cancel = CancellationToken::new();
         let reply = tokio::select! {
             biased;
-            state = crate::runner::aside::wait_for_prompt(&mut steer_rx, seen_prompts), if !over => {
+            state = crate::runner::aside::wait_for_prompt(&mut steer_rx, direct.seen_prompts), if !direct.over => {
                 cancel.cancel();
-                let fresh = &state.prompts[seen_prompts..];
-                let steer = crate::runner::aside::steer_message(fresh, state.advising);
-                archive.record("direct_steer", json!({"prompts": fresh, "advising": state.advising}))?;
-                say(archive, &mut messages, &steer)?;
-                seen_prompts = state.prompts.len();
-                client.note_prompts_seen(seen_prompts);
+                if let Some(text) = direct.steer(archive,&state)? {
+                    say(archive, &mut messages, &text)?;
+                }
                 continue;
             }
             reply = session.respond_cancellable(&body, &cancel) => reply?,
@@ -562,83 +552,20 @@ async fn converse(
             _ => {}
         }
         if calls.is_empty() {
-            let ended = over
-                || archive.has_result()
-                || call(client, archive, "dominion", "state", token(job, json!({})))
-                    .await?
-                    .game_over();
-            if ended {
-                archive.record("native_response", json!({"response": said}))?;
-                if let Some(request) = debrief.take() {
-                    over = true;
-                    asked = true;
-                    say(archive, &mut messages, &request)?;
-                    continue;
+            match direct.no_calls(archive, said).await? {
+                Next::Message(text) => {
+                    say(archive, &mut messages, &text)?;
                 }
-                return Ok(if asked { Ok(said) } else { Ok(String::new()) });
+                Next::Done(review) => return Ok(Ok(review)),
             }
-            nudges += 1;
-            if nudges > MAX_NUDGES {
-                return Err("the model stopped playing before the game finished".into());
-            }
-            say(
-                archive,
-                &mut messages,
-                "The game isn't over: keep playing (step to answer your decision, wait when there is none).",
-            )?;
             continue;
         }
         let mut results = vec![];
         for block in calls {
-            let name = block["name"].as_str().unwrap_or("");
-            let args = block["input"].clone();
-            let output = match (name, playbook) {
-                ("read_file", Some(dir)) => {
-                    playbook_call(archive, name, &args, read_file(dir, &args))?
-                }
-                ("list_files", Some(dir)) => {
-                    playbook_call(archive, name, &args, list_files(dir, &args))?
-                }
-                ("card_ratings", Some(dir)) => {
-                    let result = card_ratings(sandbox, dir, &args).await;
-                    playbook_call(archive, name, &args, result)?
-                }
-                _ => match crate::harness::game_tools(job)
-                    .into_iter()
-                    .find(|t| *t == name)
-                {
-                    Some(tool) => {
-                        let mut args = if matches!(tool, "cards" | "log" | "turns") {
-                            args
-                        } else {
-                            token(job, args)
-                        };
-                        // The archive's call gives up after 90 seconds.
-                        if args["timeout_s"].as_u64().is_some_and(|t| t > 60) {
-                            args["timeout_s"] = json!(60);
-                        }
-                        let mut reply = match call(client, archive, "dominion", tool, args).await {
-                            Ok(reply) => reply,
-                            // An official seat's access ends with its game.
-                            Err(_) if archive.has_result() => return Ok(Ok(String::new())),
-                            Err(error) => return Err(error),
-                        };
-                        advice.deliver(&mut reply);
-                        if !reply.model_prompts.is_empty() {
-                            seen_prompts = seen_prompts.max(reply.model_prompts.len());
-                            client.note_prompts_seen(seen_prompts);
-                        }
-                        if reply.game_over() {
-                            over = true;
-                        }
-                        if reply.ok {
-                            reply.text
-                        } else {
-                            format!("ERROR: {}", reply.text)
-                        }
-                    }
-                    None => format!("ERROR: no tool named {name:?}"),
-                },
+            let (name, args) = tool_call(&block);
+            let output = match direct.dispatch(archive, name, args).await? {
+                Output::Closed => return Ok(Ok(String::new())),
+                Output::Game(text) | Output::Other(text) => text,
             };
             archive.record(
                 "direct_input",
@@ -649,19 +576,8 @@ async fn converse(
             );
         }
         messages.push(json!({"role": "user", "content": results}));
-        if !over {
-            let state = steer_rx.borrow().clone();
-            if state.prompts.len() > seen_prompts {
-                let fresh = &state.prompts[seen_prompts..];
-                let steer = crate::runner::aside::steer_message(fresh, state.advising);
-                archive.record(
-                    "direct_steer",
-                    json!({"prompts": fresh, "advising": state.advising}),
-                )?;
-                say(archive, &mut messages, &steer)?;
-                seen_prompts = state.prompts.len();
-                client.note_prompts_seen(seen_prompts);
-            }
+        if let Some(text) = direct.steer(archive, &steer_rx.borrow())? {
+            say(archive, &mut messages, &text)?;
         }
     }
 }
@@ -746,7 +662,10 @@ mod tests {
 
     #[test]
     fn tools_take_the_messages_api_shape_and_clearing_spares_the_playbook() {
-        let tools = tools(&crate::harness::bridge::test_job(false, false), true);
+        let tools: Vec<_> = crate::runner::direct::tools(&crate::harness::GAME_TOOLS, true)
+            .iter()
+            .map(messages_tool)
+            .collect();
         let step = tools.iter().find(|t| t["name"] == "step").unwrap();
         assert!(step["input_schema"]["properties"]["token"].is_null());
         assert!(step.get("parameters").is_none());

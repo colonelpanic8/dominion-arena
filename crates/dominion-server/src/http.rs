@@ -603,7 +603,9 @@ impl From<HubError> for Error {
             HubError::BadToken(_) => StatusCode::UNAUTHORIZED,
             HubError::Forbidden(_) => StatusCode::FORBIDDEN,
             HubError::Conflict(_) => StatusCode::CONFLICT,
-            HubError::Busy(_) | HubError::Unsaved(_) => StatusCode::SERVICE_UNAVAILABLE,
+            HubError::Busy(_) | HubError::Unsaved(_) | HubError::Indeterminate(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             HubError::Answer(AnswerError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             HubError::Answer(_) => StatusCode::CONFLICT,
             HubError::Engine(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -786,17 +788,17 @@ fn peer(Peer(addr): Peer) -> Option<SocketAddr> {
     addr
 }
 
-/// Runs password hashing off the async threads.
+/// Run a complete synchronous request, including admission and reads of the result.
+async fn game<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    crate::blocking::run(f)
+        .await
+        .map_err(|_| Error::new(StatusCode::INTERNAL_SERVER_ERROR, "the server failed"))?
+}
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> arena::Result<T> + Send + 'static,
 ) -> Result<T> {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(result) => Ok(result?),
-        Err(_) => Err(Error::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the server failed",
-        )),
-    }
+    game(move || Ok(f()?)).await
 }
 
 fn kind_name(kind: Kind) -> &'static str {
@@ -918,10 +920,13 @@ async fn create(
     headers: HeaderMap,
     req: Bytes,
 ) -> Result<impl IntoResponse> {
-    let req: NewGame = body(&req)?;
-    api.arena.may_create(api.ip(&headers, peer(info)))?;
-    let created = api.arena.create_game(api.ident(&headers).as_ref(), &req)?;
-    Ok((StatusCode::CREATED, axum::Json(created)))
+    game(move || {
+        let req: NewGame = body(&req)?;
+        api.arena.may_create(api.ip(&headers, peer(info)))?;
+        let created = api.arena.create_game(api.ident(&headers).as_ref(), &req)?;
+        Ok((StatusCode::CREATED, axum::Json(created)))
+    })
+    .await
 }
 
 async fn deal(State(api): State<Api>, info: Peer, headers: HeaderMap, req: Bytes) -> Json<Dealt> {
@@ -931,15 +936,18 @@ async fn deal(State(api): State<Api>, info: Peer, headers: HeaderMap, req: Bytes
 }
 
 async fn seat(State(api): State<Api>, headers: HeaderMap) -> Json<SeatInfo> {
-    let unknown = || Error::new(StatusCode::UNAUTHORIZED, "unknown seat token");
-    let token = bearer(&headers)
-        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "missing seat token"))?;
-    let seat = api.hub.find(token).map_err(|_| unknown())?;
-    Ok(axum::Json(SeatInfo {
-        name: api.hub.seat_name(&seat)?,
-        game_id: seat.game,
-        seat: seat.seat.0,
-    }))
+    game(move || {
+        let unknown = || Error::new(StatusCode::UNAUTHORIZED, "unknown seat token");
+        let token = bearer(&headers)
+            .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "missing seat token"))?;
+        let seat = api.hub.find(token).map_err(|_| unknown())?;
+        Ok(axum::Json(SeatInfo {
+            name: api.hub.seat_name(&seat)?,
+            game_id: seat.game,
+            seat: seat.seat.0,
+        }))
+    })
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -993,8 +1001,11 @@ async fn model_seats(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Json<Vec<dominion_protocol::api::ModelSeat>> {
-    let (who, standing) = model_access(&api, &id, &headers)?;
-    shared_seats(&api, &id, &who, standing)
+    game(move || {
+        let (who, standing) = model_access(&api, &id, &headers)?;
+        shared_seats(&api, &id, &who, standing)
+    })
+    .await
 }
 
 async fn model_action(
@@ -1003,20 +1014,21 @@ async fn model_action(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Json<Vec<dominion_protocol::api::ModelSeat>> {
-    use dominion_protocol::api::{ModelAction, ModelRequest};
-    let (who, standing) = model_access(&api, &id, &headers)?;
-    let req: ModelRequest = body(&bytes)?;
-    match &req.action {
-        ModelAction::Attach { agent, options } => {
-            let (arena, who, id, agent) =
-                (api.arena.clone(), who.clone(), id.clone(), agent.clone());
-            let (seat, options) = (req.seat, *options);
-            blocking(move || arena.attach_model(&who, &id, seat, &agent, options)).await?;
+    game(move || {
+        use dominion_protocol::api::{ModelAction, ModelRequest};
+        let (who, standing) = model_access(&api, &id, &headers)?;
+        let req: ModelRequest = body(&bytes)?;
+        match &req.action {
+            ModelAction::Attach { agent, options } => {
+                api.arena
+                    .attach_model(&who, &id, req.seat, agent, *options)?;
+            }
+            ModelAction::Detach => api.arena.detach_model(&who, &id, req.seat)?,
+            _ => api.hub.model_action(&id, &who.user, standing, &req)?,
         }
-        ModelAction::Detach => api.arena.detach_model(&who, &id, req.seat)?,
-        _ => api.hub.model_action(&id, &who.user, standing, &req)?,
-    }
-    shared_seats(&api, &id, &who, standing)
+        shared_seats(&api, &id, &who, standing)
+    })
+    .await
 }
 
 async fn view(
@@ -1026,9 +1038,12 @@ async fn view(
     view_query: Queried<ViewQuery>,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let (view_query, seat_query) = (query(view_query)?, query(seat_query)?);
-    let seat = api.seat(&id, &headers, None, seat_query.seat)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, view_query.log_from)?))
+    game(move || {
+        let (view_query, seat_query) = (query(view_query)?, query(seat_query)?);
+        let seat = api.seat(&id, &headers, None, seat_query.seat)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, view_query.log_from)?))
+    })
+    .await
 }
 
 /// The game as someone watching sees it.
@@ -1038,36 +1053,36 @@ async fn watch(
     headers: HeaderMap,
     view_query: Queried<ViewQuery>,
 ) -> Json<SeatView> {
-    let ident = api.ident(&headers);
-    if let Some(ident) = &ident {
-        api.arena.touch(ident);
-    }
-    let view_query = query(view_query)?;
-    let from = view_query.log_from.unwrap_or(0);
-    if let Some(step) = view_query.step {
-        let hub = api.hub.clone();
-        let id = id.clone();
-        let as_seat = view_query.as_seat;
-        let view = blocking(move || Ok(hub.replay_view(&id, step, from, as_seat)?)).await?;
-        return Ok(axum::Json(view));
-    }
-    // Whoever holds a seat for its model plays it from that seat's view.
-    let held = (ident.as_ref())
-        .filter(|_| view_query.as_seat.is_some())
-        .and_then(|ident| api.hub.held_seat(&id, &ident.user, view_query.as_seat));
-    if let Some(seat) = held {
-        return Ok(axum::Json(api.hub.held_view(&id, seat, from)?));
-    }
-    let watched = api.hub.watch_view(&id, from, view_query.as_seat)?;
-    if watched.view.game.running
-        && ident.is_some_and(|ident| !api.hub.owned_in(&id, &ident.user).is_empty())
-    {
-        return Err(Error::new(
-            StatusCode::FORBIDDEN,
-            "players must use their seat view while the game is running",
-        ));
-    }
-    Ok(axum::Json(watched))
+    game(move || {
+        let ident = api.ident(&headers);
+        if let Some(ident) = &ident {
+            api.arena.touch(ident);
+        }
+        let view_query = query(view_query)?;
+        let from = view_query.log_from.unwrap_or(0);
+        if let Some(step) = view_query.step {
+            let view = api.hub.replay_view(&id, step, from, view_query.as_seat)?;
+            return Ok(axum::Json(view));
+        }
+        // Whoever holds a seat for its model plays it from that seat's view.
+        let held = (ident.as_ref())
+            .filter(|_| view_query.as_seat.is_some())
+            .and_then(|ident| api.hub.held_seat(&id, &ident.user, view_query.as_seat));
+        if let Some(seat) = held {
+            return Ok(axum::Json(api.hub.held_view(&id, seat, from)?));
+        }
+        let watched = api.hub.watch_view(&id, from, view_query.as_seat)?;
+        if watched.view.game.running
+            && ident.is_some_and(|ident| !api.hub.owned_in(&id, &ident.user).is_empty())
+        {
+            return Err(Error::new(
+                StatusCode::FORBIDDEN,
+                "players must use their seat view while the game is running",
+            ));
+        }
+        Ok(axum::Json(watched))
+    })
+    .await
 }
 
 async fn answer(
@@ -1077,30 +1092,33 @@ async fn answer(
     seat_query: Queried<SeatQuery>,
     req: Bytes,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    let req: AnswerRequest = body(&req)?;
-    let way = req
-        .way
-        .as_deref()
-        .map(WayChoice::parse)
-        .transpose()
-        .map_err(|e| Error::new(StatusCode::BAD_REQUEST, e))?;
-    match req.torturer_discard {
-        Some(cards) if way.is_none() => {
-            api.hub
-                .answer_torturer_discard(&seat, &req.answer, &cards)?
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        let req: AnswerRequest = body(&req)?;
+        let way = req
+            .way
+            .as_deref()
+            .map(WayChoice::parse)
+            .transpose()
+            .map_err(|e| Error::new(StatusCode::BAD_REQUEST, e))?;
+        match req.torturer_discard {
+            Some(cards) if way.is_none() => {
+                api.hub
+                    .answer_torturer_discard(&seat, &req.answer, &cards)?
+            }
+            Some(_) => {
+                return Err(Error::new(
+                    StatusCode::BAD_REQUEST,
+                    "a Torturer discard cannot specify a Way",
+                ));
+            }
+            None => {
+                api.hub.answer_with(&seat, &req.answer, way)?;
+            }
         }
-        Some(_) => {
-            return Err(Error::new(
-                StatusCode::BAD_REQUEST,
-                "a Torturer discard cannot specify a Way",
-            ));
-        }
-        None => {
-            api.hub.answer_with(&seat, &req.answer, way)?;
-        }
-    }
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 async fn resign(
@@ -1109,9 +1127,12 @@ async fn resign(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.resign(&seat, "resigned")?;
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.resign(&seat, "resigned")?;
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 /// Asks to take back the seat's last answer (or, with `logSeq`, the answer that led to
@@ -1124,10 +1145,13 @@ async fn undo(
     seat_query: Queried<SeatQuery>,
     req: Bytes,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    let ask: UndoAsk = body_or_default(&req)?;
-    api.hub.undo(&seat, ask.log_seq)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        let ask: UndoAsk = body_or_default(&req)?;
+        api.hub.undo(&seat, ask.log_seq)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    })
+    .await
 }
 
 async fn allow_undo(
@@ -1136,9 +1160,12 @@ async fn allow_undo(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.answer_undo(&seat, true)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.answer_undo(&seat, true)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    })
+    .await
 }
 
 async fn refuse_undo(
@@ -1147,9 +1174,12 @@ async fn refuse_undo(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.answer_undo(&seat, false)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.answer_undo(&seat, false)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 async fn cancel_undo(
@@ -1158,9 +1188,12 @@ async fn cancel_undo(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.cancel_undo(&seat)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.cancel_undo(&seat)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 #[derive(Default, Deserialize)]
@@ -1196,14 +1229,19 @@ async fn transcript(
     cursor: Queried<TranscriptQuery>,
     seat: Queried<SeatQuery>,
 ) -> Json<dominion_protocol::transcript::TranscriptPage> {
-    transcript_access(&api, &id, &headers, &query(seat)?)?;
     let TranscriptQuery {
         after,
         notes,
         usage,
     } = query(cursor)?;
-    let arena = api.arena.clone();
-    let mut page = blocking(move || arena.transcript(&id, after, notes)).await?;
+    let mut page = {
+        let api = api.clone();
+        game(move || {
+            transcript_access(&api, &id, &headers, &query(seat)?)?;
+            Ok(api.arena.transcript(&id, after, notes)?)
+        })
+        .await?
+    };
     if !usage || notes {
         for entry in &mut page.entries {
             entry.activity.usage = Default::default();
@@ -1224,16 +1262,18 @@ async fn publish_transcript(
     headers: HeaderMap,
     req: Bytes,
 ) -> Result<StatusCode> {
-    let seat = api.seat(&id, &headers, None, None)?;
-    let inputs = crate::arena::uploaded(&req).map_err(|e| {
-        Error::new(
-            StatusCode::BAD_REQUEST,
-            format!("invalid request body: {e}"),
-        )
-    })?;
-    let arena = api.arena.clone();
-    blocking(move || arena.append_transcript(&seat, inputs)).await?;
-    Ok(StatusCode::NO_CONTENT)
+    game(move || {
+        let seat = api.seat(&id, &headers, None, None)?;
+        let inputs = crate::arena::uploaded(&req).map_err(|e| {
+            Error::new(
+                StatusCode::BAD_REQUEST,
+                format!("invalid request body: {e}"),
+            )
+        })?;
+        api.arena.append_transcript(&seat, inputs)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 async fn transcript_events(
@@ -1242,17 +1282,20 @@ async fn transcript_events(
     headers: HeaderMap,
     seat: Queried<SeatQuery>,
 ) -> Result<Events> {
-    transcript_access(&api, &id, &headers, &query(seat)?)?;
-    let changes = if crate::arena::is_official(&id) {
-        api.arena.official_transcript_changes()
-    } else {
-        api.hub.transcript_changes(&id)?
-    };
-    let (held, idle) = tokio::sync::watch::channel(0);
-    Ok(feed(&api, changes, idle, held, |version, _| Change {
-        version,
-        chat: 0,
-    }))
+    game(move || {
+        transcript_access(&api, &id, &headers, &query(seat)?)?;
+        let changes = if crate::arena::is_official(&id) {
+            api.arena.official_transcript_changes()
+        } else {
+            api.hub.transcript_changes(&id)?
+        };
+        let (held, idle) = tokio::sync::watch::channel(0);
+        Ok(feed(&api, changes, idle, held, |version, _| Change {
+            version,
+            chat: 0,
+        }))
+    })
+    .await
 }
 
 /// A finished game's recorded `dominion/events@1` stream, as written: for its seats, and
@@ -1263,23 +1306,25 @@ async fn recording(
     headers: HeaderMap,
     seat: Queried<SeatQuery>,
 ) -> Result<Response> {
-    let q = query(seat)?;
-    if api.seat(&id, &headers, q.token.as_deref(), q.seat).is_err() && !api.hub.meta(&id)?.watchable
-    {
-        return Err(Error::new(StatusCode::FORBIDDEN, "this game is private"));
-    }
-    let hub = api.hub.clone();
-    let name = id.clone();
-    let (encoding, bytes) = blocking(move || Ok(hub.recording(&name)?)).await?;
-    let file = format!("attachment; filename=\"{id}{}\"", encoding.suffix());
-    Ok((
-        [
-            (header::CONTENT_TYPE, encoding.media_type().to_string()),
-            (header::CONTENT_DISPOSITION, file),
-        ],
-        bytes,
-    )
-        .into_response())
+    game(move || {
+        let q = query(seat)?;
+        if api.seat(&id, &headers, q.token.as_deref(), q.seat).is_err()
+            && !api.hub.meta(&id)?.watchable
+        {
+            return Err(Error::new(StatusCode::FORBIDDEN, "this game is private"));
+        }
+        let (encoding, bytes) = api.hub.recording(&id)?;
+        let file = format!("attachment; filename=\"{id}{}\"", encoding.suffix());
+        Ok((
+            [
+                (header::CONTENT_TYPE, encoding.media_type().to_string()),
+                (header::CONTENT_DISPOSITION, file),
+            ],
+            bytes,
+        )
+            .into_response())
+    })
+    .await
 }
 
 /// Waits for either counter to change. Whether its sender is gone.
@@ -1335,34 +1380,37 @@ async fn events(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Result<Events> {
-    let q = query(seat_query)?;
-    let change = |version, chat| Change { version, chat };
-    let feed_of = |api: &Api| api.hub.subscribe(&id);
-    match api.seat(&id, &headers, q.token.as_deref(), q.seat) {
-        Ok(seat) => {
-            let held = api.hub.connect(&seat)?;
-            let f = feed_of(&api)?;
-            Ok(feed(&api, f.version, f.chat, held, change))
-        }
-        Err(refused) => {
-            let watchable = api.hub.meta(&id).is_ok_and(|m| m.watchable);
-            let holder = || {
-                let ident = api.ident(&headers)?;
-                api.hub.held_seat(&id, &ident.user, None)
-            };
-            if !watchable && holder().is_none() {
-                return Err(refused);
+    game(move || {
+        let q = query(seat_query)?;
+        let change = |version, chat| Change { version, chat };
+        let feed_of = |api: &Api| api.hub.subscribe(&id);
+        match api.seat(&id, &headers, q.token.as_deref(), q.seat) {
+            Ok(seat) => {
+                let held = api.hub.connect(&seat)?;
+                let f = feed_of(&api)?;
+                Ok(feed(&api, f.version, f.chat, held, change))
             }
-            let ident = api.ident(&headers);
-            let watching = api
-                .hub
-                .watching(&id, ident.as_ref().map(|i| i.user.as_str()))?;
-            let attendance = ident.map(|ident| api.arena.attend(&ident));
-            let held = (watching, attendance);
-            let f = feed_of(&api)?;
-            Ok(feed(&api, f.version, f.chat, held, change))
+            Err(refused) => {
+                let watchable = api.hub.meta(&id).is_ok_and(|m| m.watchable);
+                let holder = || {
+                    let ident = api.ident(&headers)?;
+                    api.hub.held_seat(&id, &ident.user, None)
+                };
+                if !watchable && holder().is_none() {
+                    return Err(refused);
+                }
+                let ident = api.ident(&headers);
+                let watching = api
+                    .hub
+                    .watching(&id, ident.as_ref().map(|i| i.user.as_str()))?;
+                let attendance = ident.map(|ident| api.arena.attend(&ident));
+                let held = (watching, attendance);
+                let f = feed_of(&api)?;
+                Ok(feed(&api, f.version, f.chat, held, change))
+            }
         }
-    }
+    })
+    .await
 }
 
 fn with_session(api: &Api, me: Me, token: Option<String>, status: StatusCode) -> Response {
@@ -1473,9 +1521,12 @@ async fn avatar(State(api): State<Api>, Path(name): Path<String>) -> Result<Resp
 }
 
 async fn my_games(State(api): State<Api>, headers: HeaderMap) -> Json<Vec<MyGame>> {
-    let ident = api.signed_in(&headers)?;
-    let games = api.hub.seats_of(&ident.user, Duration::from_secs(3600));
-    Ok(axum::Json(games))
+    game(move || {
+        let ident = api.signed_in(&headers)?;
+        let games = api.hub.seats_of(&ident.user, Duration::from_secs(3600));
+        Ok(axum::Json(games))
+    })
+    .await
 }
 
 async fn new_bot(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {
@@ -1526,8 +1577,8 @@ async fn revoke_invite(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn lobby(State(api): State<Api>, headers: HeaderMap) -> axum::Json<Lobby> {
-    axum::Json(api.arena.lobby(api.ident(&headers).as_ref()))
+async fn lobby(State(api): State<Api>, headers: HeaderMap) -> Json<Lobby> {
+    game(move || Ok(axum::Json(api.arena.lobby(api.ident(&headers).as_ref())))).await
 }
 
 /// The lobby's change feed. While it is open, its account is connected.
@@ -1676,13 +1727,16 @@ async fn chat_log(
     headers: HeaderMap,
     chat_query: Queried<ChatQuery>,
 ) -> Json<ChatLog> {
-    let q = query(chat_query)?;
-    if let Some(game) = channel.strip_prefix("game-")
-        && !api.hub.meta(game)?.watchable
-    {
-        speaker(&api, game, &headers, &q)?;
-    }
-    Ok(axum::Json(api.arena.chat_log(&channel, q.after)))
+    game(move || {
+        let q = query(chat_query)?;
+        if let Some(game) = channel.strip_prefix("game-")
+            && !api.hub.meta(game)?.watchable
+        {
+            speaker(&api, game, &headers, &q)?;
+        }
+        Ok(axum::Json(api.arena.chat_log(&channel, q.after)))
+    })
+    .await
 }
 
 async fn say(
@@ -1692,25 +1746,34 @@ async fn say(
     chat_query: Queried<ChatQuery>,
     req: Bytes,
 ) -> Result<StatusCode> {
-    let q = query(chat_query)?;
-    let said: Say = body(&req)?;
-    match channel.strip_prefix("game-") {
-        None => api
-            .arena
-            .say(&api.signed_in(&headers)?, &channel, &said.text)?,
-        Some(game) => match speaker(&api, game, &headers, &q)? {
-            Speaker::Seat(seat) => {
-                let who = format!("{game}/{}", seat.seat.0);
-                let name = api.hub.seat_name(&seat)?;
-                (api.arena).say_in_game(game, &who, &name, ChatKind::Player, &said.text)?
-            }
-            Speaker::Watcher(ident) => {
-                let name = api.arena.name_of(&ident)?;
-                (api.arena).say_in_game(game, &ident.user, &name, ChatKind::Watcher, &said.text)?
-            }
-        },
-    }
-    Ok(StatusCode::NO_CONTENT)
+    game(move || {
+        let q = query(chat_query)?;
+        let said: Say = body(&req)?;
+        match channel.strip_prefix("game-") {
+            None => api
+                .arena
+                .say(&api.signed_in(&headers)?, &channel, &said.text)?,
+            Some(game) => match speaker(&api, game, &headers, &q)? {
+                Speaker::Seat(seat) => {
+                    let who = format!("{game}/{}", seat.seat.0);
+                    let name = api.hub.seat_name(&seat)?;
+                    (api.arena).say_in_game(game, &who, &name, ChatKind::Player, &said.text)?
+                }
+                Speaker::Watcher(ident) => {
+                    let name = api.arena.name_of(&ident)?;
+                    (api.arena).say_in_game(
+                        game,
+                        &ident.user,
+                        &name,
+                        ChatKind::Watcher,
+                        &said.text,
+                    )?
+                }
+            },
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 async fn profile(State(api): State<Api>, Path(name): Path<String>) -> Json<Profile> {

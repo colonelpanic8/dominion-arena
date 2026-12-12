@@ -402,6 +402,9 @@ pub async fn history(q: &HistoryQuery) -> Result<History> {
     }
     if let Some(before) = q.before {
         url.push_str(&format!("&before={before}"));
+        if let Some(id) = &q.after_id {
+            url.push_str(&format!("&afterId={}", encode(id)));
+        }
     }
     match q.venue {
         Some(Venue::Arena) => url.push_str("&venue=arena"),

@@ -8,6 +8,7 @@ use dominion_protocol::lobby::{AgentSetup, InferenceSpeed};
 pub(crate) mod analyst;
 pub(crate) mod aside;
 pub(crate) mod clock_guard;
+pub(crate) mod direct;
 pub(crate) mod provider;
 pub(crate) mod strategy;
 use serde::{Deserialize, Serialize};

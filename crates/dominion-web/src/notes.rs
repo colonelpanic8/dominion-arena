@@ -518,18 +518,13 @@ pub struct Turns(Vec<Turn>);
 impl Turns {
     pub fn of(log: &[LogEntry]) -> Turns {
         let turn = |e: &LogEntry| {
-            let number = e.text.rsplit(' ').next()?.trim_end_matches('.');
             Some(Turn {
                 seq: e.seq,
                 player: e.player,
-                number: number.parse().ok()?,
+                number: e.turn_number()?,
             })
         };
-        Turns(
-            (log.iter().filter(|e| e.kind == "turn-start"))
-                .filter_map(turn)
-                .collect(),
-        )
+        Turns(log.iter().filter_map(turn).collect())
     }
 
     fn index(&self, seq: usize) -> Option<usize> {

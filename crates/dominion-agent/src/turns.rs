@@ -51,8 +51,7 @@ pub fn split(log: &[LogEntry]) -> Vec<TurnSpan<'_>> {
             let start = &log[i];
             Some(TurnSpan {
                 player: start.player?,
-                // "<name> starts turn <n>" (project::log_entry).
-                number: start.text.rsplit(' ').next()?.parse().ok()?,
+                number: start.turn_number()?,
                 entries: &log[i..starts.get(k + 1).copied().unwrap_or(log.len())],
             })
         })
@@ -609,6 +608,28 @@ mod tests {
             card: card.map(Into::into),
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn legacy_turn_headers_and_extra_turns_share_the_same_numbering() {
+        let mut log = vec![
+            entry(1, "turn-start", Some(0), None, "Ada starts turn 1."),
+            entry(
+                2,
+                "turn-start",
+                Some(0),
+                Some("Outpost"),
+                "Ada starts turn 2",
+            ),
+            entry(3, "played", Some(0), None, "Ada starts turn 3"),
+        ];
+        assert_eq!(log[2].turn_number(), None);
+        assert_eq!(
+            split(&log).iter().map(|t| t.number).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        log[0].text = "Ada starts turn 1 starts turn 17".into();
+        assert_eq!(log[0].turn_number(), Some(17));
     }
 
     #[test]
