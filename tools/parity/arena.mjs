@@ -18,7 +18,7 @@ async function freePort() {
 }
 
 export class Arena {
-  static async start({ binary, webDir, assetsDir, catalog, seed, log, strictTransport = false }) {
+  static async start({ binary, webDir, assetsDir, catalog, seed, log, strictTransport = false, webAnimations = false }) {
     const port = await freePort();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dominion-parity-'));
     const lines = [
@@ -31,7 +31,7 @@ export class Arena {
       // Each account registers from its own address (`register`), past the limit per address.
       `trust_proxy = true`,
       `guests = false`,
-      `web_animations = false`,
+      `web_animations = ${webAnimations}`,
       `web_sounds = false`,
       `official_server_enabled = true`,
       `official_server_catalog_file = ${JSON.stringify(catalog)}`,

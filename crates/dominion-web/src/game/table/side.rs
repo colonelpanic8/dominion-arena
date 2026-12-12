@@ -381,8 +381,13 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
                         stick.set(end);
                     }
                 },
-                li { class: "dt-log-line dt-log-meta", "{header[0]}" }
-                li { class: "dt-log-line dt-log-meta dt-log-meta-last", "{header[1]}" }
+                li { class: "dt-log-meta",
+                    img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
+                    div {
+                        strong { "{header[0]}" }
+                        div { "{header[1]}" }
+                    }
+                }
                 if let Some(before) = turns.first().filter(|t| t.head.is_none()) {
                     for (l, said) in before.lines.iter().zip(line_notes(&before.lines, ends[0], &notes)) {
                         LogRow { key: "{l.seq}", line: l.clone(), short: short.clone(), notes: said }

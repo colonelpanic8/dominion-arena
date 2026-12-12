@@ -409,8 +409,6 @@ pub fn TableCard(
     let open = opens.clone();
     let cross_url = super::super::interaction::cross(tone)
         .and_then(|c| assets.file_url(&format!("images/elements/{c}.png")));
-    let counter_url = assets.file_url("images/elements/card-counter.png");
-    let plus_url = assets.file_url("images/elements/plus-sign.png");
     let red_cross = assets.file_url("images/elements/red-cross.png");
     // Their button shows the Way's "Card of the ..." picture, else its own art.
     let way_art = |w: &str| {
@@ -564,7 +562,6 @@ pub fn TableCard(
                     },
                     {face(true)}
                     span { class: if n_picked < 2 { "dt-count dt-gone" } else { "dt-count" },
-                        if let Some(src) = counter_url.clone() { img { src: src, alt: "", draggable: "false" } }
                         span { "{n_picked}" }
                     }
                 }
@@ -572,9 +569,6 @@ pub fn TableCard(
             div { class: "dt-ov",
                 if let Some(n) = shown_count {
                     span { class: if splits && n < 2 { "dt-count dt-gone" } else { "dt-count" },
-                        if let Some(src) = counter_url.clone() {
-                            img { src, alt: "", draggable: "false" }
-                        }
                         span { "{n}" }
                     }
                 }
@@ -582,13 +576,7 @@ pub fn TableCard(
                     span { class: "dt-order-n", "{t}" }
                 }
                 if plus {
-                    span { class: "dt-plus",
-                        if let Some(src) = plus_url.clone() {
-                            img { src, alt: "+", draggable: "false" }
-                        } else {
-                            "+"
-                        }
-                    }
+                    span { class: "dt-plus", "+" }
                 }
                 if !way_buttons.is_empty() {
                     div { class: "dt-ways",

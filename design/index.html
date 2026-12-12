@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="../crates/dominion-web/assets/tokens.css">
   <link rel="stylesheet" href="../crates/dominion-web/assets/style.css">
   <link rel="stylesheet" href="../crates/dominion-web/assets/lobby.css">
+  <link rel="stylesheet" href="../crates/dominion-web/assets/table.css">
   <style>
     main { max-width: 58rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
     header { background: var(--parchment); color: var(--brand-ink); padding: 6%; text-align: center; }
@@ -30,6 +31,9 @@
     .panel { margin-top: 2rem; }
     .row { gap: var(--gap); }
     .row + .row { margin-top: var(--gap); }
+    .table-sample { --vh: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--gap); }
+    .table-sample .dt-btn, .table-sample .dt-end { position: static; min-height: var(--control-height); }
+    .table-sample .dt-counters { margin-right: auto; }
     .row > button:not(.lb-switch) { min-height: var(--control-height); }
   </style>
 </head>
@@ -73,6 +77,18 @@
         <button disabled>Undo</button>
       </div>
     </section>
+    <h2>At the table</h2>
+    <div class="row table-sample dt-theme">
+      <div class="dt-counters">
+        <span class="dt-counter dt-actions">1 Action</span>
+        <span class="dt-sep"></span>
+        <span class="dt-counter dt-buys">1 Buy</span>
+        <span class="dt-sep"></span>
+        <span class="dt-counter dt-coin" title="Coins">3</span>
+      </div>
+      <button class="dt-btn" data-action="play-treasures">Autoplay Treasures</button>
+      <button class="dt-end dt-end-stone">End Buys</button>
+    </div>
     <p class="muted">Sample controls use the client styles with fallback fonts and materials.
       See the <a href="../DESIGN.md">design guide</a> for usage.</p>
   </main>
@@ -87,7 +103,7 @@
       });
     }
     const styles = getComputedStyle(document.documentElement);
-    for (const name of ["brand-ink", "brand-orange", "parchment", "gold", "text", "ember", "copper", "good", "bad", "text-muted"]) {
+    for (const name of ["brand-ink", "brand-orange", "parchment", "slate", "slate-deep", "gold", "text", "ember", "copper", "good", "bad", "text-muted"]) {
       const swatch = document.createElement("code");
       swatch.style.setProperty("--sample", "var(--" + name + ")");
       const label = document.createElement("strong");

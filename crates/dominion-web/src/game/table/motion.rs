@@ -8,7 +8,8 @@
 //! window showing it. Speed and pauses follow the Animation Type setting's numbers for
 //! each kind of move, and live moves queue across changes as dominion.games queues them: on
 //! the two slowest, moves along different routes wait for each other. Shuffles aren't
-//! shown. Ghosts ignore the pointer.
+//! shown. Copies travelling between the same stacks share a counted ghost. Ghosts
+//! ignore the pointer.
 
 use super::super::moves::{self, Ghost, Loc};
 use crate::app::Settings;
@@ -138,23 +139,32 @@ fn class_of(g: &Ghost, you: Option<u8>) -> Class {
 
 const ANIM_JS: &str = r#"
 (() => {
+  window.__dtAnim?.reset();
   const A = window.__dtAnim = { q: [] };
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const shifts = new Set();
   const active = new Map();
-  const animate = (el, frames, timing, ghost = null) => {
+  const animate = (el, frames, timing, move = null) => {
     const animation = el.animate(frames, timing);
-    active.set(animation, ghost);
+    active.set(animation, move);
     const done = () => {
       active.delete(animation);
-      if (ghost) ghost.remove();
+      shifts.delete(animation);
+      if (move) {
+        move.ghost.remove();
+        A.q = A.q.filter(m => m !== move);
+      }
     };
     animation.finished.then(done, done);
+    return animation;
   };
   A.reset = () => {
-    for (const [animation, ghost] of active) {
+    for (const [animation, move] of active) {
       animation.cancel();
-      if (ghost) ghost.remove();
+      move?.ghost.remove();
     }
     active.clear();
+    shifts.clear();
     A.q = [];
     A.snap = null;
   };
@@ -163,7 +173,10 @@ const ANIM_JS: &str = r#"
   const esc = s => CSS.escape(s);
   const isWin = el => el.classList.contains('dt-window');
   A.snapshot = () => {
-    if (!document.querySelector('.dt-root')) { A.snap = null; return; }
+    if (reduced.matches || document.hidden || !document.querySelector('.dt-root')) {
+      A.reset();
+      return;
+    }
     const anchors = {};
     for (const el of document.querySelectorAll('[data-anchor]')) {
       const k = el.dataset.anchor;
@@ -335,10 +348,22 @@ const ANIM_JS: &str = r#"
     });
     return out;
   };
+  const showCount = ({ ghost, count }) => {
+    if (count < 2) return;
+    const badge = ghost.querySelector('.dt-ghost-n') || document.createElement('span');
+    badge.className = 'dt-ghost-n';
+    badge.textContent = '×' + count;
+    if (!badge.parentNode) ghost.appendChild(badge);
+  };
   A.play = (all, styles, concurrent, you) => {
     const snap = A.snap;
     A.snap = null;
-    if (!snap || matchMedia('(prefers-reduced-motion: reduce)').matches || !styles) return;
+    if (!snap || reduced.matches || document.hidden || !styles) return;
+    // snapshot() captured the visible positions mid-flight. Measure targets without
+    // the previous transforms and finish all layout reads before starting new ones.
+    for (const shift of shifts) shift.cancel();
+    shifts.clear();
+    const render = [];
     const ghosts = unlook(all, snap);
     const t0 = performance.now();
     A.q = A.q.filter(m => m.end > t0);
@@ -350,7 +375,9 @@ const ANIM_JS: &str = r#"
       const dx = r0.left + r0.width / 2 - r1.left - r1.width / 2, dy = r0.top + r0.height / 2 - r1.top - r1.height / 2;
       const sx = r0.width / r1.width, sy = r0.height / r1.height;
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) continue;
-      animate(el, [{ transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transform: 'none' }], { duration: relayout, easing: SMOOTH });
+      render.push(() => shifts.add(animate(el, [
+        { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transform: 'none' },
+      ], { duration: relayout, easing: SMOOTH })));
     }
     const pool = document.getElementById('dt-ghost-pool');
     if (!pool) return;
@@ -395,12 +422,23 @@ const ANIM_JS: &str = r#"
         || seat(g.from) != null && seat(g.from) !== String(you) && kind(g.from) === 'hand';
       const i = seen[g.to] = (seen[g.to] ?? -1) + 1;
       const win = dest && isWin(dest) && destCard ? { i, n: into[g.to] } : null;
+      const key = g.from + '>' + g.to;
+      // Autoplay sends separate views for identical cards. Coalesce only visible
+      // stacks, never distinct slots, hidden cards or individual reveals.
+      const stack = g.card && !win && (!copies || copies.length === 1) && there.length <= 1
+        && [kind(g.from), kind(g.to)].some(k => k === 'hand' || k === 'inplay');
+      if (stack) {
+        const prior = A.q.find(m => m.key === key && m.card === g.card && m.target === destCard);
+        if (prior) {
+          prior.count += g.count;
+          if (prior.ghost.isConnected) render.push(() => showCount(prior));
+          return;
+        }
+      }
       const sc = script(g, st, r0, w0, r1, w1, opp, win);
       // The cards of one move start together.
-      const key = g.from + '>' + g.to;
       const t = group && group.key === key ? group.t : when(t0, g, concurrent);
       group = { key, t };
-      A.q.push({ key: g.from + '>' + g.to, from: g.from, to: g.to, start: t, end: t + sc.ms, hl: st[0] === 'h' });
       const start = t - t0;
       const face = g.card ? pool.querySelector(`[data-ghost="${esc(g.card)}"]`) : pool.querySelector('[data-ghost-back]');
       if (!face) return;
@@ -408,31 +446,33 @@ const ANIM_JS: &str = r#"
       ghost.removeAttribute('data-ghost');
       ghost.removeAttribute('data-ghost-back');
       ghost.classList.add('dt-ghost');
-      ghost.style.cssText = `position:fixed;left:0;top:0;width:${W}px;margin:0;z-index:12000;pointer-events:none;transform-origin:50% 50%;`;
-      if (g.count > 1) {
-        const n = document.createElement('span');
-        n.className = 'dt-ghost-n';
-        n.textContent = '×' + g.count;
-        ghost.appendChild(n);
-      }
-      if (sc.faceAt != null) {
-        const back = pool.querySelector('[data-ghost-back]');
-        if (back) {
-          const b = back.cloneNode(true);
-          b.removeAttribute('data-ghost-back');
-          b.style.cssText = 'position:absolute;inset:0;margin:0;';
-          ghost.appendChild(b);
-          const k = sc.faceAt / sc.ms;
-          animate(b, [{ opacity: 1 }, { opacity: 1, offset: k }, { opacity: 0, offset: Math.min(1, k + 0.001) }, { opacity: 0 }],
-            { duration: Math.max(1, sc.ms), delay: start, fill: 'both' });
+      ghost.style.width = W + 'px';
+      if (kind(g.to) === 'inplay') ghost.classList.add('dt-ghost-play');
+      const move = { key, from: g.from, to: g.to, start: t, end: t + sc.ms, hl: st[0] === 'h',
+        card: stack ? g.card : null, target: destCard, ghost, count: g.count };
+      A.q.push(move);
+      render.push(() => {
+        showCount(move);
+        if (sc.faceAt != null) {
+          const back = pool.querySelector('[data-ghost-back]');
+          if (back) {
+            const b = back.cloneNode(true);
+            b.removeAttribute('data-ghost-back');
+            b.style.cssText = 'position:absolute;inset:0;margin:0;';
+            ghost.appendChild(b);
+            const k = sc.faceAt / sc.ms;
+            animate(b, [{ opacity: 1 }, { opacity: 1, offset: k }, { opacity: 0, offset: Math.min(1, k + 0.001) }, { opacity: 0 }],
+              { duration: Math.max(1, sc.ms), delay: start, fill: 'both' });
+          }
         }
-      }
-      (document.querySelector('.dt-root') || document.body).appendChild(ghost);
-      animate(ghost, sc.frames, { duration: Math.max(1, sc.ms), delay: start, fill: 'both' }, ghost);
-      if (sc.landed && fresh) {
-        animate(fresh, [{ opacity: 0 }, { opacity: 0, offset: 0.99 }, { opacity: 1 }], { duration: start + sc.ms });
-      }
+        (document.querySelector('.dt-root') || document.body).appendChild(ghost);
+        animate(ghost, sc.frames, { duration: Math.max(1, sc.ms), delay: start, fill: 'both' }, move);
+        if (sc.landed && fresh) {
+          animate(fresh, [{ opacity: 0 }, { opacity: 0, offset: 0.99 }, { opacity: 1 }], { duration: start + sc.ms });
+        }
+      });
     });
+    for (const draw of render) draw();
   };
 })();
 "#;
@@ -471,6 +511,7 @@ struct Last {
 pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Option<Flight>> {
     let settings = use_context::<Settings>().0;
     use_hook(|| platform::run_js(ANIM_JS));
+    use_drop(reset_motion);
     let mut flight = use_signal(|| None::<Flight>);
     let last = use_hook(|| Rc::new(RefCell::new(Last::default())));
     let last_a = last.clone();
@@ -483,13 +524,13 @@ pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Optio
         let jumps = st.jumps;
         let mut l = last_a.borrow_mut();
         let s = settings.peek();
-        if let (Some(old), Some(new)) = (&l.board, &b)
-            && l.seat == seat
-            && l.undos == undos
-            && l.jumps == jumps
+        if l.seat != seat || l.undos != undos || l.jumps != jumps {
+            reset_motion();
+        } else if let (Some(old), Some(new)) = (&l.board, &b)
             && log_len > l.log_len
             && s.web_animations
             && s.web_animation_speed != AnimationSpeed::None
+            && platform::js_bool("!!window.__dtAnim?.snap")
         {
             let inf = moves::infer(old, new, &st.log[l.log_len..]);
             if !inf.moves.is_empty() {
