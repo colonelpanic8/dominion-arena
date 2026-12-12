@@ -1228,6 +1228,22 @@ fn renown_twice_with_throne_room_makes_cards_four_cheaper() {
 }
 
 #[test]
+fn discounts_stack_across_sets_without_wrapping_the_coin_cost() {
+    let mut g = setup(&[Card::Joust, Card::Bridge, Card::Alchemist]);
+    g.start();
+    let mut add = |card| {
+        g.add_lasting(card, P0, None, vec![], Until::EndOfTurn, Scratch::default());
+    };
+    add(Card::Bridge);
+    for _ in 0..128 {
+        add(Card::Renown);
+    }
+    assert_eq!(g.cost(Card::Province), Cost::ZERO);
+    let alchemist = g.cost(Card::Alchemist);
+    assert_eq!((alchemist.coins, alchemist.potions), (0, 1));
+}
+
+#[test]
 fn tournament_gives_a_prize_or_a_bonus() {
     let mut g = setup(&[Card::Tournament]);
     assert!(g.pile_of(Card::Princess).is_some());

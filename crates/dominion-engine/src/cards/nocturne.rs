@@ -11,7 +11,7 @@
 //! lasting of that State when returned at the start of the Buy phase. Night-Durations
 //! follow the Seaside pattern ([`START`]).
 
-use super::{Bonus, CardFrame, Hook, SetRules, due_durations, duration_trigger, looking, put_back};
+use super::{CardFrame, Hook, SetRules, due_durations, duration_trigger, looking, put_back};
 use crate::Note;
 use crate::chance::Site;
 use crate::decision::{Opt, Purpose};
@@ -426,10 +426,9 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_bonus(g: &Game, p: PlayerId, id: CardId, bonus: &mut Bonus) {
-        if matches!(g.card(id), Card::Silver | Card::Gold) && returned_state(g, p, Card::Envious) {
-            bonus.coins = 1;
-        }
+    fn coin_value(g: &Game, p: PlayerId, card: Card) -> Option<u32> {
+        (matches!(card, Card::Silver | Card::Gold) && returned_state(g, p, Card::Envious))
+            .then_some(1)
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {

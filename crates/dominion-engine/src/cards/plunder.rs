@@ -497,10 +497,8 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
-        if is_trait(g, card, Card::Cheap) {
-            *cost = cost.minus_coins(1);
-        }
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
+        usize::from(is_trait(g, card, Card::Cheap))
     }
 
     fn extra_runs(g: &Game, _p: PlayerId, id: CardId) -> u32 {

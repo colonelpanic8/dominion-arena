@@ -543,7 +543,7 @@ them.
   replaced or blocked: Reactions answer the card being played), choose a Way if the game
   has Ways (`Purpose::Way`; it can be used instead of either), then apply the
   vanilla bonuses (`CardDef::plus`, Treasure `coins` / `potions`, through
-  `SetRules::modify_bonus`; a Way's own instead, unmodified; an Omen's +1 Sun comes
+  `SetRules::extra_coins / coin_value`; a Way's own instead, unmodified; an Omen's +1 Sun comes
   before them: `cards::prelude`) and run the card's `Hook::Main`, then the `AfterPlay`
   window. `chain` lists the cards playing it (Throne Room ...); pass
   `f.chain_for_child()` when a card plays another more than once (only then does it stay
@@ -638,13 +638,14 @@ them.
   `g.zone(source)` in card code. A later part of a play's effect (the card Cargo Ship
   sets aside) is added with `g.continue_lasting`; a lasting that starts keeping cards in
   play later does it with `g.keep_in_play`.
-- **Modifiers.** Rules code asks the game, never the static data: `g.cost_of(id)` /
-  `g.cost(card)` (through `SetRules::modify_cost`; Events and Projects always cost what
-  they say), `g.types(id)` / `g.is(id, types)`, and `g.card_types(card)` for a card
-  asked by name, a cost modifier's included (through `modify_types`, which sees only the
-  card's name: types never depend on the copy or where it is), `g.card(id)` (what a card
-  currently is: `Game::masks` make Band of Misfits-style cards another card until they
-  leave play; `g.printed(id)` is what is printed). `SetRules::behavior` lets a card use another card's abilities
+- **Modifiers.** Ask the game for current costs (`g.cost_of(id)`, `g.cost(card)`).
+  `SetRules::fixed_cost` overrides discounts. Otherwise add the sets' coin
+  discounts and floor at zero. Events and Projects keep their printed cost.
+  Ask `g.types(id)` / `g.is(id, types)` or `g.card_types(card)` by name.
+  Each round of `SetRules::grant_types` sees the same input across sets and
+  adds types until stable. Types never depend on the copy or where it is.
+  `g.card(id)` gives the current identity. Masks change it for Band of Misfits-style cards until they
+  leave play. `g.printed(id)` is what is printed. `SetRules::behavior` lets a card use another card's abilities
   (Inheritance). Effects that look back at the turn ("the first Action you play", "the
   third Action you gain") count the types cards had then: `Turn::played_types` /
   `gained_types` (`played_of`, `gained_of`), never `Card::is` on `played` / `gained`.

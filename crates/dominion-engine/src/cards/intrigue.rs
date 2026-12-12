@@ -1,6 +1,6 @@
 //! Intrigue (2nd edition) and its removed 1st-edition cards.
 
-use super::{Bonus, CardFrame, Hook, SetRules, looking, mode_mask, put_back, take_mode};
+use super::{CardFrame, Hook, SetRules, looking, mode_mask, put_back, take_mode};
 use crate::decision::{Opt, Purpose};
 use crate::event::{Dest, Event};
 use crate::frame::{Flow, Frame, Input};
@@ -131,26 +131,21 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, _card: Card, _id: Option<CardId>, cost: &mut Cost) {
-        let bridges = g
-            .lasting()
+    fn discount(g: &Game, _card: Card, _id: Option<CardId>) -> usize {
+        g.lasting()
             .iter()
             .filter(|l| l.card == Card::Bridge)
-            .count();
-        if bridges > 0 {
-            *cost = cost.minus_coins(bridges.min(255) as u8);
-        }
+            .count()
     }
 
-    fn modify_bonus(g: &Game, p: PlayerId, id: CardId, bonus: &mut Bonus) {
-        if g.card(id) == Card::Copper {
-            let n = g
-                .lasting()
-                .iter()
-                .filter(|l| l.card == Card::Coppersmith && l.owner == p)
-                .count();
-            bonus.coins += n as u32;
+    fn extra_coins(g: &Game, p: PlayerId, card: Card) -> u32 {
+        if card != Card::Copper {
+            return 0;
         }
+        g.lasting()
+            .iter()
+            .filter(|l| l.card == Card::Coppersmith && l.owner == p)
+            .count() as u32
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {

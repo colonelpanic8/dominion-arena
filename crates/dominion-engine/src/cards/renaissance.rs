@@ -291,9 +291,9 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
         let canal = g.turn_player().is_some_and(|p| has(g, p, Card::Canal)) as usize;
         let inventors = g
@@ -301,15 +301,17 @@ impl SetRules for Rules {
             .iter()
             .filter(|l| l.card == Card::Inventor && l.until == Until::EndOfTurn)
             .count();
-        *cost = cost.minus_coins((canal + inventors).min(u8::MAX as usize) as u8);
+        canal + inventors
     }
 
-    fn modify_types(g: &Game, card: Card, types: &mut Types) {
+    fn grant_types(g: &Game, card: Card, types: Types) -> Types {
         if types.contains(Types::ACTION)
             && g.turn_player().is_some_and(|p| has(g, p, Card::Capitalism))
             && card.text().contains("+$")
         {
-            *types |= Types::TREASURE;
+            Types::TREASURE
+        } else {
+            Types::empty()
         }
     }
 

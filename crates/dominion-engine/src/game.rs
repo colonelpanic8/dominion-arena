@@ -1216,7 +1216,7 @@ impl Game {
     }
 
     fn cost_with(&self, card: Card, id: Option<CardId>) -> Cost {
-        let mut cost = card.cost().unwrap_or_default();
+        let cost = card.cost().unwrap_or_default();
         // Only cards change cost: an Event or a Project costs what it says.
         if card.kind().is_landscape() {
             return cost;
@@ -1224,8 +1224,7 @@ impl Game {
         if let Some(cost) = cards::fixed_cost(self, card, id) {
             return cost;
         }
-        cards::modify_cost(self, card, id, &mut cost);
-        cost
+        cost.minus_coins(cards::discount(self, card, id))
     }
 
     /// The types `id` currently has, with every type-changing effect applied.
@@ -1235,9 +1234,7 @@ impl Game {
 
     /// The types a card named `card` has right now, e.g. the cards of a pile.
     pub fn card_types(&self, card: Card) -> Types {
-        let mut types = card.types();
-        cards::modify_types(self, card, &mut types);
-        types
+        cards::card_types(self, card)
     }
 
     pub fn is(&self, id: CardId, types: Types) -> bool {

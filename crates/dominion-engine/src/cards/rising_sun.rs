@@ -467,15 +467,15 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
-        if card.kind() == Kind::Card && g.prophecy_active(Card::FlourishingTrade) {
-            *cost = cost.minus_coins(1);
-        }
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
+        usize::from(card.kind() == Kind::Card && g.prophecy_active(Card::FlourishingTrade))
     }
 
-    fn modify_types(g: &Game, _card: Card, types: &mut Types) {
+    fn grant_types(g: &Game, _card: Card, types: Types) -> Types {
         if types.contains(Types::TREASURE) && g.prophecy_active(Card::Enlightenment) {
-            *types |= Types::ACTION;
+            Types::ACTION
+        } else {
+            Types::empty()
         }
     }
 

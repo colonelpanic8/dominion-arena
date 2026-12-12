@@ -471,16 +471,12 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         let turn_player = g.turn_player();
         match card {
-            Card::Fisherman if turn_player.is_some_and(|p| g.player(p).discard.is_empty()) => {
-                *cost = cost.minus_coins(3);
-            }
-            Card::Destrier if turn_player.is_some() => {
-                *cost = cost.minus_coins(g.turn.gained.len().min(255) as u8);
-            }
-            _ => {}
+            Card::Fisherman if turn_player.is_some_and(|p| g.player(p).discard.is_empty()) => 3,
+            Card::Destrier if turn_player.is_some() => g.turn.gained.len(),
+            _ => 0,
         }
     }
 

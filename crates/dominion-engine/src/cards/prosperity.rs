@@ -1,6 +1,6 @@
 //! Prosperity (2nd edition), its removed 1st-edition cards, Platinum and Colony.
 
-use super::{Bonus, CardFrame, Hook, SetRules, looking, mode_mask, put_back};
+use super::{CardFrame, Hook, SetRules, looking, mode_mask, put_back};
 use crate::decision::{Decision, DecisionKind, Opt, Purpose};
 use crate::event::{Dest, Event};
 use crate::frame::{Flow, Frame, Input};
@@ -271,14 +271,15 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
+        let mut discount = 0;
         if g.card_types(card).contains(Types::ACTION) {
             let quarries = g
                 .lasting()
                 .iter()
                 .filter(|l| l.card == Card::Quarry)
                 .count();
-            *cost = cost.minus_coins((2 * quarries).min(255) as u8);
+            discount += 2 * quarries;
         }
         if card == Card::Peddler && g.turn().phase == Phase::Buy {
             let actions = g
@@ -286,20 +287,21 @@ impl SetRules for Rules {
                 .iter()
                 .filter(|&&c| g.is(c, Types::ACTION))
                 .count();
-            *cost = cost.minus_coins((2 * actions).min(255) as u8);
+            discount += 2 * actions;
         }
+        discount
     }
 
-    fn modify_types(g: &Game, card: Card, types: &mut Types) {
+    fn grant_types(g: &Game, card: Card, _types: Types) -> Types {
         if card == Card::Curse && charlatan_in_game(g) {
-            *types |= Types::TREASURE;
+            Types::TREASURE
+        } else {
+            Types::empty()
         }
     }
 
-    fn modify_bonus(g: &Game, _p: PlayerId, id: CardId, bonus: &mut Bonus) {
-        if g.card(id) == Card::Curse && charlatan_in_game(g) {
-            bonus.coins += 1;
-        }
+    fn extra_coins(g: &Game, _p: PlayerId, card: Card) -> u32 {
+        u32::from(card == Card::Curse && charlatan_in_game(g))
     }
 
     fn can_buy(g: &Game, p: PlayerId, card: Card) -> bool {
