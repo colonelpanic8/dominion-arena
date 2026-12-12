@@ -1369,6 +1369,7 @@ pub struct Leaderboard {
 
 /// Which players a leaderboard ranks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Ranked {
     /// Registered players and guests.
@@ -1394,6 +1395,7 @@ pub struct LeaderboardQuery {
 
 /// Where a game was played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Venue {
     Arena,
