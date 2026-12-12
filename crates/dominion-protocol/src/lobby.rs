@@ -1499,6 +1499,9 @@ pub enum Arranged {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PastGame {
+    /// Published model usage, grouped by seat, role and model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<crate::transcript::SeatUsage>,
     /// Its id in the history.
     pub id: String,
     pub venue: Venue,

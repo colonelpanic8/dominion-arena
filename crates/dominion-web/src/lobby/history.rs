@@ -1005,6 +1005,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let rest_ratings: Vec<Option<SeatRating>> =
         rest.iter().map(|p| seat_rating(&game, p)).collect();
     let facts = facts(&game, end.why.clone());
+    let usage = dominion_protocol::transcript::usage_totals(&game.usage, None);
     rsx! {
         div {
             class,
@@ -1090,6 +1091,11 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                 }
                 span { class: "lb-history-how",
                     span { class: "lb-history-facts", "{facts}" }
+                    if !game.usage.is_empty() {
+                        span { class:"lb-history-cost", title: crate::transcript::usage::label(usage),
+                            "{super::usage::short(usage)}"
+                        }
+                    }
                     span { class: "lb-history-time", "{clock(game.ended)}" }
                 }
             }
@@ -1409,6 +1415,9 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                     }
                 }
             }
+            if !game.usage.is_empty() {
+                super::usage::GameUsage { game: game.clone() }
+            }
             div { class: "lb-sheet-actions",
                 if game.open {
                     Link { class: "lb-button lb-gold", to: Route::Game { id: game.id.clone() }, "Review game" }
@@ -1497,6 +1506,7 @@ mod tests {
 
     fn game(venue: Venue, reason: &str, players: Vec<PastPlayer>) -> PastGame {
         PastGame {
+            usage: vec![],
             id: "g".into(),
             venue,
             arranged: None,

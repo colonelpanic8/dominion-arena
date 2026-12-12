@@ -2,7 +2,7 @@
 
 mod pricing;
 mod tracker;
-pub(crate) use pricing::Prices;
+pub(crate) use pricing::{PriceCache, Prices};
 pub(crate) use tracker::Tracker;
 
 use crate::archive::Archive;

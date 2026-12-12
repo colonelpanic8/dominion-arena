@@ -10,6 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, param
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const FILE: &str = "dominion.sqlite";
 
@@ -76,6 +77,8 @@ CREATE TABLE IF NOT EXISTS agent_transcript (
     UNIQUE (game, seat, attempt, offset)
 );
 CREATE INDEX IF NOT EXISTS agent_transcript_game ON agent_transcript (game, sequence);
+CREATE INDEX IF NOT EXISTS agent_transcript_usage ON agent_transcript (game, sequence)
+    WHERE json_type(activity, '$.usage') = 'object';
 -- An account's picture: a small image its owner uploaded, PNG, JPEG or WebP.
 CREATE TABLE IF NOT EXISTS avatars (
     user INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
@@ -352,6 +355,7 @@ pub(super) struct Tally<'a> {
 }
 
 pub(super) struct Db {
+    has_usage: AtomicBool,
     conn: Mutex<Connection>,
     /// Accounts as others see them, by id: cleared whenever an account changes.
     refs: Mutex<HashMap<String, Option<UserRef>>>,
@@ -450,29 +454,36 @@ impl Db {
         add_allowed_cards(&conn)?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS games_venue ON games (venue, ended DESC)")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        let has_usage = conn
+            .prepare(
+                "SELECT 1 FROM agent_transcript WHERE json_type(activity, '$.usage') = 'object'",
+            )?
+            .exists([])?;
         Ok(Db {
+            has_usage: AtomicBool::new(has_usage),
             conn: Mutex::new(conn),
             refs: Mutex::default(),
         })
     }
 
     /// Adds `activity` to `game`'s transcript in order, all of it or none; an entry
-    /// already there (a retry) is left as it is.
+    /// already there (a retry) is left as it is. Returns whether a finished game gained usage.
     pub fn append_transcript(
         &self,
         game: &str,
         seat: u8,
         agent: &str,
         activity: &[dominion_protocol::transcript::TranscriptInput],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut conn = lock(&self.conn);
         let tx = conn.transaction()?;
+        let mut added_usage = false;
         {
             let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO agent_transcript (game,seat,agent,attempt,offset,activity) VALUES (?1,?2,?3,?4,?5,?6)")?;
             for entry in activity {
                 let text =
                     serde_json::to_string(entry).map_err(|e| Error::Storage(e.to_string()))?;
-                insert.execute(params![
+                let inserted = insert.execute(params![
                     game,
                     seat,
                     agent,
@@ -480,10 +491,45 @@ impl Db {
                     entry.offset,
                     text
                 ])?;
+                added_usage |= inserted > 0 && !entry.usage.is_empty();
             }
         }
+        let late = added_usage && recorded(&tx, game)?;
         tx.commit()?;
-        Ok(())
+        if added_usage {
+            self.has_usage.store(true, Ordering::Release);
+        }
+        Ok(late)
+    }
+
+    pub fn has_usage(&self) -> bool {
+        self.has_usage.load(Ordering::Acquire)
+    }
+
+    /// The partial index visits only entries carrying usage, including backfilled rows.
+    pub fn game_usage(
+        &self,
+        game: &str,
+        prices: &crate::usage::Prices,
+    ) -> Result<Vec<dominion_protocol::transcript::SeatUsage>> {
+        use dominion_protocol::transcript::{TranscriptInput, UsageLedger};
+        let entries = {
+            let conn = lock(&self.conn);
+            let mut query = conn.prepare_cached(
+                "SELECT seat, activity FROM agent_transcript
+                WHERE game=?1 AND json_type(activity, '$.usage') = 'object' ORDER BY sequence",
+            )?;
+            query
+                .query_map([game], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut ledger = UsageLedger::default();
+        for (seat, text) in entries {
+            let entry: TranscriptInput =
+                serde_json::from_str(&text).map_err(|e| Error::Storage(e.to_string()))?;
+            ledger.add(seat, &entry.attempt, entry.kind, entry.offset, entry.usage);
+        }
+        Ok(ledger.summaries_with(|s| prices.breakdown(s)))
     }
 
     /// A page of `game`'s transcript after `after`; with `notes`, only the entries its

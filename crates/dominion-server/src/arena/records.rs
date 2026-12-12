@@ -335,7 +335,11 @@ impl Arena {
             before: q.before.unwrap_or(u64::MAX),
             after_id: q.after_id.clone(),
         };
-        (self.history).find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))
+        let mut page = self
+            .history
+            .find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))?;
+        self.add_usage(&mut page.games)?;
+        Ok(page)
     }
 
     /// A player's record against everyone they played, over their finished games `q`
@@ -417,6 +421,7 @@ impl Arena {
         let mut games = self.history.all(&Ask::default())?;
         let setups = lock(&self.state).house.setups();
         complete_agents(&mut games, &setups);
+        self.add_usage(&mut games)?;
         let activities = self.db.game_stats_map(crate::stats::STATS_VERSION)?;
         let games = Arc::new(games);
         let activities = Arc::new(activities);
@@ -650,6 +655,7 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
     // A game made directly has accounts only in the seats the server's agents played.
     let agents = record.players.iter().any(|p| p.kind.is_some());
     PastGame {
+        usage: vec![],
         venue,
         arranged: match record.source {
             Source::Automatch => Some(Arranged::Automatch),

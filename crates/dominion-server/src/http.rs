@@ -64,7 +64,6 @@ pub fn router(
     .expect("card catalog is serializable")
     .into();
     let state = Api {
-        prices: Default::default(),
         hub: arena.hub.clone(),
         arena,
         stop,
@@ -548,7 +547,6 @@ async fn official_launch_code(State(api): State<Api>, headers: HeaderMap) -> Res
 
 #[derive(Clone)]
 struct Api {
-    prices: Arc<tokio::sync::Mutex<crate::usage::Prices>>,
     arena: Arc<Arena>,
     hub: Arc<Hub>,
     stop: CancellationToken,
@@ -1251,7 +1249,8 @@ async fn transcript(
         .iter()
         .any(|e| !e.activity.usage.samples.is_empty())
     {
-        api.prices.lock().await.price(&mut page).await;
+        api.arena.refresh_prices().await;
+        api.arena.prices.snapshot().price(&mut page);
     }
     Ok(axum::Json(page))
 }
@@ -1808,6 +1807,7 @@ async fn official_player(State(api): State<Api>, Path(name): Path<String>) -> Js
 
 async fn history(State(api): State<Api>, q: Queried<HistoryQuery>) -> Json<History> {
     let q = query(q)?;
+    api.arena.refresh_prices().await;
     let arena = api.arena.clone();
     Ok(axum::Json(blocking(move || arena.history(&q)).await?))
 }
@@ -1820,6 +1820,7 @@ async fn global_stats(
 ) -> Json<GlobalStats> {
     api.arena.may_stats(api.ip(&headers, peer(info)))?;
     let q = query(q)?;
+    api.arena.refresh_prices().await;
     let arena = api.arena.clone();
     Ok(axum::Json(blocking(move || arena.global_stats(&q)).await?))
 }
@@ -1833,6 +1834,7 @@ async fn player_stats(
 ) -> Json<PlayerStats> {
     api.arena.may_stats(api.ip(&headers, peer(info)))?;
     let q = query(q)?;
+    api.arena.refresh_prices().await;
     let arena = api.arena.clone();
     Ok(axum::Json(
         blocking(move || arena.player_stats(&name, &q)).await?,
@@ -1848,6 +1850,7 @@ async fn official_player_stats(
 ) -> Json<PlayerStats> {
     api.arena.may_stats(api.ip(&headers, peer(info)))?;
     let q = query(q)?;
+    api.arena.refresh_prices().await;
     let arena = api.arena.clone();
     Ok(axum::Json(
         blocking(move || arena.official_player_stats(&name, &q)).await?,

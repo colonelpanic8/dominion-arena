@@ -788,6 +788,22 @@ cache writes and output. Reasoning is part of output. Completed analyst evaluati
 and answers to side questions count separately from the player. Side questions appear
 only after the game ends.
 
+**History** shows tokens and cost for finished games whose transcripts are public.
+Select a game and expand **Model usage** for its seats, roles, and models. The
+link below the table opens the turn breakdown. **Stats → Model usage** groups
+the matching games by model, and a player's **Stats** pane counts only that
+player's seat. The page's filters apply. Averages use games with recorded usage.
+A game played by two instances of a model counts once for that model. Unavailable
+or private transcripts contribute nothing. A public transcript may still be incomplete.
+
+Input is fresh input plus cache reads and writes. Cache hit rate is the percentage
+of those input tokens read from cache. Reasoning is already included in output.
+Cost combines provider reports with estimates for the remaining calls. The list
+estimate separately prices all known models at current rates. Estimated cache
+savings compare that amount with pricing every input token as fresh, including
+the tokens written to cache. Missing prices are marked, and partial costs have
+no per-game average. These figures cannot measure a subscription's remaining quota.
+
 Direct OpenAI and Anthropic players, Claude Code and Antigravity report usage by
 turn. The runner groups calls until the active player, turn, model or speed changes,
 then includes the counts with an existing transcript entry. It flushes the last group

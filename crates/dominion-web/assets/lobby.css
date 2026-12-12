@@ -2275,3 +2275,26 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   font: 2.4vh var(--num);
   color: var(--gold);
 }
+
+/* Public model usage in History and Stats. */
+.lb-history-cost { flex: none; margin-left: auto; color: var(--gold-pale); font-variant-numeric: tabular-nums; }
+.lb-usage { flex: none; min-width: 0; border-block: 1px solid var(--line-soft); }
+.lb-usage > summary { cursor: pointer; color: var(--gold); font-weight: 700; padding-block: var(--gap); }
+.lb-usage-content { display: flex; flex: none; flex-direction: column; gap: var(--gap); min-width: 0; padding-block: var(--gap); }
+.lb-usage-content .lb-stats-kpi { overflow-wrap: anywhere; }
+.lb-usage-content a, .lb-usage-mean { color: var(--gold-pale); }
+.lb-usage-mix { display: flex; height: .65rem; border-radius: var(--radius); overflow: hidden; }
+.lb-usage-fresh { background: var(--seat-0); }
+.lb-usage-read { background: var(--good); }
+.lb-usage-write { background: var(--gold); }
+.lb-usage-out { background: var(--ember); }
+.lb-usage-key { display: flex; flex-wrap: wrap; gap: .4em 1em; color: var(--text-soft); font-size: .88rem; }
+.lb-usage-key i { display: inline-block; margin-right: .4em; width: .65em; height: .65em; border-radius: 50%; }
+.lb-usage-scroll { overflow: auto; max-height: 48vh; }
+.lb-usage-scroll table { border-spacing: 0; width: 100%; font: .88rem var(--ui); font-variant-numeric: tabular-nums; }
+.lb-usage-scroll :is(th, td) { padding: .55em .8em; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line-soft); }
+.lb-usage-scroll th { background: var(--panel-2); position: sticky; }
+.lb-usage-scroll th:first-child { left: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: min(10rem, 30vw); max-width: 15rem; }
+.lb-usage-scroll thead th { top: 0; z-index: 1; color: var(--gold); }
+.lb-usage-scroll thead th:first-child { z-index: 2; }
+.lb-usage-note { margin: 0; color: var(--text-muted); font-size: .84rem; line-height: 1.45; }

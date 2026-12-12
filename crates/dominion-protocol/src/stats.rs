@@ -473,10 +473,26 @@ impl FilterRecords {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageGroup {
+    pub games: u32,
+    pub totals: crate::transcript::UsageTotals,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageStats {
+    pub all: UsageGroup,
+    pub models: std::collections::BTreeMap<String, UsageGroup>,
+}
+
 /// `GET /api/stats`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalStats {
+    #[serde(default)]
+    pub usage: UsageStats,
     pub overview: GameShapeStats,
     pub playstyle: PlaystyleStats,
     pub players: Vec<PlayerComparisonRow>,
@@ -488,6 +504,8 @@ pub struct GlobalStats {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerStats {
+    #[serde(default)]
+    pub usage: UsageStats,
     pub name: String,
     pub overview: GameShapeStats,
     pub playstyle: PlaystyleStats,

@@ -7,6 +7,7 @@ use dominion_protocol::lobby::{PastGame, PastPlayer, PlayedBy, SeatAgent, UserRe
 use dominion_protocol::stats::{
     BoardTagInfo, BoardTerm, CardStat, FilterRecord, FilterRecords, GameShapeStats, GlobalStats,
     PlayerCardStat, PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
+    UsageStats,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1451,6 +1452,24 @@ fn filter_records(
 /// One comparison row's tallies, and what played it.
 type PlayerAcc = (ShapeAcc, PlaystyleAcc, Option<SeatAgent>);
 
+fn add_usage(usage: &mut UsageStats, game: &PastGame, seat: Option<u8>) {
+    let mut seen = BTreeSet::new();
+    for row in &game.usage {
+        if seat.is_some_and(|s| s != row.seat) {
+            continue;
+        }
+        let group = usage.models.entry(row.model.clone()).or_default();
+        if seen.insert(&row.model) {
+            group.games += 1;
+        }
+        group.totals.merge(row.totals);
+        usage.all.totals.merge(row.totals);
+    }
+    if !seen.is_empty() {
+        usage.all.games += 1;
+    }
+}
+
 /// Computes [`GlobalStats`] over `PastGame`s from the history read model plus cached
 /// [`GameActivity`] keyed by `game.id`.
 pub fn compute_global(
@@ -1466,6 +1485,7 @@ pub fn compute_global(
         .collect();
     let board_tags = board_tag_stats(base.iter().map(|b| (b, None)), &query.tags);
 
+    let mut usage = UsageStats::default();
     let mut overview = ShapeAcc::default();
     let mut playstyle = PlaystyleAcc::default();
     let mut cards: HashMap<String, CardAcc> = HashMap::new();
@@ -1476,6 +1496,7 @@ pub fn compute_global(
         let game = board.game;
         let activity = activities.get(&game.id);
         overview.add_global(game);
+        add_usage(&mut usage, game, None);
 
         if let Some(act) = activity {
             playstyle.add_game_mark();
@@ -1590,6 +1611,7 @@ pub fn compute_global(
     });
 
     GlobalStats {
+        usage,
         overview: overview.finish().0,
         playstyle: playstyle.finish(),
         players,
@@ -1697,6 +1719,7 @@ pub fn compute_player(
         }
     }
 
+    let mut usage = UsageStats::default();
     let mut overview = ShapeAcc::default();
     let mut playstyle = PlaystyleAcc::default();
     let mut cards: HashMap<String, PlayerCardAcc> = HashMap::new();
@@ -1707,6 +1730,7 @@ pub fn compute_player(
     {
         let game = board.game;
         overview.add_player(game, me);
+        add_usage(&mut usage, game, Some(me.seat));
         let (_, score) = seat_outcome(&game.players, me);
 
         if let Some(act) = activities.get(&game.id)
@@ -1769,6 +1793,7 @@ pub fn compute_player(
 
     let field = field_playstyle.finish();
     PlayerStats {
+        usage,
         name: name.to_string(),
         overview: overview.finish().0,
         playstyle: playstyle.finish(),
@@ -1788,6 +1813,7 @@ mod tests {
 
     fn base_game(id: &str, reason: &str, emptied: &[&str], players: Vec<PastPlayer>) -> PastGame {
         PastGame {
+            usage: vec![],
             id: id.into(),
             venue: Venue::Arena,
             arranged: Some(Arranged::Table),
@@ -1844,6 +1870,56 @@ mod tests {
             model: None,
             held_by: None,
         }
+    }
+
+    #[test]
+    fn usage_counts_each_matching_game_once_and_only_the_selected_seat() {
+        use dominion_protocol::transcript::{SeatUsage, UsageRole, UsageTotals};
+        let mut game = base_game(
+            "g1",
+            "provinces",
+            &[],
+            vec![
+                seat_player(0, "Ada", 10, 1, 5, false, None),
+                seat_player(1, "Ben", 1, 2, 5, false, None),
+            ],
+        );
+        let row = |seat, role, output| SeatUsage {
+            seat,
+            role,
+            model: "shared".into(),
+            totals: UsageTotals {
+                output,
+                ..Default::default()
+            },
+        };
+        game.usage = vec![
+            row(0, UsageRole::Player, 3),
+            row(0, UsageRole::Analyst, 7),
+            row(1, UsageRole::Player, 20),
+        ];
+        let mut other = game.clone();
+        other.id = "g2".into();
+        other.kingdom.clear();
+        let mut void = game.clone();
+        void.id = "g3".into();
+        void.voided = Some(55);
+        let mut absent = game.clone();
+        absent.id = "g4".into();
+        absent.usage.clear();
+        let games = [game, other, void, absent];
+        let q = StatsQuery {
+            cards: vec![BoardTerm::has("Village")],
+            ..Default::default()
+        };
+        let stats = compute_global(&games, &HashMap::new(), &q, |_| None);
+        assert_eq!(stats.overview.games, 2);
+        assert_eq!(stats.usage.all.games, 1);
+        assert_eq!(stats.usage.all.totals.tokens(), 30);
+        assert_eq!(stats.usage.models["shared"], stats.usage.all);
+        let player = compute_player("Ada", false, &games, &HashMap::new(), &q);
+        assert_eq!(player.usage.all.games, 1);
+        assert_eq!(player.usage.models["shared"].totals.tokens(), 10);
     }
 
     #[test]

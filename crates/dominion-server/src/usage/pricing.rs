@@ -1,17 +1,23 @@
 //! T3 Code's usagePricing.ts convention: apply today's LiteLLM rates to the original
 //! token categories. Keep the last good table if a refresh fails.
 use dominion_protocol::lobby::InferenceSpeed;
-use dominion_protocol::transcript::{TokenUsage, TranscriptPage};
+use dominion_protocol::transcript::{ListCost, TokenUsage, TranscriptPage};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 
 #[derive(Default)]
+pub(crate) struct PriceCache {
+    refresh: tokio::sync::Mutex<Option<Instant>>,
+    current: Mutex<Arc<Prices>>,
+}
+
+#[derive(Default)]
 pub(crate) struct Prices {
-    refresh: Option<Instant>,
     models: HashMap<String, Rates>,
 }
 
@@ -132,6 +138,10 @@ fn fetch() -> Result<HashMap<String, Rates>, String> {
 
 impl Prices {
     fn estimate(&self, usage: &TokenUsage) -> Option<u64> {
+        self.breakdown(usage).map(ListCost::total)
+    }
+
+    pub(crate) fn breakdown(&self, usage: &TokenUsage) -> Option<ListCost> {
         let name = usage.model.split('[').next()?.trim().to_ascii_lowercase();
         let key = match name.rsplit_once('-') {
             Some((base, "low" | "medium" | "high")) if name.starts_with("gemini-") => base,
@@ -150,36 +160,57 @@ impl Prices {
             InferenceSpeed::Standard => None,
         }
         .unwrap_or(rates.standard);
-        let usd = usage.uncached as f64 * rate.input
-            + usage.cached as f64 * rate.read
-            + usage.written as f64 * rate.write
-            + usage.output as f64 * rate.output;
-        Some((usd * 1e6).round() as u64)
+        // Round cumulative subtotals so the parts add up to the per-sample estimate.
+        let micros = |usd: f64| (usd * 1e6).round() as u64;
+        let fresh = usage.uncached as f64 * rate.input;
+        let read = fresh + usage.cached as f64 * rate.read;
+        let write = read + usage.written as f64 * rate.write;
+        let output = usage.output as f64 * rate.output;
+        let input = usage.uncached as f64 + usage.cached as f64 + usage.written as f64;
+        Some(ListCost {
+            fresh: micros(fresh),
+            read: micros(read) - micros(fresh),
+            write: micros(write) - micros(read),
+            output: micros(write + output) - micros(write),
+            without_cache: micros(input * rate.input + output),
+        })
     }
 
-    pub async fn price(&mut self, page: &mut TranscriptPage) {
-        if self.refresh.is_none_or(|due| Instant::now() >= due) {
-            let result = tokio::task::spawn_blocking(fetch)
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|v| v);
-            let ttl = match result {
-                Ok(models) => {
-                    self.models = models;
-                    24 * 60 * 60
-                }
-                Err(error) => {
-                    eprintln!("dominion: loading model prices: {error}");
-                    60
-                }
-            };
-            self.refresh = Some(Instant::now() + Duration::from_secs(ttl));
-        }
+    pub(crate) fn price(&self, page: &mut TranscriptPage) {
         for entry in &mut page.entries {
             for usage in &mut entry.activity.usage.samples {
                 usage.estimated_micros = self.estimate(usage);
             }
         }
+    }
+}
+
+impl PriceCache {
+    pub fn snapshot(&self) -> Arc<Prices> {
+        crate::hub::lock(&self.current).clone()
+    }
+
+    pub async fn refresh(&self) -> bool {
+        let mut due = self.refresh.lock().await;
+        if due.is_some_and(|at| Instant::now() < at) {
+            return false;
+        }
+        let result = tokio::task::spawn_blocking(fetch)
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| v);
+        let (ttl, changed) = match result {
+            Ok(models) => {
+                *crate::hub::lock(&self.current) = Arc::new(Prices { models });
+                (24 * 60 * 60, true)
+            }
+            Err(error) => {
+                eprintln!("dominion: loading model prices: {error}");
+                (60, false)
+            }
+        };
+        *due = Some(Instant::now() + Duration::from_secs(ttl));
+        changed
     }
 }
 
@@ -230,6 +261,16 @@ mod tests {
             .models
             .insert("example".into(), Rates::parse(&entry).unwrap());
         assert_eq!(prices.estimate(&sample), Some(116));
+        assert_eq!(
+            prices.breakdown(&sample),
+            Some(ListCost {
+                fresh: 20,
+                read: 20,
+                write: 16,
+                output: 60,
+                without_cache: 128,
+            })
+        );
         entry["provider_specific_entry"] = json!({"fast":3});
         prices
             .models

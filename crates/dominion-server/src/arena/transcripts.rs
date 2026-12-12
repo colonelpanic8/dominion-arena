@@ -49,6 +49,26 @@ pub fn is_official(game: &str) -> bool {
 }
 
 impl Arena {
+    pub(crate) async fn refresh_prices(&self) {
+        if self.db.has_usage() && self.prices.refresh().await {
+            self.invalidate_stats();
+        }
+    }
+
+    pub(super) fn add_usage(&self, games: &mut [dominion_protocol::lobby::PastGame]) -> Result<()> {
+        if !self.db.has_usage() {
+            return Ok(());
+        }
+        let prices = self.prices.snapshot();
+        for game in games {
+            // A seat token grants extra access only on the transcript route.
+            if is_official(&game.id) || self.hub.meta(&game.id).is_ok_and(|m| m.watchable) {
+                game.usage = self.db.game_usage(&game.id, &prices)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn append_transcript(&self, seat: &Seat, mut inputs: Vec<TranscriptInput>) -> Result<()> {
         let meta = self.hub.meta(&seat.game)?;
         let owner = meta
@@ -70,8 +90,12 @@ impl Arena {
                 e.log_end = Some(self.hub.transcript_log_end(&seat.game)?);
             }
         }
-        self.db
-            .append_transcript(&seat.game, seat.seat.0, &user.name, &inputs)?;
+        if self
+            .db
+            .append_transcript(&seat.game, seat.seat.0, &user.name, &inputs)?
+        {
+            self.invalidate_stats();
+        }
         self.hub.transcript_changed(&seat.game)?;
         Ok(())
     }
@@ -84,8 +108,12 @@ impl Arena {
         }
         inputs.iter().try_for_each(check)?;
         let game = official_game_id(&job.game_id);
-        self.db
-            .append_transcript(&game, job.seat, &job.agent, inputs)?;
+        if self
+            .db
+            .append_transcript(&game, job.seat, &job.agent, inputs)?
+        {
+            self.invalidate_stats();
+        }
         self.official_transcripts.send_modify(|n| *n += 1);
         Ok(())
     }

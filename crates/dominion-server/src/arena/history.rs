@@ -312,6 +312,7 @@ mod tests {
 
     fn game(venue: Venue, ended: u64, players: &[&str], card: &str, rated: bool) -> PastGame {
         PastGame {
+            usage: vec![],
             id: format!("{venue:?}{ended}"),
             venue,
             arranged: None,
