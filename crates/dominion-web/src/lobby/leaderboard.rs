@@ -34,16 +34,10 @@ pub fn LeaderboardTab() -> Element {
                     class: "lb-board",
                     after_title: rsx! {
                         if official {
-                            span { class: "lb-pane-tabs", role: "tablist",
-                                for (o, label) in [(false, "Arena"), (true, "dominion.games")] {
-                                    span {
-                                        key: "{label}",
-                                        class: if online == o { "lb-pane-tab on" } else { "lb-pane-tab" },
-                                        role: "tab",
-                                        onclick: move |_| pick.set(o),
-                                        "{label}"
-                                    }
-                                }
+                            super::history::PaneTabs {
+                                tabs: vec!["Arena".to_string(), "dominion.games".to_string()],
+                                on: usize::from(online),
+                                onpick: move |i| pick.set(i == 1),
                             }
                         }
                     },

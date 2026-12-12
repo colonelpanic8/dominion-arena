@@ -7,6 +7,7 @@
   <link rel="icon" href="../crates/dominion-web/public/favicon.svg">
   <link rel="stylesheet" href="../crates/dominion-web/assets/tokens.css">
   <link rel="stylesheet" href="../crates/dominion-web/assets/style.css">
+  <link rel="stylesheet" href="../crates/dominion-web/assets/lobby.css">
   <style>
     main { max-width: 58rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
     header { background: var(--parchment); color: var(--brand-ink); padding: 6%; text-align: center; }
@@ -26,10 +27,10 @@
     .palette code::before { content: ""; height: 2.5rem; background: var(--sample); border: 1px solid var(--line-soft); }
     .palette strong { color: var(--text); }
     .rating { font: 700 1.2em var(--num); color: var(--gold-pale); }
-    .panel { margin-top: 2rem; --pad: var(--inset); }
+    .panel { margin-top: 2rem; }
     .row { gap: var(--gap); }
     .row + .row { margin-top: var(--gap); }
-    .row > button { min-height: var(--control-height); }
+    .row > button:not(.lb-switch) { min-height: var(--control-height); }
   </style>
 </head>
 <body>
@@ -54,6 +55,11 @@
       <h3>Practice table</h3>
       <div class="row"><span class="dot dot-ok"></span> You <span class="rating">1,562</span></div>
       <div class="row"><span class="dot dot-model"></span> AI opponent <span class="muted">Ready</span></div>
+      <div class="row">
+        <label class="row">Rated game
+          <button class="lb-switch active" role="switch" aria-checked="true"></button>
+        </label>
+      </div>
       <div class="row">View
         <div class="seg">
           <button class="toggle on" aria-pressed="true">Table</button>
@@ -71,6 +77,15 @@
       See the <a href="../DESIGN.md">design guide</a> for usage.</p>
   </main>
   <script>
+    const rated = document.querySelector(".lb-switch");
+    rated.onclick = () => rated.setAttribute("aria-checked", rated.classList.toggle("active"));
+    const views = document.querySelectorAll(".seg button");
+    for (const view of views) {
+      view.onclick = () => views.forEach(button => {
+        button.classList.toggle("on", button === view);
+        button.setAttribute("aria-pressed", button === view);
+      });
+    }
     const styles = getComputedStyle(document.documentElement);
     for (const name of ["brand-ink", "brand-orange", "parchment", "gold", "text", "ember", "copper", "good", "bad", "text-muted"]) {
       const swatch = document.createElement("code");

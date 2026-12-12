@@ -751,6 +751,12 @@ pub(crate) fn BrandBanner() -> Element {
 
 #[component]
 pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
+    use_effect(use_reactive!(|tab| {
+        let _ = tab;
+        document::eval(
+            "document.querySelector('.lb-tabs [aria-current=page]')?.scrollIntoView({block:'nearest',inline:'nearest'})",
+        );
+    }));
     let ctx = use_lobby();
     let account = use_account();
     let toast = use_toast();

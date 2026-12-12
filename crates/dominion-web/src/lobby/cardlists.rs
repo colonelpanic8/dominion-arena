@@ -99,16 +99,16 @@ pub fn CardlistsTab() -> Element {
     let owner = match account.me.read().as_ref() {
         Some(me) if me.user.kind == UserKind::Guest => {
             format!(
-                "{}'s list, kept while this guest account is. Register (Account) to keep it.",
+                "Register in Account to keep {}'s list after this guest session.",
                 me.user.name
             )
         }
         Some(me) if allowing() => format!(
-            "{}'s list: the only cards dealt at random at a table you sit at that respects the players' lists, and in your automatch games. Empty: every card.",
+            "Automatch and tables that use {}'s list draw only from these cards. Leave it empty to allow all cards.",
             me.user.name
         ),
         Some(me) => format!(
-            "{}'s list: never dealt at random at a table you sit at that respects it, nor in your automatch games.",
+            "Automatch and tables that use {}'s list skip these cards in random kingdoms.",
             me.user.name
         ),
         None => "The server's list. Changing it makes it yours.".to_string(),
@@ -128,15 +128,10 @@ pub fn CardlistsTab() -> Element {
         LobbyFrame { tab: Tab::Cardlists,
             div { class: "lb-cardlists-page",
                 div { class: "lb-cardlist-buttons",
-                    button {
-                        class: if allowing() { "lb-oval lb-cardlist-button" } else { "lb-oval lb-cardlist-button active" },
-                        onclick: move |_| allowing.set(false),
-                        "Banned cards"
-                    }
-                    button {
-                        class: if allowing() { "lb-oval lb-cardlist-button active" } else { "lb-oval lb-cardlist-button" },
-                        onclick: move |_| allowing.set(true),
-                        "Allowed cards"
+                    super::history::PaneTabs {
+                        tabs: vec!["Banned cards".to_string(), "Allowed cards".to_string()],
+                        on: usize::from(allowing()),
+                        onpick: move |i| allowing.set(i == 1),
                     }
                     p { class: "lb-note lb-cardlist-owner", "{owner}" }
                 }
@@ -147,8 +142,9 @@ pub fn CardlistsTab() -> Element {
                                 let icon = assets.file_url(&expansion_icon(&set));
                                 let s = set.clone();
                                 rsx! {
-                                    div {
+                                    button {
                                         key: "{set}",
+                                        "aria-pressed": active() == set,
                                         class: if active() == set { "lb-cardlist-set active" } else { "lb-cardlist-set" },
                                         onclick: move |_| { active.set(s.clone()); query.set(String::new()); },
                                         if let Some(src) = icon { img { src, alt: "" } }
@@ -172,7 +168,8 @@ pub fn CardlistsTab() -> Element {
                         }
                         input {
                             class: "lb-selector-input",
-                            placeholder: "Select Cards",
+                            placeholder: "Search cards",
+                            "aria-label": "Search cards",
                             value: "{query}",
                             oninput: move |e| query.set(e.value()),
                             onkeydown: move |e| {
@@ -191,14 +188,15 @@ pub fn CardlistsTab() -> Element {
                                     let n = name.clone();
                                     let toggle = toggle.clone();
                                     rsx! {
-                                        div {
+                                        button {
                                             key: "{name}",
+                                            "aria-pressed": "{on}",
+                                            "aria-label": "{name}",
                                             class: if landscape { "lb-scard landscape" } else { "lb-scard" },
                                             "data-card": "{name}",
                                             "data-banned": "{crossed}",
                                             onclick: move |_| toggle(n.clone()),
                                             CardView { name: name.clone(), size: CardSize::Mini }
-                                            if crossed { div { class: "lb-red-cross shown" } }
                                         }
                                     }
                                 }
