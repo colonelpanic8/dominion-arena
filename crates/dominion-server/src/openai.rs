@@ -407,10 +407,13 @@ fn parse_stream(
             Some(kind @ ("response.completed" | "response.failed" | "response.incomplete")) => {
                 let response = &event["response"];
                 let mut counts = response["usage"].clone();
-                if let (Some(counts), Some(tier)) =
-                    (counts.as_object_mut(), response["service_tier"].as_str())
-                {
-                    counts.insert("service_tier".into(), json!(tier));
+                if let Some(counts) = counts.as_object_mut() {
+                    if let Some(tier) = response["service_tier"].as_str() {
+                        counts.insert("service_tier".into(), json!(tier));
+                    }
+                    if let Some(model) = response["model"].as_str() {
+                        counts.insert("response_model".into(), json!(model));
+                    }
                 }
                 if !counts.is_null() {
                     record_usage(&counts);
@@ -784,11 +787,12 @@ data: {"error":{"code":"server_is_overloaded","headers":{"retry-after":"323","re
 
     #[test]
     fn streamed_responses_give_their_items_and_usage() {
-        let text = "event: x\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"service_tier\":\"default\",\"usage\":{\"input_tokens\":3}}}\n";
+        let text = "event: x\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"served-model\",\"service_tier\":\"default\",\"usage\":{\"input_tokens\":3}}}\n";
         let mut recorded = vec![];
         let (items, usage) = parse_stream(text, |usage| recorded.push(usage.clone())).unwrap();
         assert_eq!(items, [json!({"type":"message"})]);
         assert_eq!(usage["input_tokens"], 3);
+        assert_eq!(usage["response_model"], "served-model");
         assert_eq!(usage["service_tier"], "default");
         assert_eq!(recorded, [usage]);
         assert!(
