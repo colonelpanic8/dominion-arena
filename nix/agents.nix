@@ -11,11 +11,27 @@
     model = "claude-opus-5-5";
     effort = "high";
   }
+  # Opus with the playbook's Claude supplements; Opus High is its control.
+  {
+    name = "Opus Coached High";
+    program = "claude";
+    model = "claude-opus-5-5";
+    effort = "high";
+    playbook_supplements = ["claude" "opus"];
+  }
   {
     name = "Fable High";
     program = "claude";
     model = "claude-fable-5-2";
     effort = "high";
+  }
+  # Fable with the playbook's Claude supplements; Fable High is its control.
+  {
+    name = "Fable Coached High";
+    program = "claude";
+    model = "claude-fable-5-2";
+    effort = "high";
+    playbook_supplements = ["claude" "fable"];
   }
   {
     name = "Sonnet High";

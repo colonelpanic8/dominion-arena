@@ -892,6 +892,7 @@ fn setup(agent: &str, version: &str) -> dominion_protocol::lobby::AgentSetup {
             path: "/playbook".into(),
             commit: Some("abc123".into()),
             dirty: false,
+            supplements: vec![],
             digest: "d1".into(),
         }),
     }

@@ -40,9 +40,18 @@ pub struct Sandbox {
     pub forwarder: Option<std::path::PathBuf>,
 }
 
-/// The playbook at `dir` as a seat is given it: its commit, where git can tell, and a
-/// digest of what is in it.
-pub fn playbook(dir: &std::path::Path) -> Result<dominion_protocol::lobby::Playbook, String> {
+/// Where a playbook keeps the supplements given to particular agents, which no seat is
+/// given as they are.
+pub const SUPPLEMENTS: &str = "supplements";
+
+/// The playbook `source` (the checkout a seat's playbook was made from) as a seat is given
+/// it at `given`, with `supplements`: the source's commit, where git can tell, and a
+/// digest of what is in `given`.
+pub fn playbook(
+    source: &std::path::Path,
+    given: &std::path::Path,
+    supplements: &[String],
+) -> Result<dominion_protocol::lobby::Playbook, String> {
     use sha2::{Digest, Sha256};
     fn walk(
         root: &std::path::Path,
@@ -63,18 +72,19 @@ pub fn playbook(dir: &std::path::Path) -> Result<dominion_protocol::lobby::Playb
         }
         Ok(())
     }
-    let failed = |e: std::io::Error| format!("reading the playbook {}: {e}", dir.display());
+    let failed = |e: std::io::Error| format!("reading the playbook {}: {e}", given.display());
     let mut files = vec![];
-    walk(dir, dir, &mut files).map_err(failed)?;
+    walk(given, given, &mut files).map_err(failed)?;
     files.sort();
     let mut hash = Sha256::new();
     for file in &files {
-        let contents = std::fs::read(dir.join(file)).map_err(failed)?;
+        let contents = std::fs::read(given.join(file)).map_err(failed)?;
         hash.update(file.to_string_lossy().as_bytes());
         hash.update([0]);
         hash.update((contents.len() as u64).to_le_bytes());
         hash.update(&contents);
     }
+    let dir = source;
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -94,8 +104,166 @@ pub fn playbook(dir: &std::path::Path) -> Result<dominion_protocol::lobby::Playb
         path: dir.display().to_string(),
         commit,
         dirty,
+        supplements: supplements.to_vec(),
         digest: format!("{:x}", hash.finalize()),
     })
+}
+
+/// The playbook a seat is given from the checkout at `dir`: `dir` itself when it has no
+/// `supplements/` and none is asked for, else a copy without `supplements/`, with each of
+/// `supplements` added in order: its `AGENTS.md` appended to the playbook's, its other
+/// files added at their paths (never replacing one). Written once under `cache` by digest.
+/// So an agent without supplements reads exactly what the checkout has outside them.
+pub fn compose(
+    dir: &std::path::Path,
+    supplements: &[String],
+    cache: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    enum Entry {
+        File(PathBuf),
+        Link(PathBuf),
+        Text(Vec<u8>),
+    }
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        skip: Option<&Path>,
+        out: &mut BTreeMap<PathBuf, Entry>,
+    ) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            if rel == Path::new(".git") || Some(rel.as_path()) == skip {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                out.insert(rel, Entry::Link(std::fs::read_link(&path)?));
+            } else if meta.is_dir() {
+                walk(root, &path, skip, out)?;
+            } else if meta.is_file() {
+                out.insert(rel, Entry::File(path));
+            }
+        }
+        Ok(())
+    }
+
+    let root = dir.join(SUPPLEMENTS);
+    if supplements.is_empty() && !root.is_dir() {
+        return Ok(dir.to_path_buf());
+    }
+    let failed = |e: std::io::Error| format!("composing the playbook {}: {e}", dir.display());
+    let mut entries = BTreeMap::new();
+    walk(dir, dir, Some(Path::new(SUPPLEMENTS)), &mut entries).map_err(failed)?;
+    let agents = Path::new("AGENTS.md");
+    for name in supplements {
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err(format!("no such playbook supplement {name:?}"));
+        }
+        let from = root.join(name);
+        if !from.is_dir() {
+            return Err(format!(
+                "the playbook {} has no supplement {name:?}",
+                dir.display()
+            ));
+        }
+        let mut added = BTreeMap::new();
+        walk(&from, &from, None, &mut added).map_err(failed)?;
+        for (rel, entry) in added {
+            if rel == agents {
+                let Entry::File(src) = entry else {
+                    return Err(format!("supplement {name:?}: AGENTS.md must be a file"));
+                };
+                let mut text = match entries.remove(agents) {
+                    Some(Entry::File(base)) => std::fs::read(base).map_err(failed)?,
+                    Some(Entry::Text(text)) => text,
+                    _ => vec![],
+                };
+                if !text.is_empty() && !text.ends_with(b"\n") {
+                    text.push(b'\n');
+                }
+                if !text.is_empty() {
+                    text.push(b'\n');
+                }
+                text.extend(std::fs::read(src).map_err(failed)?);
+                entries.insert(agents.to_path_buf(), Entry::Text(text));
+            } else if entries.contains_key(&rel)
+                || rel.ancestors().skip(1).any(|a| entries.contains_key(a))
+            {
+                return Err(format!(
+                    "supplement {name:?} would replace the playbook's {}",
+                    rel.display()
+                ));
+            } else {
+                entries.insert(rel, entry);
+            }
+        }
+    }
+    let mut hash = Sha256::new();
+    for (rel, entry) in &entries {
+        hash.update(rel.to_string_lossy().as_bytes());
+        hash.update([0]);
+        match entry {
+            Entry::File(src) => {
+                let contents = std::fs::read(src).map_err(failed)?;
+                hash.update([0]);
+                hash.update((contents.len() as u64).to_le_bytes());
+                hash.update(&contents);
+            }
+            Entry::Link(target) => {
+                hash.update([1]);
+                hash.update(target.to_string_lossy().as_bytes());
+                hash.update([0]);
+            }
+            Entry::Text(contents) => {
+                hash.update([0]);
+                hash.update((contents.len() as u64).to_le_bytes());
+                hash.update(contents);
+            }
+        }
+    }
+    let digest = format!("{:x}", hash.finalize());
+    let dest = cache.join(&digest[..32]);
+    if dest.is_dir() {
+        return Ok(dest);
+    }
+    let failed = |e: std::io::Error| format!("writing the playbook {}: {e}", dest.display());
+    std::fs::create_dir_all(cache).map_err(failed)?;
+    let tmp = tempfile::Builder::new()
+        .prefix(".compose-")
+        .tempdir_in(cache)
+        .map_err(failed)?;
+    for (rel, entry) in &entries {
+        let to = tmp.path().join(rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        match entry {
+            Entry::File(src) => {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::copy(src, &to).map_err(failed)?;
+                let mut perms = std::fs::metadata(&to).map_err(failed)?.permissions();
+                perms.set_mode(perms.mode() | 0o200);
+                std::fs::set_permissions(&to, perms).map_err(failed)?;
+            }
+            Entry::Link(target) => std::os::unix::fs::symlink(target, &to).map_err(failed)?,
+            Entry::Text(contents) => std::fs::write(&to, contents).map_err(failed)?,
+        }
+    }
+    let staged = tmp.keep();
+    match std::fs::rename(&staged, &dest) {
+        Ok(()) => Ok(dest),
+        // Another seat wrote the same playbook first.
+        Err(_) if dest.is_dir() => {
+            let _ = std::fs::remove_dir_all(&staged);
+            Ok(dest)
+        }
+        Err(e) => Err(failed(e)),
+    }
 }
 
 /// The player brief for the opening selected by the runner strategy.
@@ -429,11 +597,92 @@ mod playbook_tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("skills")).unwrap();
         std::fs::write(dir.path().join("skills/a.md"), "plan").unwrap();
-        let first = super::playbook(dir.path()).unwrap();
+        let first = super::playbook(dir.path(), dir.path(), &[]).unwrap();
         std::fs::create_dir_all(dir.path().join(".git")).unwrap();
         std::fs::write(dir.path().join(".git/HEAD"), "ref").unwrap();
-        assert_eq!(super::playbook(dir.path()).unwrap().digest, first.digest);
+        assert_eq!(
+            super::playbook(dir.path(), dir.path(), &[]).unwrap().digest,
+            first.digest
+        );
         std::fs::write(dir.path().join("skills/a.md"), "plan!").unwrap();
-        assert_ne!(super::playbook(dir.path()).unwrap().digest, first.digest);
+        assert_ne!(
+            super::playbook(dir.path(), dir.path(), &[]).unwrap().digest,
+            first.digest
+        );
+    }
+
+    #[test]
+    fn supplements_add_to_the_playbook_and_are_hidden_from_everyone_else() {
+        use std::fs::{create_dir_all, read_to_string, write};
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let given = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            super::compose(root, &names, cache.path())
+        };
+        create_dir_all(root.join("skills/play")).unwrap();
+        write(root.join("AGENTS.md"), "shared").unwrap();
+        write(root.join("skills/play/SKILL.md"), "play").unwrap();
+        create_dir_all(root.join(".claude")).unwrap();
+        std::os::unix::fs::symlink("../skills", root.join(".claude/skills")).unwrap();
+        // Without supplements a playbook is given as it is.
+        assert_eq!(given(&[]).unwrap(), root);
+
+        create_dir_all(root.join("supplements/claude/context")).unwrap();
+        write(root.join("supplements/claude/AGENTS.md"), "family\n").unwrap();
+        write(root.join("supplements/claude/context/extra.md"), "extra").unwrap();
+        create_dir_all(root.join("supplements/opus")).unwrap();
+        write(root.join("supplements/opus/AGENTS.md"), "model\n").unwrap();
+
+        let plain = given(&[]).unwrap();
+        assert_ne!(plain, root);
+        assert!(!plain.join("supplements").exists());
+        assert_eq!(read_to_string(plain.join("AGENTS.md")).unwrap(), "shared");
+        assert_eq!(
+            read_to_string(plain.join(".claude/skills/play/SKILL.md")).unwrap(),
+            "play"
+        );
+        assert!(plain.join(".claude/skills").is_symlink());
+
+        let opus = given(&["claude", "opus"]).unwrap();
+        assert!(!opus.join("supplements").exists());
+        assert_eq!(
+            read_to_string(opus.join("AGENTS.md")).unwrap(),
+            "shared\n\nfamily\n\nmodel\n"
+        );
+        assert_eq!(
+            read_to_string(opus.join("context/extra.md")).unwrap(),
+            "extra"
+        );
+        assert_eq!(
+            read_to_string(opus.join("skills/play/SKILL.md")).unwrap(),
+            "play"
+        );
+        assert_eq!(given(&["claude", "opus"]).unwrap(), opus);
+
+        let names = ["claude".to_string(), "opus".to_string()];
+        let record = super::playbook(root, &opus, &names).unwrap();
+        assert_eq!(record.path, root.display().to_string());
+        assert_eq!(record.supplements, names);
+        assert_ne!(
+            record.digest,
+            super::playbook(root, &plain, &[]).unwrap().digest
+        );
+
+        for bad in ["gemini", "../x", ""] {
+            assert!(given(&[bad]).is_err());
+        }
+        create_dir_all(root.join("supplements/bad/skills/play")).unwrap();
+        write(root.join("supplements/bad/skills/play/SKILL.md"), "mine").unwrap();
+        assert!(given(&["bad"]).unwrap_err().contains("would replace"));
+        std::fs::remove_dir_all(root.join("supplements/bad/skills")).unwrap();
+        create_dir_all(root.join("supplements/bad/.claude/skills/new")).unwrap();
+        write(
+            root.join("supplements/bad/.claude/skills/new/SKILL.md"),
+            "x",
+        )
+        .unwrap();
+        assert!(given(&["bad"]).unwrap_err().contains("would replace"));
     }
 }
