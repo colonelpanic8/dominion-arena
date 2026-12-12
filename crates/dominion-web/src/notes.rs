@@ -244,6 +244,8 @@ pub struct Notes {
     pub evaluations: Vec<AnalystReport>,
     pub next: u64,
     seats: BTreeMap<u8, Seat>,
+    /// Indices into `notes`, grouped by log `seq` for O(log N) range queries.
+    by_seq: BTreeMap<usize, Vec<usize>>,
 }
 
 fn put(text: &mut Option<String>, more: &str, append: bool) {
@@ -414,7 +416,12 @@ impl Notes {
                 if let Some(said) = seat.moved.take() {
                     seat.first_move.get_or_insert(seq);
                     seat.waiting.clear();
+                    let start = self.notes.len();
                     self.notes.extend(said.notes(at, &agent, seq));
+                    self.by_seq
+                        .entry(seq)
+                        .or_default()
+                        .extend(start..self.notes.len());
                 }
             }
             _ => {}
@@ -476,6 +483,10 @@ impl Notes {
     pub fn before(&self, end: usize) -> Notes {
         let mut notes = self.clone();
         notes.notes.retain(|n| n.seq < end);
+        notes.by_seq.clear();
+        for (idx, n) in notes.notes.iter().enumerate() {
+            notes.by_seq.entry(n.seq).or_default().push(idx);
+        }
         notes
             .evaluations
             .retain(|n| n.arrived <= end && n.initial != EvaluationStatus::Writing);
@@ -497,9 +508,26 @@ impl Notes {
 
     /// The notes placed at log entries `from..until`.
     pub fn within(&self, from: usize, until: usize) -> Vec<Note> {
-        (self.all().filter(|n| (from..until).contains(&n.seq)))
-            .cloned()
-            .collect()
+        if from >= until {
+            return vec![];
+        }
+        let mut indices: Vec<usize> = self
+            .by_seq
+            .range(from..until)
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        if indices.len() > 1 {
+            indices.sort_unstable();
+        }
+        let mut out: Vec<Note> = indices.into_iter().map(|i| self.notes[i].clone()).collect();
+        for seat in self.seats.values() {
+            for note in &seat.waiting {
+                if (from..until).contains(&note.seq) {
+                    out.push(note.clone());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -528,7 +556,7 @@ impl Turns {
     }
 
     fn index(&self, seq: usize) -> Option<usize> {
-        self.0.iter().rposition(|t| t.seq <= seq)
+        self.0.partition_point(|t| t.seq <= seq).checked_sub(1)
     }
 
     /// The turn a log entry was made in, as "turn 5" or, in another player's, "P2's turn 5".
@@ -542,8 +570,10 @@ impl Turns {
 
     /// How many turns `seat` has started since log entry `seq`.
     pub fn since(&self, seq: usize, seat: u8) -> usize {
-        (self.0.iter())
-            .filter(|t| t.seq > seq && t.player == Some(seat))
+        let start = self.0.partition_point(|t| t.seq <= seq);
+        self.0[start..]
+            .iter()
+            .filter(|t| t.player == Some(seat))
             .count()
     }
 

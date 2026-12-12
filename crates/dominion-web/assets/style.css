@@ -346,8 +346,9 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
 .gallery-sizes { display: inline-flex; gap: .3em; }
 .gallery-width { display: inline-flex; gap: .5em; align-items: center; color: var(--muted); font-weight: 600; }
 .gallery-width .mono { color: var(--accent); font-family: var(--num); }
-.gallery-grid { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: flex-start; }
-.gallery-item { max-width: 100%; cursor: pointer; flex: none; border-radius: 6px; transition: .15s box-shadow ease; }
+.gallery-grid { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: flex-start; --gw: 200px; }
+.gallery-item { width: var(--gw); max-width: 100%; cursor: pointer; flex: none; border-radius: 6px; transition: .15s box-shadow ease; content-visibility: auto; contain-intrinsic-size: auto 200px 315px; }
+.gallery-item.gallery-wide { width: calc(var(--gw) * 1.5777778); contain-intrinsic-size: auto 315px 200px; }
 .gallery-item:hover { box-shadow: 0 0 0 2px var(--gold); }
 .gallery-modal {
   position: fixed; inset: 0; z-index: 900; background: rgba(5, 3, 1, .8);

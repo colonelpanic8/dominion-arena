@@ -43,7 +43,7 @@ fn spans(spans: &[Span], short: &[String]) -> Element {
 #[component]
 fn LogRow(
     line: LogLine,
-    short: Vec<String>,
+    short: Rc<Vec<String>>,
     notes: Vec<Note>,
     #[props(default)] undo_to: Option<&'static str>,
     #[props(default)] busy: bool,
@@ -118,7 +118,14 @@ fn line_notes(lines: &[LogLine], until: usize, notes: &Notes) -> Vec<Vec<Note>> 
 /// A turn's header, which opens and closes it, with what each player gained (+) and
 /// trashed (−) in it.
 #[component]
-fn TurnHead(turn: Rc<LogTurn>, short: Vec<String>, open: bool, ontoggle: EventHandler) -> Element {
+fn TurnHead(
+    turn: Rc<LogTurn>,
+    short: Rc<Vec<String>>,
+    open: bool,
+    key_seq: usize,
+    mut toggled: Signal<HashMap<usize, bool>>,
+) -> Element {
+    let ctx = use_context::<TableCtx>();
     let head = turn.head.as_ref().expect("a turn's header");
     let owner = head.player;
     let mut players = turn.changed_players();
@@ -133,7 +140,10 @@ fn TurnHead(turn: Rc<LogTurn>, short: Vec<String>, open: bool, ontoggle: EventHa
         div {
             class: "dt-log-line dt-log-turn dt-log-head",
             "data-seq": "{head.seq}",
-            onclick: move |_| ontoggle.call(()),
+            onclick: move |_| {
+                ctx.hover_clear();
+                toggled.write().insert(key_seq, !open);
+            },
             span { class: "dt-log-caret", if open { "▾" } else { "▸" } }
             {spans(&head.spans, &short)}
         }
@@ -158,6 +168,53 @@ fn TurnHead(turn: Rc<LogTurn>, short: Vec<String>, open: bool, ontoggle: EventHa
                                     span { class: "dt-log-minus", {spans(&tally_spans("−", &trashed), &short)} }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One turn in the log, isolated so unchanged past turns skip re-rendering when new
+/// entries arrive in later turns.
+#[component]
+fn TurnGroup(
+    turn: Rc<LogTurn>,
+    end: usize,
+    short: Rc<Vec<String>>,
+    open: bool,
+    key_seq: usize,
+    toggled: Signal<HashMap<usize, bool>>,
+    undo_to: Option<&'static str>,
+    busy: bool,
+) -> Element {
+    let game = use_game();
+    let said = if open {
+        let notes = game.notes.read();
+        line_notes(&turn.lines, end, &notes)
+    } else {
+        vec![]
+    };
+    rsx! {
+        li { class: "dt-log-group",
+            TurnHead {
+                turn: turn.clone(),
+                short: short.clone(),
+                open,
+                key_seq,
+                toggled,
+            }
+            if open {
+                ol { class: "dt-log-body",
+                    for (l, said) in turn.lines.iter().zip(said) {
+                        LogRow {
+                            key: "{l.seq}",
+                            line: l.clone(),
+                            short: short.clone(),
+                            notes: said,
+                            undo_to,
+                            busy,
                         }
                     }
                 }
@@ -274,7 +331,13 @@ pub fn Column(
             }
             // Kept while another tab shows: it holds which turns are open.
             div { class: "dt-side-pane", hidden: current != Tab::Log,
-                Log { game_id, board: board.clone(), shown: current == Tab::Log }
+                Log {
+                    game_id,
+                    rated: board.rated,
+                    voided: board.voided,
+                    timed: board.timed,
+                    shown: current == Tab::Log,
+                }
                 More { board: board.clone() }
                 div { class: "dt-side-tools dt-controls",
                     button {
@@ -310,7 +373,7 @@ pub fn Column(
 /// The log, a turn to a group that opens and closes, following its end unless scrolled
 /// up. The last round's turns are open until someone opens or closes them.
 #[component]
-fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
+fn Log(game_id: Option<String>, rated: bool, voided: bool, timed: bool, shown: bool) -> Element {
     let game = use_game();
     let ctx = use_context::<TableCtx>();
     let cards = use_context::<crate::app::Cards>().0;
@@ -332,10 +395,9 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
             .collect::<Vec<_>>()
     });
     let (_, len, names) = log_key();
-    let mut toggled = use_signal(HashMap::<usize, bool>::new);
-    let short = initials(&names);
-    let header =
-        crate::game::meta::log_header(game_id.as_deref(), board.rated, board.voided, board.timed);
+    let toggled = use_signal(HashMap::<usize, bool>::new);
+    let short = Rc::new(initials(&names));
+    let header = crate::game::meta::log_header(game_id.as_deref(), rated, voided, timed);
     let mut stick = use_signal(|| true);
     use_effect(use_reactive!(|len, shown| {
         let _ = len;
@@ -358,7 +420,6 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
     });
     let (undo_to, busy) = undo_state();
     let turns = turns.read();
-    let notes = game.notes.read();
     // Where each turn's lines end: at the next turn's first line, so that a note placed
     // at that turn's header is on the line before it.
     let ends: Vec<usize> = (turns.iter().skip(1))
@@ -371,6 +432,11 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
         .collect();
     let headed = turns.iter().filter(|t| t.head.is_some()).count();
     let recent = headed.saturating_sub(names.len().max(1));
+    let before_notes = turns
+        .first()
+        .filter(|t| t.head.is_none())
+        .map(|before| line_notes(&before.lines, ends[0], &game.notes.read()));
+    let toggled_map = toggled.read();
     rsx! {
         div { class: "dt-log-wrap",
             ol {
@@ -394,45 +460,26 @@ fn Log(game_id: Option<String>, board: Rc<Board>, shown: bool) -> Element {
                         div { "{header[1]}" }
                     }
                 }
-                if let Some(before) = turns.first().filter(|t| t.head.is_none()) {
-                    for (l, said) in before.lines.iter().zip(line_notes(&before.lines, ends[0], &notes)) {
+                if let (Some(before), Some(said_list)) = (turns.first().filter(|t| t.head.is_none()), before_notes) {
+                    for (l, said) in before.lines.iter().zip(said_list) {
                         LogRow { key: "{l.seq}", line: l.clone(), short: short.clone(), notes: said }
                     }
                 }
                 for (i, (t, end)) in turns.iter().zip(ends.iter().copied()).filter(|(t, _)| t.head.is_some()).enumerate() {
                     {
-                        let key = t.head.as_ref().map_or(0, |h| h.seq);
-                        let open = toggled.read().get(&key).copied().unwrap_or(i >= recent);
-                        let said = if open {
-                            line_notes(&t.lines, end, &notes)
-                        } else {
-                            vec![]
-                        };
+                        let key_seq = t.head.as_ref().map_or(0, |h| h.seq);
+                        let open = toggled_map.get(&key_seq).copied().unwrap_or(i >= recent);
                         rsx! {
-                            li { key: "{key}", class: "dt-log-group",
-                                TurnHead {
-                                    turn: t.clone(),
-                                    short: short.clone(),
-                                    open,
-                                    ontoggle: move |_| {
-                                        ctx.hover_clear();
-                                        toggled.write().insert(key, !open);
-                                    },
-                                }
-                                if open {
-                                    ol { class: "dt-log-body",
-                                        for (l, said) in t.lines.iter().zip(said) {
-                                            LogRow {
-                                                key: "{l.seq}",
-                                                line: l.clone(),
-                                                short: short.clone(),
-                                                notes: said,
-                                                undo_to,
-                                                busy,
-                                            }
-                                        }
-                                    }
-                                }
+                            TurnGroup {
+                                key: "{key_seq}",
+                                turn: t.clone(),
+                                end,
+                                short: short.clone(),
+                                open,
+                                key_seq,
+                                toggled,
+                                undo_to,
+                                busy,
                             }
                         }
                     }

@@ -30,6 +30,7 @@ use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -63,6 +64,17 @@ pub fn router(
     )
     .expect("card catalog is serializable")
     .into();
+    let cards_etag = {
+        let digest = Sha256::digest(&cards_json);
+        let mut hex = String::with_capacity(2 + 16);
+        hex.push('"');
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex.push('"');
+        HeaderValue::from_str(&hex).expect("hex etag is valid header value")
+    };
     let state = Api {
         hub: arena.hub.clone(),
         arena,
@@ -74,6 +86,7 @@ pub fn router(
         official_server: options.official_server.clone(),
         native_web_dir: options.web_dir.clone(),
         cards_json,
+        cards_etag,
     };
     let api = Router::new()
         .route("/cards", get(cards))
@@ -152,7 +165,12 @@ pub fn router(
         .with_state(state.clone());
     // The web client's bundler puts its own (content-hashed) files under /assets too:
     // the cache answers first, then the client's.
-    let dir = |d: &std::path::Path| ServeDir::new(d).append_index_html_on_directories(false);
+    let dir = |d: &std::path::Path| {
+        ServeDir::new(d)
+            .append_index_html_on_directories(false)
+            .precompressed_br()
+            .precompressed_gzip()
+    };
     let client = options.web_dir.as_ref().map(|d| d.join("assets"));
     let assets = match (&options.assets_dir, &client) {
         (Some(cache), Some(client)) => {
@@ -560,6 +578,7 @@ struct Api {
     official_server: Option<Arc<crate::official_host::Host>>,
     native_web_dir: Option<std::path::PathBuf>,
     cards_json: Bytes,
+    cards_etag: HeaderValue,
 }
 
 pub(crate) struct Error {
@@ -845,9 +864,33 @@ pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> Card
     }
 }
 
-async fn cards(State(api): State<Api>) -> Response {
+async fn cards(State(api): State<Api>, headers: HeaderMap) -> Response {
+    let cache = (
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=60"),
+    );
+    let etag = (header::ETAG, api.cards_etag.clone());
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            let wanted = api.cards_etag.to_str().unwrap_or("");
+            v.trim() == "*"
+                || v.split(',')
+                    .any(|tag| tag.trim().trim_start_matches("W/") == wanted)
+        })
+    {
+        return (StatusCode::NOT_MODIFIED, [cache, etag]).into_response();
+    }
     (
-        [(header::CONTENT_TYPE, "application/json")],
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            cache,
+            etag,
+        ],
         api.cards_json.clone(),
     )
         .into_response()

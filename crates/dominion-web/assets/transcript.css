@@ -22,7 +22,7 @@
   .transcript-side .panel { margin: 0; }
 }
 .transcript-timeline { list-style: none; padding: 0; margin: 0; }
-.trace-block { display: grid; grid-template-columns: 7.2em minmax(0, 1fr); gap: 1.1em; padding: .8em 0; border-top: 1px solid var(--line-soft); }
+.trace-block { display: grid; grid-template-columns: 7.2em minmax(0, 1fr); gap: 1.1em; padding: .8em 0; border-top: 1px solid var(--line-soft); content-visibility: auto; contain-intrinsic-size: auto 4em; }
 .trace-block:first-child { border-top: none; }
 .trace-block time { padding-top: .2em; font: .8em var(--num); color: #b7a98f; font-variant-numeric: tabular-nums; }
 .trace-content { min-width: 0; }

@@ -18,6 +18,10 @@ use dominion_protocol::AgentView;
 use dominion_protocol::api::{CardCost, CardInfo};
 use fit::{Font, Measure, fit_line, fit_text};
 use layout::{Rect, Shape};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use text::{Line, LineKind, Piece, Style};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,13 +233,13 @@ fn CardFace(
         .filter(|_| name == "Estate")
         .and_then(|types| types.estate.clone());
     let frame = estate.is_some().then_some(INHERITED_ESTATE_FRAME);
-    let info = cards.get(&name).cloned().map(|info| match estate {
-        Some(types) => inherited_estate(info, types),
-        None => info,
+    let info = cards.get(&name).map(|info| match estate {
+        Some(types) => Cow::Owned(inherited_estate(info.clone(), types)),
+        None => Cow::Borrowed(info),
     });
     let price = price(cost, info.as_ref().and_then(|c| c.cost));
     let m = measure::measurer(assets.fonts);
-    match &info {
+    match info.as_deref() {
         Some(info) => draw(
             info,
             size,
@@ -292,6 +296,36 @@ const HOVER_LANDSCAPE_WIDTH: f64 = 420.0;
 #[component]
 pub fn CardHover(name: String, children: Element) -> Element {
     let mut at = use_signal(|| None::<(f64, f64)>);
+    let place = move |e: MouseEvent| {
+        let p = e.client_coordinates();
+        let next = Some((p.x.round(), p.y.round()));
+        if *at.peek() != next {
+            at.set(next);
+        }
+    };
+    rsx! {
+        span {
+            class: "dc-hover",
+            onmouseenter: place,
+            onmousemove: place,
+            onmouseleave: move |_| {
+                if at.peek().is_some() {
+                    at.set(None);
+                }
+            },
+            {children}
+            CardHoverPopup { name, at }
+        }
+    }
+}
+
+/// Isolated popup layer so pointer movement only updates popup coordinates and never
+/// re-renders `CardHover`'s children.
+#[component]
+fn CardHoverPopup(name: String, at: Signal<Option<(f64, f64)>>) -> Element {
+    let Some((x, y)) = *at.read() else {
+        return rsx! {};
+    };
     let cards = use_cards();
     let landscape = cards.get(&name).is_some_and(layout::is_landscape);
     let width = if landscape {
@@ -300,36 +334,18 @@ pub fn CardHover(name: String, children: Element) -> Element {
         HOVER_WIDTH
     };
     let height = width * layout::ratio(landscape, CardSize::Full) as f64;
-    let place = move |e: MouseEvent| {
-        let p = e.client_coordinates();
-        let next = Some((p.x.round(), p.y.round()));
-        if *at.peek() != next {
-            at.set(next);
-        }
-    };
-    let popup = (*at.read()).map(|(x, y)| {
-        let (vw, vh) = platform::viewport();
-        let margin = 8.0;
-        let mut left = x + 18.0;
-        if left + width > vw - margin {
-            left = x - 18.0 - width;
-        }
-        let left = left.min(vw - width - margin).max(margin);
-        let top = (y - height / 2.0).min(vh - height - margin).max(margin);
-        format!("left:{left:.0}px;top:{top:.0}px;width:{width:.0}px;")
-    });
+    let (vw, vh) = platform::viewport();
+    let margin = 8.0;
+    let mut left = x + 18.0;
+    if left + width > vw - margin {
+        left = x - 18.0 - width;
+    }
+    let left = left.min(vw - width - margin).max(margin);
+    let top = (y - height / 2.0).min(vh - height - margin).max(margin);
+    let style = format!("left:{left:.0}px;top:{top:.0}px;width:{width:.0}px;");
     rsx! {
-        span {
-            class: "dc-hover",
-            onmouseenter: place,
-            onmousemove: place,
-            onmouseleave: move |_| at.set(None),
-            {children}
-            if let Some(style) = popup {
-                div { class: "dc-hover-card", style,
-                    CardView { name: name.clone(), size: CardSize::Full }
-                }
-            }
+        div { class: "dc-hover-card", style,
+            CardView { name, size: CardSize::Full }
         }
     }
 }
@@ -407,6 +423,122 @@ struct Placing<'a> {
     frame: Option<&'a str>,
     /// Additional live types printed on the existing card face.
     added_types: &'a [&'a str],
+}
+
+/// Cached parsed and fitted rules text for a full-size upright card at one font generation.
+struct CachedFullText {
+    online_source: Option<String>,
+    text_source: String,
+    basic: bool,
+    landscape: bool,
+    heirloom: bool,
+    body: Rc<FullText>,
+}
+
+struct FullText {
+    online: Option<(Rect, f32, Vec<Line>)>,
+    text_layout: Option<(Rect, fit::TextLayout)>,
+    heirloom_layout: Option<(Rect, fit::TextLayout)>,
+}
+
+type FullTextCache = (u32, HashMap<String, [Option<CachedFullText>; 2]>);
+
+thread_local! {
+    static FULL_TEXT_CACHE: RefCell<FullTextCache> = RefCell::new((0, HashMap::new()));
+}
+
+fn full_text_layout(
+    info: &CardInfo,
+    shape: &Shape,
+    ratio: f32,
+    inherited: bool,
+    font_gen: u32,
+    m: &dyn Measure,
+) -> Rc<FullText> {
+    let slot = usize::from(inherited);
+    FULL_TEXT_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.0 != font_gen {
+            cache.0 = font_gen;
+            cache.1.clear();
+        }
+        if let Some(entry) = cache
+            .1
+            .get(info.name.as_str())
+            .and_then(|slots| slots[slot].as_ref())
+            .filter(|e| {
+                e.basic == shape.basic
+                    && e.landscape == shape.landscape
+                    && e.heirloom == shape.heirloom
+                    && e.online_source == info.online_text
+                    && e.text_source == info.text
+            })
+        {
+            return Rc::clone(&entry.body);
+        }
+        // dominion.games' own lines where the server has them, else the official text wrapped.
+        let online = info
+            .online_text
+            .as_deref()
+            .filter(|t| !shape.basic && !t.is_empty())
+            .map(|t| {
+                let lines = text::parse_online(t);
+                let rect = shape.online_text();
+                let s = fit::online_size(
+                    &lines,
+                    rect.width_cqw(),
+                    rect.height_cqw(ratio),
+                    shape.landscape,
+                    m,
+                );
+                (rect, s, lines)
+            });
+        let lines = match online {
+            Some(_) => vec![],
+            None => text::parse(&info.text),
+        };
+        let (heirloom, body): (Vec<Line>, Vec<Line>) = lines
+            .into_iter()
+            .partition(|l| l.kind() == Some(LineKind::Heirloom));
+        let text_layout = match shape.text() {
+            Some(rect) if !body.is_empty() => {
+                let max = rect.height_cqw(ratio) * if shape.landscape { 0.37 } else { 0.15 };
+                Some((
+                    rect,
+                    fit_text(&body, rect.width_cqw(), rect.height_cqw(ratio), max, m),
+                ))
+            }
+            _ => None,
+        };
+        let heirloom_layout = match heirloom.first() {
+            Some(line) if !shape.landscape => {
+                let rect = shape.heirloom_band();
+                let l = fit_text(
+                    std::slice::from_ref(line),
+                    rect.width_cqw(),
+                    rect.height_cqw(ratio),
+                    rect.height_cqw(ratio) * 0.8,
+                    m,
+                );
+                Some((rect, l))
+            }
+            _ => None,
+        };
+        let result = Rc::new(FullText {
+            online,
+            text_layout,
+            heirloom_layout,
+        });
+        cache.1.entry(info.name.clone()).or_insert([None, None])[slot] = Some(CachedFullText {
+            online_source: info.online_text.clone(),
+            text_source: info.text.clone(),
+            basic: shape.basic,
+            landscape: shape.landscape,
+            heirloom: shape.heirloom,
+            body: Rc::clone(&result),
+        });
+        result
+    })
 }
 
 fn draw(
@@ -532,55 +664,8 @@ fn draw(
         );
         Some((rect, line, s))
     });
-    // dominion.games' own lines where the server has them, else the official text wrapped.
-    let online = info
-        .online_text
-        .as_deref()
-        .filter(|t| size == CardSize::Full && !inverted && !shape.basic && !t.is_empty())
-        .map(|t| {
-            let lines = text::parse_online(t);
-            let rect = shape.online_text();
-            let s = fit::online_size(
-                &lines,
-                rect.width_cqw(),
-                rect.height_cqw(ratio),
-                shape.landscape,
-                m,
-            );
-            (rect, s, lines)
-        });
-    let lines = match online {
-        Some(_) => vec![],
-        None if size != CardSize::Full || inverted => vec![],
-        None => text::parse(&info.text),
-    };
-    let (heirloom, body): (Vec<Line>, Vec<Line>) = lines
-        .into_iter()
-        .partition(|l| l.kind() == Some(LineKind::Heirloom));
-    let text_layout = match (size, shape.text()) {
-        (CardSize::Full, Some(rect)) if !body.is_empty() && !inverted => {
-            let max = rect.height_cqw(ratio) * if shape.landscape { 0.37 } else { 0.15 };
-            Some((
-                rect,
-                fit_text(&body, rect.width_cqw(), rect.height_cqw(ratio), max, m),
-            ))
-        }
-        _ => None,
-    };
-    let heirloom_layout = match (size, heirloom.first()) {
-        (CardSize::Full, Some(line)) if !shape.landscape && !inverted => {
-            let rect = shape.heirloom_band();
-            let l = fit_text(
-                std::slice::from_ref(line),
-                rect.width_cqw(),
-                rect.height_cqw(ratio),
-                rect.height_cqw(ratio) * 0.8,
-                m,
-            );
-            Some((rect, l))
-        }
-        _ => None,
-    };
+    let full_text = (size == CardSize::Full && !inverted)
+        .then(|| full_text_layout(info, &shape, ratio, frame.is_some(), assets.fonts, m));
     let cost = price.map(|p| (shape.cost(size), p));
     // dominion.games' own list where the server has it, else the basic Treasures'.
     let production = (size == CardSize::Full && !inverted)
@@ -677,14 +762,16 @@ fn draw(
                 span { style: "font-size:{s:.3}cqw;", "{line}" }
             }
         }
-        if let Some((rect, s, lines)) = online {
-            {online_text_node(rect, s, &lines, shape.landscape, shape.dark_text)}
-        }
-        if let Some((rect, l)) = text_layout {
-            {text_node(rect, &l, shape.dark_text, "dc-text")}
-        }
-        if let Some((rect, l)) = heirloom_layout {
-            {text_node(rect, &l, false, "dc-text dc-heirloom")}
+        if let Some(ft) = full_text.as_deref() {
+            if let Some((rect, s, lines)) = &ft.online {
+                {online_text_node(*rect, *s, lines, shape.landscape, shape.dark_text)}
+            }
+            if let Some((rect, l)) = &ft.text_layout {
+                {text_node(*rect, l, shape.dark_text, "dc-text")}
+            }
+            if let Some((rect, l)) = &ft.heirloom_layout {
+                {text_node(*rect, l, false, "dc-text dc-heirloom")}
+            }
         }
         if let Some((rect, p)) = cost {
             div {

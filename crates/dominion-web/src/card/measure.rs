@@ -32,7 +32,8 @@ mod imp {
     type Widths = (u32, [HashMap<String, f32>; 5]);
 
     thread_local! {
-        static CTX: RefCell<Option<CanvasRenderingContext2d>> = const { RefCell::new(None) };
+        static CTX: RefCell<Option<(CanvasRenderingContext2d, Option<Font>)>> =
+            const { RefCell::new(None) };
         static CACHE: RefCell<Widths> = RefCell::new((0, std::array::from_fn(|_| HashMap::new())));
     }
 
@@ -46,27 +47,25 @@ mod imp {
         }
     }
 
-    fn context() -> Option<CanvasRenderingContext2d> {
+    fn ensure_context() -> bool {
         CTX.with(|c| {
             if c.borrow().is_none() {
-                let ctx = web_sys::window()?
-                    .document()?
-                    .create_element("canvas")
-                    .ok()?
-                    .dyn_into::<web_sys::HtmlCanvasElement>()
-                    .ok()?
-                    .get_context("2d")
-                    .ok()??
-                    .dyn_into::<CanvasRenderingContext2d>()
-                    .ok()?;
-                *c.borrow_mut() = Some(ctx);
+                let Some(ctx) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.create_element("canvas").ok())
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+                    .and_then(|c| c.get_context("2d").ok().flatten())
+                    .and_then(|ctx| ctx.dyn_into::<CanvasRenderingContext2d>().ok())
+                else {
+                    return false;
+                };
+                *c.borrow_mut() = Some((ctx, None));
             }
-            c.borrow().clone()
+            true
         })
     }
 
     struct Canvas {
-        ctx: CanvasRenderingContext2d,
         generation: u32,
     }
 
@@ -81,12 +80,19 @@ mod imp {
                 if let Some(&w) = bucket.get(text) {
                     return w;
                 }
-                self.ctx.set_font(canvas_font(font));
-                let w = self
-                    .ctx
-                    .measure_text(text)
-                    .map(|m| m.width() as f32 / 100.0)
-                    .unwrap_or_else(|_| Approx.width(text, font));
+                let w = CTX.with(|c| {
+                    let mut borrow = c.borrow_mut();
+                    let Some((ctx, current)) = borrow.as_mut() else {
+                        return Approx.width(text, font);
+                    };
+                    if *current != Some(font) {
+                        ctx.set_font(canvas_font(font));
+                        *current = Some(font);
+                    }
+                    ctx.measure_text(text)
+                        .map(|m| m.width() as f32 / 100.0)
+                        .unwrap_or_else(|_| Approx.width(text, font))
+                });
                 bucket.insert(text.to_string(), w);
                 w
             })
@@ -94,9 +100,10 @@ mod imp {
     }
 
     pub fn measurer(generation: u32) -> Box<dyn Measure> {
-        match context() {
-            Some(ctx) => Box::new(Canvas { ctx, generation }),
-            None => Box::new(Approx),
+        if ensure_context() {
+            Box::new(Canvas { generation })
+        } else {
+            Box::new(Approx)
         }
     }
 }

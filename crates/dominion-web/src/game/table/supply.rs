@@ -5,7 +5,7 @@
 
 use super::layout::{Geometry, Rect};
 use super::pieces::{BadgeView, TableCard};
-use super::{Popup, Spot, Ui, mark_at, use_table};
+use super::{Mark, Popup, Spot, Ui, mark_at, use_table};
 use crate::app::use_cards;
 use crate::card::{CardSize, aspect_ratio};
 use crate::game::board::{Board, CardDeck, LandscapeEntry, PileEntry, SetupSetAside};
@@ -164,25 +164,40 @@ pub fn SupplyArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elem
     rsx! {
         div { class: "dt-supply",
             for (p, r) in basic.iter() {
-                Pile { key: "b{p.name}", pile: p.clone(), at: *r, ui: ui.clone(), sel: sel.clone() }
+                Pile { key: "b{p.name}", pile: p.clone(), at: *r, mark: mark_at(&ui, &sel, Spot::Pile(p.at)) }
             }
             for (p, r) in kingdom.iter().zip(g.kingdom.iter()) {
-                Pile { key: "k{p.name}", pile: p.clone(), at: *r, ui: ui.clone(), sel: sel.clone() }
+                Pile { key: "k{p.name}", pile: p.clone(), at: *r, mark: mark_at(&ui, &sel, Spot::Pile(p.at)) }
             }
             for (w, r) in wide.iter().zip(g.landscapes.iter()) {
                 match w.clone() {
-                    Wide::Landscape(l) => rsx! { Landscape { key: "l{l.card}", entry: l, at: *r, ui: ui.clone(), sel: sel.clone() } },
-                    Wide::SetAside(entry) => rsx! { SetAsideCard { key: "s{entry.source}:{entry.card}", entry, at: *r, ui: ui.clone(), sel: sel.clone() } },
+                    Wide::Landscape(l) => {
+                        let mark = mark_at(&ui, &sel, Spot::Landscape(l.card.clone()));
+                        rsx! { Landscape { key: "l{l.card}", entry: l, at: *r, mark } }
+                    }
+                    Wide::SetAside(entry) => {
+                        let mark = mark_at(&ui, &sel, Spot::Landscape(entry.card.clone()));
+                        rsx! { SetAsideCard { key: "s{entry.source}:{entry.card}", entry, at: *r, mark } }
+                    }
                 }
             }
             for (s, r) in strips.iter().zip(g.non_supply.iter()) {
                 match s.clone() {
                     Strip::Deck(label, d) => rsx! { Deck { key: "{label}", label, deck: d, at: *r } },
-                    Strip::Pile(p) => rsx! { Pile { key: "n{p.name}", pile: p, at: *r, ui: ui.clone(), sel: sel.clone(), size: CardSize::Micro } },
+                    Strip::Pile(p) => {
+                        let mark = mark_at(&ui, &sel, Spot::Pile(p.at));
+                        rsx! { Pile { key: "n{p.name}", pile: p, at: *r, mark, size: CardSize::Micro } }
+                    }
                 }
             }
             for (entry, r) in insets.iter() {
-                SetAsideCard { key: "i{entry.source}:{entry.card}", entry: entry.clone(), at: *r, ui: ui.clone(), sel: sel.clone(), inset: true }
+                SetAsideCard {
+                    key: "i{entry.source}:{entry.card}",
+                    entry: entry.clone(),
+                    at: *r,
+                    mark: mark_at(&ui, &sel, Spot::Landscape(entry.card.clone())),
+                    inset: true,
+                }
             }
             TrashTab { board: board.clone(), g: g.clone() }
         }
@@ -214,11 +229,16 @@ pub fn Tab(
     let ctx = use_table();
     let p_hover = popup.clone();
     let p_click = popup.clone();
-    let open = ctx
-        .popup
-        .read()
-        .as_ref()
-        .is_some_and(|(q, _)| q.title == popup.title);
+    let mut title_sig = use_signal(|| popup.title.clone());
+    if *title_sig.peek() != popup.title {
+        title_sig.set(popup.title.clone());
+    }
+    let open = use_memo(move || {
+        ctx.popup
+            .read()
+            .as_ref()
+            .is_some_and(|(q, _)| q.title == *title_sig.read())
+    })();
     rsx! {
         div {
             class: "dt-tab",
@@ -300,8 +320,7 @@ fn pile_line(pile: &PileEntry, cards: &crate::cards::CardDb) -> Vec<String> {
 fn Pile(
     pile: PileEntry,
     at: Rect,
-    ui: Option<Rc<Ui>>,
-    sel: Selection,
+    mark: Mark,
     #[props(default = CardSize::Mini)] size: CardSize,
 ) -> Element {
     let cards = use_cards();
@@ -309,8 +328,7 @@ fn Pile(
     let cost = pile.cost.clone().filter(|c| {
         printed.is_some_and(|p| (p.coins, p.potions, p.debt) != (c.coins, c.potions, c.debt))
     });
-    let mark = mark_at(&ui, &sel, Spot::Pile(pile.at));
-    let inspect_pile = !pile.hidden && cards.pile_members(&pile.name).len() > 1;
+    let inspect_pile = !pile.hidden && cards.has_multiple_pile_members(&pile.name);
     let split = pile.shadowed && size == CardSize::Mini;
     // Shrunk to leave the back room, as dominion.games does.
     let at = if split {
@@ -349,13 +367,12 @@ fn Pile(
 }
 
 #[component]
-fn Landscape(entry: LandscapeEntry, at: Rect, ui: Option<Rc<Ui>>, sel: Selection) -> Element {
+fn Landscape(entry: LandscapeEntry, at: Rect, mark: Mark) -> Element {
     let cards = use_cards();
     let printed = cards.get(&entry.card).and_then(|c| c.cost);
     let cost = entry.cost.clone().filter(|c| {
         printed.is_some_and(|p| (p.coins, p.potions, p.debt) != (c.coins, c.potions, c.debt))
     });
-    let mark = mark_at(&ui, &sel, Spot::Landscape(entry.card.clone()));
     let plus = mark.target.is_some();
     rsx! {
         TableCard {
@@ -378,8 +395,7 @@ fn Landscape(entry: LandscapeEntry, at: Rect, ui: Option<Rc<Ui>>, sel: Selection
 fn SetAsideCard(
     entry: SetupSetAside,
     at: Rect,
-    ui: Option<Rc<Ui>>,
-    sel: Selection,
+    mark: Mark,
     /// Drawn on its source's pile or landscape, which names it already.
     #[props(default)]
     inset: bool,
@@ -390,7 +406,6 @@ fn SetAsideCard(
     let w = at.w.min(at.h / aspect);
     let h = w * aspect;
     let at = Rect::new(at.x + (at.w - w) / 2.0, at.y + (at.h - h) / 2.0, w, h);
-    let mark = mark_at(&ui, &sel, Spot::Landscape(card.clone()));
     let plus = mark.target.is_some();
     let badge = crate::game::board::Badge {
         kind: "note".into(),

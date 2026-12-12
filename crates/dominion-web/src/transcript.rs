@@ -477,16 +477,16 @@ fn TraceRow(block: Rc<Block>, result: Option<Rc<Block>>, expand: bool) -> Elemen
                     }
                     if block.kind == Kind::Call {
                         div { class: "trace-call-body",
-                            Body { kind: block.kind, text: block.text.clone(), expand }
+                            BlockBody { block: block.clone(), expand }
                         }
                     } else {
-                        Body { kind: block.kind, text: block.text.clone(), expand }
+                        BlockBody { block: block.clone(), expand }
                     }
                     if let Some(result) = result {
                         div { class: "trace-result trace-paired",
                             span { class: "trace-kind", "Result" }
                             span { class: "trace-lines", " · {took(result.time.saturating_sub(block.time))}" }
-                            Body { kind: result.kind, text: result.text.clone(), expand }
+                            BlockBody { block: result, expand }
                         }
                     }
                 }
@@ -499,17 +499,17 @@ fn TraceRow(block: Rc<Block>, result: Option<Rc<Block>>, expand: bool) -> Elemen
 #[component]
 fn Entries(feed: Feed, show: Show) -> Element {
     let (error, ready, expand) = ((feed.error)(), (feed.ready)(), (show.expand)());
-    let blocks = show.blocks(&feed.timeline.read());
+    let blocks = use_memo(move || Rc::new(show.blocks(&feed.timeline.read())))();
     rsx! {
         if let Some(message)=error.clone() { p {class:"transcript-error",role:"alert","{message}"} }
         if !ready && error.is_none() {p {class:"transcript-empty",role:"status","Loading transcript…"}}
         if ready && blocks.is_empty() {p {class:"transcript-empty",role:"status","Waiting for agent activity. New output will appear here automatically."}}
         ol {class:"transcript-timeline", "aria-label":"Agent activity",
-            for (block, result) in blocks {
+            for (block, result) in blocks.iter() {
                 TraceRow {
                     key: "{block.sequence}",
-                    block,
-                    result,
+                    block: block.clone(),
+                    result: result.clone(),
                     expand,
                 }
             }
@@ -763,12 +763,24 @@ fn Said(
 pub fn AgentNotes(feed: Feed, show: Show) -> Element {
     let ctx = crate::game::use_game();
     let picked: Picked = use_signal(|| None);
+    let log_key = use_memo(move || {
+        let st = ctx.state.read();
+        (st.log_gen, st.log.len())
+    });
+    let turns = use_memo(move || {
+        let _ = log_key();
+        Rc::new(Turns::of(&ctx.state.peek().log))
+    })();
+    let end = use_memo(move || {
+        let _ = log_key();
+        ctx.offers
+            .read()
+            .looking_back()
+            .then(|| ctx.state.peek().log_from())
+    })();
     let whole = ctx.notes.read();
-    let state = ctx.state.read();
-    let end = ctx.offers.read().looking_back().then(|| state.log_from());
     let past = end.map(|end| whole.before(end));
     let notes = past.as_ref().unwrap_or(&whole);
-    let turns = Turns::of(&state.log);
     let seats = notes.agents();
     let when = |n: &Note| turns.name(n.seq, n.seat).unwrap_or_default();
     let ago = |n: &Note| match turns.since(n.seq, n.seat) {
@@ -844,10 +856,9 @@ pub fn AgentNotes(feed: Feed, show: Show) -> Element {
     }
 }
 
-#[component]
-fn Body(kind: Kind, text: String, expand: bool) -> Element {
-    let (first, lines) = summary(&text);
-    let open = expand || short(&text);
+fn render_body(kind: Kind, text: &str, expand: bool) -> Element {
+    let (first, lines) = summary(text);
+    let open = expand || short(text);
     match kind {
         Kind::System => rsx! {
             details { open: expand, summary { "{lines} lines" } pre { "{text}" } }
@@ -855,12 +866,23 @@ fn Body(kind: Kind, text: String, expand: bool) -> Element {
         Kind::Observation => rsx! {
             details { open: expand, summary { "{first}" span { class:"trace-lines", " · {lines} lines" } } pre { "{text}" } }
         },
-        Kind::Result | Kind::Call if !short(&text) => rsx! {
+        Kind::Result | Kind::Call if !short(text) => rsx! {
             details { open, summary { "{first}" span { class:"trace-lines", " · {lines} lines" } } pre { "{text}" } }
         },
-        Kind::Action => rsx! { pre { {expand_card_name_forms(&text).into_owned()} } },
+        Kind::Action => rsx! { pre { {expand_card_name_forms(text).into_owned()} } },
         _ => rsx! { pre { "{text}" } },
     }
+}
+
+#[component]
+fn BlockBody(block: Rc<Block>, expand: bool) -> Element {
+    render_body(block.kind, &block.text, expand)
+}
+
+#[cfg(test)]
+#[component]
+fn Body(kind: Kind, text: String, expand: bool) -> Element {
+    render_body(kind, &text, expand)
 }
 
 #[component]

@@ -1,45 +1,61 @@
 //! Every card-shaped object, drawn by the card renderer, with filters, a size switch and
 //! a width slider; clicking a card shows it large with its data.
 
-use crate::app::use_cards;
+use crate::app::{Cards, use_cards};
 use crate::assets::use_assets;
 use crate::card::{CardSize, CardView, is_landscape, layout};
 use dioxus::prelude::*;
 use dominion_protocol::api::CardInfo;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 const LANDSCAPE_WIDTH: f64 = 994.0 / 630.0;
 
 #[component]
 pub fn GalleryPage() -> Element {
-    let cards = use_cards();
+    let cards_sig = use_context::<Cards>().0;
     let mut set = use_signal(String::new);
     let mut kind = use_signal(String::new);
     let mut ty = use_signal(String::new);
     let mut query = use_signal(String::new);
     let mut size = use_signal(|| CardSize::Full);
     let mut width = use_signal(|| 200.0f64);
-    let mut selected = use_signal(|| None::<String>);
+    let selected = use_signal(|| None::<String>);
 
-    let sets: BTreeSet<String> = cards.all().iter().map(|c| c.set.clone()).collect();
-    let kinds: BTreeSet<String> = cards.all().iter().map(|c| c.kind.clone()).collect();
-    let types: BTreeSet<String> = cards
-        .all()
-        .iter()
-        .flat_map(|c| c.types.iter().cloned())
-        .collect();
-    let q = query.read().to_lowercase();
-    let shown: Vec<&CardInfo> = cards
-        .all()
-        .iter()
-        .filter(|c| set.read().is_empty() || c.set == *set.read())
-        .filter(|c| kind.read().is_empty() || c.kind == *kind.read())
-        .filter(|c| ty.read().is_empty() || c.types.contains(&ty.read()))
-        .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q))
-        .collect();
+    let facets = use_memo(move || {
+        let cards = cards_sig.read();
+        let sets: BTreeSet<String> = cards.all().iter().map(|c| c.set.clone()).collect();
+        let kinds: BTreeSet<String> = cards.all().iter().map(|c| c.kind.clone()).collect();
+        let types: BTreeSet<String> = cards
+            .all()
+            .iter()
+            .flat_map(|c| c.types.iter().cloned())
+            .collect();
+        Rc::new((sets, kinds, types))
+    });
+    let shown = use_memo(move || {
+        let cards = cards_sig.read();
+        let set_val = set.read();
+        let kind_val = kind.read();
+        let ty_val = ty.read();
+        let q = query.read().to_lowercase();
+        let list: Vec<(String, bool)> = cards
+            .all()
+            .iter()
+            .filter(|c| set_val.is_empty() || c.set == *set_val)
+            .filter(|c| kind_val.is_empty() || c.kind == *kind_val)
+            .filter(|c| ty_val.is_empty() || c.types.contains(&*ty_val))
+            .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q))
+            .map(|c| (c.name.clone(), is_landscape(c)))
+            .collect();
+        Rc::new(list)
+    });
+    let empty = use_memo(move || cards_sig.read().is_empty())();
+    let facets = facets();
+    let (sets, kinds, types) = facets.as_ref();
+    let shown_list = shown();
     let w = *width.read();
     let sz = *size.read();
-    let detail = selected.read().clone().and_then(|n| cards.get(&n).cloned());
 
     rsx! {
         section { class: "panel gallery-page",
@@ -97,38 +113,65 @@ pub fn GalleryPage() -> Element {
                     }
                     span { class: "mono", "{w:.0}px" }
                 }
-                span { class: "muted", "{shown.len()} cards" }
+                span { class: "muted", "{shown_list.len()} cards" }
             }
-            if cards.is_empty() {
+            if empty {
                 p { class: "muted", "Loading cards…" }
             }
-            div { class: "gallery-grid",
-                for c in shown {
-                    div {
-                        key: "{c.name}",
-                        class: "gallery-item",
-                        style: "width:{item_width(c, sz, w):.0}px",
-                        onclick: {
-                            let name = c.name.clone();
-                            move |_| selected.set(Some(name.clone()))
-                        },
-                        CardView { name: c.name.clone(), size: sz }
-                    }
-                }
+            div { class: "gallery-grid", style: "--gw:{w:.0}px;",
+                GalleryGrid { shown: shown_list, size: sz, selected }
             }
         }
-        if let Some(c) = detail {
-            div { class: "gallery-modal", onclick: move |_| selected.set(None),
+        GalleryModal { selected }
+    }
+}
+
+/// Memoized grid body so dragging the width slider or opening the detail modal does not
+/// re-render every card item.
+#[component]
+fn GalleryGrid(
+    shown: Rc<Vec<(String, bool)>>,
+    size: CardSize,
+    mut selected: Signal<Option<String>>,
+) -> Element {
+    rsx! {
+        for (name, landscape) in shown.iter() {
+            div {
+                key: "{name}",
+                class: if *landscape && size != CardSize::Micro { "gallery-item gallery-wide" } else { "gallery-item" },
+                onclick: {
+                    let name = name.clone();
+                    move |_| selected.set(Some(name.clone()))
+                },
+                CardView { name: name.clone(), size }
+            }
+        }
+    }
+}
+
+/// Isolated detail modal so opening/closing it doesn't re-render the gallery grid.
+#[component]
+fn GalleryModal(mut selected: Signal<Option<String>>) -> Element {
+    let Some(name) = selected.read().clone() else {
+        return rsx! {};
+    };
+    let cards = use_cards();
+    let Some(c) = cards.get(&name).cloned() else {
+        return rsx! {};
+    };
+    let detail_w = item_width(&c, CardSize::Full, 400.0);
+    let card_name = c.name.clone();
+    rsx! {
+        div { class: "gallery-modal", onclick: move |_| selected.set(None),
+            div {
+                class: "gallery-detail panel",
+                onclick: move |e| e.stop_propagation(),
                 div {
-                    class: "gallery-detail panel",
-                    onclick: move |e| e.stop_propagation(),
-                    div {
-                        class: "gallery-detail-card",
-                        style: "width:{item_width(&c, CardSize::Full, 400.0):.0}px",
-                        CardView { name: c.name.clone(), size: CardSize::Full }
-                    }
-                    CardData { card: c.clone() }
+                    class: "gallery-detail-card",
+                    style: "width:{detail_w:.0}px",
+                    CardView { name: card_name, size: CardSize::Full }
                 }
+                CardData { card: c }
             }
         }
     }

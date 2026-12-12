@@ -3,3 +3,11 @@ name = "dominion-web"
 
 [web.app]
 title = "Dominion Arena"
+
+[web]
+pre_compress = true
+
+[web.wasm_opt]
+level = "z"
+debug = false
+memory_packing = true

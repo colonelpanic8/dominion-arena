@@ -14,6 +14,7 @@ use dominion_protocol::stats::{
     PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare, terms,
 };
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 const VENUES: [(Option<Venue>, &str); 3] = [
     (None, "All"),
@@ -197,9 +198,9 @@ pub fn StatsTab(player: Option<String>) -> Element {
     let mut rated = use_signal(|| false);
     let tags = use_signal(Vec::<BoardTerm>::new);
     let mut cards = use_signal(Vec::<BoardTerm>::new);
-    let mut last_stats = use_signal(|| None::<GlobalStats>);
+    let mut last_stats = use_signal(|| None::<Rc<GlobalStats>>);
     let mut last_error = use_signal(|| None::<String>);
-    let mut last_player = use_signal(|| None::<PlayerStats>);
+    let mut last_player = use_signal(|| None::<Rc<PlayerStats>>);
 
     let query = use_memo(move || StatsQuery {
         venue: venue(),
@@ -222,10 +223,12 @@ pub fn StatsTab(player: Option<String>) -> Element {
             }
             api::player_stats(&name, &q)
                 .await
-                .map(|s| last_player.set(Some(s)))
+                .map(|s| last_player.set(Some(Rc::new(s))))
         } else {
             last_player.set(None);
-            api::global_stats(&q).await.map(|s| last_stats.set(Some(s)))
+            api::global_stats(&q)
+                .await
+                .map(|s| last_stats.set(Some(Rc::new(s))))
         };
         last_error.set(result.err().map(|e| e.message));
     }));
@@ -350,9 +353,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                     },
                                     StatsSubTab::Cards => rsx! {
                                         CardMetaExplorer {
-                                            cards: stats.cards,
-                                            games: stats.overview.games,
-                                            detailed_games: stats.playstyle.detailed_games,
+                                            stats,
                                             on_filter_with: move |card: String| {
                                                 put_term(&mut cards.write(), BoardTerm::has(card));
                                             },
@@ -360,11 +361,11 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                     },
                                     StatsSubTab::Usage => rsx! {
                                         div { class: "lb-stats-scroll",
-                                            super::usage::UsageReport { usage: stats.usage, games: stats.overview.games }
+                                            super::usage::UsageReport { usage: stats.usage.clone(), games: stats.overview.games }
                                         }
                                     },
                                     StatsSubTab::Players => rsx! {
-                                        PlayersComparison { players: stats.players }
+                                        PlayersComparison { stats }
                                     },
                                 }
                             }
@@ -405,7 +406,7 @@ fn WinRate(record: Option<FilterRecord>) -> Element {
 
 /// One player's or agent's stats on the Stats page, under the page's filters.
 #[component]
-fn PlayerDrill(name: String, stats: Option<PlayerStats>, error: Option<String>) -> Element {
+fn PlayerDrill(name: String, stats: Option<Rc<PlayerStats>>, error: Option<String>) -> Element {
     let profile = use_resource(use_reactive!(|name| async move {
         api::profile(&name).await.ok()
     }));
@@ -637,7 +638,7 @@ fn CardOptions() -> Element {
 }
 
 #[component]
-fn GlobalOverview(stats: GlobalStats) -> Element {
+fn GlobalOverview(stats: Rc<GlobalStats>) -> Element {
     let o = &stats.overview;
     let p = &stats.playstyle;
     let three_pile_pct = ratio(o.three_pile_games, o.games);
@@ -892,16 +893,13 @@ fn TypeSharesChart(
 }
 
 #[component]
-fn CardMetaExplorer(
-    cards: Vec<CardStat>,
-    games: u32,
-    detailed_games: u32,
-    on_filter_with: EventHandler<String>,
-) -> Element {
+fn CardMetaExplorer(stats: Rc<GlobalStats>, on_filter_with: EventHandler<String>) -> Element {
     let mut category = use_signal(|| CardCategory::Kingdom);
     let mut search = use_signal(String::new);
     let mut min_games = use_signal(|| 1u32);
     let mut sort = use_signal(|| (CardSort::Boards, false));
+    let games = stats.overview.games;
+    let detailed_games = stats.playstyle.detailed_games;
 
     let q = search().trim().to_ascii_lowercase();
     let (sort_col, asc) = sort();
@@ -917,8 +915,9 @@ fn CardMetaExplorer(
             | CardSort::MoreCopies
     );
 
-    let mut rows: Vec<CardStat> = cards
-        .into_iter()
+    let mut rows: Vec<&CardStat> = stats
+        .cards
+        .iter()
         .filter(|c| category().matches(&c.kind, c.basic))
         .filter(|c| {
             let n = if needs_detailed {
@@ -1041,8 +1040,8 @@ fn CardMetaExplorer(
                 }
                 for c in rows {
                     {
-                        let lift = win_lift(&c);
-                        let er = empty_rate(&c);
+                        let lift = win_lift(c);
+                        let er = empty_rate(c);
                         let card_for_filter = c.card.clone();
                         let kind_note = if c.kind != "Card" {
                             format!("{} · ", c.kind)
@@ -1088,7 +1087,7 @@ fn CardMetaExplorer(
 }
 
 #[component]
-fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
+fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
     let mut search = use_signal(String::new);
     let mut min_games = use_signal(|| 1u32);
     let mut sort = use_signal(|| (PlayerSort::Rating, false));
@@ -1096,8 +1095,9 @@ fn PlayersComparison(players: Vec<PlayerComparisonRow>) -> Element {
     let q = search().trim().to_ascii_lowercase();
     let (sort_col, asc) = sort();
 
-    let mut rows: Vec<PlayerComparisonRow> = players
-        .into_iter()
+    let mut rows: Vec<&PlayerComparisonRow> = stats
+        .players
+        .iter()
         .filter(|p| p.games >= min_games())
         .filter(|p| {
             q.is_empty()
@@ -1274,7 +1274,7 @@ pub fn PlayerStatsPane(
     let mut rated = use_signal(move || initial_rated);
     let cards = use_signal(Vec::<BoardTerm>::new);
     let tags = use_signal(Vec::<BoardTerm>::new);
-    let mut last_stats = use_signal(|| None::<PlayerStats>);
+    let mut last_stats = use_signal(|| None::<Rc<PlayerStats>>);
     let mut last_error = use_signal(|| None::<String>);
 
     let query = use_memo(move || StatsQuery {
@@ -1299,7 +1299,7 @@ pub fn PlayerStatsPane(
             };
             match res {
                 Ok(s) => {
-                    last_stats.set(Some(s));
+                    last_stats.set(Some(Rc::new(s)));
                     last_error.set(None);
                 }
                 Err(e) => last_error.set(Some(e.message)),
@@ -1381,7 +1381,7 @@ pub fn PlayerStatsPane(
 }
 
 #[component]
-fn PlayerStatsBody(stats: PlayerStats) -> Element {
+fn PlayerStatsBody(stats: Rc<PlayerStats>) -> Element {
     let o = &stats.overview;
     let p = &stats.playstyle;
     let field = stats.field_playstyle.as_ref();

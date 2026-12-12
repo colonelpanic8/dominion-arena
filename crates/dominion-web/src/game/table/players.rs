@@ -81,7 +81,9 @@ fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usiz
                         title: "{a.title()}",
                     }
                 }
-                PlayerClock { seat }
+                if has_clock() {
+                    PlayerClock { seat }
+                }
                 if let Some(vp) = p.vp {
                     VpShield { seat, vp, score }
                 }
@@ -141,7 +143,17 @@ fn PlayerClock(seat: u8) -> Element {
 #[component]
 fn VpShield(seat: u8, vp: i32, score: Popup) -> Element {
     let ctx = use_table();
-    let scored = (ctx.popup.read().as_ref()).is_some_and(|(q, _)| *q == score);
+    let mut seat_sig = use_signal(|| seat);
+    if *seat_sig.peek() != seat {
+        seat_sig.set(seat);
+    }
+    let scored = use_memo(move || {
+        let s = seat_sig();
+        ctx.popup
+            .read()
+            .as_ref()
+            .is_some_and(|(q, _)| q.composition == Some(Composition::Score(s)))
+    })();
     rsx! {
         span {
             class: "dt-vp",
@@ -369,7 +381,6 @@ fn PlayerTabs(player: PlayerEntry, g: Rc<Geometry>, you: bool, show_in_play: boo
 #[component]
 pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>) -> Element {
     let ctx = use_table();
-    let cards = use_cards();
     let b = &board;
     let active = super::active_opponent(b, *ctx.chosen_opponent.read());
     let them = active.and_then(|s| b.others().iter().find(|o| o.seat == s).cloned());
@@ -410,7 +421,6 @@ pub fn Opponents(board: Rc<Board>, g: Rc<Geometry>) -> Element {
                     if o.discard.count > 0 {
                         TableCard {
                             name: o.discard_top.clone().unwrap_or_default(),
-                            cost: o.discard_top.as_deref().and_then(|c| b.changed_cost(c, &cards)),
                             size: CardSize::Full,
                             back: o.discard_top.is_none(),
                             inverted: !g.spectator,
@@ -466,7 +476,6 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
     } else {
         Selection::default()
     };
-    let cards = use_cards();
     let assets = use_assets();
     // dominion.games draws the card Enchantress replaced with its Pig.
     let pig = (assets.card("Enchantress"))
@@ -535,7 +544,6 @@ pub fn PlayArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
                             name: s.card.clone(),
                             size: CardSize::Full,
                             back: s.card.is_empty(),
-                            cost: board.changed_cost(&s.card, &cards),
                             count: (s.count > 1).then_some(s.count),
                             mark,
                             badges: slot_badges[i].clone(),
@@ -923,7 +931,11 @@ pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
         return rsx! {};
     };
     let ctx = use_table();
-    let sel = if ui.is_some() {
+    let sel = if ui.as_ref().is_some_and(|u| {
+        u.spots
+            .iter()
+            .any(|s| matches!(s, Spot::Hand(_) | Spot::Discard | Spot::Ability))
+    }) {
         ctx.selection()
     } else {
         Selection::default()
@@ -948,7 +960,6 @@ pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
         if you.discard.count > 0 {
             TableCard {
                 name: you.discard_top.clone().unwrap_or_default(),
-                cost: you.discard_top.as_deref().and_then(|c| board.changed_cost(c, &cards)),
                 size: CardSize::Full,
                 back: you.discard_top.is_none(),
                 at: g.your_discard,
@@ -1003,7 +1014,6 @@ pub fn YourArea(board: Rc<Board>, g: Rc<Geometry>, ui: Option<Rc<Ui>>) -> Elemen
                             name: s.card.clone(),
                             size: CardSize::Full,
                             back: *back,
-                            cost: board.changed_cost(&s.card, &cards),
                             count: (s.count > 1).then_some(s.count),
                             mark,
                             all,

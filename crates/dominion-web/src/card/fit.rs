@@ -173,19 +173,96 @@ fn push(row: &mut Vec<Piece>, p: Piece) {
     row.push(p);
 }
 
-/// Greedy wrapping into rows of at most `width` (in ems of the line's size). `None` if
-/// a single word is wider.
-fn wrap(pieces: &[Piece], width: f32, m: &dyn Measure) -> Option<Vec<Vec<Piece>>> {
-    let words = words(pieces);
-    let space = m.width(" ", Font::Body);
-    let mut rows = vec![];
-    let mut start = 0;
-    let mut used = 0.0;
-    for (i, w) in words.iter().enumerate() {
-        let ww = word_width(w, m);
-        if ww > width {
-            return None;
+/// Pre-split line with word widths measured once for repeated binary-search checks.
+enum PreparedLine {
+    Separator {
+        gap_before: bool,
+    },
+    Gap {
+        gap_before: bool,
+    },
+    Text {
+        kind: LineKind,
+        gap_before: bool,
+        words: Vec<Vec<Piece>>,
+        widths: Vec<f32>,
+        max_word: f32,
+    },
+}
+
+fn prepare(lines: &[Line], m: &dyn Measure) -> Vec<PreparedLine> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut prev = None;
+    for line in lines {
+        let kind = line.kind();
+        let gap_before = !out.is_empty() && gap_between(prev, kind);
+        let prepared = match line {
+            Line::Separator => PreparedLine::Separator { gap_before },
+            Line::Gap => PreparedLine::Gap { gap_before },
+            Line::Text { kind, pieces } => {
+                let words = words(pieces);
+                let mut widths = Vec::with_capacity(words.len());
+                let mut max_word = 0.0f32;
+                for w in &words {
+                    let ww = word_width(w, m);
+                    if ww > max_word {
+                        max_word = ww;
+                    }
+                    widths.push(ww);
+                }
+                PreparedLine::Text {
+                    kind: *kind,
+                    gap_before,
+                    words,
+                    widths,
+                    max_word,
+                }
+            }
+        };
+        out.push(prepared);
+        prev = kind;
+    }
+    out
+}
+
+/// Counts wrapped rows for pre-measured word widths without allocating.
+fn wrap_count(widths: &[f32], max_word: f32, width: f32, space: f32) -> Option<usize> {
+    if max_word > width {
+        return None;
+    }
+    let mut rows = 0usize;
+    let mut start = 0usize;
+    let mut used = 0.0f32;
+    for (i, &ww) in widths.iter().enumerate() {
+        if i > start && used + space + ww > width {
+            rows += 1;
+            start = i;
+            used = ww;
+        } else {
+            used += if i > start { space + ww } else { ww };
         }
+    }
+    if start < widths.len() || rows == 0 {
+        rows += 1;
+    }
+    Some(rows)
+}
+
+/// Materializes wrapped rows for pre-measured words once the winning size is known.
+fn wrap_prepared(
+    words: &[Vec<Piece>],
+    widths: &[f32],
+    max_word: f32,
+    width: f32,
+    space: f32,
+) -> Option<Vec<Vec<Piece>>> {
+    if max_word > width {
+        return None;
+    }
+    let mut rows = vec![];
+    let mut start = 0usize;
+    let mut used = 0.0f32;
+    for (i, &ww) in widths.iter().enumerate() {
         if i > start && used + space + ww > width {
             rows.push(join(&words[start..i]));
             start = i;
@@ -200,59 +277,116 @@ fn wrap(pieces: &[Piece], width: f32, m: &dyn Measure) -> Option<Vec<Vec<Piece>>
     Some(rows)
 }
 
-fn lay_out(lines: &[Line], size: f32, width: f32, m: &dyn Measure) -> Option<(f32, Vec<LaidLine>)> {
+fn fits_height(
+    prepared: &[PreparedLine],
+    size: f32,
+    width: f32,
+    max_height: f32,
+    space: f32,
+) -> bool {
     let mut height = 2.0 * PADDING * size;
-    let mut out = vec![];
-    let mut prev = None;
-    for line in lines {
-        let kind = line.kind();
-        let gap_before = !out.is_empty() && gap_between(prev, kind);
-        if gap_before {
-            height += GAP * size;
-        }
-        let rows = match line {
-            Line::Separator => {
+    if height > max_height {
+        return false;
+    }
+    for line in prepared {
+        match line {
+            PreparedLine::Separator { gap_before } => {
+                if *gap_before {
+                    height += GAP * size;
+                }
                 height += SEPARATOR_HEIGHT * size;
-                vec![]
             }
-            Line::Gap => {
+            PreparedLine::Gap { gap_before } => {
+                if *gap_before {
+                    height += GAP * size;
+                }
                 height += GAP * size;
-                vec![]
             }
-            Line::Text { pieces, .. } => {
-                let s = size * scale(kind);
-                let rows = wrap(pieces, width * WIDTH_SLACK / s, m)?;
-                height += rows.len() as f32 * row_height(kind) * size;
-                rows
+            PreparedLine::Text {
+                kind,
+                gap_before,
+                widths,
+                max_word,
+                ..
+            } => {
+                if *gap_before {
+                    height += GAP * size;
+                }
+                let s = size * scale(Some(*kind));
+                let Some(rows) = wrap_count(widths, *max_word, width * WIDTH_SLACK / s, space)
+                else {
+                    return false;
+                };
+                height += rows as f32 * row_height(Some(*kind)) * size;
+            }
+        }
+        if height > max_height {
+            return false;
+        }
+    }
+    true
+}
+
+fn materialize(
+    prepared: &[PreparedLine],
+    size: f32,
+    width: f32,
+    space: f32,
+) -> Option<Vec<LaidLine>> {
+    let mut out = Vec::with_capacity(prepared.len());
+    for line in prepared {
+        let laid = match line {
+            PreparedLine::Separator { gap_before } => LaidLine {
+                kind: None,
+                gap_before: *gap_before,
+                rows: vec![],
+            },
+            PreparedLine::Gap { gap_before } => LaidLine {
+                kind: None,
+                gap_before: *gap_before,
+                rows: vec![],
+            },
+            PreparedLine::Text {
+                kind,
+                gap_before,
+                words,
+                widths,
+                max_word,
+            } => {
+                let s = size * scale(Some(*kind));
+                let rows = wrap_prepared(words, widths, *max_word, width * WIDTH_SLACK / s, space)?;
+                LaidLine {
+                    kind: Some(*kind),
+                    gap_before: *gap_before,
+                    rows,
+                }
             }
         };
-        out.push(LaidLine {
-            kind,
-            gap_before,
-            rows,
-        });
-        prev = kind;
+        out.push(laid);
     }
-    Some((height, out))
+    Some(out)
 }
 
 /// The largest body size, up to `max`, at which `lines` fit a `width` × `height` box.
 pub fn fit_text(lines: &[Line], width: f32, height: f32, max: f32, m: &dyn Measure) -> TextLayout {
-    let fits = |s: f32| lay_out(lines, s, width, m).filter(|(h, _)| *h <= height * HEIGHT_SLACK);
-    if let Some((_, lines)) = fits(max) {
+    let prepared = prepare(lines, m);
+    let space = m.width(" ", Font::Body);
+    let max_height = height * HEIGHT_SLACK;
+    if fits_height(&prepared, max, width, max_height, space) {
+        let lines = materialize(&prepared, max, width, space).unwrap_or_default();
         return TextLayout { size: max, lines };
     }
     let (mut lo, mut hi) = (0.0f32, max);
     for _ in 0..20 {
         let mid = (lo + hi) / 2.0;
-        if fits(mid).is_some() {
+        if fits_height(&prepared, mid, width, max_height, space) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
     let size = lo.max(max / 1000.0);
-    let lines = lay_out(lines, size, width, m).map_or_else(Vec::new, |(_, l)| l);
+    let lines = materialize(&prepared, size, width, space).unwrap_or_default();
     TextLayout { size, lines }
 }
 

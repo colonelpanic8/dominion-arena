@@ -970,6 +970,19 @@ async fn cards_lists_every_card_as_printed() {
     assert_eq!(text("Smithy"), None);
     let copper = cards.iter().find(|c| c.name == "Copper").unwrap();
     assert_eq!(copper.online_production.as_deref(), Some("1"));
+
+    // Conditional requests against `/api/cards` return 304 when the ETag matches.
+    let first = server.get("/api/cards", None).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let etag = first.headers.get(reqwest::header::ETAG).unwrap().clone();
+    let cached = server
+        .http
+        .get(format!("{}/api/cards", server.base))
+        .header(reqwest::header::IF_NONE_MATCH, etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
 }
 
 #[tokio::test]

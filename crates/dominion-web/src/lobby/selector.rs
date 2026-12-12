@@ -11,7 +11,7 @@ use super::rules::{
 use super::store;
 use super::{Fieldset, flash, show_tooltip, use_banned, use_lobby, use_toast, use_tooltip};
 use crate::api;
-use crate::app::use_cards;
+use crate::app::{Cards, use_cards};
 use crate::assets::use_assets;
 use crate::card::{CardSize, CardView};
 use dioxus::prelude::*;
@@ -19,6 +19,7 @@ use dominion_protocol::api::CardInfo;
 
 #[component]
 pub fn CardSelector(mut selector: Signal<bool>, study: Signal<Option<String>>) -> Element {
+    let cards_sig = use_context::<Cards>().0;
     let cards = use_cards();
     let ctx = use_lobby();
     let assets = use_assets();
@@ -27,19 +28,26 @@ pub fn CardSelector(mut selector: Signal<bool>, study: Signal<Option<String>>) -
     let banned = use_banned();
     let mut active = use_signal(|| Some("Base".to_string()));
     let mut query = use_signal(String::new);
+    let expansion_lists = use_memo(move || {
+        let cards = cards_sig.read();
+        let all = expansions(&cards);
+        let mut sets = all.clone();
+        if cards.all().iter().any(|c| c.removed && selectable(c)) {
+            sets.push(DEPRECATED.to_string());
+        }
+        (all, sets)
+    });
+    let has_last = use_hook(|| store::last_kingdom().is_some());
     let Some(rules) = ctx.rules.read().clone() else {
         return rsx! {};
     };
-    let mut sets = expansions(&cards);
-    if cards.all().iter().any(|c| c.removed && selectable(c)) {
-        sets.push(DEPRECATED.to_string());
-    }
+    let (all, sets) = expansion_lists();
     let q = query();
     let shown: Vec<&CardInfo> = if q.trim().is_empty() {
         set_cards(&cards, active().as_deref())
     } else {
-        let all: Vec<&CardInfo> = cards.all().iter().filter(|c| selectable(c)).collect();
-        search(&cards, &all, &q)
+        let all_cards: Vec<&CardInfo> = cards.all().iter().filter(|c| selectable(c)).collect();
+        search(&cards, &all_cards, &q)
     };
     let set_tiles: Vec<String> = if q.trim().is_empty() {
         active().filter(|s| s != DEPRECATED).into_iter().collect()
@@ -64,7 +72,6 @@ pub fn CardSelector(mut selector: Signal<bool>, study: Signal<Option<String>>) -
         found.sort();
         found.into_iter().map(|(_, s)| s).collect()
     };
-    let last = store::last_kingdom();
     let db = cards.clone();
     let mut submit = move || {
         let text = query();
@@ -93,7 +100,6 @@ pub fn CardSelector(mut selector: Signal<bool>, study: Signal<Option<String>>) -
             });
         }
     };
-    let all = expansions(&cards);
     let randomize = move |_| {
         let players = ctx.table().map_or(2, |t| t.seats.len());
         let Some(req) = (ctx.rules.peek().as_ref()).map(|r| r.deal_request(&all, players, &banned))
@@ -163,7 +169,7 @@ pub fn CardSelector(mut selector: Signal<bool>, study: Signal<Option<String>>) -
                             }
                         },
                     }
-                    if last.is_some() {
+                    if has_last {
                         div { class: "lb-button lb-copper lb-selector-side", "data-action": "replay-last", onclick: replay, "Replay Last Kingdom" }
                     }
                     div {

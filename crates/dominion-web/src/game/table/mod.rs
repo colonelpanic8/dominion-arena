@@ -903,11 +903,12 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         }))
     });
     let costs = use_memo(move || {
+        let cards = cards.read();
         Rc::new(
             board_memo
                 .read()
                 .as_ref()
-                .map(|b| b.current_costs())
+                .map(|b| b.changed_costs(&cards))
                 .unwrap_or_default(),
         )
     });

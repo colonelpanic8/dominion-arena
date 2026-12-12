@@ -177,7 +177,7 @@ fn is_own_move(kind: &str) -> bool {
 
 /// Each entry's depth: effects after a turn's first play or buy go under it, except the
 /// draws and shuffles that end a finished turn (its Clean-up).
-fn depths(entries: &[LogEntry]) -> Vec<u8> {
+fn depths(entries: &[&LogEntry]) -> Vec<u8> {
     let mut out = vec![0; entries.len()];
     let starts: Vec<usize> = (0..entries.len())
         .filter(|&i| entries[i].kind == "turn-start")
@@ -198,7 +198,7 @@ fn depths(entries: &[LogEntry]) -> Vec<u8> {
                 cleanup -= 1;
             }
             while cleanup > start + 1 {
-                let e = &entries[cleanup - 1];
+                let e = entries[cleanup - 1];
                 if e.player != player || !matches!(e.kind.as_str(), "drew" | "shuffled") {
                     break;
                 }
@@ -206,7 +206,7 @@ fn depths(entries: &[LogEntry]) -> Vec<u8> {
             }
         }
         let mut moved = false;
-        for (i, e) in entries.iter().enumerate().take(cleanup).skip(start + 1) {
+        for (i, &e) in entries.iter().enumerate().take(cleanup).skip(start + 1) {
             if is_own_move(&e.kind) && e.player == player {
                 moved = true;
             } else if moved {
@@ -507,23 +507,33 @@ fn capitalise(s: &str) -> String {
 }
 
 pub fn log_lines(entries: &[LogEntry], names: &[String], cards: &CardDb) -> Vec<LogLine> {
+    let refs: Vec<&LogEntry> = entries.iter().collect();
+    let parsed: Vec<Option<Entry>> = refs.iter().map(|e| entry::parse(e, names)).collect();
+    log_lines_parsed(&refs, &parsed, names, cards)
+}
+
+fn log_lines_parsed(
+    entries: &[&LogEntry],
+    parsed: &[Option<Entry>],
+    names: &[String],
+    cards: &CardDb,
+) -> Vec<LogLine> {
     let depth = depths(entries);
-    let parsed: Vec<Option<Entry>> = entries.iter().map(|e| entry::parse(e, names)).collect();
-    let mut out: Vec<LogLine> = vec![];
+    let mut out: Vec<LogLine> = Vec::with_capacity(entries.len());
     let mut i = 0;
     while i < entries.len() {
-        let e = &entries[i];
+        let e = entries[i];
         let d = depth[i];
         // The entry at `j`, if it is by the same player at the same depth.
         let next = |j: usize| -> Option<&Entry> {
-            let f = entries.get(j)?;
+            let f = *entries.get(j)?;
             (f.player == e.player && depth[j] == d)
                 .then_some(parsed[j].as_ref())
                 .flatten()
         };
         // The entry right after, by the same player at any depth: what a play or buy did.
         let then = || -> Option<&Entry> {
-            let f = entries.get(i + 1)?;
+            let f = *entries.get(i + 1)?;
             (f.player == e.player)
                 .then_some(parsed[i + 1].as_ref())
                 .flatten()
@@ -702,7 +712,7 @@ pub fn log_lines(entries: &[LogEntry], names: &[String], cards: &CardDb) -> Vec<
             ),
             Some(Entry::PlayerCounter(c, delta)) => {
                 // Tokens taken from a pile: "takes 2 VP from the Shaman pile."
-                let from_pile = match next_table(&parsed, i + 1) {
+                let from_pile = match next_table(parsed, i + 1) {
                     Some(Entry::TableCounter(k, back, CounterAt::Pile(pile)))
                         if k == c
                             && *back == -delta
@@ -902,14 +912,10 @@ fn add_tally(to: &mut Vec<(u8, Vec<(String, u32)>)>, p: u8, items: Vec<(String, 
 
 /// The log's lines, by turn, without the official server's "answered" entries.
 pub fn log_turns(entries: &[LogEntry], names: &[String], cards: &CardDb) -> Vec<LogTurn> {
-    let entries: Vec<LogEntry> = entries
-        .iter()
-        .filter(|e| e.kind != "decision")
-        .cloned()
-        .collect();
-    let entries = entries.as_slice();
+    let filtered: Vec<&LogEntry> = entries.iter().filter(|e| e.kind != "decision").collect();
+    let parsed: Vec<Option<Entry>> = filtered.iter().map(|e| entry::parse(e, names)).collect();
     let mut turns = vec![LogTurn::new(None)];
-    for line in log_lines(entries, names, cards) {
+    for line in log_lines_parsed(&filtered, &parsed, names, cards) {
         if line.is_turn() {
             turns.push(LogTurn::new(Some(line)));
         } else {
@@ -917,7 +923,7 @@ pub fn log_turns(entries: &[LogEntry], names: &[String], cards: &CardDb) -> Vec<
         }
     }
     let mut at = 0;
-    for e in entries {
+    for (&e, parsed_entry) in filtered.iter().zip(&parsed) {
         while turns
             .get(at + 1)
             .and_then(|t| t.head.as_ref())
@@ -928,11 +934,11 @@ pub fn log_turns(entries: &[LogEntry], names: &[String], cards: &CardDb) -> Vec<
         let Some(p) = e.player else {
             continue;
         };
-        let gained = tallied(e, names, cards, Tally::Gained);
+        let gained = tallied(e, parsed_entry.as_ref(), names, cards, Tally::Gained);
         if !gained.is_empty() {
             add_tally(&mut turns[at].gains, p, gained);
         }
-        let trashed = tallied(e, names, cards, Tally::Trashed);
+        let trashed = tallied(e, parsed_entry.as_ref(), names, cards, Tally::Trashed);
         if !trashed.is_empty() {
             add_tally(&mut turns[at].trashes, p, trashed);
         }
@@ -966,7 +972,13 @@ enum Tally {
 }
 
 /// The cards an entry says its player gained, or trashed.
-fn tallied(e: &LogEntry, names: &[String], cards: &CardDb, what: Tally) -> Vec<(String, u32)> {
+fn tallied(
+    e: &LogEntry,
+    parsed: Option<&Entry>,
+    names: &[String],
+    cards: &CardDb,
+    what: Tally,
+) -> Vec<(String, u32)> {
     if let Some(kind) = e.kind.strip_prefix("official-") {
         let ours = match what {
             Tally::Gained => kind.starts_with("gain") || kind == "buy-and-gain",
@@ -980,9 +992,9 @@ fn tallied(e: &LogEntry, names: &[String], cards: &CardDb, what: Tally) -> Vec<(
             .next()
             .unwrap_or_default();
     }
-    match (entry::parse(e, names), what) {
+    match (parsed, what) {
         (Some(Entry::Gained(card, _)), Tally::Gained)
-        | (Some(Entry::Trashed(card)), Tally::Trashed) => vec![(card, 1)],
+        | (Some(Entry::Trashed(card)), Tally::Trashed) => vec![(card.clone(), 1)],
         _ => vec![],
     }
 }

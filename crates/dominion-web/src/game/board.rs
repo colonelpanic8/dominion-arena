@@ -80,6 +80,25 @@ impl Board {
             .collect()
     }
 
+    /// Only the cards whose current pile cost differs from their printed cost.
+    /// Empty in games without active cost modifiers, so table cards avoid unnecessary updates.
+    pub fn changed_costs(&self, cards: &CardDb) -> HashMap<String, Cost> {
+        self.supply
+            .basic
+            .iter()
+            .chain(self.supply.kingdom.iter().flatten())
+            .chain(&self.non_supply)
+            .filter(|p| !p.hidden)
+            .filter_map(|p| {
+                let now = p.cost.as_ref()?;
+                let printed = cards.get(&p.card).and_then(|c| c.cost)?;
+                ((printed.coins, printed.potions, printed.debt)
+                    != (now.coins, now.potions, now.debt))
+                    .then(|| (p.card.clone(), now.clone()))
+            })
+            .collect()
+    }
+
     /// The player drawn where the seat's own is: for someone watching, the first.
     pub fn front(&self) -> Option<&PlayerEntry> {
         self.you

@@ -140,7 +140,7 @@ fn class_of(g: &Ghost, you: Option<u8>) -> Class {
 const ANIM_JS: &str = r#"
 (() => {
   window.__dtAnim?.reset();
-  const A = window.__dtAnim = { q: [] };
+  const A = window.__dtAnim = { q: [], enabled: true };
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const shifts = new Set();
   const active = new Map();
@@ -168,12 +168,17 @@ const ANIM_JS: &str = r#"
     A.q = [];
     A.snap = null;
   };
+  A.setEnabled = on => {
+    A.enabled = !!on;
+    if (!A.enabled) A.reset();
+  };
+  A.hasSnap = () => !!A.snap;
   const W = 200, RATIO = 994 / 630;
   const SMOOTH = 'cubic-bezier(.25,.25,.25,1)', EASE_IN = 'cubic-bezier(0,.3,.7,1)';
   const esc = s => CSS.escape(s);
   const isWin = el => el.classList.contains('dt-window');
   A.snapshot = () => {
-    if (reduced.matches || document.hidden || !document.querySelector('.dt-root')) {
+    if (!A.enabled || reduced.matches || document.hidden || !document.querySelector('.dt-root')) {
       A.reset();
       return;
     }
@@ -202,10 +207,25 @@ const ANIM_JS: &str = r#"
   };
   const kind = k => (k || '').split(':')[0];
   const seat = k => { const m = /^[a-z]+:(\d+)/.exec(k); return m ? m[1] : null; };
-  const now = k => {
-    const els = [...document.querySelectorAll(`[data-anchor="${esc(k)}"]`)];
-    return els.find(isWin) || els[0]
-      || (seat(k) != null ? document.querySelector(`[data-anchor="player:${seat(k)}"]`) : null);
+  const buildAnchorIndex = () => {
+    const map = new Map();
+    for (const el of document.querySelectorAll('[data-anchor]')) {
+      const k = el.dataset.anchor;
+      const prev = map.get(k);
+      if (!prev) {
+        map.set(k, { first: el, best: el });
+      } else if (!isWin(prev.best) && isWin(el)) {
+        prev.best = el;
+      }
+    }
+    return map;
+  };
+  const liveAnchor = (index, k) => index.get(k)?.first || null;
+  const nowAnchor = (index, k) => {
+    const entry = index.get(k);
+    if (entry) return entry.best;
+    const s = seat(k);
+    return s != null ? (index.get('player:' + s)?.first || null) : null;
   };
   const fit = r => Math.min(r.width, r.height / RATIO);
   // The place half a card after r, as a play row adds a card.
@@ -332,8 +352,8 @@ const ANIM_JS: &str = r#"
   };
   // A card taken off a deck to look at that no window showed, and then moved on, is seen
   // going straight from the deck.
-  const unlook = (ghosts, snap) => {
-    const shown = k => (snap.anchors[k] && snap.anchors[k].win) || isWin(now(k) || document.body);
+  const unlook = (ghosts, snap, index) => {
+    const shown = k => (snap.anchors[k] && snap.anchors[k].win) || isWin(nowAnchor(index, k) || document.body);
     const out = [];
     ghosts.forEach(g => {
       if (kind(g.from) === 'zone' && g.from.endsWith(':looking') && !shown(g.from)) {
@@ -358,13 +378,16 @@ const ANIM_JS: &str = r#"
   A.play = (all, styles, concurrent, you) => {
     const snap = A.snap;
     A.snap = null;
-    if (!snap || reduced.matches || document.hidden || !styles) return;
+    if (!A.enabled || !snap || reduced.matches || document.hidden || !styles) return;
+    if (typeof all === 'string') all = JSON.parse(all);
+    if (typeof styles === 'string') styles = JSON.parse(styles);
     // snapshot() captured the visible positions mid-flight. Measure targets without
     // the previous transforms and finish all layout reads before starting new ones.
     for (const shift of shifts) shift.cancel();
     shifts.clear();
     const render = [];
-    const ghosts = unlook(all, snap);
+    const anchorIndex = buildAnchorIndex();
+    const ghosts = unlook(all, snap, anchorIndex);
     const t0 = performance.now();
     A.q = A.q.filter(m => m.end > t0);
     const relayout = styles[6][1];
@@ -381,6 +404,12 @@ const ANIM_JS: &str = r#"
     }
     const pool = document.getElementById('dt-ghost-pool');
     if (!pool) return;
+    const root = document.querySelector('.dt-root') || document.body;
+    const poolBack = pool.querySelector('[data-ghost-back]');
+    const poolFaces = new Map();
+    for (const el of pool.querySelectorAll('[data-ghost]')) {
+      poolFaces.set(el.dataset.ghost, el);
+    }
     const into = {}, going = {};
     for (const g of ghosts) {
       into[g.to] = (into[g.to] || 0) + 1;
@@ -391,8 +420,8 @@ const ANIM_JS: &str = r#"
     ghosts.forEach(g => {
       const st = styles[g.cls];
       const src = snap.anchors[g.from] || (seat(g.from) != null && snap.anchors['player:' + seat(g.from)]);
-      const live = document.querySelector(`[data-anchor="${esc(g.to)}"]`);
-      const dest = now(g.to);
+      const live = liveAnchor(anchorIndex, g.to);
+      const dest = nowAnchor(anchorIndex, g.to);
       if (!src) return;
       // A card a play row didn't show yet comes from after its cards.
       const after = kind(g.from) === 'inplay' && src.last ? next(src.last) : null;
@@ -440,7 +469,7 @@ const ANIM_JS: &str = r#"
       const t = group && group.key === key ? group.t : when(t0, g, concurrent);
       group = { key, t };
       const start = t - t0;
-      const face = g.card ? pool.querySelector(`[data-ghost="${esc(g.card)}"]`) : pool.querySelector('[data-ghost-back]');
+      const face = g.card ? poolFaces.get(g.card) : poolBack;
       if (!face) return;
       const ghost = face.cloneNode(true);
       ghost.removeAttribute('data-ghost');
@@ -453,19 +482,16 @@ const ANIM_JS: &str = r#"
       A.q.push(move);
       render.push(() => {
         showCount(move);
-        if (sc.faceAt != null) {
-          const back = pool.querySelector('[data-ghost-back]');
-          if (back) {
-            const b = back.cloneNode(true);
-            b.removeAttribute('data-ghost-back');
-            b.style.cssText = 'position:absolute;inset:0;margin:0;';
-            ghost.appendChild(b);
-            const k = sc.faceAt / sc.ms;
-            animate(b, [{ opacity: 1 }, { opacity: 1, offset: k }, { opacity: 0, offset: Math.min(1, k + 0.001) }, { opacity: 0 }],
-              { duration: Math.max(1, sc.ms), delay: start, fill: 'both' });
-          }
+        if (sc.faceAt != null && poolBack) {
+          const b = poolBack.cloneNode(true);
+          b.removeAttribute('data-ghost-back');
+          b.style.cssText = 'position:absolute;inset:0;margin:0;';
+          ghost.appendChild(b);
+          const k = sc.faceAt / sc.ms;
+          animate(b, [{ opacity: 1 }, { opacity: 1, offset: k }, { opacity: 0, offset: Math.min(1, k + 0.001) }, { opacity: 0 }],
+            { duration: Math.max(1, sc.ms), delay: start, fill: 'both' });
         }
-        (document.querySelector('.dt-root') || document.body).appendChild(ghost);
+        root.appendChild(ghost);
         animate(ghost, sc.frames, { duration: Math.max(1, sc.ms), delay: start, fill: 'both' }, move);
         if (sc.landed && fresh) {
           animate(fresh, [{ opacity: 0 }, { opacity: 0, offset: 0.99 }, { opacity: 1 }], { duration: start + sc.ms });
@@ -477,14 +503,81 @@ const ANIM_JS: &str = r#"
 })();
 "#;
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+mod js {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    fn anim_method(name: &str) -> Option<(JsValue, js_sys::Function)> {
+        let win = web_sys::window()?;
+        let anim = js_sys::Reflect::get(&win, &JsValue::from_str("__dtAnim")).ok()?;
+        if anim.is_undefined() || anim.is_null() {
+            return None;
+        }
+        let f = js_sys::Reflect::get(&anim, &JsValue::from_str(name))
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        Some((anim, f))
+    }
+
+    pub fn snapshot() {
+        if let Some((anim, f)) = anim_method("snapshot") {
+            let _ = f.call0(&anim);
+        }
+    }
+
+    pub fn reset() {
+        if let Some((anim, f)) = anim_method("reset") {
+            let _ = f.call0(&anim);
+        }
+    }
+
+    pub fn set_enabled(on: bool) {
+        if let Some((anim, f)) = anim_method("setEnabled") {
+            let _ = f.call1(&anim, &JsValue::from_bool(on));
+        }
+    }
+
+    pub fn has_snap() -> bool {
+        anim_method("hasSnap")
+            .and_then(|(anim, f)| f.call0(&anim).ok())
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    pub fn play(ghosts_json: &str, styles_json: &str, concurrent: bool, you: Option<u8>) {
+        if let Some((anim, f)) = anim_method("play") {
+            let you_val = you.map_or(JsValue::NULL, |y| JsValue::from_f64(f64::from(y)));
+            let _ = f.call4(
+                &anim,
+                &JsValue::from_str(ghosts_json),
+                &JsValue::from_str(styles_json),
+                &JsValue::from_bool(concurrent),
+                &you_val,
+            );
+        }
+    }
+}
+
+#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+mod js {
+    pub fn snapshot() {}
+    pub fn reset() {}
+    pub fn set_enabled(_on: bool) {}
+    pub fn has_snap() -> bool {
+        false
+    }
+    pub fn play(_ghosts_json: &str, _styles_json: &str, _concurrent: bool, _you: Option<u8>) {}
+}
+
 /// Notes where everything is on the table, before a new view changes it.
 pub fn before_change() {
-    platform::run_js("window.__dtAnim && window.__dtAnim.snapshot()");
+    js::snapshot();
 }
 
 /// Discards motions from the replay position that is about to be replaced.
 pub fn reset_motion() {
-    platform::run_js("window.__dtAnim && window.__dtAnim.reset()");
+    js::reset();
 }
 
 /// The ghosts of one change and how they move.
@@ -512,6 +605,10 @@ pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Optio
     let settings = use_context::<Settings>().0;
     use_hook(|| platform::run_js(ANIM_JS));
     use_drop(reset_motion);
+    use_effect(move || {
+        let s = settings.read();
+        js::set_enabled(s.web_animations && s.web_animation_speed != AnimationSpeed::None);
+    });
     let mut flight = use_signal(|| None::<Flight>);
     let last = use_hook(|| Rc::new(RefCell::new(Last::default())));
     let last_a = last.clone();
@@ -530,7 +627,7 @@ pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Optio
             && log_len > l.log_len
             && s.web_animations
             && s.web_animation_speed != AnimationSpeed::None
-            && platform::js_bool("!!window.__dtAnim?.snap")
+            && js::has_snap()
         {
             let inf = moves::infer(old, new, &st.log[l.log_len..]);
             if !inf.moves.is_empty() {
@@ -585,10 +682,7 @@ pub fn use_motion(board: Memo<Option<Rc<Board>>>, game: GameCtx) -> Signal<Optio
             .collect();
         let json = serde_json::Value::Array(ghosts).to_string();
         let styles = serde_json::Value::Array(styles).to_string();
-        let you = f.you.map_or("null".to_string(), |y| y.to_string());
-        platform::run_js(&format!(
-            "window.__dtAnim && window.__dtAnim.play({json}, {styles}, {concurrent}, {you})"
-        ));
+        js::play(&json, &styles, concurrent, f.you);
     });
     flight
 }

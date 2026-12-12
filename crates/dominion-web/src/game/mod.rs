@@ -259,10 +259,17 @@ pub fn use_forfeit() -> Option<(meta::Forfeit, String)> {
         let st = game.state.read();
         st.deciding.is_some() && st.meta.forfeit_at.is_some()
     });
-    use_future(move || async move {
-        while now_ms() != 0 {
-            platform::sleep(1000).await;
-            if *counting.peek() {
+    use_resource(move || {
+        let active = counting();
+        async move {
+            if !active {
+                return;
+            }
+            if now_ms() != 0 {
+                now.set(now_ms());
+            }
+            while now_ms() != 0 {
+                platform::sleep(1000).await;
                 now.set(now_ms());
             }
         }
@@ -293,13 +300,26 @@ pub fn use_seat_clock(seat: u8) -> Option<meta::SeatClock> {
         seat_sig.set(seat);
     }
     let mut now = use_signal(now_ms);
-    use_future(move || async move {
-        while now_ms() != 0 {
-            let has_clock = game.state.peek().meta.clock.is_some();
-            platform::sleep(if has_clock { 250 } else { 1000 }).await;
-            let s = *seat_sig.peek();
-            let st = game.state.peek();
-            if st.meta.clock.as_ref().is_some_and(|c| c.running == Some(s)) {
+    let running = use_memo(move || {
+        let s = seat_sig();
+        game.state
+            .read()
+            .meta
+            .clock
+            .as_ref()
+            .is_some_and(|c| c.running == Some(s))
+    });
+    use_resource(move || {
+        let active = running();
+        async move {
+            if !active {
+                return;
+            }
+            if now_ms() != 0 {
+                now.set(now_ms());
+            }
+            while now_ms() != 0 {
+                platform::sleep(250).await;
                 now.set(now_ms());
             }
         }
