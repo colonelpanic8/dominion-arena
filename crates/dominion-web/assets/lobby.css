@@ -1537,7 +1537,9 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
 .lb-seat.right .lb-seat-text { align-items: flex-end; text-align: right; }
 .lb-seat-name { max-width: 100%; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
 .lb-seat-caption { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.lb-seat-rating { display: flex; margin-top: .3vh; }
+.lb-seat-rating { display: flex; flex-wrap: wrap; align-items: center; gap: .3vh .55vh; margin-top: .3vh; }
+.lb-seat.right .lb-seat-rating { justify-content: flex-end; }
+.lb-seat-cost { font: 500 1.15vh var(--num); font-variant-numeric: tabular-nums; color: var(--gold-pale); white-space: nowrap; }
 .lb-rating-chip {
   display: inline-flex;
   align-items: baseline;
@@ -2279,7 +2281,9 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
 }
 
 /* Public model usage in History and Stats. */
-.lb-history-cost { flex: none; margin-left: auto; color: var(--gold-pale); font-variant-numeric: tabular-nums; }
+.lb-sheet-costs { display: flex; flex-wrap: wrap; gap: .2em .7em; margin-top: .15em; }
+.lb-sheet-cost { font: 500 .85em var(--num); font-variant-numeric: tabular-nums; color: var(--gold-pale); white-space: nowrap; }
+.lb-usage-subhead { margin: .3rem 0 0; font: 700 .85rem var(--ui); letter-spacing: .04em; text-transform: uppercase; color: var(--text-soft); }
 .lb-usage { flex: none; min-width: 0; border-block: 1px solid var(--line-soft); }
 .lb-usage > summary { cursor: pointer; color: var(--gold); font-weight: 700; padding-block: var(--gap); }
 .lb-usage-content { display: flex; flex: none; flex-direction: column; gap: var(--gap); min-width: 0; padding-block: var(--gap); }

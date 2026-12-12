@@ -1437,7 +1437,7 @@ fn PlayerStatsBody(stats: PlayerStats) -> Element {
 
         if stats.usage.all.games > 0 {
             details { class: "lb-usage",
-                summary { "Model usage · {crate::transcript::usage::label(stats.usage.all.totals)}" }
+                summary { "{super::usage::report_summary(&stats.usage)}" }
                 super::usage::UsageReport { usage: stats.usage.clone(), games: o.games }
             }
         }

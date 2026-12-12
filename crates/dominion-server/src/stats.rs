@@ -1459,7 +1459,7 @@ fn add_usage(usage: &mut UsageStats, game: &PastGame, seat: Option<u8>) {
             continue;
         }
         let group = usage.models.entry(row.model.clone()).or_default();
-        if seen.insert(&row.model) {
+        if seen.insert((row.seat, row.model.as_str())) {
             group.games += 1;
         }
         group.totals.merge(row.totals);
@@ -1916,9 +1916,11 @@ mod tests {
         assert_eq!(stats.overview.games, 2);
         assert_eq!(stats.usage.all.games, 1);
         assert_eq!(stats.usage.all.totals.tokens(), 30);
-        assert_eq!(stats.usage.models["shared"], stats.usage.all);
+        assert_eq!(stats.usage.models["shared"].games, 2);
+        assert_eq!(stats.usage.models["shared"].totals.tokens(), 30);
         let player = compute_player("Ada", false, &games, &HashMap::new(), &q);
         assert_eq!(player.usage.all.games, 1);
+        assert_eq!(player.usage.models["shared"].games, 1);
         assert_eq!(player.usage.models["shared"].totals.tokens(), 10);
     }
 

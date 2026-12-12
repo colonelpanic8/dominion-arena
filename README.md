@@ -788,13 +788,14 @@ cache writes and output. Reasoning is part of output. Completed analyst evaluati
 and answers to side questions count separately from the player. Side questions appear
 only after the game ends.
 
-**History** shows tokens and cost for finished games whose transcripts are public.
-Select a game and expand **Model usage** for its seats, roles, and models. The
-link below the table opens the turn breakdown. **Stats → Model usage** groups
-the matching games by model, and a player's **Stats** pane counts only that
-player's seat. The page's filters apply. Averages use games with recorded usage.
-A game played by two instances of a model counts once for that model. Unavailable
-or private transcripts contribute nothing. A public transcript may still be incomplete.
+**History** shows per-seat, per-model tokens and cost for finished games whose
+transcripts are public. Select a game and expand **Model usage** for its seats,
+roles, and models. The link below the table opens the turn breakdown. **Stats →
+Model usage** groups the matching games by model with per-game averages per seat,
+and a player's **Stats** pane counts only that player's seat. The page's filters
+apply. Averages use games with recorded usage; each seat a model plays in a game
+counts once for that model. Unavailable or private transcripts contribute nothing.
+A public transcript may still be incomplete.
 
 Input is fresh input plus cache reads and writes. Cache hit rate is the percentage
 of those input tokens read from cache. Reasoning is already included in output.

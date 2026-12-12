@@ -1017,10 +1017,17 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let rest: Vec<PastPlayer> = rest;
     let at = game.venue;
     let first_rating = first.as_ref().and_then(|p| seat_rating(&game, p));
+    let first_usage = first
+        .as_ref()
+        .map(|p| super::usage::seat_models(&game.usage, p.seat))
+        .unwrap_or_default();
     let rest_ratings: Vec<Option<SeatRating>> =
         rest.iter().map(|p| seat_rating(&game, p)).collect();
+    let rest_usage: Vec<_> = rest
+        .iter()
+        .map(|p| super::usage::seat_models(&game.usage, p.seat))
+        .collect();
     let facts = facts(&game, end.why.clone());
-    let usage = dominion_protocol::transcript::usage_totals(&game.usage, None);
     rsx! {
         div {
             class,
@@ -1076,7 +1083,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                 span { class: "lb-history-entry-line",
                     span { class: "lb-entry-side",
                         if let Some(p) = first {
-                            Seated { won: p.rank == 1, venue: at, player: p, rating: first_rating }
+                            Seated { won: p.rank == 1, venue: at, player: p, rating: first_rating, usage: first_usage }
                         }
                     }
                     KingdomPeek {
@@ -1099,18 +1106,13 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                         span { class: "lb-history-where", title: venue_name, "{venue_short}" }
                     }
                     span { class: "lb-entry-side right",
-                        for (p, rating) in rest.iter().zip(rest_ratings) {
-                            Seated { key: "{p.seat}", player: p.clone(), won: p.rank == 1, venue: at, right: true, rating }
+                        for ((p, rating), usage) in rest.iter().zip(rest_ratings).zip(rest_usage) {
+                            Seated { key: "{p.seat}", player: p.clone(), won: p.rank == 1, venue: at, right: true, rating, usage }
                         }
                     }
                 }
                 span { class: "lb-history-how",
                     span { class: "lb-history-facts", "{facts}" }
-                    if !game.usage.is_empty() {
-                        span { class:"lb-history-cost", title: crate::transcript::usage::label(usage),
-                            "{super::usage::short(usage)}"
-                        }
-                    }
                     span { class: "lb-history-time", "{clock(game.ended)}" }
                 }
             }
@@ -1191,6 +1193,7 @@ fn Seated(
     #[props(default)]
     right: bool,
     #[props(default)] rating: Option<SeatRating>,
+    #[props(default)] usage: Vec<(String, dominion_protocol::transcript::UsageTotals)>,
 ) -> Element {
     let class = match (won, right) {
         (true, true) => "lb-seat won right",
@@ -1235,8 +1238,24 @@ fn Seated(
                     },
                     None => rsx! { span { class: "lb-caption lb-seat-caption", "{caption(&player)}" } },
                 }
-                if let Some(rating) = rating {
-                    span { class: "lb-seat-rating", RatingChip { rating } }
+                if rating.is_some() || !usage.is_empty() {
+                    span { class: "lb-seat-rating",
+                        if let Some(rating) = rating {
+                            RatingChip { rating }
+                        }
+                        for (model, totals) in usage.iter() {
+                            span {
+                                key: "{model}",
+                                class: "lb-seat-cost",
+                                title: format!("{model} · {}", crate::transcript::usage::label(*totals)),
+                                if usage.len() > 1 {
+                                    "{model}: {super::usage::compact(*totals)}"
+                                } else {
+                                    "{super::usage::compact(*totals)}"
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1390,6 +1409,7 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                 {
                     let (by, link) = played_by(&game, p);
                     let own = name_route(game.venue, p);
+                    let seat_usage = super::usage::seat_models(&game.usage, p.seat);
                     let row = if mine.is_some_and(|m| m.seat == p.seat) { "lb-sheet-line mine" } else { "lb-sheet-line" };
                     rsx! {
                         div { key: "{p.seat}", class: row,
@@ -1411,6 +1431,22 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                                 match link {
                                     Some(a) => rsx! { Link { to: Route::User { name: a }, "{by}" } },
                                     None => rsx! { "{by}" },
+                                }
+                                if !seat_usage.is_empty() {
+                                    span { class: "lb-sheet-costs",
+                                        for (model, totals) in seat_usage.iter() {
+                                            span {
+                                                key: "{model}",
+                                                class: "lb-sheet-cost",
+                                                title: format!("{model} · {}", crate::transcript::usage::label(*totals)),
+                                                if seat_usage.len() > 1 {
+                                                    "{model}: {super::usage::compact(*totals)}"
+                                                } else {
+                                                    "{super::usage::compact(*totals)}"
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             span { class: "lb-sheet-num", "{p.vp}" }
