@@ -3,6 +3,7 @@
 
 mod analyst;
 mod opening;
+mod usage;
 
 use crate::api;
 use crate::app::Route;
@@ -38,6 +39,7 @@ pub struct Timeline {
     pub blocks: Vec<Rc<Block>>,
     pub next: u64,
     index: HashMap<String, usize>,
+    usage: usage::Ledger,
 }
 
 impl Timeline {
@@ -53,6 +55,7 @@ impl Timeline {
                 agent,
                 activity: a,
             } = entry;
+            self.usage.add(seat, &a.attempt, a.kind, a.offset, a.usage);
             let key = if a.kind == Kind::Game {
                 a.block.clone()
             } else {
@@ -410,6 +413,7 @@ fn Full(feed: Feed, show: Show, game: String, children: Element) -> Element {
                 }
                 {children}
             }
+            usage::Panel { feed, show }
             div { class:"transcript-body",
                 aside { class:"transcript-side",
                     opening::KingdomAnalysis { feed, show }
@@ -895,7 +899,7 @@ mod tests {
         }
     }
 
-    fn entry(
+    pub(super) fn entry(
         sequence: u64,
         time: u64,
         seat: u8,
@@ -909,6 +913,7 @@ mod tests {
             seat,
             agent: format!("Agent {seat}"),
             activity: TranscriptInput {
+                usage: Default::default(),
                 evaluation: None,
                 attempt: "attempt".into(),
                 offset: sequence,

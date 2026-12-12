@@ -64,6 +64,7 @@ pub fn router(
     .expect("card catalog is serializable")
     .into();
     let state = Api {
+        prices: Default::default(),
         hub: arena.hub.clone(),
         arena,
         stop,
@@ -547,6 +548,7 @@ async fn official_launch_code(State(api): State<Api>, headers: HeaderMap) -> Res
 
 #[derive(Clone)]
 struct Api {
+    prices: Arc<tokio::sync::Mutex<crate::usage::Prices>>,
     arena: Arc<Arena>,
     hub: Arc<Hub>,
     stop: CancellationToken,
@@ -1169,6 +1171,9 @@ struct TranscriptQuery {
     /// Only the entries the game's notes are worked out from.
     #[serde(default)]
     notes: bool,
+    /// Older clients reject additional transcript fields.
+    #[serde(default)]
+    usage: bool,
 }
 
 fn transcript_access(api: &Api, id: &str, headers: &HeaderMap, q: &SeatQuery) -> Result<()> {
@@ -1192,9 +1197,24 @@ async fn transcript(
     seat: Queried<SeatQuery>,
 ) -> Json<dominion_protocol::transcript::TranscriptPage> {
     transcript_access(&api, &id, &headers, &query(seat)?)?;
-    let TranscriptQuery { after, notes } = query(cursor)?;
+    let TranscriptQuery {
+        after,
+        notes,
+        usage,
+    } = query(cursor)?;
     let arena = api.arena.clone();
-    let page = blocking(move || arena.transcript(&id, after, notes)).await?;
+    let mut page = blocking(move || arena.transcript(&id, after, notes)).await?;
+    if !usage || notes {
+        for entry in &mut page.entries {
+            entry.activity.usage = Default::default();
+        }
+    } else if page
+        .entries
+        .iter()
+        .any(|e| !e.activity.usage.samples.is_empty())
+    {
+        api.prices.lock().await.price(&mut page).await;
+    }
     Ok(axum::Json(page))
 }
 

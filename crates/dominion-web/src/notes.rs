@@ -643,6 +643,7 @@ mod tests {
                     seat,
                     agent: format!("Agent {seat}"),
                     activity: TranscriptInput {
+                        usage: Default::default(),
                         evaluation: None,
                         attempt: "attempt".into(),
                         offset: sequence,

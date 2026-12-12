@@ -237,3 +237,13 @@ dialog.kingdom-analysis::backdrop { background: #000a; }
 .opening-seat h4, .opening-seat summary { margin: 1em 0 0; font: 700 1em var(--ui); color: var(--gold-pale); }
 .opening-seat summary { cursor: pointer; }
 .opening-seat .analyst-entry { margin-top: 1.2em; }
+
+.transcript-usage { margin-bottom: var(--inset); }
+.transcript-usage summary { cursor: pointer; font-weight: 700; color: var(--gold-pale); }
+.transcript-usage p { color: var(--text-muted); font-size: .9em; }
+.transcript-usage h3 { display: flex; align-items: center; gap: .5em; margin: var(--gap) 0; overflow-wrap: anywhere; }
+.usage-scroll { max-height: 18rem; overflow: auto; }
+.usage-scroll table { width: 100%; border-collapse: collapse; white-space: nowrap; font: .88em var(--num); font-variant-numeric: tabular-nums; }
+.usage-scroll :is(th, td) { padding: .45em .65em; text-align: right; border-bottom: 1px solid var(--line-soft); }
+.usage-scroll :is(th, td):nth-child(-n+4) { text-align: left; }
+.usage-scroll thead th { position: sticky; top: 0; background: var(--panel-2); color: var(--text-soft); }

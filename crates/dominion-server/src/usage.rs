@@ -1,5 +1,9 @@
-//! What a direct agent's game cost in tokens, and how much of it the provider's prompt
-//! cache served: the `direct_summary` that ends its archive.
+//! Per-turn transcript usage, list pricing, and direct agents' archive summaries.
+
+mod pricing;
+mod tracker;
+pub(crate) use pricing::Prices;
+pub(crate) use tracker::Tracker;
 
 use crate::archive::Archive;
 use serde_json::{Value, json};

@@ -1309,6 +1309,7 @@ mod transcript_tests {
         let db = Db::open(Some(dir.path())).unwrap();
         for offset in 1..=220 {
             let entry = TranscriptInput {
+                usage: Default::default(),
                 evaluation: None,
                 attempt: "attempt".into(),
                 offset,
@@ -1347,6 +1348,7 @@ mod transcript_tests {
         ];
         for (offset, kind) in (1..).zip(kinds) {
             let entry = TranscriptInput {
+                usage: Default::default(),
                 evaluation: None,
                 attempt: "attempt".into(),
                 offset,

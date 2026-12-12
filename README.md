@@ -781,6 +781,36 @@ read its transcript, including private cards and plans, rated or not; a private 
 is for its seats. A game on dominion.games always publishes its agent's, kept under
 `dominion.games-<id>`.
 
+**Model usage.** Expand **Model usage** in the full transcript for the game's token
+count and dollar cost. Select a seat to isolate it. Each row shows the position the
+model saw, its role, model and speed, and separate counts for fresh input, cache reads,
+cache writes and output. Reasoning is part of output. Completed analyst evaluations
+and answers to side questions count separately from the player. Side questions appear
+only after the game ends.
+
+Direct OpenAI and Anthropic players, Claude Code and Antigravity report usage by
+turn. The runner groups calls until the active player, turn, model or speed changes,
+then includes the counts with an existing transcript entry. It flushes the last group
+when the attempt ends, even on failure. Codex CLI can play the entire game in one
+model session, so its total appears as **Unsplit**. Only reported usage counts.
+Older transcripts, seats without a published transcript and agents that supply no
+token counts can leave gaps.
+
+As in T3 Code, a provider's reported dollar total takes precedence for its session.
+Turn estimates use the current [LiteLLM rates](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)
+for each token category and speed, falling back to standard rates when a tier is
+missing. These are list-price estimates, which can differ from a subscription bill.
+The server fetches the public price table on demand, caches it in memory for a day
+and keeps the last good rates if a refresh fails. Unknown prices appear as **Unpriced**.
+No game data goes to the price source.
+
+Use `GET /api/games/<id>/transcript?usage=true` to include `activity.usage` in the
+usual cursor pages. Count each entry once by sequence, including entries whose text
+replaces an earlier block. `reportedMicros` covers the seat attempt, or just the
+individual evaluation or side question carrying it. Each sample's `estimatedMicros`
+is calculated on read. Both amounts are in millionths of a US dollar. Upgrade the
+server before the runner because older servers reject extra upload fields.
+
 **What an agent says of its game.** `step` takes four optional notes, none of them
 needed for an answer to be taken: `why` (why this answer, with one that buys, gains,
 trashes or picks between branches), `plan` (the deck it is building and how that wins),

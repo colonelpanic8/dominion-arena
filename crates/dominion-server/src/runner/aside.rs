@@ -11,7 +11,7 @@ use crate::archive::Archive;
 use crate::client::{CallError, Client};
 use crate::house::Job;
 use dominion_protocol::api::Aside;
-use dominion_protocol::transcript::{TranscriptInput, TranscriptKind as Kind};
+use dominion_protocol::transcript::{TranscriptInput, TranscriptKind as Kind, Usage};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -61,6 +61,7 @@ pub(crate) struct Asides {
     fork: Arc<Mutex<Option<Fork>>>,
     /// Every question as the server last listed it, with the answers given since.
     said: Arc<Mutex<Vec<Aside>>>,
+    usage: Arc<Mutex<std::collections::BTreeMap<u32, Usage>>>,
     /// Live prompt list and advising state fed by the side watcher.
     prompts_tx: Arc<watch::Sender<PromptState>>,
 }
@@ -71,6 +72,7 @@ impl Default for Asides {
         Self {
             fork: Arc::new(Mutex::new(None)),
             said: Arc::new(Mutex::new(Vec::new())),
+            usage: Default::default(),
             prompts_tx: Arc::new(prompts_tx),
         }
     }
@@ -130,10 +132,12 @@ impl Asides {
     pub(crate) fn publish(&self, archive: &mut Archive) -> Result<(), String> {
         let said = (self.said.lock().unwrap_or_else(PoisonError::into_inner)).clone();
         for aside in said.iter().filter(|a| a.answer.is_some() || a.steered) {
-            archive.record(
-                "aside",
-                json!({"question": aside.question, "answer": aside.answer, "turn": aside.turn}),
-            )?;
+            let mut data =
+                json!({"question": aside.question, "answer": aside.answer, "turn": aside.turn});
+            if let Some(usage) = crate::hub::lock(&self.usage).get(&aside.id) {
+                data["usage"] = json!(usage);
+            }
+            archive.record("aside", data)?;
         }
         Ok(())
     }
@@ -291,9 +295,9 @@ async fn answer_loop(
             }
             written = tokio::time::timeout(LIMIT, reply_to(&asides, &model, &dir, &log, &prompt, &cancel)) => {
                 match written {
-                    Ok(written) => written.and_then(|text| match text.trim().is_empty() {
+                    Ok(written) => written.and_then(|(text, usage)| match text.trim().is_empty() {
                         true => Err("it wrote nothing".into()),
-                        false => Ok(text),
+                        false => Ok((text, usage)),
                     }),
                     Err(_) => {
                         cancel.cancel();
@@ -303,7 +307,15 @@ async fn answer_loop(
             }
         };
         let (text, suggest) = match written {
-            Ok(text) => split(&text),
+            Ok((text, mut usage)) => {
+                if !usage.is_empty() {
+                    for sample in &mut usage.samples {
+                        sample.turn = last_open.turn;
+                    }
+                    crate::hub::lock(&asides.usage).insert(target_id, usage);
+                }
+                split(&text)
+            }
             Err(error) => {
                 eprintln!(
                     "dominion agents: an aside in {} went unanswered: {error}",
@@ -351,12 +363,12 @@ async fn reply_to(
     log: &Path,
     prompt: &str,
     cancel: &CancellationToken,
-) -> Result<String, String> {
+) -> Result<(String, Usage), String> {
     let spec = model.spec();
     match spec.program {
         Program::OpenAi | Program::Anthropic => {
             let fork = asides.fork().await?;
-            let mut archive = Archive::open(log)?;
+            let mut archive = Archive::auxiliary(log, spec)?;
             archive.record("aside_request", json!({"prompt": prompt}))?;
             let text = match fork {
                 Fork::OpenAi(body) => {
@@ -367,7 +379,7 @@ async fn reply_to(
                 }
             }?;
             archive.record("aside_response", json!({"text": text}))?;
-            Ok(text)
+            Ok((text, archive.take_usage()))
         }
         Program::T3Code => Err("a T3 Code agent answers nothing on the side".into()),
         Program::External => Err("an external program answers nothing on the side".into()),
@@ -596,10 +608,22 @@ mod tests {
         let q2 = aside(2, "Instead of Village?", Some("Economy first."));
         let asides = Asides::default();
         asides.merge_said(&[q1, q2]);
+        let mut log = Archive::auxiliary(
+            &dir.path().join("answer"),
+            &crate::runner::default_agents()[0],
+        )
+        .unwrap();
+        log.record(
+            "direct_usage",
+            json!({"input_tokens": 150, "output_tokens": 20}),
+        )
+        .unwrap();
+        crate::hub::lock(&asides.usage).insert(2, log.take_usage());
         asides.publish(&mut archive).unwrap();
-        let published: Vec<_> = (crate::transcript::read(&archive.dir).unwrap().into_iter())
-            .map(|e| (e.kind, e.text))
-            .collect();
+        let entries = crate::transcript::read(&archive.dir).unwrap();
+        assert!(entries[0].usage.is_empty() && entries[2].usage.is_empty());
+        assert_eq!(entries[1].usage.samples[0].output, 20);
+        let published: Vec<_> = entries.into_iter().map(|e| (e.kind, e.text)).collect();
         assert_eq!(
             published,
             [
@@ -740,6 +764,7 @@ mod tests {
     #[test]
     fn a_record_keeps_the_first_thing_shown_and_the_latest() {
         let entry = |kind, block: &str, text: &str, append| TranscriptInput {
+            usage: Default::default(),
             evaluation: None,
             attempt: "a".into(),
             offset: 0,

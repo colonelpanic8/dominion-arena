@@ -295,7 +295,7 @@ pub(super) async fn run(
                 } else {
                     EvaluationStatus::Stale
                 };
-                review.finish(delivery, &answer.full);
+                review.finish(delivery, &answer.full, answer.usage);
                 if delivery == EvaluationStatus::NotSent
                     && let Some(text) = answer.note
                 {

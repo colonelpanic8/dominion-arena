@@ -1066,6 +1066,7 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     let created = h.arena.create_game(Some(&h.who), &request()).unwrap();
     let jobs = dispatched(&mut h.jobs);
     let input = TranscriptInput {
+        usage: Default::default(),
         evaluation: None,
         attempt: "attempt-1".into(),
         offset: 1,
@@ -1102,6 +1103,10 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     }
     // Several entries go up as an array, an entry sent before among them.
     let more = TranscriptInput {
+        usage: dominion_protocol::transcript::Usage {
+            reported_micros: Some(12500),
+            ..Default::default()
+        },
         offset: 2,
         append: true,
         text: " to buy".into(),
@@ -1123,7 +1128,14 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
         .unwrap();
     assert!(String::from_utf8_lossy(&change).contains("event: change"));
     drop(updates);
-    let reply = http.get(&url).bearer_auth(&viewer).send().await.unwrap();
+    let legacy = http.get(&url).bearer_auth(&viewer).send().await.unwrap();
+    assert!(!legacy.text().await.unwrap().contains("\"usage\""));
+    let reply = http
+        .get(format!("{url}?usage=true"))
+        .bearer_auth(&viewer)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(reply.status(), reqwest::StatusCode::OK);
     let page: TranscriptPage = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
     let activity: Vec<&TranscriptInput> = page.entries.iter().map(|e| &e.activity).collect();
@@ -1148,7 +1160,10 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
         .unwrap();
     let private = h.arena.create_game(Some(&h.who), &private).unwrap();
     let reply = http
-        .get(format!("{base}/api/games/{}/transcript", private.game_id))
+        .get(format!(
+            "{base}/api/games/{}/transcript?usage=true",
+            private.game_id
+        ))
         .bearer_auth(viewer)
         .send()
         .await

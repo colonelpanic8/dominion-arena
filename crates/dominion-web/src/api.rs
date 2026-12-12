@@ -755,7 +755,10 @@ pub async fn transcript(
     after: u64,
 ) -> Result<dominion_protocol::transcript::TranscriptPage> {
     imp::get(
-        &format!("/api/games/{}/transcript?after={after}", encode(game)),
+        &format!(
+            "/api/games/{}/transcript?after={after}&usage=true",
+            encode(game)
+        ),
         token,
     )
     .await

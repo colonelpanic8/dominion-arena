@@ -14,6 +14,7 @@ pub struct Archive {
     file: File,
     live: Option<crate::transcript::Live>,
     result: bool,
+    auxiliary: Option<crate::usage::Tracker>,
 }
 
 impl Archive {
@@ -40,7 +41,24 @@ impl Archive {
             file,
             live: None,
             result: false,
+            auxiliary: None,
         })
+    }
+
+    /// An analyst or side conversation keeps its own archive. Only its usage and
+    /// answer go into the player's transcript.
+    pub(crate) fn auxiliary(dir: &Path, spec: &crate::runner::AgentSpec) -> Result<Self, String> {
+        let mut log = Self::open(dir)?;
+        log.auxiliary = Some(crate::usage::Tracker::auxiliary(spec));
+        Ok(log)
+    }
+
+    pub(crate) fn take_usage(&mut self) -> dominion_protocol::transcript::Usage {
+        let Some(mut tracker) = self.auxiliary.take() else {
+            return Default::default();
+        };
+        tracker.finish();
+        tracker.take()
     }
 
     pub fn publish(&mut self, server: &str, job: &crate::house::Job) -> Result<(), String> {
@@ -84,6 +102,9 @@ impl Archive {
         self.file
             .sync_data()
             .map_err(|e| format!("saving interaction archive: {e}"))?;
+        if let Some(tracker) = &mut self.auxiliary {
+            tracker.record(kind, &line["data"]);
+        }
         if let Some(live) = &mut self.live {
             live.writer.record(kind, &line["data"], time)?;
         }

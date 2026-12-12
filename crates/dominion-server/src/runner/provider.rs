@@ -60,8 +60,8 @@ impl AnalysisModel {
         brief: &str,
         position: &str,
         deadline: Instant,
-    ) -> Result<String, String> {
-        let mut log = Archive::open(dir)?;
+    ) -> Result<(String, dominion_protocol::transcript::Usage), String> {
+        let mut log = Archive::auxiliary(dir, &self.spec)?;
         let mut spec = self.spec.clone();
         spec.instructions = None;
         let seconds = deadline
@@ -102,7 +102,7 @@ impl AnalysisModel {
             Ok(text) => log.record("analysis_response", json!({"text": text}))?,
             Err(error) => log.record("analysis_error", json!({"error": error}))?,
         }
-        result
+        result.map(|answer| (answer, log.take_usage()))
     }
 }
 

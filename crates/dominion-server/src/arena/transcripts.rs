@@ -20,6 +20,12 @@ fn check(input: &TranscriptInput) -> Result<()> {
             .evaluation
             .as_ref()
             .is_some_and(|e| e.analyst.trim().is_empty() || e.analyst.len() > 256)
+        || input.usage.samples.iter().any(|s| {
+            s.estimated_micros.is_some()
+                || s.reasoning > s.output
+                || s.model.trim().is_empty()
+                || s.model.len() > 256
+        })
         || input.text.len() > 8192
         || input.offset > i64::MAX as u64
     {

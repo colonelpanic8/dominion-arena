@@ -1,7 +1,7 @@
 //! Normalized model output and game activity, uploaded independently of the archive.
 
 use crate::house::Job;
-use dominion_protocol::transcript::{Evaluation, TranscriptInput, TranscriptKind as Kind};
+use dominion_protocol::transcript::{Evaluation, TranscriptInput, TranscriptKind as Kind, Usage};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -28,6 +28,7 @@ fn queue(batch: &mut Vec<TranscriptInput>, next: TranscriptInput) -> usize {
                 && next.kind == last.kind
                 && next.block == last.block
                 && next.attempt == last.attempt
+                && next.usage.is_empty()
                 && next.evaluation.is_none()
                 && last.evaluation.is_none()
                 && last.text.len() + size <= ENTRY_TEXT =>
@@ -197,8 +198,11 @@ impl TranscriptWriter {
     pub(crate) fn evaluation(
         &self,
         evaluation: Evaluation,
-        text: Option<&str>,
+        reply: Option<(&str, Usage)>,
     ) -> Result<(), String> {
+        let (text, usage) = reply
+            .map(|(text, usage)| (Some(text), usage))
+            .unwrap_or_default();
         let mut writer = crate::hub::lock(&self.0);
         let n = &mut writer.normalizer;
         let block = evaluation
@@ -219,9 +223,11 @@ impl TranscriptWriter {
                 block,
                 append: text.is_none(),
                 text: String::new(),
+                usage: Default::default(),
                 evaluation: None,
             });
         }
+        entries[0].usage = usage;
         for entry in &mut entries {
             entry.evaluation = Some(evaluation.clone());
         }
@@ -264,6 +270,7 @@ pub(crate) fn read(dir: &Path) -> Result<Vec<TranscriptInput>, String> {
 }
 
 struct Normalizer {
+    usage: crate::usage::Tracker,
     attempt: String,
     offset: u64,
     response: u64,
@@ -340,6 +347,7 @@ impl Normalizer {
         Self {
             attempt,
             offset: 0,
+            usage: Default::default(),
             response: 0,
             message: false,
             view: Value::Null,
@@ -366,6 +374,7 @@ impl Normalizer {
             }
             self.offset += 1;
             out.push(TranscriptInput {
+                usage: Default::default(),
                 evaluation: None,
                 attempt: self.attempt.clone(),
                 offset: self.offset,
@@ -660,6 +669,7 @@ impl Normalizer {
 
     fn record(&mut self, kind: &str, data: &Value, time: u64) -> Vec<TranscriptInput> {
         let mut out = vec![];
+        self.usage.record(kind, data);
         match kind {
             "seat" => self.emit(
                 &mut out,
@@ -834,6 +844,7 @@ impl Normalizer {
                             }
                         }
                     }
+                    self.usage.position(view);
                     self.view = view.clone();
                 }
             }
@@ -874,6 +885,13 @@ impl Normalizer {
             ),
             _ => {}
         }
+        if let Some(entry) = out.first_mut() {
+            entry.usage = if kind == "aside" {
+                serde_json::from_value(data["usage"].clone()).unwrap_or_default()
+            } else {
+                self.usage.take()
+            };
+        }
         out
     }
 }
@@ -885,6 +903,7 @@ mod tests {
 
     fn delta(offset: u64, kind: Kind, block: &str, append: bool, text: &str) -> TranscriptInput {
         TranscriptInput {
+            usage: Default::default(),
             evaluation: None,
             attempt: "attempt".into(),
             offset,
@@ -1197,5 +1216,49 @@ mod tests {
         assert_eq!(gemini[0].kind, Kind::Reasoning);
         let raw = n.record("seat", &json!({"job":{"token":"secret"}}), 3);
         assert!(!serde_json::to_string(&raw).unwrap().contains("secret"));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_follows_the_position_seen_before_the_move_and_flushes_on_error() {
+        let mut n = Normalizer::new("run".into());
+        let view = |player| {
+            json!({"source":"dominion","reply":{"json":{"view":{
+            "game":{"running":true},"turn":{"number":4,"player":player},
+            "sinceLastDecision":[{"seq":player,"text":"Turn"}]}}}})
+        };
+        n.record("response", &view(0), 1);
+        let request = json!({"model":"test","service_tier":"priority"});
+        let usage = json!({"input_tokens":100,"input_tokens_details":{"cached_tokens":50,"cache_write_tokens":5},"output_tokens":30,"output_tokens_details":{"reasoning_tokens":20},"service_tier":"default"});
+        for _ in 0..3 {
+            n.record("direct_request", &request, 2);
+            assert!(n.record("direct_usage", &usage, 3).is_empty());
+        }
+        let next = n.record("response", &view(1), 4);
+        assert_eq!(next.len(), 1);
+        let samples = &next[0].usage.samples;
+        assert_eq!(samples.len(), 1);
+        let s = &samples[0];
+        assert_eq!((s.turn, s.player), (Some(4), Some(0)));
+        assert_eq!(s.speed, dominion_protocol::lobby::InferenceSpeed::Standard);
+        assert_eq!(
+            (s.uncached, s.cached, s.written, s.output, s.reasoning),
+            (135, 150, 15, 90, 60)
+        );
+        n.record("direct_request", &json!({"model":"other"}), 5);
+        n.record("direct_usage",&json!({"input_tokens":10,"cache_creation_input_tokens":1000,"cache_read_input_tokens":3000,"output_tokens":7}),6);
+        let end = n.record("seat_finished", &json!({"result":{"Err":"cancelled"}}), 7);
+        let s = &end[0].usage.samples[0];
+        assert_eq!((s.turn, s.player), (Some(4), Some(1)));
+        assert_eq!(
+            (s.uncached, s.cached, s.written, s.output),
+            (10, 3000, 1000, 7)
+        );
+        assert_eq!(s.model, "other");
     }
 }
