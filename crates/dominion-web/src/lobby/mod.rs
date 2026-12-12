@@ -682,7 +682,7 @@ fn Who() -> Element {
     let mut sure = use_signal(|| false);
     let Some(me) = account.me.read().clone() else {
         return rsx! {
-            div { class: "lb-who",
+            li { class: "lb-who",
                 if *account.loaded.read() {
                     button {
                         class: "lb-oval lb-who-button",
@@ -696,7 +696,7 @@ fn Who() -> Element {
     };
     let guest = me.user.kind == UserKind::Guest;
     rsx! {
-        div { class: "lb-who", "data-me": "{me.user.name}",
+        li { class: "lb-who", "data-me": "{me.user.name}",
             avatar::ProfileCard { me: me.clone() }
             button {
                 class: "lb-oval lb-who-button",
@@ -717,6 +717,17 @@ fn Who() -> Element {
                 },
                 if sure() { "Lose this guest?" } else { "Log out" }
             }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn BrandBanner() -> Element {
+    rsx! {
+        li { class: "lb-brand",
+            img { src: asset!("/assets/castle.svg"), alt: "" }
+            span { "Dominion" }
+            span { class: "lb-brand-arena", "Arena" }
         }
     }
 }
@@ -765,19 +776,19 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
     ];
     rsx! {
         div { class: "lb-page",
-            div { class: "lb-spear lb-spear-left" }
-            div { class: "lb-spear lb-spear-right" }
-            div {
+            button {
                 class: "lb-fullscreen",
                 title: "Fullscreen",
+                "aria-label": "Toggle fullscreen",
                 onclick: move |_| crate::platform::run_js(
                     "document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()",
                 ),
+                svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2",
+                    path { d: "M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6" }
+                }
             }
             ul { class: "lb-tabs",
-                li { class: "lb-brand",
-                    img { src: asset!("/assets/castle.svg"), alt: "Dominion Arena" }
-                }
+                BrandBanner {}
                 for (t, name, label, to) in tabs {
                     li {
                         key: "{name}",
@@ -795,7 +806,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
                                 nav.push(to);
                             }
                         },
-                        button { class: "lb-tab-button", "{label}" }
+                        button { class: "lb-tab-button", "aria-current": (tab == t).then_some("page"), "{label}" }
                     }
                 }
                 Who {}
@@ -824,7 +835,7 @@ pub fn Fieldset(
         div { class: "lb-fieldset {class}", ..attributes,
             div { class: "lb-fieldset-title",
                 if !title.is_empty() {
-                    span { "{title}" }
+                    span { class: "lb-fieldset-label", "{title}" }
                 }
                 {after_title}
             }

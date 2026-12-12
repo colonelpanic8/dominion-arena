@@ -23,6 +23,11 @@ transparent. Use the supplied lettering at larger sizes. In tight spaces, use
 the castle alone. Give a standalone logo the accessible name “Dominion Arena”
 and use empty alt text when the name appears beside it.
 
+Use `BrandBanner` on the lobby and score rail. The narrow lobby shows just the
+castle. Use `Wordmark` on parchment for the site header, About panel and game
+loading screen. On a dark game surface the reversed castle can accompany the
+game title or result. Keep it clear of cards and player indicators.
+
 ## Colour and type
 
 [tokens.css](crates/dominion-web/assets/tokens.css) holds the values. The brand
@@ -43,6 +48,12 @@ cache. Add a token for a reusable role. Keep one-off material shading local.
 The official card and table renderers retain their own palettes.
 
 ## Building a screen
+
+Use the dark `--rail` for navigation. The selected tab gets an ember edge and
+gold label. The diamond from the tower window marks the current lobby tab and
+introduces fieldset titles. Use a single thin `--line` around panels. Preserve
+the painting between them. Buttons share `--gold-face`, `--copper-face` and
+`--stone-face` across the site.
 
 Start with the closest existing screen. Keep the lobby's viewport units and
 the table's computed layout. On regular pages, use a `.panel` with a heading

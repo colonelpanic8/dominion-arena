@@ -212,6 +212,7 @@ fn About() -> Element {
     let time = commit_time(env!("DOMINION_COMMIT_TIME"));
     rsx! {
         Fieldset { title: "About", class: "lb-about",
+            crate::app::Wordmark {}
             OptionRow { label: "Version",
                 if hash.is_empty() {
                     span { class: "lb-value", "unknown" }

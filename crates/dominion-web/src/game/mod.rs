@@ -715,6 +715,16 @@ fn Watchers() -> Element {
     }
 }
 
+#[component]
+fn GameHeading(title: String) -> Element {
+    rsx! {
+        p { class: "game-name",
+            img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
+            "{title}"
+        }
+    }
+}
+
 /// The game of the [`GameCtx`] provided, on the table or as plain text under its bar:
 /// the one page every source of games is shown through. `who` says whose view it is and
 /// switches it; `extra` is what only this source has (an official account's connection).
@@ -726,7 +736,7 @@ pub fn GameShell(title: String, who: Element, extra: Element) -> Element {
         return rsx! {
             table::TableGame {
                 about: rsx! {
-                    p { class: "game-name", "{title}" }
+                    GameHeading { title }
                     div { class: "game-who", {who} Watchers {} }
                     div { class: "game-opt",
                         span { class: "game-opt-name", "View" }

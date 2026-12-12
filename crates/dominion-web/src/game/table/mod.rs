@@ -917,8 +917,9 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         return rsx! {
             document::Style { "{CSS}" }
             div { class: "dt-root dt-loading",
-                p { class: "dt-loading-text",
-                    if let Some(e) = error { "{e}" } else { "Loading the game…" }
+                div { class: "dt-loading-text", role: "status",
+                    crate::app::Wordmark {}
+                    p { if let Some(e) = error { "{e}" } else { "Loading the game…" } }
                 }
                 div { class: "dt-side dt-side-loading",
                     div { class: "dt-side-pane dt-side-game dt-controls",

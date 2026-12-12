@@ -183,7 +183,7 @@ pub fn ReplayPage(id: String) -> Element {
         None => format!("Replay of game {game}"),
     };
     let about = rsx! {
-        p { class: "game-name", "{title}" }
+        super::GameHeading { title: title.clone() }
         if !official {
             div { class: "game-who",
                 Link { class: "replay-open", to: Route::Game { id: id.clone() }, "Open the game" }
