@@ -995,8 +995,10 @@ them.
 ## Writing a set
 
 A set module (`src/cards/<set>.rs`) has `State`, `Rules: SetRules` and its card
-scripts. A card script is `fn(&mut Game, &mut CardFrame, Input) -> Flow` matching on
-`f.pc`; see `cards/base.rs`. Conventions:
+scripts. A card script is `fn(&mut Game, &mut CardFrame, Input) -> Flow`. Simple scripts
+match on `f.pc`. When different steps need different data, see `ThiefStep` in
+`cards/base.rs`. Its variants carry the cards each step needs, and `load` and `save`
+keep the existing snapshot layout. Conventions:
 
 - Number each card's abilities with module consts (`const HAVEN_START: u8 = 0;`); match
   `(f.card, f.hook)` in `run`.

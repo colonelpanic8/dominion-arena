@@ -218,6 +218,34 @@ fn merchant_on_another_players_turn_boosts_its_players_first_silver() {
 }
 
 #[test]
+fn thief_resumes_each_opponents_trash_and_gain_choices() {
+    let mut g = setup_with(GameConfig::new(3, vec![Card::Thief], 7));
+    hand(&mut g, P0, &[Card::Thief]);
+    hand(&mut g, P1, &[]);
+    hand(&mut g, P2, &[]);
+    let first = deck(&mut g, P1, &[Card::Silver, Card::Gold]);
+    let second = deck(&mut g, P2, &[Card::Gold, Card::Copper]);
+    g.start();
+    play(&mut g, Card::Thief);
+    for (cards, gain) in [(&first, true), (&second, false)] {
+        assert_eq!(purpose(&g), Purpose::Trash);
+        g = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        choose(&mut g, &[cards[1]]);
+        assert_eq!(purpose(&g), Purpose::Gain);
+        g = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        if gain {
+            yes(&mut g);
+        } else {
+            no(&mut g);
+        }
+    }
+    assert_eq!(g.player(P0).discard, [first[1]]);
+    assert_eq!(g.player(P1).discard, [first[0]]);
+    assert_eq!(g.player(P2).discard, [second[0]]);
+    assert!(g.trash().contains(&second[1]));
+}
+
+#[test]
 fn library_sets_aside_actions_and_discards_them() {
     let mut g = setup(&[Card::Library, Card::Village]);
     hand(&mut g, P0, &[Card::Library, Card::Copper, Card::Copper]);

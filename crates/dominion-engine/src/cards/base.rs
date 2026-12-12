@@ -6,7 +6,7 @@ use crate::event::{Dest, Event};
 use crate::frame::{Flow, Frame, Input, Value};
 use crate::game::{Pos, Scratch, Until, Zone};
 use crate::trigger::{Occasion, Trigger};
-use crate::{Card, Cost, Game, PlayerId, Types};
+use crate::{Card, CardId, Cost, Game, PlayerId, Types};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -764,65 +764,102 @@ fn spy(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
     }
 }
 
-fn thief(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
-    let mut input = Some(input);
-    loop {
+enum ThiefStep {
+    Reveal,
+    Inspect,
+    Choose(Vec<CardId>),
+    Trashed { card: CardId, rest: Vec<CardId> },
+    Gain { card: CardId, rest: Vec<CardId> },
+    Discard(Vec<CardId>),
+    Next,
+}
+
+impl ThiefStep {
+    // Keep the original program counters and scratch fields in saved games.
+    fn load(f: &mut CardFrame) -> Self {
+        let rest = std::mem::take(&mut f.s.cards);
+        let trashed = || f.s.pick.expect("Thief has trashed a Treasure");
         match f.pc {
-            0 => {
-                let Some(&target) = f.targets.get(f.s.i) else {
-                    return Flow::done();
-                };
-                f.pc = 1;
-                return Flow::Call(Frame::reveal(target, 2));
-            }
-            1 => {
-                f.s.cards = input.take().map(Input::cards).unwrap_or_default();
-                let treasures: Vec<_> =
-                    f.s.cards
-                        .iter()
-                        .copied()
-                        .filter(|&c| g.is(c, Types::TREASURE))
-                        .collect();
-                if treasures.is_empty() {
-                    f.pc = 4;
-                    continue;
-                }
-                f.pc = 2;
-                return f.ask_cards(treasures, 1, 1, Purpose::Trash);
-            }
-            2 => {
-                let chosen = input.take().map(Input::cards).unwrap_or_default();
-                f.s.cards.retain(|c| !chosen.contains(c));
-                f.s.pick = chosen.first().copied();
-                f.pc = 3;
-                return Flow::Call(Frame::trash(f.targets[f.s.i], chosen));
-            }
-            3 => {
-                let c = f.s.pick.expect("set in step 2");
-                if g.put(c).is_none() {
-                    f.pc = 4;
-                    continue;
-                }
-                f.pc = 5;
-                return f.ask_yes_no(Purpose::Gain, format!("Gain the trashed {}", g.card(c)));
-            }
-            5 => {
-                f.pc = 4;
-                if input.take().is_some_and(|i| i.is_yes()) {
-                    let c = f.s.pick.expect("set in step 2");
-                    return Flow::Call(Frame::gain_card(f.player, c, Dest::Discard));
-                }
-            }
-            4 => {
-                f.pc = 6;
-                let target = f.targets[f.s.i];
-                let rest = looking(g, target, &std::mem::take(&mut f.s.cards));
-                return Flow::Call(Frame::discard(target, rest));
-            }
-            _ => {
-                f.s.i += 1;
-                f.pc = 0;
-            }
+            0 => Self::Reveal,
+            1 => Self::Inspect,
+            2 => Self::Choose(rest),
+            3 => Self::Trashed {
+                card: trashed(),
+                rest,
+            },
+            4 => Self::Discard(rest),
+            5 => Self::Gain {
+                card: trashed(),
+                rest,
+            },
+            6 => Self::Next,
+            _ => unreachable!("unknown Thief step"),
         }
     }
+
+    fn save(self, f: &mut CardFrame) {
+        (f.pc, f.s.pick, f.s.cards) = match self {
+            Self::Reveal => (0, None, vec![]),
+            Self::Inspect => (1, None, vec![]),
+            Self::Choose(cards) => (2, None, cards),
+            Self::Trashed { card, rest } => (3, Some(card), rest),
+            Self::Discard(rest) => (4, None, rest),
+            Self::Gain { card, rest } => (5, Some(card), rest),
+            Self::Next => (6, None, vec![]),
+        };
+    }
+}
+
+fn thief(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    use ThiefStep::*;
+    let Some(&target) = f.targets.get(f.s.i) else {
+        return Flow::done();
+    };
+    let (next, flow) = match ThiefStep::load(f) {
+        Reveal => (Inspect, Flow::Call(Frame::reveal(target, 2))),
+        Inspect => {
+            let cards = input.cards();
+            let treasures: Vec<_> = cards
+                .iter()
+                .copied()
+                .filter(|&c| g.is(c, Types::TREASURE))
+                .collect();
+            if treasures.is_empty() {
+                (Discard(cards), Flow::Continue)
+            } else {
+                (Choose(cards), f.ask_cards(treasures, 1, 1, Purpose::Trash))
+            }
+        }
+        Choose(mut rest) => {
+            let card = input.card().expect("one Treasure chosen");
+            rest.retain(|&c| c != card);
+            (
+                Trashed { card, rest },
+                Flow::Call(Frame::trash(target, vec![card])),
+            )
+        }
+        Trashed { card, rest } if g.put(card).is_some() => (
+            Gain { card, rest },
+            f.ask_yes_no(Purpose::Gain, format!("Gain the trashed {}", g.card(card))),
+        ),
+        Trashed { rest, .. } => (Discard(rest), Flow::Continue),
+        Gain { card, rest } => {
+            let flow = if input.is_yes() {
+                Flow::Call(Frame::gain_card(f.player, card, Dest::Discard))
+            } else {
+                Flow::Continue
+            };
+            (Discard(rest), flow)
+        }
+        Discard(rest) => (
+            Next,
+            Flow::Call(Frame::discard(target, looking(g, target, &rest))),
+        ),
+        Next => {
+            f.s.i += 1;
+            (Reveal, Flow::Continue)
+        }
+    };
+    next.save(f);
+    flow
 }
