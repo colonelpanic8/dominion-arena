@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+mod actions;
+
 /// Version stored alongside each serialized [`GameActivity`] in `game_stats`. Bump when
 /// changing what [`extract`] writes so old rows are re-indexed and never mixed with current
 /// rows.
-pub const STATS_VERSION: i32 = 3;
+pub const STATS_VERSION: i32 = 4;
 
 /// Compact per-game activity extracted from an engine [`Game`] at game end (or backfilled
 /// from a saved snapshot). Stored in SQLite so stats queries never re-read game files.
@@ -65,6 +67,9 @@ pub struct SeatActivity {
     /// Total Action cards played.
     #[serde(default)]
     pub actions_played: u32,
+    /// Action cards played on each of this seat's turns (Turn 1 at index 0, Turn 2 at index 1, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions_by_turn: Vec<u32>,
     /// Maximum Action cards played in a single turn.
     #[serde(default)]
     pub peak_actions_turn: u32,
@@ -117,7 +122,7 @@ impl SeatActivity {
 /// Extracts [`GameActivity`] from a finished (or in-progress) engine [`Game`].
 pub fn extract(game: &Game) -> GameActivity {
     let n = game.num_players();
-    let mut seats: Vec<SeatActivity> = (0..n)
+    let seats: Vec<SeatActivity> = (0..n)
         .map(|i| {
             let p = PlayerId(i as u8);
             SeatActivity {
@@ -135,6 +140,11 @@ pub fn extract(game: &Game) -> GameActivity {
         })
         .collect();
 
+    extract_log(seats, game.log())
+}
+
+fn extract_log(mut seats: Vec<SeatActivity>, log: &[LogEvent]) -> GameActivity {
+    let n = seats.len();
     let mut current_turn = vec![0u32; n];
     let mut turn_owner: Option<usize> = None;
     let mut turn_actions = 0u32;
@@ -149,6 +159,7 @@ pub fn extract(game: &Game) -> GameActivity {
         if let Some(idx) = owner
             && let Some(s) = seats.get_mut(idx)
         {
+            s.actions_by_turn.push(*actions);
             s.peak_actions_turn = s.peak_actions_turn.max(*actions);
             s.peak_buys_turn = s.peak_buys_turn.max(*buys);
             if *buys >= 2 {
@@ -163,7 +174,7 @@ pub fn extract(game: &Game) -> GameActivity {
         *vp = 0;
     };
 
-    for event in game.log() {
+    for event in log {
         match event {
             LogEvent::TurnStart { player, turn, .. } => {
                 flush_turn(
@@ -1091,9 +1102,8 @@ struct PlaystyleAcc {
     trashed_junk: u64,
     final_deck: u64,
     shuffles: u64,
-    actions_played: u64,
-    turns_for_actions: u64,
-    peak_actions_sum: u64,
+    actions: actions::Actions,
+    matchups: actions::Matchups,
     multi_buy_turns: u64,
     megaturn_games: u32,
     first_prov_sum: u64,
@@ -1247,9 +1257,7 @@ impl PlaystyleAcc {
         self.trashed_junk += u64::from(seat.trashed_junk);
         self.final_deck += u64::from(seat.final_deck);
         self.shuffles += u64::from(seat.shuffles);
-        self.actions_played += u64::from(seat.actions_played);
-        self.turns_for_actions += u64::from(player.turns);
-        self.peak_actions_sum += u64::from(seat.peak_actions_turn);
+        self.actions.add(game, player, seat);
         self.multi_buy_turns += u64::from(seat.multi_buy_turns);
         if seat.megaturns > 0 {
             self.megaturn_games += 1;
@@ -1296,7 +1304,7 @@ impl PlaystyleAcc {
             vec![]
         };
 
-        PlaystyleStats {
+        let mut stats = PlaystyleStats {
             detailed_games: self.detailed_games,
             seat_games: sg,
             kingdom_bought_per_game: mean_u64(self.kingdom_bought, sg),
@@ -1314,9 +1322,6 @@ impl PlaystyleAcc {
             junk_trashed_per_game: mean_u64(self.trashed_junk, sg),
             final_deck_size: mean_u64(self.final_deck, sg),
             shuffles_per_game: mean_u64(self.shuffles, sg),
-            actions_played_per_turn: (self.turns_for_actions > 0)
-                .then(|| self.actions_played as f64 / self.turns_for_actions as f64),
-            avg_peak_actions_turn: mean_u64(self.peak_actions_sum, sg),
             multi_buy_turns_per_game: mean_u64(self.multi_buy_turns, sg),
             megaturn_rate: ratio(self.megaturn_games, sg),
             avg_first_province_turn: mean_u64(self.first_prov_sum, self.first_prov_n),
@@ -1327,7 +1332,11 @@ impl PlaystyleAcc {
                 bounded: self.alt_vp_bounded.finish(),
                 unbounded: self.alt_vp_unbounded.finish(),
             },
-        }
+            action_matchups: self.matchups.finish(),
+            ..Default::default()
+        };
+        self.actions.finish(&mut stats);
+        stats
     }
 }
 
@@ -1722,6 +1731,7 @@ pub fn compute_global(
 
         if let Some(act) = activity {
             playstyle.add_game_mark();
+            playstyle.matchups.add(game, act, None);
             for player in &game.players {
                 if let Some(seat) = act.seats.iter().find(|s| s.seat == player.seat) {
                     playstyle.add_seat(game, player, act, seat);
@@ -1806,6 +1816,12 @@ pub fn compute_global(
                 actions_bought_per_game: style.actions_bought_per_game,
                 trashed_per_game: style.trashed_per_game,
                 actions_played_per_turn: style.actions_played_per_turn,
+                median_actions_played_per_turn: style.median_actions_played_per_turn,
+                high_action_rate: style.high_action_rate(),
+                action_progress: style.action_progress,
+                avg_peak_actions_turn: style.avg_peak_actions_turn,
+                median_peak_actions_turn: style.median_peak_actions_turn,
+                max_peak_actions_turn: style.max_peak_actions_turn,
                 avg_first_province_turn: style.avg_first_province_turn,
             })
         })
@@ -1960,6 +1976,7 @@ pub fn compute_player(
         {
             playstyle.add_game_mark();
             playstyle.add_seat(game, me, act, seat);
+            playstyle.matchups.add(game, act, Some(me.seat));
             for (card_name, buyable) in board_entries(game) {
                 if !buyable {
                     continue;
@@ -2182,20 +2199,49 @@ mod tests {
                 Some(1500.0),
             ))
         };
-        let global = compute_global(&games, &HashMap::new(), &StatsQuery::default(), lookup);
+        let recordings = [("g1", 6), ("g2", 10), ("g3", 1)]
+            .into_iter()
+            .map(|(id, peak)| {
+                (
+                    id.to_string(),
+                    GameActivity {
+                        seats: vec![SeatActivity {
+                            seat: 1,
+                            actions_by_turn: vec![0, 0, 1, 1, 1, peak],
+                            ..Default::default()
+                        }],
+                    },
+                )
+            })
+            .collect();
+        let global = compute_global(&games, &recordings, &StatsQuery::default(), lookup);
         let mut astra: Vec<_> = (global.players.iter())
             .filter(|p| p.user.name == "Astra High")
             .map(|p| {
                 let model = p.agent.as_ref().and_then(|a| a.model.clone());
-                (model.unwrap(), p.games, p.wins, p.rating)
+                (
+                    model.unwrap(),
+                    p.games,
+                    p.wins,
+                    p.rating,
+                    p.action_progress[5].median,
+                    p.high_action_rate,
+                )
             })
             .collect();
         astra.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             astra,
             [
-                ("gpt-6-astra".to_string(), 1, 1, None),
-                ("gpt-6.2-astra".to_string(), 2, 1, Some(1500.0)),
+                ("gpt-6-astra".to_string(), 1, 1, None, 1., Some(0.)),
+                (
+                    "gpt-6.2-astra".to_string(),
+                    2,
+                    1,
+                    Some(1500.0),
+                    8.,
+                    Some(1.)
+                ),
             ]
         );
         let ada = global
@@ -2820,5 +2866,164 @@ mod tests {
         let ada_village = ada.cards.iter().find(|c| c.card == "Village").unwrap();
         approx(Some(ada_village.bought_rate), 1.0);
         approx(ada_village.field_bought_rate, 0.0); // Bob didn't buy Village!
+    }
+    #[test]
+    fn observed_turns_include_extra_and_final_turns_but_exclude_off_turn_plays() {
+        let old: SeatActivity = serde_json::from_str(r#"{"seat":0,"actionsPlayed":4}"#).unwrap();
+        assert!(old.actions_by_turn.is_empty());
+        let turn = |player, turn| LogEvent::TurnStart {
+            player: PlayerId(player),
+            turn,
+            number: 1,
+            extra: (turn == 2).then_some(Card::Outpost),
+        };
+        let play = |player, card| LogEvent::Played {
+            player: PlayerId(player),
+            card,
+        };
+        let act = extract_log(
+            vec![
+                SeatActivity::default(),
+                SeatActivity {
+                    seat: 1,
+                    ..Default::default()
+                },
+            ],
+            &[
+                turn(0, 1),
+                play(0, Card::Copper),
+                turn(1, 1),
+                play(0, Card::Village),
+                turn(0, 2),
+                play(0, Card::ThroneRoom),
+                play(0, Card::Smithy),
+                play(0, Card::Smithy),
+            ],
+        );
+        assert_eq!(act.seats[0].actions_played, 4);
+        assert_eq!(act.seats[0].actions_by_turn, [0, 3]);
+        assert_eq!(act.seats[1].actions_by_turn, [0]);
+        assert_eq!(act.seats[0].peak_actions_turn, 3);
+        let game = base_game(
+            "g",
+            "provinces-gone",
+            &["Province"],
+            vec![
+                seat_player(0, "Ada", 1, 1, 1, false, None),
+                seat_player(1, "Bob", 0, 2, 1, false, None),
+            ],
+        );
+        let stats = compute_player(
+            "Ada",
+            false,
+            &[game],
+            &HashMap::from([("g".into(), act)]),
+            &StatsQuery::default(),
+        );
+        approx(stats.playstyle.actions_played_per_turn, 1.5);
+        approx(stats.playstyle.median_actions_played_per_turn, 1.5);
+        assert_eq!(
+            stats
+                .playstyle
+                .action_progress
+                .iter()
+                .map(|p| p.index)
+                .collect::<Vec<_>>(),
+            [3, 6]
+        );
+        assert_eq!(
+            stats.field_playstyle.unwrap().max_peak_actions_turn,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn progress_weights_seats_equally_and_matchups_count_each_game_once() {
+        use dominion_protocol::stats::ActionPattern::*;
+        let mut games = vec![];
+        let mut acts = HashMap::new();
+        for (i, (a, b)) in [
+            (vec![0, 0, 0, 0, 0, 6], vec![0; 6]),
+            (vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 64], vec![0; 6]),
+            (vec![0, 0, 0, 0, 6, 2], vec![0, 0, 6, 0, 0, 0]),
+            (vec![], vec![0; 6]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = i.to_string();
+            let mut game = base_game(
+                &id,
+                "provinces-gone",
+                &["Province"],
+                vec![
+                    seat_player(0, "Ada", 4, 1, 6, false, None),
+                    seat_player(1, "Bob", 4, if i == 1 { 1 } else { 2 }, 6, false, None),
+                ],
+            );
+            game.open = i == 1;
+            games.push(game);
+            acts.insert(
+                id,
+                GameActivity {
+                    seats: vec![
+                        SeatActivity {
+                            seat: 1,
+                            actions_by_turn: b,
+                            first_province_turn: Some(5),
+                            ..Default::default()
+                        },
+                        SeatActivity {
+                            seat: 0,
+                            actions_by_turn: a,
+                            first_province_turn: Some(5),
+                            ..Default::default()
+                        },
+                    ],
+                },
+            );
+        }
+        let q = StatsQuery::default();
+        let stats = compute_player("Ada", false, &games, &acts, &q);
+        let p = &stats.playstyle;
+        let last = &p.action_progress[5];
+        assert_eq!((last.n, last.q1, last.median, last.q3), (3, 4., 6., 20.));
+        assert!(p.action_turns.is_empty());
+        approx(p.median_actions_played_per_turn, 0.);
+        approx(p.median_peak_actions_turn, 6.);
+        approx(p.avg_peak_actions_turn, 76. / 3.);
+        assert_eq!(p.max_peak_actions_turn, Some(64));
+        approx(p.high_action_rate(), 1.);
+        assert_eq!(p.greening_timing.before, 2);
+        assert_eq!(p.greening_timing.same_turn, 1);
+        assert_eq!(p.greening_timing.total(), 3);
+        let field = stats.field_playstyle.unwrap();
+        approx(field.high_action_rate(), 0.25);
+        assert_eq!(field.greening_timing.never_reached_six, 3);
+        assert_eq!(field.greening_timing.after, 1);
+        assert_eq!(field.action_progress[0].n, 4);
+        let surge = p
+            .action_trajectories
+            .iter()
+            .find(|r| r.pattern == LateSurge)
+            .unwrap();
+        assert_eq!(surge.games, 3);
+        let ex = surge.example.as_ref().unwrap();
+        assert_eq!(ex.actions.last(), Some(&64));
+        assert_eq!(ex.first_province_turn, Some(5));
+        assert_eq!(ex.replay.as_deref(), Some("1"));
+        let asym = &p.action_matchups[1];
+        assert_eq!((asym.pattern, asym.games), (Asymmetric, 2));
+        approx(asym.win_rate, 0.75);
+        assert_eq!(asym.roles[0].games, 2);
+        assert_eq!(asym.roles[1].games, 0);
+        let global = compute_global(&games, &acts, &q, |_| None);
+        let rows = &global.playstyle.action_matchups;
+        assert_eq!(rows.iter().map(|r| r.games).sum::<u32>(), 3);
+        assert_eq!(rows[1].win_rate, None);
+        approx(rows[1].roles[1].win_rate, 0.25);
+        assert_eq!(rows[3].roles[0].pattern, Earlier);
+        approx(rows[3].roles[0].win_rate, 0.);
+        approx(p.action_matchups[3].roles[1].win_rate, 1.);
     }
 }
