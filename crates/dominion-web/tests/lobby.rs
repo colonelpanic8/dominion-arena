@@ -751,3 +751,55 @@ fn tables_sort_by_progress_vp_started_rating_players_and_status() {
         ]
     );
 }
+
+#[test]
+fn leaderboard_versions_belong_to_the_model_and_qualifiers_to_the_caption() {
+    use dominion_web::lobby::who::leaderboard_lines;
+
+    let lines = |account: &str, model: &str, name: &str, program: &str, effort: Option<&str>| {
+        leaderboard_lines(
+            account,
+            &SeatAgent {
+                agent: account.into(),
+                name: Some(name.into()),
+                model: Some(model.into()),
+                program: Some(program.into()),
+                effort: effort.map(Into::into),
+                ..Default::default()
+            },
+        )
+    };
+    for (account, version) in [("Astra High", "6.2"), ("GPT-6.3-Astra High", "6.3")] {
+        let title = format!("GPT-{version}-Astra");
+        let row = lines(
+            account,
+            &title.to_lowercase(),
+            &title,
+            "OpenAI",
+            Some("high"),
+        );
+        assert_eq!(row.title, title);
+        assert_eq!(row.effort.as_deref(), Some("High"));
+        assert_eq!(row.caption, "OpenAI");
+    }
+    for (account, caption) in [
+        ("Opus High", "Anthropic · Claude Code"),
+        ("Opus 5.5 High", "Anthropic · Claude Code"),
+        ("Opus Coached High", "Anthropic · Claude Code · Coached"),
+    ] {
+        let row = lines(
+            account,
+            "claude-opus-5-5",
+            "Opus 5.5",
+            "Claude Code",
+            Some("high"),
+        );
+        assert_eq!(row.title, "Claude Opus 5.5");
+        assert_eq!(row.caption, caption);
+    }
+    let id = "gemini-4-argon-high";
+    let row = lines("Argon High", id, id, "Antigravity", None);
+    assert_eq!(row.title, "Gemini 4 Argon");
+    assert_eq!(row.effort.as_deref(), Some("High"));
+    assert_eq!(row.caption, "Google · Antigravity");
+}

@@ -365,7 +365,8 @@ waiting for snapshot recovery) or 500.
 | `GET /api/users/{name}` | | a player's page: rating, tallies and latest games |
 | `GET /api/users/{name}/avatar` | | their picture; `UserRef.avatar` is the `v` that versions its URL |
 | `GET /api/users/{name}/opponents[?venue=arena\|official][&rated=true]` | | their record against everyone they played, most games together first: `{opponents}`, each a `Matchup` (a win is finishing ahead of them, a loss behind); one of the server's agents that played under more than one model is a `Matchup` for each, its `model` saying which |
-| `GET /api/leaderboard[?limit=N][&only=people\|machines\|agents\|bots]` | | the rated players, best first; `only` ranks just those among themselves: people (registered and guests), bots and agents, the server's agents, or players' bots |
+| `GET /api/leaderboard[?limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true]` | | Rated accounts ranked within the selected group. Hidden accounts are excluded before ranking and paging unless requested. The default limit is 50 and the maximum is 200. |
+| `PUT /api/leaderboard/visibility` | `{"name":"Opus Coached High","visible":false}` | 204, updates the shared Arena leaderboard for one account (admin only) |
 | `GET /api/history[?user=name][&venue=arena\|official][&rated=true][&voided=true][&q=text][&vs=key[&vsModel=model]][&player=name][&before=ended[&afterId=id]][&limit=N]` | | finished games here and on dominion.games, newest first: `{games, next?, nextId?}`; voided games are left out unless `voided=true` (never with `rated=true`), and a voided game has `voided` (when); `q` matches a player, the account behind a seat, an agent's model or program, or a card; `vs` keeps the games against one opponent (a `Matchup`'s `key`), and `vsModel` those where it was played by one model (its `model`; empty for none); `player` those with a seat of that name (a player on dominion.games); continue with `before=next&afterId=nextId` even after an empty page. A timestamp alone skips all games at that millisecond |
 | `GET /api/dominion.games/{name}` | | a player on dominion.games as the games recorded here know them: `{name, kept?, games, level?, playedBy, opponents}`; `kept` (`{id, owner}`) for one of the official accounts the server keeps, `playedBy` the agents and people here who played as it (`{seat, games, wins}`), `opponents` their record against each opponent (`Matchup`s). A player's `/api/users/{name}` lists the names they played under there as `officialNames` |
 
@@ -446,6 +447,16 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   can tell, and `digest`, a SHA-256 of its files), and every `attempt` (when it started,
   its archive's directory name, the `error` that stopped it, and its `setup` where that
   changed since the first).
+- **Leaderboard visibility.** An account enters the standings after its first rated
+  finish. A named agent profile gets its own account when offered, and an on-demand
+  catalog agent gets one when seated. Two names can run the same model and keep
+  separate ratings. In **Leaderboard → Arena → Manage visibility**, admins can hide or
+  restore each account. **Show hidden** reveals all rated accounts for the current
+  view. Visibility has no effect on profiles, games, ratings or seat selection.
+  The MCP tool `leaderboard` accepts `include_hidden`, `only`, `offset` and `limit`.
+  Call `set_leaderboard_visibility` with the same JSON as the HTTP update and send an
+  admin's Arena session as the request's bearer token. A bot key or guest session
+  cannot edit the board.
 - **dominion.games' scale.** `[[official_skill_anchors]]` names players also rated on
   dominion.games, each with its skill there (mu, not the level, which also folds in how
   sure it is): agents that play enough rated games on both. Once two or more anchors have
@@ -1252,7 +1263,9 @@ public_url = "https://dominion.example"  # serve: where people reach it, behind 
 trust_proxy = false            # serve: take clients' addresses from X-Forwarded-For (only behind a proxy that sets it)
 registration = true            # serve: new accounts can be registered
 guests = true                  # serve: people can play without an account
-admins = []                    # serve: registered accounts, by name, that make invite codes (a code registers even with registration = false)
+admins = []                    # serve: registered accounts that manage invites and leaderboard visibility
+leaderboard_hidden = []        # initial list of account names until leaderboard_file exists
+# leaderboard_file = "/path/to/leaderboard.toml"  # defaults to $XDG_CONFIG_HOME/dominion/leaderboard.toml
 max_games = 1000               # serve: the most unfinished games at once
 keep_idle_days = 30            # serve: ... and unfinished games nobody has touched for this long (0: never)
 away_minutes = 5               # serve: in a timed game, the deciding player forfeits after this long disconnected (0: never)
@@ -1471,6 +1484,12 @@ Watch where watching is allowed) and the official accounts' running dominion.gam
 games (Watch); **Cardlists**
 edits your account's Banned and Allowed cards lists; **Leaderboard** ranks the rated players, each
 name leading to that player's page (`/user/<name>`: rating, tallies, latest games).
+The server reads the visibility file on startup and replaces it atomically on each
+change. It holds a single list such as `hidden = ["Opus Coached High", "Sonnet 5.5 Low"]`.
+Names match whole accounts regardless of case. The NixOS service uses
+`/var/lib/dominion/config/leaderboard.toml` by default. New variants appear normally
+unless their names are on the list.
+
 After a game the score page has the table's Ready (another game at the same table),
 Edit Table and Leave Table, as dominion.games has.
 

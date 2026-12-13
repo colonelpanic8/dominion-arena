@@ -1039,3 +1039,67 @@ fn a_rated_game_an_agent_abandons_is_recorded_voided_and_moves_no_rating() {
         assert_eq!((stats.games, stats.wins), (0, 0), "{agent}");
     }
 }
+
+#[test]
+fn leaderboard_visibility_follows_individual_agent_accounts_across_restarts() {
+    use dominion_protocol::lobby::{LeaderboardQuery, LeaderboardVisibility, Ranked};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("leaderboard.toml");
+    let open = || {
+        let hub = Hub::open(dir.path(), std::time::Duration::MAX).unwrap().0;
+        Arena::open(
+            Arc::new(hub),
+            Settings {
+                admins: vec!["Ada".into()],
+                leaderboard_hidden: vec!["Opus Coached High".into()],
+                leaderboard_file: Some(file.clone()),
+                ..Settings::default()
+            },
+        )
+        .unwrap()
+    };
+    let arena = open();
+    let _told = runner(&arena, &["Opus Coached High", "Opus Low"]);
+    let ada = register(&arena, "Ada");
+    let game = arena
+        .create_game(
+            Some(&ada),
+            &agent_game(true, &[Some("Opus Low"), Some("Opus Coached High")]),
+        )
+        .unwrap();
+    end(&arena, &game.game_id);
+    let q = LeaderboardQuery {
+        only: Some(Ranked::Agents),
+        ..Default::default()
+    };
+    let board = arena.leaderboard(&q).unwrap();
+    assert_eq!(board.players.len(), 1);
+    assert_eq!(board.players[0].user.name, "Opus Low");
+    assert_eq!(arena.lobby(Some(&ada)).house.agents.len(), 2);
+    let show = LeaderboardVisibility {
+        name: "OPUS coached high".into(),
+        visible: true,
+    };
+    arena.set_leaderboard_visibility(&ada, &show).unwrap();
+    drop(arena);
+    let arena = open();
+    let board = arena.leaderboard(&q).unwrap();
+    assert_eq!(board.players.len(), 2);
+    assert_eq!(board.players[0].user.name, "Opus Coached High");
+    let next = arena
+        .leaderboard(&LeaderboardQuery { offset: 1, ..q })
+        .unwrap();
+    assert_eq!(next.players, board.players[1..]);
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let hide = LeaderboardVisibility {
+        visible: false,
+        ..show
+    };
+    assert!(matches!(
+        arena.set_leaderboard_visibility(&ada, &hide),
+        Err(Error::Storage(_))
+    ));
+    assert_eq!(arena.leaderboard(&q).unwrap(), board);
+}

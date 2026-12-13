@@ -7,9 +7,9 @@ use dominion_protocol::api::{
 };
 use dominion_protocol::lobby::{
     BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    Invite, JoinTable, Leaderboard, Lobby, LobbyChange, MatchRequest, Me, MyGame, NewBot,
-    NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer, Profile, QueueStatus,
-    Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
+    Invite, JoinTable, Leaderboard, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me,
+    MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer,
+    Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery, terms};
 use std::fmt;
@@ -383,15 +383,27 @@ pub async fn official_player(name: &str) -> Result<OfficialPlayer> {
 }
 
 /// The rated players, best first: only those `only` names, ranked among themselves.
-pub async fn leaderboard(only: Option<Ranked>) -> Result<Leaderboard> {
+pub async fn leaderboard(
+    only: Option<Ranked>,
+    include_hidden: bool,
+    offset: u32,
+    limit: usize,
+) -> Result<Leaderboard> {
     let only = match only {
         None => "",
-        Some(Ranked::People) => "?only=people",
-        Some(Ranked::Machines) => "?only=machines",
-        Some(Ranked::Agents) => "?only=agents",
-        Some(Ranked::Bots) => "?only=bots",
+        Some(Ranked::People) => "&only=people",
+        Some(Ranked::Machines) => "&only=machines",
+        Some(Ranked::Agents) => "&only=agents",
+        Some(Ranked::Bots) => "&only=bots",
     };
-    imp::get(&format!("/api/leaderboard{only}"), None).await
+    let url = format!(
+        "/api/leaderboard?includeHidden={include_hidden}&offset={offset}&limit={limit}{only}"
+    );
+    imp::get(&url, None).await
+}
+
+pub async fn set_leaderboard_visibility(change: &LeaderboardVisibility) -> Result<()> {
+    imp::send_empty("PUT", "/api/leaderboard/visibility", None, Some(change)).await
 }
 
 /// Finished games, newest first, as `q` asks.

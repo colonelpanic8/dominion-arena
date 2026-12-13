@@ -262,3 +262,47 @@ pub fn agent_title(a: &SeatAgent) -> String {
     parts.retain(|p| !p.is_empty());
     parts.join(" · ")
 }
+
+/// Put the version and effort in the heading once. Keep profile qualifiers
+/// such as "Coached" or "Fast" alongside the runner.
+pub fn leaderboard_lines(account: &str, agent: &SeatAgent) -> SeatLines {
+    let mut title = model_title(agent);
+    let mut effort = agent.effort.as_deref().map(effort_title);
+    if agent.program.as_deref() == Some("Antigravity")
+        && let Some(base) = agent.model_key()
+        && let Some(id) = agent.model.as_deref()
+    {
+        if effort.is_none() {
+            effort = id.strip_prefix(&format!("{base}-")).map(effort_title);
+        }
+        if title == id && base.starts_with("gemini-") {
+            title = base
+                .split('-')
+                .map(effort_title)
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
+    let makers = makers_line(agent);
+    let shown = format!("{title} {} {makers}", effort.as_deref().unwrap_or_default());
+    let variant = account
+        .split_whitespace()
+        .filter(|word| {
+            !shown.split_whitespace().any(|part| {
+                part.eq_ignore_ascii_case(word)
+                    || part.split('-').any(|w| w.eq_ignore_ascii_case(word))
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let caption = [makers, variant]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    SeatLines {
+        title,
+        effort,
+        caption,
+    }
+}

@@ -1190,6 +1190,22 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-page .lb-board-line { box-sizing: border-box; }
 .lb-board :is(.lb-fieldset-title, .lb-board-filters, .lb-board-foot) { position: sticky; left: 0; }
 
+.lb-board-visibility {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 4em auto;
+  align-items: center;
+  gap: var(--gap);
+  padding: .65rem .4rem;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.lb-board-visibility .lb-board-text { overflow-wrap: anywhere; }
+.lb-board-visibility:hover { background: var(--surface); }
+@media (max-width: 36rem) {
+  .lb-board-visibility { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .lb-board-visibility .lb-board-num { grid-column: 1; grid-row: 2; text-align: left; }
+}
+
 .lb-board-line {
   display: grid;
   grid-template-columns: calc(6 * var(--lu)) minmax(0, 1fr) calc(22 * var(--lu)) calc(9 * var(--lu)) calc(13 * var(--lu)) calc(10 * var(--lu));
