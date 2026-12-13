@@ -40,11 +40,17 @@ pub(super) fn overview(style: &PlaystyleStats, field: Option<&PlaystyleStats>) -
                     div { dt { "{label}" } dd { "{value}" } }
                 }
             }
+            if field.is_some() {
+                {super::profiles::identity(&style.action_trajectories)}
+            }
             Curve {
                 progress: style.action_progress.clone(), turns: style.action_turns.clone(),
                 field_progress: field.map(|f| f.action_progress.clone()).unwrap_or_default(),
                 field_turns: field.map(|f| f.action_turns.clone()).unwrap_or_default(),
                 minimum: 10.max(n.div_ceil(5)),
+            }
+            if !style.engine.turns.is_empty() {
+                super::profiles::Frequency { turns: style.engine.turns.clone(), baseline: field.map(|p| p.engine.turns.clone()).unwrap_or_default() }
             }
             {greening(style.greening_timing, field.map(|f| f.greening_timing))}
             h4 { "Action patterns" }
@@ -145,25 +151,6 @@ fn lines(points: &[Point], count: u32, max: f64, field: bool) -> Element {
     }
 }
 
-pub(super) fn mini(points: &[Point], max: f64) -> Element {
-    if points.is_empty() {
-        return rsx! { span { "—" } };
-    }
-    let medians = points
-        .iter()
-        .map(|p| format!("{}: {:.1}", p.index, p.median))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let label = format!("Median Actions by sixth ({medians}), scale 0–{max:.1}");
-    rsx! {
-        span { title: "{label}",
-            svg { class: "lb-curve-mini", view_box: "0 0 100 100", preserve_aspect_ratio: "none",
-                role: "img", "aria-label": "{label}", {lines(points, 6, max, false)}
-            }
-        }
-    }
-}
-
 fn readout(p: &Point) -> String {
     format!(
         "{:.2} · Q1 {:.2} · Q3 {:.2} · n={}",
@@ -171,7 +158,7 @@ fn readout(p: &Point) -> String {
     )
 }
 
-fn axis_max(value: f64) -> f64 {
+pub(super) fn axis_max(value: f64) -> f64 {
     let value = value.max(1.);
     let unit = 10f64.powf((value / 4.).log10().floor());
     let step = [1., 2., 2.5, 5., 10.]
@@ -293,7 +280,7 @@ fn Curve(
     }
 }
 
-fn description(pattern: ActionPattern) -> &'static str {
+pub(super) fn description(pattern: ActionPattern) -> &'static str {
     match pattern {
         Low => "Peak of 0–2",
         Modest => "Peak of 3–5",
