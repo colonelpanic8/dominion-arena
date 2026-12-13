@@ -302,6 +302,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/lobby/stats/actions.rs
                           Action charts by game progress or turn, replay examples and
                           comparisons against the field
+  src/lobby/stats/profiles.rs
+                          filtered playstyle map, profile rules, three-player comparisons,
+                          example games, percentile fingerprints and Action frequencies
   src/online.rs           an official account's game watched at /online/<id>: a source
                           of `GameCtx` for the same `GameShell`, giving its owner the
                           game's connection (`RunningRows`, in the Game tab), resigning

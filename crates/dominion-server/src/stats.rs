@@ -1819,6 +1819,8 @@ pub fn compute_global(
                 median_actions_played_per_turn: style.median_actions_played_per_turn,
                 high_action_rate: style.high_action_rate(),
                 action_progress: style.action_progress,
+                engine: style.engine,
+                action_trajectories: style.action_trajectories,
                 avg_peak_actions_turn: style.avg_peak_actions_turn,
                 median_peak_actions_turn: style.median_peak_actions_turn,
                 max_peak_actions_turn: style.max_peak_actions_turn,
@@ -3353,6 +3355,8 @@ mod tests {
         approx(p.median_actions_played_per_turn, 0.);
         approx(p.median_peak_actions_turn, 6.);
         approx(p.avg_peak_actions_turn, 76. / 3.);
+        assert!((p.engine.peak_p90 - 52.4).abs() < 1e-9);
+        assert_eq!(p.engine.sustained, 0);
         assert_eq!(p.max_peak_actions_turn, Some(64));
         approx(p.high_action_rate(), 1.);
         assert_eq!(p.greening_timing.before, 2);
