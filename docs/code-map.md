@@ -221,6 +221,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           `/api/users/{name}/stats` and `/api/dominion.games/{name}/stats`.
                           `Arena::index_game_stats` retries missing, unreadable and invalid
                           snapshots on the next run, including older skipped rows
+  src/stats/actions.rs    own-turn Action distributions, patterns, greening and two-player
+                          matchups, derived at query time from cached turn counts
   src/bench/              `dominion bench`: dominion-bench's benchmarks (README
                           "Benchmarks"), asking models through the harnesses and direct
                           agents above (`backend.rs`); a CLI answer whose shape is set
@@ -297,6 +299,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/gallery.rs          /gallery: every card through the renderer, with filters
   src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
                           and the Stats pane tab on players' profile pages
+  src/lobby/stats/actions.rs
+                          Action charts by game progress or turn, replay examples and
+                          comparisons against the field
   src/online.rs           an official account's game watched at /online/<id>: a source
                           of `GameCtx` for the same `GameShell`, giving its owner the
                           game's connection (`RunningRows`, in the Game tab), resigning
