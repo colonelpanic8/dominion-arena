@@ -324,6 +324,8 @@ pub struct EngineStats {
 pub struct PlaystyleStats {
     #[serde(default)]
     pub engine: EngineStats,
+    #[serde(default)]
+    pub economy: Economy,
     /// Number of games (or player-seats, globally) with detailed activity data.
     pub detailed_games: u32,
     /// Total seat-games aggregated (equals `detailed_games` for a player; sum of seats
@@ -584,6 +586,8 @@ pub struct PlayerCardStat {
 pub struct PlayerComparisonRow {
     #[serde(default)]
     pub engine: EngineStats,
+    #[serde(default)]
+    pub economy: Economy,
     #[serde(default)]
     pub action_trajectories: Vec<ActionStat>,
     pub user: UserRef,
@@ -855,4 +859,108 @@ pub struct VersusCard {
     pub more_copies_games: u32,
     pub more_copies_mine: u32,
     pub more_copies_wins: u32,
+}
+
+/// Public activity on one observed own turn. Unavailable recording data stays absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TurnOutput {
+    /// Highest balance at a Buy move prompt, including Treasures actually played.
+    pub coins: Option<u32>,
+    pub gained: Vec<String>,
+    /// Gains directly caused by buying that card, excluding on-buy bonuses.
+    pub purchased: Option<u32>,
+    pub trashed: u32,
+    /// Positive printed VP on gains plus positive VP token awards.
+    pub vp: u32,
+    /// Change in cards in the active player's zones, including returns and exchanges.
+    pub net: Option<i32>,
+    pub supply_gains: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatFlow {
+    pub seat: u8,
+    pub pattern: ActionPattern,
+    pub actions: Vec<u32>,
+    pub output: Vec<TurnOutput>,
+    pub off_turn_gains: u32,
+    pub first_green: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameFlow {
+    pub seats: Vec<SeatFlow>,
+    pub matchup: Option<ActionPattern>,
+    pub highlights: Vec<String>,
+}
+
+pub const HISTORY_STYLES: &[(&str, &str)] = &[
+    ("low-action-mirror", "Low-action mirror"),
+    ("asymmetric", "Asymmetric"),
+    ("parallel-buildup", "Parallel buildup"),
+    ("staggered-buildup", "Staggered buildup"),
+    ("low", "Low"),
+    ("modest", "Modest"),
+    ("repeated-highs", "Repeated highs"),
+    ("taper", "Taper"),
+    ("late-surge", "Late surge"),
+    ("brief-burst", "Brief burst"),
+    ("engine-punished", "Lower peak won"),
+    ("duel", "Engine duel"),
+    ("mega", "15+ Actions"),
+    ("early", "Province or Colony by T8"),
+    ("close", "Within 3 VP"),
+    ("alt-vp", "Alt VP swung result"),
+    ("six-gains", "6+ gains"),
+    ("double", "$16+"),
+    ("piles", "Pile-out"),
+    ("province", "Provinces or Colonies depleted"),
+    ("resigned", "Resignation"),
+];
+
+impl ActionPattern {
+    pub fn key(self) -> &'static str {
+        use ActionPattern::*;
+        match self {
+            Low => "low",
+            Modest => "modest",
+            RepeatedHighs => "repeated-highs",
+            Taper => "taper",
+            LateSurge => "late-surge",
+            BriefBurst => "brief-burst",
+            LowActionMirror => "low-action-mirror",
+            Asymmetric => "asymmetric",
+            ParallelBuildup => "parallel-buildup",
+            StaggeredBuildup => "staggered-buildup",
+            OnlyHigh => "only-high",
+            OnlyLow => "only-low",
+            Earlier => "earlier",
+            Later => "later",
+        }
+    }
+}
+
+/// Per-seat progress curves and metrics for the current board filters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Economy {
+    pub coins: Vec<TurnActionPoint>,
+    pub gains: Vec<TurnActionPoint>,
+    pub coins_by_turn: Vec<TurnActionPoint>,
+    pub gains_by_turn: Vec<TurnActionPoint>,
+    pub coin_cutoff: u32,
+    pub gain_cutoff: u32,
+    pub coin_turns: u32,
+    pub observed_turns: u32,
+    pub first_money: [Option<f64>; 3],
+    pub eight_rate: Option<f64>,
+    pub green_delay: Option<f64>,
+    pub gains_per_turn: Option<f64>,
+    pub gain_rates: [Option<f64>; 3],
+    pub non_buy_share: Option<f64>,
+    pub supply_per_turn: Option<f64>,
+    pub net_per_turn: Option<f64>,
 }

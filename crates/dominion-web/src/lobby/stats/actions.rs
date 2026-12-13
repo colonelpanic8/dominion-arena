@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use dominion_protocol::stats::{
     ActionExample,
     ActionPattern::{self, *},
-    ActionStat, GreeningTiming, PlaystyleStats, TurnActionPoint as Point,
+    ActionStat, Economy, GreeningTiming, PlaystyleStats, TurnActionPoint as Point,
 };
 use std::fmt::Write;
 
@@ -48,6 +48,12 @@ pub(super) fn overview(style: &PlaystyleStats, field: Option<&PlaystyleStats>) -
                 field_progress: field.map(|f| f.action_progress.clone()).unwrap_or_default(),
                 field_turns: field.map(|f| f.action_turns.clone()).unwrap_or_default(),
                 minimum: 10.max(n.div_ceil(5)),
+            }
+            if style.economy.observed_turns > 0 {
+                Output {
+                    economy: style.economy.clone(),
+                    field: field.map(|p| p.economy.clone()).unwrap_or_default(),
+                }
             }
             if !style.engine.turns.is_empty() {
                 super::profiles::Frequency { turns: style.engine.turns.clone(), baseline: field.map(|p| p.engine.turns.clone()).unwrap_or_default() }
@@ -170,7 +176,85 @@ pub(super) fn axis_max(value: f64) -> f64 {
 }
 
 #[component]
+fn Output(economy: Economy, field: Economy) -> Element {
+    let mut money = use_signal(|| false);
+    let coins = money() && !economy.coins.is_empty();
+    let e = &economy;
+    let (progress, turns, base, base_turns, minimum) = if coins {
+        (
+            &e.coins,
+            &e.coins_by_turn,
+            &field.coins,
+            &field.coins_by_turn,
+            e.coin_cutoff,
+        )
+    } else {
+        (
+            &e.gains,
+            &e.gains_by_turn,
+            &field.gains,
+            &field.gains_by_turn,
+            e.gain_cutoff,
+        )
+    };
+    let stats = if coins {
+        [
+            ("First $5+", fmt_num(e.first_money[0], 1)),
+            ("First $8+", fmt_num(e.first_money[1], 1)),
+            ("First $16+", fmt_num(e.first_money[2], 1)),
+            ("$8+ turns", fmt_pct(e.eight_rate)),
+            ("Green − $8", fmt_num(e.green_delay, 1)),
+            ("Buy turns", e.coin_turns.to_string()),
+        ]
+    } else {
+        [
+            ("Gains / turn", fmt_num(e.gains_per_turn, 2)),
+            ("3+ gains", fmt_pct(e.gain_rates[0])),
+            ("5+ gains", fmt_pct(e.gain_rates[1])),
+            ("8+ gains", fmt_pct(e.gain_rates[2])),
+            ("Non-buy share", fmt_pct(e.non_buy_share)),
+            ("Net / turn", fmt_num(e.net_per_turn, 2)),
+        ]
+    };
+    rsx! {
+        div { class: "lb-actions-head",
+            h4 { "Turn output" }
+            div { class: "lb-multibutton",
+                Oval { active: !coins, onclick: move |_| money.set(false), "Cards gained" }
+                if e.coin_turns > 0 {
+                    Oval { active: coins, onclick: move |_| money.set(true), "Buy coins" }
+                }
+            }
+        }
+        dl { class: "lb-actions-stats",
+            for (label, value) in stats {
+                div {
+                    dt { "{label}" }
+                    dd { "{value}" }
+                }
+            }
+        }
+        p { class: "lb-actions-note",
+            if coins {
+                "Peak balance at a Buy decision on {e.coin_turns} of {e.observed_turns} turns. Firsts show the mean turn of each seat’s first crossing, among seats that reached it. Green − $8 is the average gap to the first Province or Colony for seats reaching both."
+            } else {
+                "All gains on {e.observed_turns} own turns. Thresholds show shares of turns. Where recorded, {fmt_num(e.supply_per_turn,2)} gains per turn came from the Supply. Net includes trashing and returns."
+            }
+        }
+        Curve {
+            measure: if coins { "Coins" } else { "Gains" },
+            progress: progress.clone(),
+            turns: turns.clone(),
+            field_progress: base.clone(),
+            field_turns: base_turns.clone(),
+            minimum,
+        }
+    }
+}
+
+#[component]
 fn Curve(
+    #[props(default = "Actions".into())] measure: String,
     progress: Vec<Point>,
     turns: Vec<Point>,
     field_progress: Vec<Point>,
@@ -225,7 +309,7 @@ fn Curve(
                     }
                 }
             }
-            div { class: "lb-curve-plot", role: "group", "aria-label": "Actions per own turn",
+            div { class: "lb-curve-plot", role: "group", "aria-label": "{measure} per own turn",
                 for i in 0..=4 {
                     div { class: "lb-curve-grid", style: "bottom: {i * 25}%",
                         span { "{max * f64::from(i) / 4.}" }

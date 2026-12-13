@@ -3,7 +3,7 @@ use super::{GlobalStats, Oval, PlayerComparisonRow as Row, Route, actions, fmt_n
 use dioxus::prelude::*;
 use dominion_protocol::stats::{
     ActionPattern::{self, *},
-    ActionStat,
+    ActionStat, StatsQuery, TurnActionPoint,
 };
 use std::rc::Rc;
 
@@ -286,7 +286,8 @@ fn choose(mut selected: Vec<String>, slot: usize, key: String) -> Vec<String> {
 }
 
 #[component]
-pub(super) fn Playstyles(stats: Rc<GlobalStats>) -> Element {
+pub(super) fn Playstyles(stats: Rc<GlobalStats>, query: StatsQuery) -> Element {
+    let mut metric = use_signal(|| Measure::Actions);
     let mut picks = use_signal(|| None::<Vec<String>>);
     let mut upper = use_signal(|| false);
     let active = use_signal(|| (0usize, RepeatedHighs));
@@ -363,7 +364,15 @@ pub(super) fn Playstyles(stats: Rc<GlobalStats>) -> Element {
                 {identity(&first.action_trajectories)}
                 div { class: "lb-curve",
                     div { class: "lb-actions-head",
-                        h4 { "Actions per turn" }
+                        div { class: "lb-multibutton",
+                            for mode in [Measure::Actions, Measure::Coins, Measure::Gains] {
+                                Oval {
+                                    active: metric() == mode,
+                                    onclick: move |_| metric.set(mode),
+                                    "{mode.label()}"
+                                }
+                            }
+                        }
                         div { class: "lb-multibutton",
                             Oval {
                                 active: !upper(),
@@ -377,13 +386,13 @@ pub(super) fn Playstyles(stats: Rc<GlobalStats>) -> Element {
                             }
                         }
                     }
-                    {curves(&visible, upper())}
+                    {curves(&visible, upper(), metric())}
                 }
                 h4 { "Game patterns" }
                 p { class: "lb-actions-note",
                     "Choose a share to inspect one recorded game. Each row adds up to 100% before rounding."
                 }
-                {matrix(&visible, active)}
+                {matrix(&visible, active, &query)}
                 {fingerprint(&rows, &visible)}
                 h4 { "{label(first)}" }
                 Frequency {
@@ -520,11 +529,39 @@ fn map(rows: &[&Row], first: &Row, onpick: EventHandler<String>) -> Element {
     }
 }
 
-fn curves(rows: &[&Row], upper: bool) -> Element {
+#[derive(Clone, Copy, PartialEq)]
+enum Measure {
+    Actions,
+    Coins,
+    Gains,
+}
+impl Measure {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Actions => "Actions per turn",
+            Self::Coins => "Buy coins",
+            Self::Gains => "Gains per turn",
+        }
+    }
+    fn points(self, row: &Row) -> &[TurnActionPoint] {
+        match self {
+            Self::Actions => &row.action_progress,
+            Self::Coins => &row.economy.coins,
+            Self::Gains => &row.economy.gains,
+        }
+    }
+}
+
+fn curves(rows: &[&Row], upper: bool, metric: Measure) -> Element {
+    if rows.iter().all(|r| metric.points(r).is_empty()) {
+        return rsx! {
+            p { class: "lb-actions-note", "No recorded turns for this measure." }
+        };
+    }
     let value = |p: &dominion_protocol::stats::TurnActionPoint| if upper { p.q3 } else { p.median };
     let top = actions::axis_max(
         rows.iter()
-            .flat_map(|r| &r.action_progress)
+            .flat_map(|r| metric.points(r))
             .map(value)
             .fold(1., f64::max),
     );
@@ -552,7 +589,7 @@ fn curves(rows: &[&Row], upper: bool) -> Element {
                         view_box: "0 0 100 100",
                         preserve_aspect_ratio: "none",
                         "aria-hidden": "true",
-                        for run in r.action_progress.chunk_by(|a, b| a.index + 1 == b.index) {
+                        for run in metric.points(r).chunk_by(|a, b| a.index + 1 == b.index) {
                             polyline {
                                 class: "lb-curve-line",
                                 points: run.iter()
@@ -562,10 +599,10 @@ fn curves(rows: &[&Row], upper: bool) -> Element {
                             }
                         }
                     }
-                    for p in &r.action_progress {
+                    for p in metric.points(r) {
                         i {
                             style: "left:{(p.index-1)*20}%;bottom:{value(p)*100./top}%",
-                            title: "{label(r)} · stage {p.index} · {value(p):.2} · n={p.n}",
+                            title: "{label(r)} · stage {p.index} · {value(p):.2} · Q1 {p.q1:.2} · Q3 {p.q3:.2} · n={p.n}",
                         }
                     }
                 }
@@ -577,7 +614,8 @@ fn curves(rows: &[&Row], upper: bool) -> Element {
                     strong { "{label(r)}" }
                     span {
                         {
-                            r.action_progress
+                            metric
+                                .points(r)
                                 .iter()
                                 .map(|p| format!("{:.1}", value(p)))
                                 .collect::<Vec<_>>()
@@ -588,12 +626,19 @@ fn curves(rows: &[&Row], upper: bool) -> Element {
             }
         }
         p { class: "lb-actions-note",
+            if metric == Measure::Coins {
+                "Peak balance at Buy decisions. Missing decisions are skipped. "
+            }
             "Each game contributes one average for each nonempty sixth, from start to finish."
         }
     }
 }
 
-fn matrix(rows: &[&Row], mut active: Signal<(usize, ActionPattern)>) -> Element {
+fn matrix(
+    rows: &[&Row],
+    mut active: Signal<(usize, ActionPattern)>,
+    query: &StatsQuery,
+) -> Element {
     let (slot, pattern) = active();
     let current = rows.get(slot).copied().unwrap_or(rows[0]);
     let selected = current
@@ -660,6 +705,18 @@ fn matrix(rows: &[&Row], mut active: Signal<(usize, ActionPattern)>) -> Element 
                         div { class: "lb-curve",
                             div { class: "lb-actions-head",
                                 h4 { "{label(current)} · {row.pattern.label()}" }
+                                Link {
+                                    class: "lb-style-link",
+                                    to: Route::PatternHistory {
+                                        pattern: row.pattern.key().into(),
+                                        focus: Some(current.user.name.clone()),
+                                        model: Some(
+                                            current.agent.as_ref().and_then(|a| a.model_key()).unwrap_or_default(),
+                                        ),
+                                        boards: serde_json::to_string(query).ok(),
+                                    },
+                                    "Browse in History →"
+                                }
                                 if let Some(game) = &ex.replay {
                                     Link {
                                         class: "lb-style-link",

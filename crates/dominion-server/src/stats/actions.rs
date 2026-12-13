@@ -16,7 +16,7 @@ fn median3(turns: &[u32]) -> u32 {
     sorted[1]
 }
 
-fn sustained(turns: &[u32]) -> bool {
+pub(super) fn sustained(turns: &[u32]) -> bool {
     turns.iter().filter(|&&v| v >= HIGH).nth(2).is_some()
 }
 
@@ -28,7 +28,7 @@ fn distribution(turn: &[f64]) -> [u32; 5] {
     counts
 }
 
-fn classify(turns: &[u32]) -> Option<ActionPattern> {
+pub(super) fn classify(turns: &[u32]) -> Option<ActionPattern> {
     let peak = *turns.iter().max()?;
     if peak <= 2 {
         return Some(Low);
@@ -87,7 +87,10 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
     lo + (sorted[at.ceil() as usize] - lo) * at.fract()
 }
 
-fn points(bins: impl IntoIterator<Item = Vec<f64>>, minimum: usize) -> Vec<TurnActionPoint> {
+pub(super) fn points(
+    bins: impl IntoIterator<Item = Vec<f64>>,
+    minimum: usize,
+) -> Vec<TurnActionPoint> {
     bins.into_iter()
         .enumerate()
         .filter(|(_, v)| v.len() >= minimum)
@@ -214,7 +217,7 @@ fn first_high(turns: &[u32]) -> Option<u32> {
     turns.iter().position(|&v| v >= HIGH).map(|i| i as u32 + 1)
 }
 
-fn matchup(a: &[u32], b: &[u32]) -> (ActionPattern, Option<[ActionPattern; 2]>) {
+pub(super) fn matchup(a: &[u32], b: &[u32]) -> (ActionPattern, Option<[ActionPattern; 2]>) {
     match (first_high(a), first_high(b)) {
         (None, None) => (LowActionMirror, None),
         (Some(_), None) => (Asymmetric, Some([OnlyHigh, OnlyLow])),

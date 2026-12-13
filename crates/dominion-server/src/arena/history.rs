@@ -40,6 +40,8 @@ pub trait GameSource: Send + Sync {
     fn count(&self, user: &str) -> Result<u32>;
 }
 
+type Enrich<'a> = &'a dyn Fn(&mut [PastGame]) -> Result<()>;
+
 /// Which games to list.
 #[derive(Clone, Copy, Default)]
 pub struct Ask<'a> {
@@ -57,7 +59,10 @@ pub struct Ask<'a> {
     pub vs: Option<&'a str>,
     /// With `vs` played by this model: a `Matchup::model`, empty for a seat with none.
     pub vs_model: Option<&'a str>,
-    /// What to fill in of each game before it is asked about: what played its seats.
+    /// Load cached turn data for a page before filtering it.
+    pub enrich: Option<Enrich<'a>>,
+    pub accept: Option<&'a dyn Fn(&PastGame) -> bool>,
+    /// Resolve what played each seat.
     pub complete: Option<&'a dyn Fn(&mut PastGame)>,
     /// With a seat of this name in the game.
     pub player: Option<&'a str>,
@@ -87,6 +92,9 @@ impl Ask<'_> {
                 .iter()
                 .any(|p| p.name.eq_ignore_ascii_case(name))
         {
+            return false;
+        }
+        if self.accept.is_some_and(|accept| !accept(game)) {
             return false;
         }
         let Some(text) = text else {
@@ -136,7 +144,10 @@ impl HistoryModel {
             let mut cursor = before.clone();
             let (mut read, mut matched) = (0, 0);
             let complete = loop {
-                let page = source.page(ask.user, &cursor, PAGE.min(SCAN - read))?;
+                let mut page = source.page(ask.user, &cursor, PAGE.min(SCAN - read))?;
+                if let Some(enrich) = ask.enrich {
+                    enrich(&mut page)?;
+                }
                 let full = page.len() == PAGE.min(SCAN - read);
                 read += page.len();
                 for mut game in page {
@@ -312,6 +323,7 @@ mod tests {
 
     fn game(venue: Venue, ended: u64, players: &[&str], card: &str, rated: bool) -> PastGame {
         PastGame {
+            flow: None,
             usage: vec![],
             id: format!("{venue:?}{ended}"),
             venue,

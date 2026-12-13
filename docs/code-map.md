@@ -223,6 +223,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           snapshots on the next run, including older skipped rows
   src/stats/actions.rs    own-turn Action distributions, patterns, greening and two-player
                           matchups, derived at query time from cached turn counts
+  src/stats/flow.rs       turn output from validated events, History patterns and highlights
+  src/stats/economy.rs    Buy balances and gains by turn and game progress
   src/bench/              `dominion bench`: dominion-bench's benchmarks (README
                           "Benchmarks"), asking models through the harnesses and direct
                           agents above (`backend.rs`); a CLI answer whose shape is set
@@ -300,7 +302,7 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
                           and the Stats pane tab on players' profile pages
   src/lobby/stats/actions.rs
-                          Action charts by game progress or turn, replay examples and
+                          Action, coin and gain curves by progress or turn, examples and
                           comparisons against the field
   src/lobby/stats/profiles.rs
                           filtered playstyle map, profile rules, three-player comparisons,
@@ -493,6 +495,7 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           their record against us, over their games. A dominion.games
                           seat's name leads there wherever games are listed, its caption
                           to the account behind it
+    history/turns.rs      own-turn chart, gains by source and per-turn card details
     history.rs            History: finished games (filtered by where, whose, rated, a
                           name) beside the picked one's sheet (kingdom, standings, Review
                           game, Replay, Play this kingdom); `GameBrowser`, shared with a

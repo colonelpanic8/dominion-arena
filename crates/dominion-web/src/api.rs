@@ -409,6 +409,15 @@ pub async fn set_leaderboard_visibility(change: &LeaderboardVisibility) -> Resul
 /// Finished games, newest first, as `q` asks.
 pub async fn history(q: &HistoryQuery) -> Result<History> {
     let mut url = format!("/api/history?limit={}", q.limit.unwrap_or(20));
+    for (key, value) in [
+        ("style", &q.style),
+        ("model", &q.model),
+        ("boards", &q.boards),
+    ] {
+        if let Some(value) = value {
+            url.push_str(&format!("&{key}={}", encode(value)));
+        }
+    }
     if let Some(user) = &q.user {
         url.push_str(&format!("&user={}", encode(user)));
     }

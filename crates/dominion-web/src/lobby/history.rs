@@ -2,6 +2,8 @@
 //! player's page shares with it. Everything here comes from `/api/history` and
 //! `/api/users/{name}` as the protocol's `PastGame`s.
 
+mod turns;
+
 use super::rules::{Pick, TableRules, Ternary};
 use super::who::{SeatIcon, agent_title, caption, seat_lines};
 use super::{
@@ -44,12 +46,24 @@ fn sheet(shown: Option<PastGame>, side: Option<String>) -> Element {
 }
 
 #[component]
-pub fn HistoryTab() -> Element {
+pub fn HistoryTab(
+    #[props(default)] pattern: Option<String>,
+    #[props(default)] focus: Option<String>,
+    #[props(default)] model: Option<String>,
+    #[props(default)] boards: Option<String>,
+) -> Element {
     let account = use_account();
     let me = account.me.read().as_ref().map(|m| m.user.name.clone());
     rsx! {
         LobbyFrame { tab: Tab::History,
-            GameBrowser { title: "Game History", me }
+            GameBrowser {
+                title: "Game History",
+                me,
+                user: focus,
+                pattern,
+                model,
+                boards,
+            }
         }
     }
 }
@@ -60,6 +74,9 @@ pub fn HistoryTab() -> Element {
 #[component]
 pub fn GameBrowser(
     title: String,
+    #[props(default)] pattern: Option<String>,
+    #[props(default)] model: Option<String>,
+    #[props(default)] boards: Option<String>,
     #[props(default)] me: Option<String>,
     #[props(default)] user: Option<String>,
     #[props(default)] player: Option<String>,
@@ -67,6 +84,13 @@ pub fn GameBrowser(
     #[props(default)] profile: Option<String>,
     #[props(default = VNode::empty())] top: Element,
 ) -> Element {
+    let scoped = pattern.is_some();
+    let mut style = use_signal(|| pattern.unwrap_or_default());
+    let scope = model
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_default()
+        .to_owned();
     let mut on_games = use_signal(|| false);
     let mut venue = use_signal(|| None::<Venue>);
     let mut mine = use_signal(|| false);
@@ -100,6 +124,9 @@ pub fn GameBrowser(
     let me_now = me.clone();
     let named = player.clone();
     let query = use_memo(move || HistoryQuery {
+        style: Some(style()).filter(|s| !s.is_empty()),
+        model: model.clone(),
+        boards: boards.clone(),
         user: fixed.clone().or_else(|| me_now.clone().filter(|_| mine())),
         venue: if named.is_some() {
             Some(Venue::Official)
@@ -235,6 +262,33 @@ pub fn GameBrowser(
                                 "aria-label": "Find a player, agent or card",
                                 value: "{text}",
                                 oninput: move |e| text.set(e.value()),
+                            }
+                        }
+                        div { class: "lb-history-filters",
+                            select {
+                                class: "lb-input",
+                                "aria-label": "Game pattern",
+                                value: "{style}",
+                                onchange: move |e| style.set(e.value()),
+                                option { value: "", "All game patterns" }
+                                for &(key, label) in dominion_protocol::stats::HISTORY_STYLES {
+                                    option {
+                                        key: "{key}",
+                                        value: "{key}",
+                                        selected: style() == key,
+                                        "{label}"
+                                    }
+                                }
+                            }
+                            if scoped {
+                                span { class: "lb-actions-note",
+                                    "{user.as_deref().unwrap_or_default()} {scope} · Stats filters"
+                                }
+                                Link {
+                                    class: "lb-style-link",
+                                    to: Route::History {},
+                                    "Clear filters"
+                                }
                             }
                         }
                         if let (Some(name), Some((_, _, against))) = (&user, vs()) {
@@ -1031,6 +1085,11 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
         .map(|p| super::usage::seat_models(&game.usage, p.seat))
         .collect();
     let facts = facts(&game, end.why.clone());
+    let matchup = game
+        .flow
+        .as_ref()
+        .and_then(|f| f.matchup)
+        .map(|m| m.label());
     rsx! {
         div {
             class,
@@ -1115,7 +1174,12 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                     }
                 }
                 span { class: "lb-history-how",
-                    span { class: "lb-history-facts", "{facts}" }
+                    span { class: "lb-history-facts",
+                        if let Some(label) = matchup {
+                            strong { class: "lb-matchup", "{label} · " }
+                        }
+                        "{facts}"
+                    }
                     span { class: "lb-history-time", "{clock(game.ended)}" }
                 }
             }
@@ -1395,6 +1459,22 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
             }
             h2 { class: "lb-sheet-title", "{title}" }
             div { class: "lb-sheet-ending", "{ending}" }
+            if let Some(flow) = &game.flow && !flow.seats.is_empty() {
+                turns::Turns {
+                    flow: flow.clone(),
+                    names: flow.seats
+                        .iter()
+                        .map(|s| {
+                            game
+                                .players
+                                .iter()
+                                .find(|p| p.seat == s.seat)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_default()
+                        })
+                        .collect::<Vec<_>>(),
+                }
+            }
             KingdomCards {
                 kingdom: game.kingdom.clone(),
                 landscapes: game.landscapes.clone(),
@@ -1560,6 +1640,7 @@ mod tests {
 
     fn game(venue: Venue, reason: &str, players: Vec<PastPlayer>) -> PastGame {
         PastGame {
+            flow: None,
             usage: vec![],
             id: "g".into(),
             venue,
