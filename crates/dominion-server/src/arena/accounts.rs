@@ -365,6 +365,37 @@ impl Arena {
         })
     }
 
+    /// Makes `bot` its owner's if no account has its name, and gives it the API key in
+    /// its `key_file`; the key it had stops working.
+    pub(super) fn declare_bot(&self, bot: &super::DeclaredBot) -> Result<()> {
+        let key = std::fs::read_to_string(&bot.key_file)
+            .map_err(|e| Error::BadRequest(format!("{}: {e}", bot.key_file.display())))?;
+        let key = key.trim();
+        if !key.starts_with(KEY_PREFIX) || key.len() < KEY_PREFIX.len() + 16 {
+            return Err(Error::BadRequest(format!(
+                "{}: an API key is {KEY_PREFIX} and at least 16 more characters",
+                bot.key_file.display()
+            )));
+        }
+        let owner = (self.db.user_by_name(&bot.owner)?)
+            .filter(|u| u.kind() == UserKind::Registered)
+            .ok_or_else(|| Error::NotFound(format!("no registered account {}", bot.owner)))?;
+        match self.db.user_by_name(&bot.name)? {
+            Some(found) if found.owner() == Some(owner.id.as_str()) => {
+                self.db.set_api_key(&found.id, &sha256(key))
+            }
+            Some(_) => conflict(format!("{} is another account's name", bot.name)),
+            None => {
+                let login = Login::Bot {
+                    owner: owner.id,
+                    key: sha256(key),
+                };
+                self.db.add_user(&account_name(&bot.name)?, &login, now())?;
+                Ok(())
+            }
+        }
+    }
+
     /// Deletes an account that is in no game, taking it out of the lobby.
     fn delete_account(&self, id: &str) -> Result<()> {
         let mut state = lock(&self.state);
@@ -527,6 +558,41 @@ mod tests {
         ] {
             assert!(account_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_declared_bot_is_made_for_its_owner_and_takes_the_key_in_its_file() {
+        use super::super::{Arena, DeclaredBot};
+        let arena = Arena::open(Default::default(), Default::default()).unwrap();
+        let owner = (arena.db)
+            .add_user("Ada", &Login::Password(hash_password("pw").unwrap()), 0)
+            .unwrap();
+        arena.db.add_user("Bo", &Login::Guest, 0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        let bot = |name: &str| DeclaredBot {
+            name: name.into(),
+            owner: "Ada".into(),
+            key_file: file.clone(),
+        };
+        std::fs::write(&file, "dk_first-key-of-the-bot\n").unwrap();
+        arena.declare_bot(&bot("Ada Bot")).unwrap();
+        let ident = arena.identify("dk_first-key-of-the-bot").unwrap();
+        let made = arena.db.user(&ident.user).unwrap().unwrap();
+        assert_eq!(
+            (made.name.as_str(), made.owner()),
+            ("Ada Bot", Some(owner.id.as_str()))
+        );
+        std::fs::write(&file, "dk_second-key-of-the-bot").unwrap();
+        arena.declare_bot(&bot("Ada Bot")).unwrap();
+        assert!(arena.identify("dk_first-key-of-the-bot").is_none());
+        assert_eq!(
+            arena.identify("dk_second-key-of-the-bot").unwrap().user,
+            made.id
+        );
+        assert!(arena.declare_bot(&bot("Bo")).is_err());
+        std::fs::write(&file, "short").unwrap();
+        assert!(arena.declare_bot(&bot("Ada Bot")).is_err());
     }
 
     #[test]
