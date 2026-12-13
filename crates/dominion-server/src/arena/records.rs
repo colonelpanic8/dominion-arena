@@ -395,7 +395,30 @@ impl Arena {
         let user = q.user.as_deref().map(|name| self.named(name)).transpose()?;
         let setups = lock(&self.state).house.setups();
         let complete = |g: &mut PastGame| complete_agents(std::slice::from_mut(g), &setups);
+        let boards = q
+            .boards
+            .as_deref()
+            .map(serde_json::from_str::<StatsQuery>)
+            .transpose()
+            .map_err(|_| Error::BadRequest("Invalid board filters".into()))?;
+        let accept = |g: &PastGame| {
+            crate::stats::flow::matches(
+                g,
+                q.style.as_deref(),
+                q.user.as_deref(),
+                q.model.as_deref(),
+                boards.as_ref(),
+            )
+        };
+        let enrich = |games: &mut [PastGame]| self.db.add_flows(games);
         let ask = Ask {
+            accept: Some(&accept),
+            enrich: if q.style.is_some() {
+                Some(&enrich)
+            } else {
+                None
+            },
+
             user: user.as_ref().map(|u| u.id.as_str()),
             venue: q.venue,
             rated: q.rated,
@@ -413,6 +436,9 @@ impl Arena {
         let mut page = self
             .history
             .find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))?;
+        if q.style.is_none() {
+            enrich(&mut page.games)?;
+        }
         self.add_usage(&mut page.games)?;
         Ok(page)
     }
@@ -741,6 +767,7 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
     // A game made directly has accounts only in the seats the server's agents played.
     let agents = record.players.iter().any(|p| p.kind.is_some());
     PastGame {
+        flow: None,
         usage: vec![],
         venue,
         arranged: match record.source {

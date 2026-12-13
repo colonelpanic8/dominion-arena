@@ -1424,6 +1424,14 @@ pub enum Venue {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryQuery {
+    /// Game highlight or Action pattern, scoped to the selected account for seat patterns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Serialized StatsQuery when following a filtered comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boards: Option<String>,
     /// Games this account played.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
@@ -1518,6 +1526,8 @@ pub enum Arranged {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PastGame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<crate::stats::GameFlow>,
     /// Published model usage, grouped by seat, role and model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<crate::transcript::SeatUsage>,

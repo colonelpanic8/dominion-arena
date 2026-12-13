@@ -61,6 +61,7 @@ impl HistoryParams {
             vs: self.vs,
             vs_model: self.vs_model,
             player: self.player,
+            ..Default::default()
         }
     }
 }

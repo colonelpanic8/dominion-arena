@@ -1144,6 +1144,16 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
     assert!(ada_stats.field_playstyle.is_some());
     assert!(ada_stats.cards.iter().any(|c| c.card == "Village"));
 
+    let history = finished(&arena, None, 10).unwrap();
+    let flow = history.games[0].flow.as_ref().unwrap();
+    assert_eq!(flow.seats.len(), 2);
+    assert!(global.playstyle.economy.coin_turns > 0);
+    let filter = HistoryQuery {
+        style: Some(flow.matchup.unwrap().key().into()),
+        ..Default::default()
+    };
+    assert_eq!(arena.history(&filter).unwrap().games[0].id, game);
+
     // A legacy skip must remain retryable, even across several failed repairs.
     use dominion_server::hub::ActivityError;
     use std::fs;
@@ -1178,6 +1188,11 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
     assert_eq!(arena.index_game_stats().unwrap(), 0);
     let restored = arena.global_stats(&StatsQuery::default()).unwrap();
     assert_eq!(restored.playstyle.seat_games, 2);
+    assert_eq!(restored.playstyle.economy, global.playstyle.economy);
+    assert_eq!(
+        arena.history(&filter).unwrap().games[0].flow.as_ref(),
+        Some(flow)
+    );
 
     // Simulate a legacy DB without cached game_stats, then verify index_game_stats rebuilds it.
     drop(arena);

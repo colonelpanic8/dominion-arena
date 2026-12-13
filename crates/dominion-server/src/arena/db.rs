@@ -1303,6 +1303,32 @@ impl Db {
         self.transaction(|tx| set_game_stats_in(tx, game_id, version, activity))
     }
 
+    pub(super) fn add_flows(&self, games: &mut [dominion_protocol::lobby::PastGame]) -> Result<()> {
+        let rows = {
+            let conn = lock(&self.conn);
+            let mut query =
+                conn.prepare_cached("SELECT stats FROM game_stats WHERE game=?1 AND version=?2")?;
+            games
+                .iter()
+                .map(|game| {
+                    query
+                        .query_row(params![game.id, crate::stats::STATS_VERSION], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .optional()
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (game, row) in games.iter_mut().zip(rows) {
+            let activity = row.and_then(|json| serde_json::from_str(&json).ok());
+            let flow = crate::stats::flow::summarize(game, activity.as_ref());
+            if !flow.seats.is_empty() || !flow.highlights.is_empty() {
+                game.flow = Some(flow);
+            }
+        }
+        Ok(())
+    }
+
     /// Cached [`crate::stats::GameActivity`] rows at exact `version`, keyed by game id.
     /// Reads raw JSON strings under the SQLite lock and parses them only after releasing it.
     pub fn game_stats_map(
