@@ -22,9 +22,9 @@ use dominion_protocol::api::{
 };
 use dominion_protocol::lobby::{
     BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
-    HistoryQuery, Invite, JoinTable, Leaderboard, LeaderboardQuery, Lobby, LobbyChange,
-    MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile,
-    QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
+    HistoryQuery, Invite, JoinTable, Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby,
+    LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
+    OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
@@ -143,6 +143,7 @@ pub fn router(
         .route("/users/{name}/opponents", get(opponents))
         .route("/users/{name}/stats", get(player_stats))
         .route("/leaderboard", get(leaderboard))
+        .route("/leaderboard/visibility", put(set_leaderboard_visibility))
         .route("/stats", get(global_stats))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
@@ -1827,6 +1828,17 @@ async fn leaderboard(State(api): State<Api>, q: Queried<LeaderboardQuery>) -> Js
     let q = query(q)?;
     let arena = api.arena.clone();
     Ok(axum::Json(blocking(move || arena.leaderboard(&q)).await?))
+}
+
+async fn set_leaderboard_visibility(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<StatusCode> {
+    let ident = api.signed_in(&headers)?;
+    let change: LeaderboardVisibility = body(&req)?;
+    blocking(move || api.arena.set_leaderboard_visibility(&ident, &change)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn opponents(

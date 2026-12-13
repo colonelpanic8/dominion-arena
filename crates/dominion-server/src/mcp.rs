@@ -19,7 +19,9 @@ use axum::http::request::Parts;
 use dominion_agent::{AgentView, Answer, WayChoice};
 use dominion_engine::PlayerId;
 use dominion_protocol::api::DealRequest;
-use dominion_protocol::lobby::{ChatKind, MatchRequest, MyGame, Opponents, QueueState, SeatKind};
+use dominion_protocol::lobby::{
+    ChatKind, LeaderboardVisibility, MatchRequest, MyGame, Opponents, QueueState, SeatKind,
+};
 use futures_util::FutureExt;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -1554,7 +1556,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Get the Arena leaderboard of rated players, best first. Filter with `only` (`people`, `machines`, `agents`, `bots`) and `limit`."
+        description = "Get the Arena leaderboard of rated players, best first. Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
     )]
     async fn leaderboard(
         &self,
@@ -1564,6 +1566,34 @@ impl Session {
             Ok(board) => {
                 let (value, text) = browse::render_leaderboard(&board);
                 Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Show or hide one account on the shared Arena leaderboard without changing games or ratings. Requires an admin's Arena session as the HTTP bearer token on this request."
+    )]
+    async fn set_leaderboard_visibility(
+        &self,
+        Parameters(change): Parameters<LeaderboardVisibility>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ident = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| crate::http::bearer(&parts.headers))
+            .and_then(|token| self.arena.identify(token));
+        let Some(ident) = ident else {
+            return Ok(failure("send an Arena admin session as the bearer token"));
+        };
+        match self.arena.set_leaderboard_visibility(&ident, &change) {
+            Ok(()) => {
+                let state = if change.visible { "visible" } else { "hidden" };
+                Ok(structured(
+                    serde_json::json!(change),
+                    format!("{} is {state} on the leaderboard.", change.name),
+                ))
             }
             Err(e) => Ok(failure(e.to_string())),
         }
@@ -2107,6 +2137,7 @@ mod tests {
             "game_recording",
             "game_history",
             "leaderboard",
+            "set_leaderboard_visibility",
             "player_profile",
             "head_to_head",
             "global_stats",
@@ -2673,6 +2704,8 @@ mod tests {
 
         let board = session
             .leaderboard(Parameters(LeaderboardParams {
+                include_hidden: false,
+                offset: 0,
                 only: None,
                 limit: Some(10),
             }))

@@ -3,18 +3,17 @@
 //! here, their record, their games).
 
 use super::history::{GameBrowser, rival_route, seat_of};
-use super::who::{
-    Face, SeatIcon, agent_caption, agent_title, caption, effort_title, model_title, seat_lines,
-};
-use super::{Fieldset, LobbyFrame, Oval, Tab};
+use super::who::{Face, SeatIcon, agent_title, caption, leaderboard_lines, seat_lines};
+use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
+use crate::account::use_account;
 use crate::api;
 use crate::app::Route;
 use crate::rating::{OnlineRatingCard, OnlineRatingSelect, RecordedLevelCard};
 use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
-    Beyond, Leader, Leaderboard, Matchup, OfficialPlayer, OfficialSkill, PastGame, PlayedBy,
-    Profile, Ranked, RecordedLevels, Sitter, UserKind,
+    Beyond, Leader, Leaderboard, LeaderboardVisibility, Matchup, OfficialPlayer, OfficialSkill,
+    PastGame, PlayedBy, Profile, Ranked, RecordedLevels, Sitter, UserKind,
 };
 
 const OFFICIAL_TITLE: &str =
@@ -43,8 +42,35 @@ const RANKED: [(Option<Ranked>, &str, &str); 5] = [
 
 #[component]
 pub fn LeaderboardTab() -> Element {
+    const PAGE: usize = 50;
     let mut only = use_signal(|| None::<Ranked>);
-    let board = use_resource(move || async move { api::leaderboard(only()).await });
+    let account = use_account();
+    let admin = move || account.me.read().as_ref().is_some_and(|me| me.admin);
+    let mut edit = use_signal(|| false);
+    let managing = admin() && edit();
+    let mut show_hidden = use_signal(|| false);
+    let mut offset = use_signal(|| 0u32);
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(String::new);
+    let mut board = use_resource(move || {
+        let include = show_hidden() || (edit() && admin());
+        let (only, offset) = (only(), offset());
+        async move { api::leaderboard(only, include, offset, PAGE + 1).await }
+    });
+    let change = move |request: LeaderboardVisibility| {
+        if saving() {
+            return;
+        }
+        saving.set(true);
+        error.set(String::new());
+        spawn(async move {
+            match api::set_leaderboard_visibility(&request).await {
+                Ok(()) => board.restart(),
+                Err(e) => error.set(e.message),
+            }
+            saving.set(false);
+        });
+    };
     // dominion.games' board is offered when this server keeps an official account.
     let official = use_resource(|| async { api::online_accounts().await });
     let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
@@ -76,21 +102,86 @@ pub fn LeaderboardTab() -> Element {
                                         active: only() == r,
                                         title,
                                         "data-ranked": "{label}",
-                                        onclick: move |_| only.set(r),
+                                        onclick: move |_| { offset.set(0); only.set(r); },
                                         "{label}"
                                     }
                                 }
                             }
+                            if !managing {
+                                Oval {
+                                    active: show_hidden(),
+                                    onclick: move |_| { offset.set(0); show_hidden.toggle(); },
+                                    "Show hidden"
+                                }
+                            }
+                            if admin() {
+                                Oval {
+                                    active: managing,
+                                    onclick: move |_| { offset.set(0); error.set(String::new()); edit.toggle(); },
+                                    "Manage visibility"
+                                }
+                            }
+                        }
+                        if managing {
+                            p { class: "lb-note", "Choose which accounts everyone sees by default. Changes save immediately. Ratings and games stay intact." }
+                        }
+                        if !error().is_empty() {
+                            p { class: "lb-error", role: "alert", "{error}" }
                         }
                         match &*board.read() {
                             None => rsx! {},
                             Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
                             Some(Ok(Leaderboard { players })) => rsx! {
-                                Standings { players: players.clone(), filtered: only().is_some() }
+                                if managing {
+                                    div { class: "lb-list lb-board-list",
+                                        if players.is_empty() {
+                                            p { class: "lb-note", "No rated players in this group." }
+                                        }
+                                        for p in players.iter().take(PAGE) {
+                                            VisibilityRow { key: "{p.user.name}", leader: p.clone(), saving: saving(), onchange: change }
+                                        }
+                                    }
+                                } else {
+                                    Standings { players: players.iter().take(PAGE).cloned().collect(), filtered: only().is_some() }
+                                }
+                                if offset() > 0 || players.len() > PAGE {
+                                    div { class: "lb-history-filters lb-board-filters",
+                                        button { class: "lb-button lb-stone", disabled: offset() == 0,
+                                            onclick: move |_| offset.set(offset().saturating_sub(PAGE as u32)), "Previous" }
+                                        button { class: "lb-button lb-stone", disabled: players.len() <= PAGE,
+                                            onclick: move |_| offset.set(offset() + PAGE as u32), "Next" }
+                                    }
+                                }
                             },
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn VisibilityRow(
+    leader: Leader,
+    saving: bool,
+    onchange: EventHandler<LeaderboardVisibility>,
+) -> Element {
+    let name = leader.user.name;
+    let games = leader.rating.games;
+    let visible = !leader.hidden;
+    rsx! {
+        label { class: "lb-board-visibility",
+            span { class: "lb-board-text",
+                strong { "{name}" }
+                if let Some(agent) = leader.agent {
+                    span { class: "lb-caption", "{agent_title(&agent)}" }
+                }
+            }
+            span { class: "lb-board-num", if games == 1 { "1 game" } else { "{games} games" } }
+            span { if visible { "Shown" } else { "Hidden" } }
+            Switch { on: visible, fixed: saving,
+                onclick: move |_| onchange.call(LeaderboardVisibility { name: name.clone(), visible: !visible })
             }
         }
     }
@@ -120,9 +211,9 @@ fn Standings(players: Vec<Leader>, filtered: bool) -> Element {
         }
         div { class: "lb-list lb-board-list",
             if players.is_empty() && filtered {
-                p { class: "lb-note", "No rated players of this kind yet." }
+                p { class: "lb-note", "No rated players to show in this group." }
             } else if players.is_empty() {
-                p { class: "lb-note", "Nobody has played a rated game yet. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
+                p { class: "lb-note", "No rated players to show. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
             }
             for p in players.iter() {
                 Standing { key: "{p.user.name}", leader: p.clone(), class: line, scale, official }
@@ -174,6 +265,7 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
         user,
         rating,
         agent,
+        hidden,
     } = leader;
     let place = match rank {
         1 => "lb-board-rank first",
@@ -182,11 +274,10 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
         _ => "lb-board-rank",
     };
     let (title, effort, caption) = match &agent {
-        Some(a) => (
-            model_title(a),
-            a.effort.as_deref().map(effort_title),
-            agent_caption(&user.name, a),
-        ),
+        Some(a) => {
+            let lines = leaderboard_lines(&user.name, a);
+            (lines.title, lines.effort, lines.caption)
+        }
         None => {
             let caption = match (user.kind, &user.owner) {
                 (UserKind::Registered, _) => "Registered player".to_string(),
@@ -234,7 +325,10 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
                             span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
                         }
                     }
-                    span { class: "lb-caption lb-board-caption", "{caption}" }
+                    span { class: "lb-caption lb-board-caption",
+                        if hidden { strong { "Hidden" } if !caption.is_empty() { " · " } }
+                        "{caption}"
+                    }
                 }
             }
             span { class: "lb-board-rating", title: "{r} ± {d}: 95% likely {lo:.0} – {hi:.0}",

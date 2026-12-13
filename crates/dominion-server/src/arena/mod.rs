@@ -83,9 +83,11 @@ pub struct Settings {
     pub registration: bool,
     /// People can play without an account.
     pub guests: bool,
-    /// The registered accounts, by name, that make invite codes. While there are any,
+    /// Registered accounts that manage invites and leaderboard visibility. While there are any,
     /// an invite code lets someone register without `registration`.
     pub admins: Vec<String>,
+    pub leaderboard_file: Option<std::path::PathBuf>,
+    pub leaderboard_hidden: Vec<String>,
     /// The Banned cards list of anyone who hasn't set their own.
     pub banned_cards: Vec<String>,
     pub timing: Timing,
@@ -135,6 +137,8 @@ impl Default for Settings {
             registration: true,
             guests: true,
             admins: vec![],
+            leaderboard_file: None,
+            leaderboard_hidden: vec![],
             banned_cards: vec![],
             timing: Timing::default(),
             max_games: crate::hub::DEFAULT_MAX_GAMES,
@@ -318,6 +322,7 @@ pub struct Arena {
     history: history::HistoryModel,
     /// Which of the official accounts' games have recordings to replay.
     official_replays: Arc<OnceLock<official::Replayable>>,
+    leaderboard: Mutex<records::Visibility>,
     settings: Settings,
     state: Mutex<State>,
     /// Bumped whenever what `Arena::lobby` returns may have changed.
@@ -406,6 +411,7 @@ impl Arena {
             db,
             history,
             official_replays,
+            leaderboard: Mutex::new(records::Visibility::load(&settings)?),
             settings,
             state: Mutex::default(),
             lobby: watch::channel(0).0,

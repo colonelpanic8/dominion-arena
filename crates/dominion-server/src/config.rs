@@ -142,9 +142,12 @@ pub struct Config {
     pub registration: Option<bool>,
     /// Whether people can play without an account, as guests (default true).
     pub guests: Option<bool>,
-    /// Registered accounts, by name, that make invite codes in the Account tab (default
-    /// none). An invite code lets someone register even with `registration = false`.
+    /// Registered accounts that manage invites and leaderboard visibility.
     pub admins: Option<Vec<String>>,
+    /// Initial exclusions until the leaderboard file exists.
+    #[serde(default)]
+    pub leaderboard_hidden: Vec<String>,
+    pub leaderboard_file: Option<PathBuf>,
     /// The most games in progress at once (default 1000).
     pub max_games: Option<usize>,
     /// Days an unfinished game nobody plays is hosted before it is moved to `expired/`
@@ -430,6 +433,10 @@ impl Config {
             registration: self.registration.unwrap_or(true),
             guests: self.guests.unwrap_or(true),
             admins: self.admins.clone().unwrap_or_default(),
+            leaderboard_hidden: self.leaderboard_hidden.clone(),
+            leaderboard_file: self.leaderboard_file.clone().or_else(|| {
+                Some(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("dominion/leaderboard.toml"))
+            }),
             banned_cards: self.banned_cards.clone().unwrap_or_default(),
             timing: crate::hub::Timing {
                 away: minutes(self.away_minutes.unwrap_or(DEFAULT_AWAY_MINUTES)),
