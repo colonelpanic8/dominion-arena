@@ -1562,7 +1562,9 @@ impl Hub {
     /// snapshot (`<id>.json` or `expired/<id>.json`), without polluting the archive cache.
     pub fn game_activity(&self, id: &str) -> Result<crate::stats::GameActivity, ActivityError> {
         if let Ok(game) = self.game(id) {
-            return Ok(crate::stats::extract(lock(&game.table).game()));
+            let table = lock(&game.table);
+            let watchable = lock(&game.meta).watchable;
+            return Ok(self.activity(&table, watchable, true));
         }
         let store = self.store.as_ref().ok_or(ActivityError::Missing)?;
         if id_number(id).is_none_or(|n| format!("g{n}") != id) {
@@ -1574,10 +1576,52 @@ impl Hub {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(ActivityError::Read(e)),
             };
-            let (table, _, _) = persistence::decode(&bytes, id).map_err(ActivityError::Invalid)?;
-            return Ok(crate::stats::extract(table.game()));
+            let (table, _, meta) =
+                persistence::decode(&bytes, id).map_err(ActivityError::Invalid)?;
+            return Ok(self.activity(&table, meta.watchable, true));
         }
         Err(ActivityError::Missing)
+    }
+
+    fn activity(
+        &self,
+        table: &Table,
+        watchable: bool,
+        backfill: bool,
+    ) -> crate::stats::GameActivity {
+        let mut activity = crate::stats::extract(table.game());
+        activity.watchable = watchable;
+        let supply = table
+            .game()
+            .piles()
+            .iter()
+            .filter(|p| p.in_supply)
+            .map(|p| p.card.name())
+            .collect();
+        let file = self.store.as_ref().and_then(|s| s.stream_file(table.id()));
+        if table.written().is_none()
+            && let Some((path, encoding)) = &file
+            && let Ok(bytes) = fs::read(path)
+            && let Ok(events) = check_reconstructed(*encoding, &bytes, table)
+        {
+            crate::stats::flow::enrich(&mut activity, &events, &supply);
+        } else if let Ok((stream, mut events)) = persistence::recorded_events(file, table)
+            && !matches!(stream, Stream::Off)
+        {
+            events.extend_from_slice(table.unwritten());
+            crate::stats::flow::enrich(&mut activity, &events, &supply);
+        } else if backfill {
+            // Only replay old answer histories on the background indexer.
+            if let Ok(Ok(copy)) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.rerecorded()))
+                && copy.recording_stopped().is_none()
+                && dominion_engine::logs_agree(table.game().log(), copy.game().log())
+                && copy.game().outcome() == table.game().outcome()
+            {
+                crate::stats::flow::enrich(&mut activity, copy.unwritten(), &supply);
+            }
+        }
+        activity
     }
 
     /// The seat `token` claims in game `id`.
@@ -2371,10 +2415,10 @@ impl Hub {
         committed?;
         game.since.store(now, Ordering::Relaxed);
         game.version.send_modify(|v| *v += 1);
-        Ok(Self::end_record(game, table))
+        Ok(self.end_record(game, table))
     }
 
-    fn end_record(game: &Hosted, table: &Table) -> Option<Ended> {
+    fn end_record(&self, game: &Hosted, table: &Table) -> Option<Ended> {
         if !table.is_over() {
             return None;
         }
@@ -2388,12 +2432,12 @@ impl Hub {
         let view = table.view(PlayerId(0));
         Some(Ended {
             id: table.id().into(),
+            activity: Some(self.activity(table, meta.watchable, false)),
             meta,
             seed: table.game().config().seed,
             setup: crate::setup_cards::setup_cards(&view),
             emptied: crate::setup_cards::emptied(&view),
             info: view.game,
-            activity: Some(crate::stats::extract(table.game())),
         })
     }
 
@@ -2904,7 +2948,7 @@ impl Hub {
             .filter_map(|g| {
                 let table = lock(&g.table);
                 g.require_durable(&table).ok()?;
-                Self::end_record(g, &table)
+                self.end_record(g, &table)
             })
             .collect()
     }

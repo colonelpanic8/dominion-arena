@@ -31,6 +31,13 @@ pub enum Route {
     Stats { player: Option<String> },
     #[route("/history")]
     History {},
+    #[route("/history/:pattern?:focus&:model&:boards")]
+    PatternHistory {
+        pattern: String,
+        focus: Option<String>,
+        model: Option<String>,
+        boards: Option<String>,
+    },
     #[route("/account")]
     Account {},
     #[route("/invite/:code")]
@@ -176,6 +183,24 @@ fn Stats(player: Option<String>) -> Element {
 #[component]
 fn History() -> Element {
     rsx! { crate::lobby::HistoryTab {} }
+}
+
+#[component]
+fn PatternHistory(
+    pattern: String,
+    focus: Option<String>,
+    model: Option<String>,
+    boards: Option<String>,
+) -> Element {
+    rsx! {
+        crate::lobby::HistoryTab {
+            key: "{pattern}-{focus:?}-{model:?}-{boards:?}",
+            pattern,
+            focus,
+            model,
+            boards,
+        }
+    }
 }
 
 #[component]

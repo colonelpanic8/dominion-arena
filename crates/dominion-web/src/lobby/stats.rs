@@ -375,7 +375,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                             },
                                         }
                                     },
-                                    StatsSubTab::Playstyles => rsx! { profiles::Playstyles { stats } },
+                                    StatsSubTab::Playstyles => rsx! { profiles::Playstyles { stats, query:query() } },
                                     StatsSubTab::Usage => rsx! {
                                         div { class: "lb-stats-scroll",
                                             super::usage::UsageReport { usage: stats.usage.clone(), games: stats.overview.games }

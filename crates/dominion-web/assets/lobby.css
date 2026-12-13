@@ -2720,3 +2720,57 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   .lb-style-who { display: flex; flex-wrap: wrap; justify-content: space-between; grid-column: 1/-1; margin-top: .45rem; font-size: .88rem; }
   .lb-style-fingerprint { gap: .72rem .55rem; font-size: .78rem; grid-template-columns: 5.6rem repeat(var(--columns),minmax(0,1fr)); }
 }
+
+/* History · adjacent bars share the same own-turn index. */
+.lb-matchup { color: var(--gold-pale); }
+.lb-turns {
+  display: grid;
+  gap: .65rem;
+  grid-template-columns: minmax(0, 1fr);
+  flex: none;
+  font: .86rem/1.4 var(--ui);
+  font-variant-numeric: tabular-nums;
+}
+.lb-turns .lb-actions-head strong { font-size: 1.05rem; }
+.lb-turns .lb-multibutton { justify-content: start; }
+.lb-turns .lb-oval { font-size: .87rem; margin: 0; padding: .4em .8em; }
+.lb-turn-key { display: flex; flex-wrap: wrap; gap: .25rem 1rem; color: var(--text-soft); }
+.lb-turn-key b, .lb-turn-readout b { color: var(--tone); }
+.lb-turn-scroll { overflow-x: auto; padding: 1.35rem .2rem 1.55rem 2rem; }
+.lb-turn-plot { display: flex; position: relative; height: clamp(10rem, 22vh, 17rem); }
+.lb-turn-rule {
+  position: absolute;
+  inset-inline: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--text-muted) 45%, transparent);
+  line-height: 0;
+  text-indent: -1.85rem;
+  color: var(--text-muted);
+}
+.lb-turn-rule.guide { color: var(--gold-pale); border-bottom: 1px dashed var(--line); }
+.lb-turn-group {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  gap: 1px;
+  flex: 1;
+  border: 0;
+  padding: 0 clamp(2px, .5cqw, 5px);
+  background: none;
+  font: inherit;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.lb-turn-group[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+.lb-turn-group:focus-visible { outline: 1px solid var(--gold); }
+.lb-turn-lane { position: relative; flex: 1; max-width: 1.65rem; color: var(--tone); }
+.lb-turn-lane i { position: absolute; inset-inline: 0; background: var(--tone); min-height: 2px; }
+.lb-turn-lane i.unknown { background: color-mix(in srgb, var(--tone) 50%, transparent); }
+.lb-turn-lane em { display: block; background: repeating-linear-gradient(135deg, transparent 0 2px, var(--panel-2) 2px 4px); }
+.lb-turn-lane b, .lb-turn-index { position: absolute; left: 50%; transform: translateX(-50%); }
+.lb-turn-lane b { bottom: 100%; }
+.lb-turn-index { top: calc(100% + .25rem); font-size: .78rem; }
+.lb-turn-readout { display: flex; gap: 1em; color: var(--text-soft); overflow-wrap: anywhere; }
+.lb-turn-readout strong { color: var(--gold-pale); flex: none; }

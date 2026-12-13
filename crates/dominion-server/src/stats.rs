@@ -14,17 +14,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 mod actions;
+mod economy;
+pub(crate) mod flow;
 
 /// Version stored alongside each serialized [`GameActivity`] in `game_stats`. Bump when
 /// changing what [`extract`] writes so old rows are re-indexed and never mixed with current
 /// rows.
-pub const STATS_VERSION: i32 = 4;
+pub const STATS_VERSION: i32 = 5;
 
 /// Compact per-game activity extracted from an engine [`Game`] at game end (or backfilled
 /// from a saved snapshot). Stored in SQLite so stats queries never re-read game files.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameActivity {
+    /// Whether individual turns can be published in History.
+    #[serde(default)]
+    pub watchable: bool,
     pub seats: Vec<SeatActivity>,
 }
 
@@ -70,6 +75,10 @@ pub struct SeatActivity {
     /// Action cards played on each of this seat's turns (Turn 1 at index 0, Turn 2 at index 1, ...).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions_by_turn: Vec<u32>,
+    #[serde(default)]
+    pub output: Vec<dominion_protocol::stats::TurnOutput>,
+    #[serde(default)]
+    pub off_turn_gains: u32,
     /// Maximum Action cards played in a single turn.
     #[serde(default)]
     pub peak_actions_turn: u32,
@@ -159,6 +168,7 @@ fn extract_log(mut seats: Vec<SeatActivity>, log: &[LogEvent]) -> GameActivity {
         if let Some(idx) = owner
             && let Some(s) = seats.get_mut(idx)
         {
+            s.output.last_mut().unwrap().vp = *vp as u32;
             s.actions_by_turn.push(*actions);
             s.peak_actions_turn = s.peak_actions_turn.max(*actions);
             s.peak_buys_turn = s.peak_buys_turn.max(*buys);
@@ -186,6 +196,7 @@ fn extract_log(mut seats: Vec<SeatActivity>, log: &[LogEvent]) -> GameActivity {
                 );
                 let idx = player.index();
                 if idx < n {
+                    seats[idx].output.push(Default::default());
                     current_turn[idx] = *turn;
                     turn_owner = Some(idx);
                 } else {
@@ -209,16 +220,24 @@ fn extract_log(mut seats: Vec<SeatActivity>, log: &[LogEvent]) -> GameActivity {
                 let idx = player.index();
                 if let Some(s) = seats.get_mut(idx) {
                     *s.gained.entry(card.name().to_string()).or_insert(0) += 1;
+                    if turn_owner == Some(idx) {
+                        s.output
+                            .last_mut()
+                            .unwrap()
+                            .gained
+                            .push(card.name().to_string());
+                    } else if turn_owner.is_some() {
+                        s.off_turn_gains += 1;
+                    }
+                    if turn_owner == Some(idx)
+                        && matches!(card, Card::Province | Card::Colony)
+                        && s.first_province_turn.is_none()
+                    {
+                        s.first_province_turn = Some(s.output.len() as u32);
+                    }
                     let t = current_turn[idx];
-                    if t > 0 {
-                        if matches!(card, Card::Province | Card::Colony)
-                            && s.first_province_turn.is_none()
-                        {
-                            s.first_province_turn = Some(t);
-                        }
-                        if *card == Card::Duchy && s.first_duchy_turn.is_none() {
-                            s.first_duchy_turn = Some(t);
-                        }
+                    if t > 0 && *card == Card::Duchy && s.first_duchy_turn.is_none() {
+                        s.first_duchy_turn = Some(t);
                     }
                     if turn_owner == Some(idx) && card.def().vp > 0 {
                         turn_vp_gained += i32::from(card.def().vp);
@@ -254,6 +273,7 @@ fn extract_log(mut seats: Vec<SeatActivity>, log: &[LogEvent]) -> GameActivity {
                 }
                 if let Some(s) = seats.get_mut(player.index()) {
                     s.trashed += 1;
+                    s.output.last_mut().unwrap().trashed += 1;
                     if is_junk(*card) {
                         s.trashed_junk += 1;
                     }
@@ -283,7 +303,10 @@ fn extract_log(mut seats: Vec<SeatActivity>, log: &[LogEvent]) -> GameActivity {
         &mut seats,
     );
 
-    GameActivity { seats }
+    GameActivity {
+        seats,
+        watchable: false,
+    }
 }
 
 fn is_junk(card: Card) -> bool {
@@ -1103,6 +1126,7 @@ struct PlaystyleAcc {
     final_deck: u64,
     shuffles: u64,
     actions: actions::Actions,
+    economy: economy::Accumulator,
     matchups: actions::Matchups,
     multi_buy_turns: u64,
     megaturn_games: u32,
@@ -1258,6 +1282,7 @@ impl PlaystyleAcc {
         self.final_deck += u64::from(seat.final_deck);
         self.shuffles += u64::from(seat.shuffles);
         self.actions.add(game, player, seat);
+        self.economy.add(seat);
         self.multi_buy_turns += u64::from(seat.multi_buy_turns);
         if seat.megaturns > 0 {
             self.megaturn_games += 1;
@@ -1333,6 +1358,7 @@ impl PlaystyleAcc {
                 unbounded: self.alt_vp_unbounded.finish(),
             },
             action_matchups: self.matchups.finish(),
+            economy: self.economy.finish(),
             ..Default::default()
         };
         self.actions.finish(&mut stats);
@@ -1820,6 +1846,7 @@ pub fn compute_global(
                 high_action_rate: style.high_action_rate(),
                 action_progress: style.action_progress,
                 engine: style.engine,
+                economy: style.economy,
                 action_trajectories: style.action_trajectories,
                 avg_peak_actions_turn: style.avg_peak_actions_turn,
                 median_peak_actions_turn: style.median_peak_actions_turn,
@@ -2054,6 +2081,7 @@ mod tests {
 
     fn base_game(id: &str, reason: &str, emptied: &[&str], players: Vec<PastPlayer>) -> PastGame {
         PastGame {
+            flow: None,
             usage: vec![],
             id: id.into(),
             venue: Venue::Arena,
@@ -2207,6 +2235,7 @@ mod tests {
                 (
                     id.to_string(),
                     GameActivity {
+                        watchable: true,
                         seats: vec![SeatActivity {
                             seat: 1,
                             actions_by_turn: vec![0, 0, 1, 1, 1, peak],
@@ -2403,7 +2432,16 @@ mod tests {
         }
         assert!(table.is_over());
 
-        let act = extract(table.game());
+        let mut act = extract(table.game());
+        let recorded = table.rerecorded().unwrap();
+        let supply = table
+            .game()
+            .piles()
+            .iter()
+            .filter(|p| p.in_supply)
+            .map(|p| p.card.name())
+            .collect();
+        flow::enrich(&mut act, recorded.unwritten(), &supply);
         assert_eq!(act.seats.len(), 2);
         for s in &act.seats {
             assert!(!s.bought.is_empty(), "seat {} should have buys", s.seat);
@@ -2416,6 +2454,20 @@ mod tests {
             let total_bought: u32 = s.bought.values().sum();
             let total_gained: u32 = s.gained.values().sum();
             assert!(total_gained >= total_bought);
+            assert_eq!(s.output.len(), s.actions_by_turn.len());
+            assert!(s.output[0].coins.is_some_and(|n| (2..=5).contains(&n)));
+            assert_eq!(
+                s.output.iter().filter_map(|t| t.purchased).sum::<u32>(),
+                total_bought
+            );
+            assert_eq!(
+                s.output.iter().filter_map(|t| t.supply_gains).sum::<u32>(),
+                total_gained
+            );
+            assert_eq!(
+                s.output.iter().filter_map(|t| t.net).sum::<i32>(),
+                s.final_deck as i32 - 10
+            );
             assert_eq!(s.score(), table.game().score(PlayerId(s.seat)));
             assert_eq!(s.alt_vp(), 0);
         }
@@ -2477,6 +2529,7 @@ mod tests {
             (
                 "g1".to_string(),
                 GameActivity {
+                    watchable: true,
                     seats: vec![
                         seat(0, 3, &[("Province", 12), ("Gardens", 4)]),
                         seat(1, 0, &[("Province", 18)]),
@@ -2486,6 +2539,7 @@ mod tests {
             (
                 "g2".to_string(),
                 GameActivity {
+                    watchable: true,
                     seats: vec![
                         seat(0, 5, &[("Estate", 3), ("Province", 6)]),
                         seat(1, 2, &[("Province", 12), ("Curse", -1)]),
@@ -2621,6 +2675,7 @@ mod tests {
                 (
                     g.id.clone(),
                     GameActivity {
+                        watchable: true,
                         seats: vec![
                             SeatActivity::default(),
                             SeatActivity {
@@ -2704,6 +2759,7 @@ mod tests {
         );
         g1.kingdom[1] = "Knights".into();
         let a1 = GameActivity {
+            watchable: true,
             seats: vec![
                 SeatActivity {
                     seat: 0,
@@ -2870,6 +2926,65 @@ mod tests {
         approx(ada_village.field_bought_rate, 0.0); // Bob didn't buy Village!
     }
     #[test]
+    fn history_matches_the_selected_seat_and_board() {
+        let mut g = base_game(
+            "g",
+            "provinces-gone",
+            &["Province"],
+            vec![
+                seat_player(1, "Ada", 30, 1, 11, false, None),
+                seat_player(0, "Bob", 28, 2, 11, false, None),
+            ],
+        );
+        let act = GameActivity {
+            watchable: true,
+            seats: vec![
+                SeatActivity {
+                    seat: 0,
+                    actions_by_turn: vec![0, 6, 7, 9],
+                    ..Default::default()
+                },
+                SeatActivity {
+                    seat: 1,
+                    actions_by_turn: vec![0, 1, 0],
+                    ..Default::default()
+                },
+            ],
+        };
+        let mut hidden = act.clone();
+        hidden.watchable = false;
+        assert!(flow::summarize(&g, Some(&hidden)).seats.is_empty());
+        g.flow = Some(flow::summarize(&g, Some(&act)));
+        for key in ["close", "asymmetric", "engine-punished", "low"] {
+            assert!(flow::matches(&g, Some(key), Some("Ada"), None, None));
+        }
+        assert!(!flow::matches(
+            &g,
+            Some("repeated-highs"),
+            Some("Ada"),
+            None,
+            None
+        ));
+        assert!(flow::matches(
+            &g,
+            Some("repeated-highs"),
+            Some("Bob"),
+            None,
+            None
+        ));
+        assert!(!flow::matches(
+            &g,
+            Some("low"),
+            Some("Ada"),
+            None,
+            Some(&StatsQuery {
+                players: Some(3),
+                ..Default::default()
+            })
+        ));
+    }
+
+    #[test]
     fn observed_turns_include_extra_and_final_turns_but_exclude_off_turn_plays() {
         let old: SeatActivity = serde_json::from_str(r#"{"seat":0,"actionsPlayed":4}"#).unwrap();
         assert!(old.actions_by_turn.is_empty());
@@ -2896,12 +3011,25 @@ mod tests {
                 play(0, Card::Copper),
                 turn(1, 1),
                 play(0, Card::Village),
+                LogEvent::Gained {
+                    player: PlayerId(0),
+                    card: Card::Curse,
+                    to: dominion_engine::Dest::Discard,
+                },
                 turn(0, 2),
+                LogEvent::Gained {
+                    player: PlayerId(0),
+                    card: Card::Province,
+                    to: dominion_engine::Dest::Discard,
+                },
                 play(0, Card::ThroneRoom),
                 play(0, Card::Smithy),
                 play(0, Card::Smithy),
             ],
         );
+        assert_eq!(act.seats[0].off_turn_gains, 1);
+        assert_eq!(act.seats[0].output[1].gained, ["Province"]);
+        assert_eq!(act.seats[0].output[1].vp, 6);
         assert_eq!(act.seats[0].actions_played, 4);
         assert_eq!(act.seats[0].actions_by_turn, [0, 3]);
         assert_eq!(act.seats[1].actions_by_turn, [0]);
@@ -2968,6 +3096,7 @@ mod tests {
             acts.insert(
                 id,
                 GameActivity {
+                    watchable: true,
                     seats: vec![
                         SeatActivity {
                             seat: 1,
