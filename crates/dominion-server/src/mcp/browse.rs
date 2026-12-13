@@ -68,6 +68,12 @@ impl HistoryParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LeaderboardParams {
+    /// Include accounts hidden from the default leaderboard.
+    #[serde(default)]
+    pub include_hidden: bool,
+    /// Skip this many ranked accounts.
+    #[serde(default)]
+    pub offset: u32,
     /// Filter rankings: `"people"`, `"machines"`, `"agents"`, or `"bots"`. Omit for all.
     pub only: Option<Ranked>,
     /// Maximum players to return (default 50).
@@ -77,7 +83,9 @@ pub struct LeaderboardParams {
 impl LeaderboardParams {
     pub fn into_query(self) -> LeaderboardQuery {
         LeaderboardQuery {
-            limit: Some(self.limit.unwrap_or(50).clamp(1, 500)),
+            include_hidden: self.include_hidden,
+            offset: self.offset,
+            limit: self.limit,
             only: self.only,
         }
     }
@@ -301,7 +309,7 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
     for l in &board.players {
         let _ = writeln!(
             text,
-            "  #{:<3} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T)",
+            "  #{:<3} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T){}",
             l.rank,
             l.user.name,
             l.rating.rating,
@@ -310,6 +318,7 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
             l.rating.wins,
             l.rating.games.saturating_sub(l.rating.wins + l.rating.ties),
             l.rating.ties,
+            if l.hidden { " [hidden]" } else { "" },
         );
     }
     let value = serde_json::to_value(board).expect("Leaderboard serializes");

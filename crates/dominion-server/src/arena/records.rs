@@ -8,9 +8,9 @@ use crate::hub::{Ended, Hub, lock, now_ms};
 use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    KeptAccount, Leader, Leaderboard, LeaderboardQuery, OfficialName, OfficialPlayer, PastGame,
-    PastPlayer, PlayedBy, Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter,
-    Source, UserKind, Venue,
+    KeptAccount, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility, OfficialName,
+    OfficialPlayer, PastGame, PastPlayer, PlayedBy, Profile, RecordPlayer, RecordedLevel,
+    RecordedLevels, SeatAgent, Sitter, Source, UserKind, Venue,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -21,7 +21,82 @@ use std::sync::Arc;
 /// the anchors' ratings: closer than that, they can't tell a slope.
 const ANCHOR_DEVIATION: f64 = 100.0;
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Visibility {
+    hidden: Vec<String>,
+}
+
+impl Visibility {
+    pub(super) fn load(settings: &super::Settings) -> std::io::Result<Self> {
+        if let Some(path) = &settings.leaderboard_file {
+            match std::fs::read_to_string(path) {
+                Ok(text) => {
+                    return toml::from_str(&text)
+                        .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Self {
+            hidden: settings.leaderboard_hidden.clone(),
+        })
+    }
+
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        temp.write_all(
+            toml::to_string(self)
+                .map_err(std::io::Error::other)?
+                .as_bytes(),
+        )?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(())
+    }
+}
+
 impl Arena {
+    pub fn set_leaderboard_visibility(
+        &self,
+        ident: &super::Ident,
+        change: &LeaderboardVisibility,
+    ) -> Result<()> {
+        if ident.agent || !self.is_admin(&self.user(&ident.user)?) {
+            return Err(Error::Forbidden(
+                "only admins can change leaderboard visibility".into(),
+            ));
+        }
+        let user = self.named(&change.name)?;
+        let key = user.name.to_lowercase();
+        let mut current = lock(&self.leaderboard);
+        let hidden = current
+            .hidden
+            .iter()
+            .any(|name| name.trim().to_lowercase() == key);
+        if hidden != change.visible {
+            return Ok(());
+        }
+        let mut next = current.clone();
+        next.hidden.retain(|name| name.trim().to_lowercase() != key);
+        if !change.visible {
+            next.hidden.push(user.name);
+        }
+        if let Some(path) = &self.settings.leaderboard_file {
+            next.save(path)
+                .map_err(|e| Error::Storage(format!("saving leaderboard visibility: {e}")))?;
+        }
+        *current = next;
+        Ok(())
+    }
+
     /// Writes an ended game's record and counts it for its players, all or nothing. A
     /// game played only by seat tokens leaves none.
     pub(super) fn record(&self, ended: Ended) {
@@ -364,7 +439,17 @@ impl Arena {
     /// The rated players `q` asks for, best first.
     pub fn leaderboard(&self, q: &LeaderboardQuery) -> Result<Leaderboard> {
         let limit = q.limit.unwrap_or(50).clamp(1, 200);
-        let leaders = self.db.leaders(q.only, limit)?;
+        let hidden: Vec<_> = lock(&self.leaderboard)
+            .hidden
+            .iter()
+            .map(|n| n.trim().to_lowercase())
+            .collect();
+        let excluded = if q.include_hidden {
+            &[][..]
+        } else {
+            &hidden[..]
+        };
+        let leaders = self.db.leaders(q.only, limit, q.offset, excluded)?;
         let scale = self.skill_scale();
         let setups = lock(&self.state).house.setups();
         let mut players = vec![];
@@ -387,7 +472,8 @@ impl Arena {
                 _ => None,
             };
             players.push(Leader {
-                rank: i as u32 + 1,
+                rank: q.offset + i as u32 + 1,
+                hidden: q.include_hidden && hidden.contains(&u.name.to_lowercase()),
                 user: self.user_ref(u),
                 rating: u.rating_info(scale.as_ref()),
                 agent,

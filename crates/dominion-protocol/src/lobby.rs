@@ -1351,6 +1351,9 @@ pub struct Sitter {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Leader {
+    /// Omitted from the default standings.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
     pub rank: u32,
     pub user: UserRef,
     /// Over rated games only.
@@ -1365,6 +1368,16 @@ pub struct Leader {
 #[serde(rename_all = "camelCase")]
 pub struct Leaderboard {
     pub players: Vec<Leader>,
+}
+
+/// Set one account's visibility on the shared Arena leaderboard.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LeaderboardVisibility {
+    /// Exact Arena account name, matched case-insensitively.
+    pub name: String,
+    pub visible: bool,
 }
 
 /// Which players a leaderboard ranks.
@@ -1386,6 +1399,10 @@ pub enum Ranked {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaderboardQuery {
+    #[serde(default)]
+    pub include_hidden: bool,
+    #[serde(default)]
+    pub offset: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     /// Only these players, ranked among themselves; everyone otherwise.

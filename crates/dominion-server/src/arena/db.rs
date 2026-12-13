@@ -1047,7 +1047,13 @@ impl Db {
     }
 
     /// The rated accounts, best first.
-    pub fn leaders(&self, only: Option<Ranked>, limit: usize) -> Result<Vec<User>> {
+    pub fn leaders(
+        &self,
+        only: Option<Ranked>,
+        limit: usize,
+        offset: u32,
+        excluded: &[String],
+    ) -> Result<Vec<User>> {
         let conn = lock(&self.conn);
         let only = match only {
             None => "",
@@ -1057,10 +1063,13 @@ impl Db {
             Some(Ranked::Bots) => " AND kind = 'bot' AND owner IS NOT NULL",
         };
         let sql = format!(
-            "SELECT {USER} FROM users WHERE rated_games > 0{only} ORDER BY rating DESC LIMIT ?1"
+            "SELECT {USER} FROM users WHERE rated_games > 0{only} \
+             AND name_key NOT IN (SELECT value FROM json_each(?1)) \
+             ORDER BY rating DESC, id LIMIT ?2 OFFSET ?3"
         );
         let mut query = conn.prepare_cached(&sql)?;
-        let rows = query.query_map([limit as i64], read_user)?;
+        let keys = serde_json::to_string(excluded).expect("account names serialize");
+        let rows = query.query_map(params![keys, limit as i64, offset], read_user)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
