@@ -17,6 +17,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 mod actions;
+mod profiles;
 
 const VENUES: [(Option<Venue>, &str); 3] = [
     (None, "All"),
@@ -38,6 +39,7 @@ enum StatsSubTab {
     Overview,
     Cards,
     Players,
+    Playstyles,
     Usage,
 }
 
@@ -272,7 +274,8 @@ pub fn StatsTab(player: Option<String>) -> Element {
             StatsSubTab::Overview => 0,
             StatsSubTab::Cards => 1,
             StatsSubTab::Players => 2,
-            StatsSubTab::Usage => 3,
+            StatsSubTab::Playstyles => 3,
+            StatsSubTab::Usage => 4,
         }
     };
 
@@ -287,6 +290,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                 "Overview".to_string(),
                                 "Card Meta".to_string(),
                                 "Players & Agents".to_string(),
+                                "Playstyles".to_string(),
                                 "Model usage".to_string(),
                             ],
                             on: tab_on,
@@ -294,7 +298,8 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                 sub.set(match i {
                                     1 => StatsSubTab::Cards,
                                     2 => StatsSubTab::Players,
-                                    3 => StatsSubTab::Usage,
+                                    3 => StatsSubTab::Playstyles,
+                                    4 => StatsSubTab::Usage,
                                     _ => StatsSubTab::Overview,
                                 });
                                 if viewing {
@@ -370,6 +375,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                             },
                                         }
                                     },
+                                    StatsSubTab::Playstyles => rsx! { profiles::Playstyles { stats } },
                                     StatsSubTab::Usage => rsx! {
                                         div { class: "lb-stats-scroll",
                                             super::usage::UsageReport { usage: stats.usage.clone(), games: stats.overview.games }
@@ -1172,11 +1178,6 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
         })
         .collect();
 
-    let chart_max = rows
-        .iter()
-        .flat_map(|r| &r.action_progress)
-        .map(|p| p.q3)
-        .fold(1.0, f64::max);
     rows.sort_by(|a, b| {
         let ord = match sort_col {
             PlayerSort::Rating => cmp_opt_f64(a.rating, b.rating, asc),
@@ -1256,7 +1257,7 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
         div { class: "lb-stats-table-wrap",
             div { class: "lb-stats-grid lb-stats-players-grid lb-stats-head",
                 span { "Player" }
-                span { title: "Median Actions and middle 50% by sixth of the game, same scale for every row", "Action curve" }
+                span { title: "Median Actions by sixth of the game. Brighter cells indicate more Actions, up to six.", "Playstyle" }
                 span { class: "lb-stats-sort num", onclick: move |_| toggle(PlayerSort::Rating), "Rating{arrow(PlayerSort::Rating)}" }
                 span { class: "lb-stats-sort num", onclick: move |_| toggle(PlayerSort::Games), "Games{arrow(PlayerSort::Games)}" }
                 span { class: "lb-stats-sort num", title: "Score rate (ties count as 0.5)", onclick: move |_| toggle(PlayerSort::WinRate), "Win %{arrow(PlayerSort::WinRate)}" }
@@ -1303,7 +1304,7 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
                                         span { class: "lb-stats-card-meta", "{caption}" }
                                     }
                                 }
-                                {actions::mini(&p.action_progress, chart_max)}
+                                {profiles::strip(p)}
                                 span { class: "num", "{fmt_num(p.rating, 0)}" }
                                 span { class: "num", title: "{p.wins}–{p.losses}–{p.ties}", "{p.games}" }
                                 span { class: "num", class: if p.games < 10 { "lb-stats-muted" }, "{fmt_pct_val(p.win_rate)}" }

@@ -16,6 +16,18 @@ fn median3(turns: &[u32]) -> u32 {
     sorted[1]
 }
 
+fn sustained(turns: &[u32]) -> bool {
+    turns.iter().filter(|&&v| v >= HIGH).nth(2).is_some()
+}
+
+fn distribution(turn: &[f64]) -> [u32; 5] {
+    let mut counts = [0; 5];
+    for count in turn {
+        counts[[3., 6., 10., 15.].partition_point(|v| v <= count)] += 1;
+    }
+    counts
+}
+
 fn classify(turns: &[u32]) -> Option<ActionPattern> {
     let peak = *turns.iter().max()?;
     if peak <= 2 {
@@ -36,7 +48,7 @@ fn classify(turns: &[u32]) -> Option<ActionPattern> {
             return Some(LateSurge);
         }
     }
-    Some(if turns.iter().filter(|&&v| v >= HIGH).count() >= 3 {
+    Some(if sustained(turns) {
         RepeatedHighs
     } else {
         BriefBurst
@@ -96,6 +108,7 @@ fn points(bins: impl IntoIterator<Item = Vec<f64>>, minimum: usize) -> Vec<TurnA
 pub(super) struct Actions {
     greening: GreeningTiming,
     peaks: Vec<f64>,
+    sustained: u32,
     turns: Vec<Vec<f64>>,
     progress: [Vec<f64>; 6],
     patterns: BTreeMap<ActionPattern, Record>,
@@ -112,6 +125,7 @@ impl Actions {
             .entry(pattern)
             .or_default()
             .add(Some(seat_outcome(&game.players, player).1));
+        self.sustained += u32::from(sustained(turns));
         self.peaks.push(f64::from(*turns.iter().max().unwrap()));
         if turns.len() > self.turns.len() {
             self.turns.resize_with(turns.len(), Vec::new);
@@ -174,7 +188,16 @@ impl Actions {
         all.sort_unstable_by(f64::total_cmp);
         out.actions_played_per_turn = Some(all.iter().sum::<f64>() / all.len() as f64);
         out.median_actions_played_per_turn = Some(quantile(&all, 0.5));
-        out.action_turns = points(self.turns, 10.max(self.peaks.len().div_ceil(5)));
+        let minimum = 10.max(self.peaks.len().div_ceil(5));
+        out.engine.peak_p90 = quantile(&self.peaks, 0.9);
+        out.engine.sustained = self.sustained;
+        out.engine.turns = self
+            .turns
+            .iter()
+            .take_while(|v| v.len() >= minimum)
+            .map(|v| distribution(v))
+            .collect();
+        out.action_turns = points(self.turns, minimum);
         out.action_progress = points(self.progress, 1);
         out.action_trajectories = PATTERNS
             .into_iter()
@@ -296,6 +319,18 @@ mod tests {
     }
 
     #[test]
+    fn buckets_partition_turns_and_sustained_includes_late_surges() {
+        assert_eq!(
+            distribution(&[0., 1., 2., 3., 5., 6., 9., 10., 14., 15., 64.]),
+            [3, 2, 2, 2, 2]
+        );
+        let turns = [0, 0, 1, 6, 7, 8];
+        assert_eq!(classify(&turns), Some(LateSurge));
+        assert!(sustained(&turns));
+        assert!(!sustained(&turns[..5]));
+    }
+
+    #[test]
     fn raw_turns_require_ten_and_twenty_percent_without_padding() {
         for (n, cutoff) in [(9, 10), (50, 10), (51, 11)] {
             let actions = Actions {
@@ -305,6 +340,8 @@ mod tests {
             };
             let mut stats = PlaystyleStats::default();
             actions.finish(&mut stats);
+            assert_eq!(stats.engine.turns.len(), stats.action_turns.len());
+            assert_eq!(stats.engine.peak_p90, 8.);
             if n < cutoff {
                 assert!(stats.action_turns.is_empty());
             } else {

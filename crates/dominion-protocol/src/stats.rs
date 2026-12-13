@@ -298,10 +298,24 @@ impl GreeningTiming {
     }
 }
 
+/// Per-turn counts share the raw curve's sample cutoff and start at turn one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStats {
+    /// Mutually exclusive Action counts: 0–2, 3–5, 6–9, 10–14 and 15+.
+    pub turns: Vec<[u32; 5]>,
+    /// 90th percentile of each seat's best turn.
+    pub peak_p90: f64,
+    /// Seats with at least three 6+ turns, including surges and tapers.
+    pub sustained: u32,
+}
+
 /// Playstyle & deck-construction metrics computed from recorded game logs (`game_stats`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaystyleStats {
+    #[serde(default)]
+    pub engine: EngineStats,
     /// Number of games (or player-seats, globally) with detailed activity data.
     pub detailed_games: u32,
     /// Total seat-games aggregated (equals `detailed_games` for a player; sum of seats
@@ -560,6 +574,10 @@ pub struct PlayerCardStat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerComparisonRow {
+    #[serde(default)]
+    pub engine: EngineStats,
+    #[serde(default)]
+    pub action_trajectories: Vec<ActionStat>,
     pub user: UserRef,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<SeatAgent>,
