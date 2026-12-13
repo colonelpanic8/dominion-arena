@@ -9,7 +9,7 @@ use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
     Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
 };
-use dominion_protocol::stats::{BoardTerm, GlobalStats, PlayerStats, StatsQuery};
+use dominion_protocol::stats::{AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -440,6 +440,25 @@ fn fmt_pct(v: Option<f64>) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+fn write_alt_vp(text: &mut String, alt: &AltVpStats) {
+    for (label, g) in [("bounded", &alt.bounded), ("unbounded", &alt.unbounded)] {
+        if g.seat_games == 0 {
+            continue;
+        }
+        let _ = writeln!(
+            text,
+            "  alt VP on {label} boards ({} seats): altVP/g={} tokens/g={} share={} scoring={} leaderWin={} (n={})",
+            g.seat_games,
+            fmt_opt(g.alt_vp_per_game, ""),
+            fmt_opt(g.vp_tokens_per_game, ""),
+            fmt_pct(g.alt_vp_share),
+            fmt_pct(g.scoring_rate),
+            fmt_pct(g.leader_win_rate),
+            g.leader_games,
+        );
+    }
+}
+
 pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Value, String) {
     let top_cards = top_cards.unwrap_or(DEFAULT_STATS_CARDS).min(200);
     let o = &stats.overview;
@@ -470,6 +489,7 @@ pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Va
             fmt_opt(ps.final_deck_size, ""),
             fmt_opt(ps.avg_first_province_turn, ""),
         );
+        write_alt_vp(&mut text, &ps.alt_vp);
     }
     if !stats.players.is_empty() {
         text.push_str("  top players:\n");
@@ -562,6 +582,7 @@ pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Va
             fmt_opt(ps.final_deck_size, ""),
             fmt_pct(ps.megaturn_rate),
         );
+        write_alt_vp(&mut text, &ps.alt_vp);
     }
     if !stats.cards.is_empty() && top_cards > 0 {
         let _ = writeln!(

@@ -5,9 +5,9 @@
 use dominion_engine::{Card, Counter, Event as LogEvent, Game, Kind, PlayerId, TrashedFrom, Types};
 use dominion_protocol::lobby::{PastGame, PastPlayer, PlayedBy, SeatAgent, UserRef, Venue};
 use dominion_protocol::stats::{
-    BoardTagInfo, BoardTerm, CardStat, FilterRecord, FilterRecords, GameShapeStats, GlobalStats,
-    PlayerCardStat, PlayerComparisonRow, PlayerStats, PlaystyleStats, StatsQuery, TypeShare,
-    UsageStats,
+    AltVpGroup, AltVpStats, BoardTagInfo, BoardTerm, CardStat, FilterRecord, FilterRecords,
+    GameShapeStats, GlobalStats, PlayerCardStat, PlayerComparisonRow, PlayerStats, PlaystyleStats,
+    StatsQuery, TypeShare, UsageStats,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 /// Version stored alongside each serialized [`GameActivity`] in `game_stats`. Bump when
 /// changing what [`extract`] writes so old rows are re-indexed and never mixed with current
 /// rows.
-pub const STATS_VERSION: i32 = 2;
+pub const STATS_VERSION: i32 = 3;
 
 /// Compact per-game activity extracted from an engine [`Game`] at game end (or backfilled
 /// from a saved snapshot). Stored in SQLite so stats queries never re-read game files.
@@ -86,6 +86,32 @@ pub struct SeatActivity {
     /// VP tokens held at game end.
     #[serde(default)]
     pub vp_tokens: i32,
+    /// VP each card name or landscape scored at game end, VP tokens aside
+    /// ([`Game::score_parts`]). Sources scoring 0 are left out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scored: BTreeMap<String, i32>,
+}
+
+impl SeatActivity {
+    /// VP tokens plus what alternative VP sources scored (see [`alt_vp_class`]).
+    pub fn alt_vp(&self) -> i32 {
+        let idx = card_index();
+        self.vp_tokens
+            + self
+                .scored
+                .iter()
+                .filter(|(name, _)| {
+                    idx.get(name)
+                        .is_some_and(|c| idx.tags.get(&c).is_some_and(|b| b & TAG_ALT_VP != 0))
+                })
+                .map(|(_, vp)| vp)
+                .sum::<i32>()
+    }
+
+    /// The seat's whole score.
+    pub fn score(&self) -> i32 {
+        self.vp_tokens + self.scored.values().sum::<i32>()
+    }
 }
 
 /// Extracts [`GameActivity`] from a finished (or in-progress) engine [`Game`].
@@ -98,6 +124,12 @@ pub fn extract(game: &Game) -> GameActivity {
                 seat: i as u8,
                 final_deck: game.player(p).owned().count() as u32,
                 vp_tokens: game.player(p).vp_tokens,
+                scored: game
+                    .score_parts(p)
+                    .into_iter()
+                    .filter(|part| part.vp != 0)
+                    .map(|part| (part.card.name().to_string(), part.vp))
+                    .collect(),
                 ..SeatActivity::default()
             }
         })
@@ -254,6 +286,9 @@ pub const BOARD_TAGS: &[(&str, &str)] = &[
     ("plus-buy", "+Buy"),
     ("village", "Village"),
     ("curser", "Curser"),
+    ("alt-vp", "Alt VP"),
+    ("alt-vp-bounded", "Bounded alt VP"),
+    ("alt-vp-unbounded", "Unbounded alt VP"),
     ("colonies", "Colonies"),
     ("shelters", "Shelters"),
     ("landscapes", "Landscapes"),
@@ -263,6 +298,9 @@ const TAG_TRASHING: u8 = 1 << 0;
 const TAG_PLUS_BUY: u8 = 1 << 1;
 const TAG_VILLAGE: u8 = 1 << 2;
 const TAG_CURSER: u8 = 1 << 3;
+const TAG_ALT_VP_BOUNDED: u8 = 1 << 4;
+const TAG_ALT_VP_UNBOUNDED: u8 = 1 << 5;
+const TAG_ALT_VP: u8 = TAG_ALT_VP_BOUNDED | TAG_ALT_VP_UNBOUNDED;
 
 #[derive(Clone)]
 struct CardMeta {
@@ -331,6 +369,23 @@ fn card_index() -> &'static CardIndex {
             }
             tags.insert(c, bits);
             potion_cost.insert(c, has_potion);
+        }
+
+        // Heirlooms and side piles (Pasture, Demesne) score for the card that brings them.
+        let alt_vp: Vec<(Card, u8)> = Card::ALL
+            .iter()
+            .map(|&c| {
+                let related = c.related();
+                let bits = related
+                    .heirloom
+                    .iter()
+                    .chain(related.piles)
+                    .fold(0, |bits, r| bits | tags.get(r).copied().unwrap_or(0));
+                (c, bits & TAG_ALT_VP)
+            })
+            .collect();
+        for (c, bits) in alt_vp {
+            *tags.entry(c).or_default() |= bits;
         }
 
         CardIndex {
@@ -414,7 +469,75 @@ fn compute_card_tag_bits(c: Card) -> u8 {
     if card_has_curser(c) {
         bits |= TAG_CURSER;
     }
+    match alt_vp_class(c) {
+        Some(AltVp::Bounded) => bits |= TAG_ALT_VP_BOUNDED,
+        Some(AltVp::Unbounded) => bits |= TAG_ALT_VP_UNBOUNDED,
+        None => {}
+    }
     bits
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AltVp {
+    /// Its total is capped by a pile or a pool fixed at setup.
+    Bounded,
+    /// A repeatable VP token source that can keep scoring until the game ends.
+    Unbounded,
+}
+
+/// Whether `c` scores VP other than the basic Victory cards and Curses. Penalties
+/// (Wall, Wolf Den, Bandit Fort, Miserable) are not alternative VP.
+fn alt_vp_class(c: Card) -> Option<AltVp> {
+    match c {
+        Card::Monument
+        | Card::Bishop
+        | Card::Goons
+        | Card::Collection
+        | Card::ChariotRace
+        | Card::Plunder
+        | Card::Temple
+        | Card::WildHunt
+        | Card::FarmersMarket
+        | Card::Conquest
+        | Card::Wedding
+        | Card::Tomb => Some(AltVp::Unbounded),
+        // Tokens from a Landmark's pool, or capped by the piles they need.
+        Card::Aqueduct
+        | Card::Arena
+        | Card::Basilica
+        | Card::Baths
+        | Card::Battlefield
+        | Card::Colonnade
+        | Card::DefiledShrine
+        | Card::Labyrinth
+        | Card::MountainPass
+        | Card::Emporium
+        | Card::Groundskeeper
+        | Card::Sacrifice
+        | Card::Ritual
+        | Card::Triumph
+        | Card::Dominate
+        | Card::SaltTheEarth
+        | Card::Investment
+        // Scored at the end from what players own.
+        | Card::Fountain
+        | Card::Keep
+        | Card::Museum
+        | Card::Obelisk
+        | Card::Orchard
+        | Card::Palace
+        | Card::Tower
+        | Card::TriumphalArch
+        | Card::PlateauShepherds => Some(AltVp::Bounded),
+        _ if c.kind() == Kind::Card
+            && !c.is_basic()
+            && c.is(Types::VICTORY)
+            && !c.is(Types::SHELTER) =>
+        {
+            Some(AltVp::Bounded)
+        }
+        _ => None,
+    }
 }
 
 /// True when `c` lets a player trash cards from their own deck/hand/discard/play (not
@@ -565,6 +688,15 @@ pub fn board_tags_of(game: &PastGame) -> Vec<&'static str> {
     }
     if bits & TAG_CURSER != 0 {
         tags.push("curser");
+    }
+    if bits & TAG_ALT_VP != 0 {
+        tags.push("alt-vp");
+    }
+    if bits & TAG_ALT_VP_BOUNDED != 0 {
+        tags.push("alt-vp-bounded");
+    }
+    if bits & TAG_ALT_VP_UNBOUNDED != 0 {
+        tags.push("alt-vp-unbounded");
     }
     if has_colonies(game) {
         tags.push("colonies");
@@ -971,6 +1103,79 @@ struct PlaystyleAcc {
     landscape_eligible_seats: u32,
     landscape_used_seats: u32,
     type_counts: [u64; 8],
+    alt_vp_bounded: AltVpAcc,
+    alt_vp_unbounded: AltVpAcc,
+}
+
+#[derive(Default)]
+struct AltVpAcc {
+    seat_games: u32,
+    alt_vp: i64,
+    vp_tokens: i64,
+    total_vp: i64,
+    scoring_seats: u32,
+    leader_games: u32,
+    leader_score: f64,
+}
+
+impl AltVpAcc {
+    fn add(
+        &mut self,
+        game: &PastGame,
+        player: &PastPlayer,
+        act: &GameActivity,
+        seat: &SeatActivity,
+    ) {
+        let alt_vp = seat.alt_vp();
+        self.seat_games += 1;
+        self.alt_vp += i64::from(alt_vp);
+        self.vp_tokens += i64::from(seat.vp_tokens);
+        self.total_vp += i64::from(seat.score());
+        if alt_vp > 0 {
+            self.scoring_seats += 1;
+        }
+        let best_other = act
+            .seats
+            .iter()
+            .filter(|s| s.seat != seat.seat)
+            .map(SeatActivity::alt_vp)
+            .max();
+        if alt_vp > 0 && best_other.is_some_and(|other| alt_vp > other) {
+            self.leader_games += 1;
+            self.leader_score += seat_outcome(&game.players, player).1;
+        }
+    }
+
+    fn finish(self) -> AltVpGroup {
+        let n = self.seat_games;
+        AltVpGroup {
+            seat_games: n,
+            alt_vp_per_game: mean(self.alt_vp as f64, n),
+            vp_tokens_per_game: mean(self.vp_tokens as f64, n),
+            alt_vp_share: (self.total_vp > 0).then(|| self.alt_vp as f64 / self.total_vp as f64),
+            scoring_rate: ratio(self.scoring_seats, n),
+            leader_win_rate: mean(self.leader_score, self.leader_games),
+            leader_games: self.leader_games,
+        }
+    }
+}
+
+/// The kind of alt VP a board offers: unbounded if any source is.
+fn board_alt_vp(game: &PastGame) -> Option<AltVp> {
+    let idx = card_index();
+    let bits = game
+        .kingdom
+        .iter()
+        .chain(&game.landscapes)
+        .filter_map(|name| idx.get(name))
+        .fold(0, |bits, c| bits | idx.tags.get(&c).copied().unwrap_or(0));
+    if bits & TAG_ALT_VP_UNBOUNDED != 0 {
+        Some(AltVp::Unbounded)
+    } else if bits & TAG_ALT_VP_BOUNDED != 0 {
+        Some(AltVp::Bounded)
+    } else {
+        None
+    }
 }
 
 impl PlaystyleAcc {
@@ -978,9 +1183,22 @@ impl PlaystyleAcc {
         self.detailed_games += 1;
     }
 
-    fn add_seat(&mut self, game: &PastGame, player: &PastPlayer, seat: &SeatActivity) {
+    fn add_seat(
+        &mut self,
+        game: &PastGame,
+        player: &PastPlayer,
+        act: &GameActivity,
+        seat: &SeatActivity,
+    ) {
         let idx = card_index();
         let decided = is_decided(classify_ending(game));
+        if decided {
+            match board_alt_vp(game) {
+                Some(AltVp::Bounded) => self.alt_vp_bounded.add(game, player, act, seat),
+                Some(AltVp::Unbounded) => self.alt_vp_unbounded.add(game, player, act, seat),
+                None => {}
+            }
+        }
         self.seat_games += 1;
         let mut distinct_piles: BTreeSet<Card> = BTreeSet::new();
         let mut used_landscape = seat.ways_used > 0;
@@ -1105,6 +1323,10 @@ impl PlaystyleAcc {
             avg_first_duchy_turn: mean_u64(self.first_duchy_sum, self.first_duchy_n),
             landscape_use_rate: ratio(self.landscape_used_seats, self.landscape_eligible_seats),
             type_shares,
+            alt_vp: AltVpStats {
+                bounded: self.alt_vp_bounded.finish(),
+                unbounded: self.alt_vp_unbounded.finish(),
+            },
         }
     }
 }
@@ -1502,7 +1724,7 @@ pub fn compute_global(
             playstyle.add_game_mark();
             for player in &game.players {
                 if let Some(seat) = act.seats.iter().find(|s| s.seat == player.seat) {
-                    playstyle.add_seat(game, player, seat);
+                    playstyle.add_seat(game, player, act, seat);
                 }
             }
         }
@@ -1536,7 +1758,7 @@ pub fn compute_global(
                 && let Some(seat) = act.seats.iter().find(|s| s.seat == player.seat)
             {
                 entry.1.add_game_mark();
-                entry.1.add_seat(game, player, seat);
+                entry.1.add_seat(game, player, act, seat);
             }
         }
     }
@@ -1702,7 +1924,7 @@ pub fn compute_player(
         }
         field_playstyle.add_game_mark();
         for &(player, seat) in &other_seats {
-            field_playstyle.add_seat(game, player, seat);
+            field_playstyle.add_seat(game, player, act, seat);
         }
         for (card_name, buyable) in board_entries(game) {
             if !buyable {
@@ -1737,7 +1959,7 @@ pub fn compute_player(
             && let Some(seat) = act.seats.iter().find(|s| s.seat == me.seat)
         {
             playstyle.add_game_mark();
-            playstyle.add_seat(game, me, seat);
+            playstyle.add_seat(game, me, act, seat);
             for (card_name, buyable) in board_entries(game) {
                 if !buyable {
                     continue;
@@ -2146,7 +2368,106 @@ mod tests {
             let total_bought: u32 = s.bought.values().sum();
             let total_gained: u32 = s.gained.values().sum();
             assert!(total_gained >= total_bought);
+            assert_eq!(s.score(), table.game().score(PlayerId(s.seat)));
+            assert_eq!(s.alt_vp(), 0);
         }
+    }
+
+    #[test]
+    fn alt_vp_boards_split_bounded_from_unbounded_scoring() {
+        let board = |id: &str, kingdom: &[&str], landscapes: &[&str], players| {
+            let mut g = base_game(id, "provinces-gone", &["Province"], players);
+            g.kingdom = kingdom.iter().map(|&k| k.into()).collect();
+            g.landscapes = landscapes.iter().map(|&l| l.into()).collect();
+            g
+        };
+        let alt_tags = |kingdom: &[&str], landscapes: &[&str]| -> Vec<&str> {
+            board_tags_of(&board("g", kingdom, landscapes, vec![]))
+                .into_iter()
+                .filter(|t| t.starts_with("alt-vp"))
+                .collect()
+        };
+        let bounded = ["alt-vp", "alt-vp-bounded"];
+        assert!(alt_tags(&["Village"], &["Wall", "Bandit Fort"]).is_empty());
+        assert_eq!(alt_tags(&["Castles"], &[]), bounded);
+        assert_eq!(alt_tags(&["Shepherd"], &[]), bounded);
+        assert_eq!(alt_tags(&["Village"], &["Basilica"]), bounded);
+        assert_eq!(
+            alt_tags(&["Village"], &["Wedding"]),
+            ["alt-vp", "alt-vp-unbounded"]
+        );
+        assert_eq!(
+            alt_tags(&["Gardens", "Monument"], &[]),
+            ["alt-vp", "alt-vp-bounded", "alt-vp-unbounded"]
+        );
+
+        let seat = |seat, tokens, scored: &[(&str, i32)]| SeatActivity {
+            seat,
+            vp_tokens: tokens,
+            scored: scored.iter().map(|&(c, vp)| (c.into(), vp)).collect(),
+            ..SeatActivity::default()
+        };
+        let gardens = board(
+            "g1",
+            &["Gardens"],
+            &[],
+            vec![
+                seat_player(0, "Ada", 19, 1, 10, false, None),
+                seat_player(1, "Ben", 18, 2, 10, false, None),
+            ],
+        );
+        let monument = board(
+            "g2",
+            &["Gardens", "Monument"],
+            &[],
+            vec![
+                seat_player(0, "Ada", 14, 1, 10, false, None),
+                seat_player(1, "Ben", 13, 2, 10, false, None),
+            ],
+        );
+        let activities = HashMap::from([
+            (
+                "g1".to_string(),
+                GameActivity {
+                    seats: vec![
+                        seat(0, 3, &[("Province", 12), ("Gardens", 4)]),
+                        seat(1, 0, &[("Province", 18)]),
+                    ],
+                },
+            ),
+            (
+                "g2".to_string(),
+                GameActivity {
+                    seats: vec![
+                        seat(0, 5, &[("Estate", 3), ("Province", 6)]),
+                        seat(1, 2, &[("Province", 12), ("Curse", -1)]),
+                    ],
+                },
+            ),
+        ]);
+        let games = [gardens, monument];
+        let stats = compute_global(&games, &activities, &StatsQuery::default(), |_| None);
+        let b = &stats.playstyle.alt_vp.bounded;
+        assert_eq!(b.seat_games, 2);
+        approx(b.alt_vp_per_game, 3.5);
+        approx(b.alt_vp_share, 7.0 / 37.0);
+        approx(b.scoring_rate, 0.5);
+        assert_eq!(b.leader_games, 1);
+        approx(b.leader_win_rate, 1.0);
+        let u = &stats.playstyle.alt_vp.unbounded;
+        assert_eq!(u.seat_games, 2);
+        approx(u.alt_vp_per_game, 3.5);
+        approx(u.vp_tokens_per_game, 3.5);
+        approx(u.alt_vp_share, 7.0 / 27.0);
+        approx(u.scoring_rate, 1.0);
+        assert_eq!(u.leader_games, 1);
+
+        let ben = compute_player("Ben", false, &games, &activities, &StatsQuery::default());
+        approx(ben.playstyle.alt_vp.bounded.alt_vp_per_game, 0.0);
+        approx(ben.playstyle.alt_vp.unbounded.alt_vp_per_game, 2.0);
+        assert_eq!(ben.playstyle.alt_vp.unbounded.leader_games, 0);
+        let field = ben.field_playstyle.unwrap();
+        approx(field.alt_vp.bounded.alt_vp_per_game, 7.0);
     }
 
     #[test]

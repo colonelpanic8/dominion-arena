@@ -20,8 +20,9 @@ pub struct StatsQuery {
     /// Restrict to games with this exact number of players (e.g. 2, 3, 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub players: Option<u8>,
-    /// Board tags (`trashing`, `plus-buy`, `village`, `curser`, `colonies`, `shelters`,
-    /// `landscapes`) every game's board must have, or lack: `tags=trashing,!curser`.
+    /// Board tags (`trashing`, `plus-buy`, `village`, `curser`, `alt-vp`,
+    /// `alt-vp-bounded`, `alt-vp-unbounded`, `colonies`, `shelters`, `landscapes`) every
+    /// game's board must have, or lack: `tags=trashing,!curser`.
     #[serde(
         default,
         alias = "boardTag",
@@ -274,6 +275,49 @@ pub struct PlaystyleStats {
     /// Purchase breakdown by card type.
     #[serde(default)]
     pub type_shares: Vec<TypeShare>,
+    /// Scoring from alternative VP, by the kind of alt VP the board offers.
+    #[serde(default)]
+    pub alt_vp: AltVpStats,
+}
+
+/// Alternative VP is any VP besides Estates, Duchies, Provinces, Colonies and Curses:
+/// VP tokens, other scoring cards and scoring landscapes. Penalties (Wall, Wolf Den,
+/// Bandit Fort, Miserable) are not counted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AltVpStats {
+    /// Boards whose alt VP sources all have a fixed ceiling: Victory piles and Landmark
+    /// pools (Gardens, Island, Basilica, ...).
+    #[serde(default)]
+    pub bounded: AltVpGroup,
+    /// Boards with a repeatable VP token source (Monument, Goons, Wedding, ...).
+    #[serde(default)]
+    pub unbounded: AltVpGroup,
+}
+
+/// Alt VP scored by seats in decided games with detailed data on one kind of board.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AltVpGroup {
+    pub seat_games: u32,
+    /// Average alt VP per seat-game, VP tokens included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_vp_per_game: Option<f64>,
+    /// Average VP tokens per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vp_tokens_per_game: Option<f64>,
+    /// Alt VP as a fraction of all VP scored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_vp_share: Option<f64>,
+    /// Fraction of seat-games scoring any alt VP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoring_rate: Option<f64>,
+    /// Score rate (ties shared) of a seat that scored strictly more alt VP than every
+    /// opponent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_win_rate: Option<f64>,
+    #[serde(default)]
+    pub leader_games: u32,
 }
 
 /// Global meta statistics for a single card or landscape across matching boards.
