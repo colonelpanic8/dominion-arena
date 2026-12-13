@@ -9,7 +9,9 @@ use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
     Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
 };
-use dominion_protocol::stats::{BoardTerm, GlobalStats, PlayerStats, StatsQuery, VersusOutcome};
+use dominion_protocol::stats::{
+    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, VersusOutcome,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -497,6 +499,59 @@ fn fmt_pct(v: Option<f64>) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+fn write_alt_vp(text: &mut String, alt: &AltVpStats) {
+    for (label, g) in [("bounded", &alt.bounded), ("unbounded", &alt.unbounded)] {
+        if g.seat_games == 0 {
+            continue;
+        }
+        let _ = writeln!(
+            text,
+            "  alt VP on {label} boards ({} seats): altVP/g={} tokens/g={} share={} scoring={} leaderWin={} (n={})",
+            g.seat_games,
+            fmt_opt(g.alt_vp_per_game, ""),
+            fmt_opt(g.vp_tokens_per_game, ""),
+            fmt_pct(g.alt_vp_share),
+            fmt_pct(g.scoring_rate),
+            fmt_pct(g.leader_win_rate),
+            g.leader_games,
+        );
+    }
+}
+
+fn render_actions(text: &mut String, ps: &dominion_protocol::stats::PlaystyleStats) {
+    let Some(max) = ps.max_peak_actions_turn else {
+        return;
+    };
+    let _ = writeln!(
+        text,
+        "  own turns median={} peaks median={} mean={} max={max} reached 6+={}",
+        fmt_opt(ps.median_actions_played_per_turn, ""),
+        fmt_opt(ps.median_peak_actions_turn, ""),
+        fmt_opt(ps.avg_peak_actions_turn, ""),
+        fmt_pct(ps.high_action_rate())
+    );
+    for (label, rows) in [
+        ("trajectories", &ps.action_trajectories),
+        ("2p matchups", &ps.action_matchups),
+    ] {
+        let mix = rows
+            .iter()
+            .flat_map(|r| std::iter::once(r).chain(&r.roles))
+            .filter(|r| r.games > 0)
+            .map(|r| {
+                let rate = r
+                    .win_rate
+                    .map(|_| format!(" win {}", fmt_pct(r.win_rate)))
+                    .unwrap_or_default();
+                format!("{} {}{rate}", r.pattern.label(), r.games)
+            })
+            .collect::<Vec<_>>();
+        if !mix.is_empty() {
+            let _ = writeln!(text, "  {label}: {}", mix.join(" | "));
+        }
+    }
+}
+
 pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Value, String) {
     let top_cards = top_cards.unwrap_or(DEFAULT_STATS_CARDS).min(200);
     let o = &stats.overview;
@@ -527,6 +582,8 @@ pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Va
             fmt_opt(ps.final_deck_size, ""),
             fmt_opt(ps.avg_first_province_turn, ""),
         );
+        write_alt_vp(&mut text, &ps.alt_vp);
+        render_actions(&mut text, ps);
     }
     if !stats.players.is_empty() {
         text.push_str("  top players:\n");
@@ -619,6 +676,8 @@ pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Va
             fmt_opt(ps.final_deck_size, ""),
             fmt_pct(ps.megaturn_rate),
         );
+        write_alt_vp(&mut text, &ps.alt_vp);
+        render_actions(&mut text, ps);
     }
     if !stats.cards.is_empty() && top_cards > 0 {
         let _ = writeln!(

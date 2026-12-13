@@ -20,8 +20,9 @@ pub struct StatsQuery {
     /// Restrict to games with this exact number of players (e.g. 2, 3, 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub players: Option<u8>,
-    /// Board tags (`trashing`, `plus-buy`, `village`, `curser`, `colonies`, `shelters`,
-    /// `landscapes`) every game's board must have, or lack: `tags=trashing,!curser`.
+    /// Board tags (`trashing`, `plus-buy`, `village`, `curser`, `alt-vp`,
+    /// `alt-vp-bounded`, `alt-vp-unbounded`, `colonies`, `shelters`, `landscapes`) every
+    /// game's board must have, or lack: `tags=trashing,!curser`.
     #[serde(
         default,
         alias = "boardTag",
@@ -209,6 +210,102 @@ pub struct TypeShare {
     pub share: f64,
 }
 
+/// One own turn or one sixth of game progress. Empty intervals are omitted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnActionPoint {
+    /// One-based turn or interval.
+    pub index: u32,
+    pub n: u32,
+    pub q1: f64,
+    pub median: f64,
+    pub q3: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActionPattern {
+    Low,
+    Modest,
+    Taper,
+    LateSurge,
+    RepeatedHighs,
+    BriefBurst,
+    LowActionMirror,
+    Asymmetric,
+    ParallelBuildup,
+    StaggeredBuildup,
+    OnlyHigh,
+    OnlyLow,
+    Earlier,
+    Later,
+}
+
+impl ActionPattern {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Modest => "Modest",
+            Self::Taper => "Taper",
+            Self::LateSurge => "Late surge",
+            Self::RepeatedHighs => "Repeated highs",
+            Self::BriefBurst => "Brief burst",
+            Self::LowActionMirror => "Low-action mirror",
+            Self::Asymmetric => "Asymmetric",
+            Self::ParallelBuildup => "Parallel buildup",
+            Self::StaggeredBuildup => "Staggered buildup",
+            Self::OnlyHigh => "High-Action seat",
+            Self::OnlyLow => "Low-Action seat",
+            Self::Earlier => "Earlier to 6",
+            Self::Later => "Later to 6",
+        }
+    }
+}
+
+/// An observed seat, with one step per own turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionExample {
+    pub player: String,
+    pub actions: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_province_turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionStat {
+    pub pattern: ActionPattern,
+    pub games: u32,
+    /// Fractional credit for tied wins. Omitted for whole-table outcomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<ActionExample>,
+    /// Seat perspectives within an asymmetric or staggered matchup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<ActionStat>,
+}
+
+/// Timing of the first Province or Colony gain relative to the first six-Action turn.
+/// Seats without either Victory card are outside this sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GreeningTiming {
+    pub before: u32,
+    pub same_turn: u32,
+    pub after: u32,
+    pub never_reached_six: u32,
+}
+
+impl GreeningTiming {
+    pub fn total(self) -> u32 {
+        self.before + self.same_turn + self.after + self.never_reached_six
+    }
+}
+
 /// Playstyle & deck-construction metrics computed from recorded game logs (`game_stats`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,12 +354,21 @@ pub struct PlaystyleStats {
     /// Average shuffles per seat-game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shuffles_per_game: Option<f64>,
-    /// Average Action cards played per turn.
+    /// Mean Action plays across observed own turns, including replays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions_played_per_turn: Option<f64>,
+    /// Median Action cards played on an individual turn across all recorded turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_actions_played_per_turn: Option<f64>,
     /// Average peak Actions played in a single turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avg_peak_actions_turn: Option<f64>,
+    /// Median peak Actions played in a single turn across detailed seat-games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_peak_actions_turn: Option<f64>,
+    /// Maximum peak Actions played in a single turn across detailed seat-games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_peak_actions_turn: Option<u32>,
     /// Average turns with >= 2 buys per seat-game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multi_buy_turns_per_game: Option<f64>,
@@ -282,6 +388,76 @@ pub struct PlaystyleStats {
     /// Purchase breakdown by card type.
     #[serde(default)]
     pub type_shares: Vec<TypeShare>,
+    /// Scoring from alternative VP, by the kind of alt VP the board offers.
+    #[serde(default)]
+    pub alt_vp: AltVpStats,
+    #[serde(default)]
+    pub greening_timing: GreeningTiming,
+    /// Per-seat interval means summarized across seats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_progress: Vec<TurnActionPoint>,
+    /// Unpadded own turns with at least 10 seats and 20% of the starting sample.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_turns: Vec<TurnActionPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_trajectories: Vec<ActionStat>,
+    /// Two-player games with observations for both seats, counted once per game.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_matchups: Vec<ActionStat>,
+}
+
+impl PlaystyleStats {
+    pub fn high_action_rate(&self) -> Option<f64> {
+        let mut total = 0;
+        let mut high = 0;
+        for row in &self.action_trajectories {
+            total += row.games;
+            if !matches!(row.pattern, ActionPattern::Low | ActionPattern::Modest) {
+                high += row.games;
+            }
+        }
+        (total > 0).then(|| f64::from(high) / f64::from(total))
+    }
+}
+
+/// Alternative VP is any VP besides Estates, Duchies, Provinces, Colonies and Curses:
+/// VP tokens, other scoring cards and scoring landscapes. Penalties (Wall, Wolf Den,
+/// Bandit Fort, Miserable) are not counted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AltVpStats {
+    /// Boards whose alt VP sources all have a fixed ceiling: Victory piles and Landmark
+    /// pools (Gardens, Island, Basilica, ...).
+    #[serde(default)]
+    pub bounded: AltVpGroup,
+    /// Boards with a repeatable VP token source (Monument, Goons, Wedding, ...).
+    #[serde(default)]
+    pub unbounded: AltVpGroup,
+}
+
+/// Alt VP scored by seats in decided games with detailed data on one kind of board.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AltVpGroup {
+    pub seat_games: u32,
+    /// Average alt VP per seat-game, VP tokens included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_vp_per_game: Option<f64>,
+    /// Average VP tokens per seat-game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vp_tokens_per_game: Option<f64>,
+    /// Alt VP as a fraction of all VP scored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_vp_share: Option<f64>,
+    /// Fraction of seat-games scoring any alt VP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoring_rate: Option<f64>,
+    /// Score rate (ties shared) of a seat that scored strictly more alt VP than every
+    /// opponent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_win_rate: Option<f64>,
+    #[serde(default)]
+    pub leader_games: u32,
 }
 
 /// Global meta statistics for a single card or landscape across matching boards.
@@ -419,6 +595,19 @@ pub struct PlayerComparisonRow {
     pub trashed_per_game: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions_played_per_turn: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_actions_played_per_turn: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_progress: Vec<TurnActionPoint>,
+    /// Fraction of observed seats reaching six Action plays on a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_action_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_peak_actions_turn: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_peak_actions_turn: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_peak_actions_turn: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avg_first_province_turn: Option<f64>,
 }
