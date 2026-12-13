@@ -1,7 +1,7 @@
 //! The opening a runner gives its player. Providers own the model conversation and tools.
-use super::RunnerStrategy;
+use super::{Program, RunnerStrategy};
 use crate::archive::{Archive, call};
-use crate::client::{Client, Reply};
+use crate::client::Reply;
 use crate::harness::{Sandbox, game_state, is_clock_active, is_running};
 use crate::house::Job;
 use serde_json::json;
@@ -26,8 +26,7 @@ pub(crate) trait ModelRunnerStrategy: Copy {
     async fn prepare_opening(
         self,
         initial: Reply,
-        client: &Client,
-        archive: &mut Archive,
+        program: Program,
         job: &Job,
         sandbox: &Sandbox,
     ) -> Result<Opening, String>;
@@ -57,8 +56,7 @@ impl ModelRunnerStrategy for RunnerStrategy {
     async fn prepare_opening(
         self,
         initial: Reply,
-        _client: &Client,
-        _archive: &mut Archive,
+        program: Program,
         job: &Job,
         sandbox: &Sandbox,
     ) -> Result<Opening, String> {
@@ -67,7 +65,7 @@ impl ModelRunnerStrategy for RunnerStrategy {
             .as_ref()
             .ok_or("Dominion returned no game view")?;
         let clock_aware = self.timed_opening(state);
-        let ratings = if clock_aware {
+        let ratings = if clock_aware || (program == Program::Antigravity && is_running(state)) {
             prefetch_card_ratings(sandbox, job, state).await
         } else {
             None
@@ -108,7 +106,7 @@ pub(super) async fn run(
     } = job
         .options
         .strategy
-        .prepare_opening(joined, client, archive, job, sandbox)
+        .prepare_opening(joined, spec.program, job, sandbox)
         .await?;
     let state = view.json.as_ref().ok_or("Dominion returned no game view")?;
     if !is_running(state) {
@@ -118,6 +116,9 @@ pub(super) async fn run(
     if clocked {
         let target = plan.map_or(OPENING_TARGET_S, |p| p.target_seconds);
         guidance.push_str(&opening_budget(target));
+    }
+    if spec.program == Program::Antigravity && sandbox.playbook.is_some() && job.brief.is_none() {
+        guidance.push_str(" The runner looks up the opening card ratings for you. Use any ratings in the first message and skip the playbook's opening ratings command. If ratings are unavailable, use the card reference and continue playing.");
     }
     if analyzing.opening {
         guidance.push_str(" A separate analyst is studying the kingdom; its opening plan reaches you beside a later decision. Do not wait for it. Use any opening plans that fit the current hand and budget. Choose your move from the current legal options.");
@@ -166,7 +167,7 @@ fn opening_budget(target: u32) -> String {
     )
 }
 
-/// Non-basic Kingdom Supply cards and landscapes present in an observation's view.
+/// Kingdom Supply cards, their public pile members, and landscapes in the view.
 fn board_card_names(reply: &serde_json::Value) -> Vec<String> {
     const BASICS: [&str; 9] = [
         "Copper", "Silver", "Gold", "Platinum", "Estate", "Duchy", "Province", "Colony", "Curse",
@@ -174,11 +175,14 @@ fn board_card_names(reply: &serde_json::Value) -> Vec<String> {
     let state = game_state(reply);
     let mut names = Vec::new();
     for field in ["supply", "landscapes"] {
-        if let Some(items) = state.get(field).and_then(|v| v.as_array()) {
-            for item in items {
-                let Some(card) = item.get("card").and_then(|v| v.as_str()) else {
-                    continue;
-                };
+        for item in state[field].as_array().into_iter().flatten() {
+            let pile = item["card"].as_str().into_iter();
+            let members = item["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str);
+            for card in pile.chain(members) {
                 if !BASICS.contains(&card) && !names.iter().any(|n| n == card) {
                     names.push(card.to_string());
                 }
@@ -188,9 +192,7 @@ fn board_card_names(reply: &serde_json::Value) -> Vec<String> {
     names
 }
 
-/// Pre-runs the playbook's `data/card-ratings.py` for the board on clocked games so the
-/// model starts with ratings in hand instead of spending Turn 1 clock on lookup churn.
-/// Skipped only when the seat's own clock is already running low.
+/// Runs the playbook's ratings lookup before a clock-aware or Antigravity seat starts.
 async fn prefetch_card_ratings(
     sandbox: &Sandbox,
     job: &Job,
@@ -240,6 +242,7 @@ async fn prefetch_card_ratings(
 mod tests {
     use super::*;
     use crate::arena::Arena;
+    use crate::client::Client;
     use crate::harness::has_decision;
     use crate::hub::{Hub, NewGame};
     use dominion_protocol::lobby::Clock;
@@ -272,7 +275,7 @@ mod tests {
             .create(&NewGame {
                 players: 2,
                 seed: Some(7),
-                kingdom: ["Village", "Smithy", "Market", "Militia", "Moat"]
+                kingdom: ["Village", "Smithy", "Market", "Militia", "Moat", "Wizards"]
                     .map(String::from)
                     .to_vec(),
                 clock: Some(Clock::new(15, 0)),
@@ -314,7 +317,6 @@ mod tests {
         let classic = Client::connect(&url).await.unwrap();
         let aware = Client::connect(&url).await.unwrap().with_clock_cues(true);
         let dir = tempfile::tempdir().unwrap();
-        let mut archive = Archive::open(&dir.path().join("archive")).unwrap();
         let sandbox = Sandbox {
             playbook: Some(dir.path().into()),
             ..Default::default()
@@ -334,7 +336,7 @@ mod tests {
             initial.text
         );
         let old = RunnerStrategy::Classic
-            .prepare_opening(initial.clone(), &classic, &mut archive, &job, &sandbox)
+            .prepare_opening(initial.clone(), Program::OpenAi, &job, &sandbox)
             .await
             .unwrap();
         assert!(!old.clock_aware && old.ratings.is_none());
@@ -346,7 +348,7 @@ mod tests {
         let mut untimed = initial.clone();
         untimed.json.as_mut().unwrap()["clockInfo"]["status"] = json!("off");
         let off = RunnerStrategy::ClockAware
-            .prepare_opening(untimed, &aware, &mut archive, &job, &sandbox)
+            .prepare_opening(untimed.clone(), Program::OpenAi, &job, &sandbox)
             .await
             .unwrap();
         assert!(
@@ -354,11 +356,18 @@ mod tests {
                 && off.ratings.is_none()
                 && !has_decision(off.view.json.as_ref().unwrap())
         );
+        let neon = RunnerStrategy::Classic
+            .prepare_opening(untimed, Program::Antigravity, &job, &sandbox)
+            .await
+            .unwrap();
+        assert!(!neon.clock_aware);
+        let ratings = neon.ratings.unwrap();
+        assert!(ratings.contains("Smithy") && ratings.contains("Student"));
 
         // A clock-aware player starts before its first decision, ratings in hand: it
         // plans on the other seat's time.
         let opening = RunnerStrategy::ClockAware
-            .prepare_opening(initial.clone(), &aware, &mut archive, &job, &sandbox)
+            .prepare_opening(initial.clone(), Program::OpenAi, &job, &sandbox)
             .await
             .unwrap();
         assert!(opening.clock_aware && opening.ratings.unwrap().contains("Smithy"));

@@ -645,6 +645,15 @@ fn GlobalOverview(stats: Rc<GlobalStats>) -> Element {
     let close_pct = ratio(o.close_games, o.decided_games);
     let p1_wr = ratio(o.first_seat_wins, o.first_seat_games);
     let p2_wr = ratio(o.second_seat_wins, o.second_seat_games);
+    let tag_games = |id: &str| {
+        stats
+            .board_tags
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(0, |t| t.games)
+    };
+    let bounded = &p.alt_vp.bounded;
+    let unbounded = &p.alt_vp.unbounded;
 
     rsx! {
         div { class: "lb-stats-scroll",
@@ -761,6 +770,48 @@ fn GlobalOverview(stats: Rc<GlobalStats>) -> Element {
                     title: "Purchases by Card Type",
                     shares: p.type_shares.clone(),
                     baseline: None,
+                }
+
+                h3 { class: "lb-stats-heading",
+                    "Alternative VP "
+                    span { class: "lb-stats-heading-note", "(VP tokens and scoring besides Estates, Duchies, Provinces and Colonies; decided games)" }
+                }
+                div { class: "lb-stats-kpis",
+                    KpiCard {
+                        label: "Boards with Alt VP",
+                        value: fmt_pct(ratio(tag_games("alt-vp"), o.games)),
+                        sub: format!("{} with an unbounded source", fmt_pct(ratio(tag_games("alt-vp-unbounded"), o.games))),
+                    }
+                    KpiCard {
+                        label: "Alt VP / Seat · Bounded Only",
+                        value: format!("{} VP", fmt_num(bounded.alt_vp_per_game, 1)),
+                        sub: format!(
+                            "{} of VP · {} of seats score it",
+                            fmt_pct(bounded.alt_vp_share),
+                            fmt_pct(bounded.scoring_rate)
+                        ),
+                    }
+                    KpiCard {
+                        label: "Alt VP / Seat · Unbounded",
+                        value: format!("{} VP", fmt_num(unbounded.alt_vp_per_game, 1)),
+                        sub: format!(
+                            "{} of VP · {} VP tokens",
+                            fmt_pct(unbounded.alt_vp_share),
+                            fmt_num(unbounded.vp_tokens_per_game, 1)
+                        ),
+                    }
+                    KpiCard {
+                        label: "Alt VP Leader Score %",
+                        value: format!(
+                            "{} / {}",
+                            fmt_pct(bounded.leader_win_rate),
+                            fmt_pct(unbounded.leader_win_rate)
+                        ),
+                        sub: format!(
+                            "Bounded / unbounded · n = {} / {}",
+                            bounded.leader_games, unbounded.leader_games
+                        ),
+                    }
                 }
             } else {
                 p { class: "lb-note", "No matching Arena games have detailed buy, gain or play data." }
@@ -1539,6 +1590,28 @@ fn PlaystyleVsField(player: PlaystyleStats, field: Option<PlaystyleStats>) -> El
             "Landscape usage rate",
             player.landscape_use_rate,
             field.as_ref().and_then(|f| f.landscape_use_rate),
+            "pct",
+        ),
+        (
+            "Alt VP / game (bounded-only boards)",
+            player.alt_vp.bounded.alt_vp_per_game,
+            field
+                .as_ref()
+                .and_then(|f| f.alt_vp.bounded.alt_vp_per_game),
+            "num1",
+        ),
+        (
+            "Alt VP / game (unbounded boards)",
+            player.alt_vp.unbounded.alt_vp_per_game,
+            field
+                .as_ref()
+                .and_then(|f| f.alt_vp.unbounded.alt_vp_per_game),
+            "num1",
+        ),
+        (
+            "Alt VP share of score (unbounded boards)",
+            player.alt_vp.unbounded.alt_vp_share,
+            field.as_ref().and_then(|f| f.alt_vp.unbounded.alt_vp_share),
             "pct",
         ),
     ];
