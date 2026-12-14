@@ -98,6 +98,9 @@ dialog.transcript-full .transcript-heading > button { padding: .5em 1.6em; font-
 .agent-note-move { font-weight: 700; color: var(--text); }
 .agent-note-when { color: var(--text-muted); font-size: .9em; }
 .agent-note { margin: .15em 0 0; line-height: 1.35; white-space: pre-line; }
+.agent-note summary { cursor: pointer; color: var(--gold-pale); }
+.agent-note summary span { color: var(--text); }
+.agent-note[open] summary span { display: none; }
 .agent-notes button.agent-note-more { margin: .25em 0 0; padding: 0; border: 0; background: none; box-shadow: none; font: inherit; font-size: .9em; color: var(--text-muted); text-decoration: underline dotted; cursor: pointer; }
 .agent-notes button.agent-note-more:hover { color: var(--text); }
 .agent-note-earlier { display: flex; flex-direction: column; gap: .4em; margin: .35em 0 0; padding: 0 0 0 .7em; border-left: 1px solid rgba(255, 255, 255, .18); list-style: none; }
