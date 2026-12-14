@@ -169,11 +169,16 @@ impl Store {
         #[cfg(unix)]
         let dir = fs::File::open(&self.dir)?;
         let tmp = self.dir.join(format!(".{key}.json.tmp"));
-        let file = new_file(&tmp, if self.shared { 0o640 } else { 0o600 })?;
+        let file = private_file(&tmp)?;
         let mut out = BufWriter::new(&file);
         out.write_all(bytes)?;
         out.flush()?;
         drop(out);
+        // The creation mode is filtered by the server's umask.
+        #[cfg(unix)]
+        if self.shared {
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o640))?;
+        }
         #[cfg(test)]
         {
             let pause = self.pause_save.lock().unwrap().take();
@@ -360,17 +365,18 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn private_file(path: &Path) -> io::Result<fs::File> {
-    new_file(path, 0o600)
-}
-
-fn new_file(path: &Path, mode: u32) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    #[cfg(not(unix))]
-    let _ = mode;
-    options.open(path)
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        // An interrupted save may have different permissions and readers.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?;
+            options.open(path)
+        }
+        result => result,
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -392,5 +398,31 @@ mod tests {
         store.share_with_group().unwrap();
         store.save_bytes("g1", b"{}").unwrap();
         assert_eq!((mode(&dir), mode(&dir.join("g1.json"))), (0o750, 0o640));
+    }
+
+    #[test]
+    fn retrying_a_snapshot_uses_the_current_sharing_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("games");
+        let mut store = Store::open(&dir).unwrap();
+        let interrupt = |store: &Store| {
+            store
+                .fail_saves
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(store.save_bytes("g1", b"interrupted").is_err());
+            std::fs::File::open(dir.join(".g1.json.tmp")).unwrap()
+        };
+        let snapshot = dir.join("g1.json");
+        interrupt(&store);
+        store.share_with_group().unwrap();
+        store.save_bytes("g1", b"shared").unwrap();
+        assert_eq!(mode(&snapshot), 0o640);
+
+        let previous = interrupt(&store);
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        store.save_bytes("g1", b"private").unwrap();
+        assert_eq!(mode(&snapshot), 0o600);
+        assert_eq!(std::io::read_to_string(previous).unwrap(), "interrupted");
     }
 }
