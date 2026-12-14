@@ -20,7 +20,7 @@ fn start(name: &str, play: Value) -> Value {
 }
 fn rows(lab: &Lab, name: &str) -> Vec<Value> {
     let mut bytes = vec![];
-    lab.export(name, true, true, &mut bytes).unwrap();
+    lab.export(name, true, true, true, &mut bytes).unwrap();
     String::from_utf8(bytes)
         .unwrap()
         .lines()
@@ -158,6 +158,18 @@ fn audit_rewinds_the_first_matching_choice_per_case_and_preserves_swapped_roles(
         .unwrap();
     assert_eq!(alternative["statuses"]["breakpoint"], 4);
     let original = rows(&lab, "original");
+    let frame = lab
+        .inspect(parse(json!({"name":"original","case":0,"log":4})))
+        .unwrap();
+    let entries = original[0]["log"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        original[0]["events"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        &entries[entries.len() - 4..],
+        frame["log"].as_array().unwrap()
+    );
     for (n, branch) in rows(&lab, "skip").iter().enumerate() {
         let at = page["positions"][n]["at"].as_u64().unwrap() as usize;
         let parent = &original[n + 1];

@@ -71,6 +71,9 @@ enum Command {
         name: String,
         #[arg(long)]
         events: bool,
+        /// Include the whole public log in the same wording as inspect.
+        #[arg(long)]
+        log: bool,
         #[arg(long)]
         answers: bool,
     },
@@ -132,10 +135,23 @@ fn settings(given: Option<PathBuf>) -> Result<Settings> {
 }
 
 fn main() -> Result<()> {
+    match run() {
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+                || e.downcast_ref::<serde_json::Error>()
+                    .is_some_and(|e| e.io_error_kind() == Some(io::ErrorKind::BrokenPipe)) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
     if matches!(cli.command, Command::PolicyHelp) {
-        print!("{}", mcp::HELP);
-        return Ok(());
+        return Ok(io::stdout().write_all(mcp::HELP.as_bytes())?);
     }
     let config = settings(cli.config)?;
     let root = cli
@@ -166,14 +182,15 @@ fn main() -> Result<()> {
             name,
             events,
             answers,
+            log,
         } => {
             let mut out = io::BufWriter::new(io::stdout().lock());
-            lab.export(&name, events, answers, &mut out)?;
+            lab.export(&name, events, answers, log, &mut out)?;
             return Ok(out.flush()?);
         }
         Command::Mcp => return mcp::run(lab),
         Command::PolicyHelp => unreachable!(),
     };
-    println!("{}", serde_json::to_string(&value)?);
+    writeln!(io::stdout().lock(), "{}", serde_json::to_string(&value)?)?;
     Ok(())
 }

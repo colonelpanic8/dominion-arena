@@ -174,6 +174,7 @@ impl Lab {
         name: &str,
         events: bool,
         answers: bool,
+        log: bool,
         mut out: impl Write,
     ) -> Result<()> {
         let plan = self.parent(name)?;
@@ -183,9 +184,15 @@ impl Lab {
             v["case"] = json!(i);
             v["role_seats"] = json!([row.summary.seat(0), row.summary.seat(1)]);
             v["role_points"] = json!([row.summary.score(0), row.summary.score(1)]);
-            if events {
+            if events || log {
                 let table = row.replay(&plan.config, row.history.len())?;
-                v["events"] = serde_json::to_value(table.game().log())?;
+                if events {
+                    v["events"] = serde_json::to_value(table.game().log())?;
+                }
+                if log {
+                    v["log"] =
+                        serde_json::to_value(table.view_from(PlayerId(0), 0).since_last_decision)?;
+                }
             }
             if answers {
                 v["history"] = serde_json::to_value(&row.history)?;

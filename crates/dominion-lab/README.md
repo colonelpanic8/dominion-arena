@@ -147,7 +147,8 @@ endpoint or put private position data in a public report.
   object per case. The deck, VP and turn arrays use physical seats.
   `role_seats` and `role_points` give the physical seat and result of each
   policy role. Summaries label both `role0` and `role1`. `--events` adds the
-  engine's public log and `--answers` includes private choices.
+  engine's events, `--log` adds the public log as displayed by `inspect`,
+  and `--answers` includes private choices. These options can be combined.
 - Keep the original build and `dominion-lab plan NAME` with the records.
   Inspect and fork reconstruct a table by replay. Rules, option ordering and
   RNG behavior can change across engine releases. Keep unrelated builds in
