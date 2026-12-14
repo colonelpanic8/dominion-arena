@@ -1884,6 +1884,13 @@ impl Hub {
             .collect()
     }
 
+    /// A game awaiting a durable ending still owes the table its end callback.
+    pub(crate) fn holds_table(&self, id: &str) -> bool {
+        self.game(id).is_ok_and(|game| {
+            game.status() == Status::Running || game.pending_sync.load(Ordering::Acquire)
+        })
+    }
+
     /// Whether account `user` plays in a timed or clocked game that is still running.
     pub fn in_timed_game(&self, user: &str) -> bool {
         let games: Vec<Arc<Hosted>> = {

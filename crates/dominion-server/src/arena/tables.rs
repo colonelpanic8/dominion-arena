@@ -951,17 +951,44 @@ impl Arena {
             .map(|(who, seats)| self.reserve(who, seats))
             .collect::<Result<Vec<_>>>()?;
         let created = self.hub.host(config, names, meta)?;
-        let mut state = lock(&self.state);
-        if let Some(table) = state.tables.get_mut(&start.table) {
-            table.game = Some(created.game_id.clone());
-            table.tokens = (created.seats.iter())
-                .filter(|s| owners[usize::from(s.seat)].is_none())
-                .cloned()
-                .collect();
-        }
-        drop(state);
+        let tokens = created
+            .seats
+            .into_iter()
+            .filter(|s| owners[usize::from(s.seat)].is_none())
+            .collect();
+        self.publish_table_game(&start.table, &start.host, &created.game_id, tokens);
         reservations.into_iter().for_each(|r| r.keep());
         Ok(())
+    }
+
+    fn publish_table_game(&self, id: &str, host: &str, game: &str, tokens: Vec<SeatToken>) {
+        let mut state = lock(&self.state);
+        if let Some(table) = state.tables.get_mut(id) {
+            table.game = Some(game.into());
+            if table.host == host {
+                table.tokens = tokens;
+            }
+            // The end callback may have run before the table knew its game id.
+            if !self.hub.holds_table(game) {
+                self.table_game_over(&mut state, id, game);
+            }
+        }
+    }
+
+    /// Idle games expire without an end callback.
+    pub(super) fn release_expired_tables(&self) {
+        let mut state = lock(&self.state);
+        let expired: Vec<_> = state
+            .tables
+            .values()
+            .filter_map(|table| {
+                let game = table.game.as_ref()?;
+                (!self.hub.holds_table(game)).then(|| (table.id.clone(), game.clone()))
+            })
+            .collect();
+        for (id, game) in expired {
+            self.table_game_over(&mut state, &id, &game);
+        }
     }
 
     /// Tells the table that started game `game` that it is over.
@@ -984,6 +1011,31 @@ impl Arena {
 mod tests {
     use super::*;
     use crate::arena::{Settings, tests::player};
+
+    #[test]
+    fn a_game_that_ends_before_its_id_is_published_releases_the_table() {
+        let arena = Arena::open(Default::default(), Settings::default()).unwrap();
+        let host = player(&arena, "Ada");
+        let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+        let config = hub::config(&hub::NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let meta = Meta {
+            source: Source::Table,
+            table: Some(id.clone()),
+            ..Default::default()
+        };
+        let game = arena.hub.host(config, vec![], meta).unwrap();
+        let seat = arena.hub.find(&game.seats[0].token).unwrap();
+        arena.hub.resign(&seat, "resigned").unwrap();
+        arena.publish_table_game(&id, &host.user, &game.game_id, vec![]);
+        let table = arena.table(&id).unwrap();
+        assert_eq!((table.game, table.last_game), (None, Some(game.game_id)));
+    }
 
     #[test]
     fn replacing_the_seats_resets_readiness_on_the_new_roster() {

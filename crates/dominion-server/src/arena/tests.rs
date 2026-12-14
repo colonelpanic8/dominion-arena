@@ -178,6 +178,55 @@ fn removing_a_player_also_removes_their_agent() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_table_waits_for_its_games_end_to_be_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _) = Hub::open(dir.path(), Duration::from_secs(3600)).unwrap();
+    let arena = Arena::open(Arc::new(hub), Settings::default()).unwrap();
+    let host = player(&arena, "Ada");
+    let bo = player(&arena, "Bo");
+    let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+    arena.join_table(&bo, &id, None).unwrap();
+    arena.ready(&bo, &id, true).unwrap();
+    let game = arena.ready(&host, &id, true).unwrap().game.unwrap();
+    let seat = arena.hub.owned_in(&game, &host.user).pop().unwrap();
+    let store = arena.hub.store().unwrap();
+    store
+        .fail_syncs
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        arena.hub.resign(&seat, "resigned"),
+        Err(HubError::Indeterminate(_))
+    ));
+    arena.release_expired_tables();
+    assert_eq!(arena.table(&id).unwrap().game.as_ref(), Some(&game));
+    arena.hub.retry_snapshots();
+    let table = arena.table(&id).unwrap();
+    assert_eq!((table.game, table.last_game), (None, Some(game)));
+}
+
+#[test]
+fn expiring_an_idle_game_releases_its_table() {
+    let settings = Settings {
+        keep_idle: Duration::ZERO,
+        ..Default::default()
+    };
+    let arena = Arena::open(Default::default(), settings).unwrap();
+    let host = player(&arena, "Ada");
+    let bo = player(&arena, "Bo");
+    let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+    arena.join_table(&bo, &id, None).unwrap();
+    arena.ready(&bo, &id, true).unwrap();
+    let game = arena.ready(&host, &id, true).unwrap().game.unwrap();
+    arena.sweep();
+    assert!(!arena.hub.holds_table(&game));
+    assert!(arena.table(&id).unwrap().game.is_none());
+    arena.ready(&host, &id, true).unwrap();
+    let next = arena.ready(&bo, &id, true).unwrap().game.unwrap();
+    assert_ne!(next, game);
+}
+
 #[test]
 fn a_player_cannot_also_match_while_their_table_is_starting() {
     let arena = Arena::open(Default::default(), Settings::default()).unwrap();

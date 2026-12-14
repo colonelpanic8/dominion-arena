@@ -665,7 +665,10 @@ impl Arena {
         self.expire_sessions();
         let expired = (self.hub).expire(self.settings.keep_finished, self.settings.keep_idle);
         if expired > 0 {
+            self.release_expired_tables();
             self.forget_chats();
+            self.bump();
+            self.dispatch();
         }
         let l = &self.limits;
         l.register.sweep();
