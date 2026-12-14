@@ -602,7 +602,7 @@ impl Session {
     }
 
     #[tool(
-        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. In a game with Ways, way (\"none\" or a Way's name) also answers the \"play it as itself, or use a Way\" question for the card your answer plays, saving a call. Ordered indices are top first; [] chooses nothing. Use then_play only for an already decided sequence of Actions in hand. A stopped batch keeps the completed plays. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision. why, plan, standing and read are optional notes for whoever follows your game, never needed for an answer to be taken: why with an answer that changes your deck, the others when a NOTES line asks."
+        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. In a game with Ways, way (\"none\" or a Way's name) also answers the \"play it as itself, or use a Way\" question for the card your answer plays, saving a call. Ordered indices are top first; [] chooses nothing. Optionally queue up to six fixed answers with then, or Actions already in hand with then_play. A stopped batch keeps completed answers. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision. why, plan, standing and read are optional notes for whoever follows your game, never needed for an answer to be taken: why with an answer that changes your deck, the others when a NOTES line asks."
     )]
     async fn step(
         &self,
@@ -2061,6 +2061,7 @@ mod tests {
             expect: None,
             way: None,
             then_play: None,
+            then: None,
             timeout_s: Some(0),
             why: None,
             plan: None,

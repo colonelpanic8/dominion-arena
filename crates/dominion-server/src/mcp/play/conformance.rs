@@ -51,6 +51,7 @@ async fn keeps_the_contract(seat: &impl PlaySeat) {
         expect: expect.map(|e| e.into_iter().map(String::from).collect()),
         way: None,
         then_play: None,
+        then: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -235,6 +236,7 @@ async fn step_answers_the_way_question_with_the_play() {
         expect: None,
         way: Some(way.into()),
         then_play: None,
+        then: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -295,6 +297,7 @@ async fn an_official_seat_keeps_the_contract() {
         expect: None,
         way: Some("none".into()),
         then_play: None,
+        then: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -324,6 +327,7 @@ async fn an_official_seat_keeps_the_contract() {
         expect: None,
         way: None,
         then_play: None,
+        then: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -442,6 +446,7 @@ async fn an_arena_buy_says_it_ends_treasure_plays() {
         expect: None,
         way: None,
         then_play: None,
+        then: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -494,6 +499,12 @@ fn action_hand_with_meta(
         vec![Village, Smithy, Chapel, Militia, Moat, Market],
         seed,
     );
+    for card in buys {
+        let card = dominion_engine::Card::from_name(card).unwrap();
+        if !config.kingdom.contains(&card) {
+            config.kingdom.push(card);
+        }
+    }
     if way {
         config.landscapes.push(WayOfTheOx);
     }
@@ -878,4 +889,301 @@ async fn batches_stop_before_a_shuffle_new_action_or_unplanned_choice() {
             assert_eq!(d.phase.is_none(), way || queue[0] == "Chapel");
         }
     }
+}
+
+fn mixed(seat: &impl PlaySeat, first: &str, then: serde_json::Value) -> StepParams {
+    let mut params = sequence(seat, first, &[]);
+    params.then_play = None;
+    params.then = Some(serde_json::from_value(then).unwrap());
+    params
+}
+
+#[tokio::test]
+async fn mixed_batches_match_individual_answers() {
+    use serde_json::json;
+    for (card, queue, choices) in [
+        (
+            "Remodel",
+            json!([{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}]),
+            vec![vec!["Estate"], vec!["Smithy"]],
+        ),
+        (
+            "Cellar",
+            json!([{"action":"discard","cards":["Copper","Copper"]}]),
+            vec![vec!["Copper", "Copper"]],
+        ),
+        (
+            "Cellar",
+            json!([{"action":"discard","cards":[]}]),
+            vec![vec![]],
+        ),
+        (
+            "Cellar",
+            json!([{"action":"choose","prompt":"Cellar: choose up to 4 cards to discard","labels":["Estate"]}]),
+            vec![vec!["Estate"]],
+        ),
+        (
+            "Courtyard",
+            json!([{"action":"topdeck","cards":["Estate"]}]),
+            vec![vec!["Estate"]],
+        ),
+        (
+            "Pawn",
+            json!([{"action":"mode","labels":["+1 Buy","+$1"]}]),
+            vec![vec!["+1 Buy", "+$1"]],
+        ),
+    ] {
+        let (hub, reference) = (Hub::default(), Hub::default());
+        let setup = |h| action_hand(h, 6, &[card], 3, false);
+        let here = arena_seat(&hub, &setup(&hub));
+        let there = arena_seat(&reference, &setup(&reference));
+        let result = play_sequence(&here, mixed(&here, card, queue)).await;
+        let said = text(&result);
+        assert!(!failed(&result), "{said}");
+        let value = result.structured_content.unwrap();
+        let batch = &value["batch"];
+        assert!(batch["stopped"].is_null(), "{said}");
+        assert_eq!(batch["remaining"], json!([]));
+        assert_eq!(
+            batch["completed"].as_array().unwrap().len(),
+            1 + choices.len()
+        );
+        assert_eq!(batch["completed"][0], format!("Play {card}"));
+        assert!(!failed(
+            &play_sequence(&there, sequence(&there, card, &[])).await
+        ));
+        for (i, names) in choices.iter().enumerate() {
+            let d = there.observe().unwrap().unwrap().1.view.decision.unwrap();
+            assert_eq!(batch["decisions"][i + 1], d.id);
+            let mut indices = vec![];
+            for name in names {
+                let o = d
+                    .options
+                    .iter()
+                    .find(|o| {
+                        !indices.contains(&o.index)
+                            && (o.label == *name || o.card.as_deref() == Some(name))
+                    })
+                    .unwrap();
+                indices.push(o.index);
+            }
+            there
+                .answer(&Answer::indices(d.id, indices), None, None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            value["view"],
+            json!(there.observe().unwrap().unwrap().1.view),
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mixed_batch_stops_at_the_first_mismatch_and_preserves_the_open_choice() {
+    use serde_json::json;
+    for (card, queue, purpose, count) in [
+        (
+            "Remodel",
+            json!([{"action":"discard","cards":["Estate"]},{"action":"trash","cards":["Estate"]}]),
+            "trash",
+            1,
+        ),
+        (
+            "Remodel",
+            json!([{"action":"trash","cards":[]}]),
+            "trash",
+            1,
+        ),
+        (
+            "Remodel",
+            json!([{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Province"}]),
+            "gain",
+            2,
+        ),
+        (
+            "Cellar",
+            json!([{"action":"discard","cards":["Estate","Estate","Estate","Estate"]}]),
+            "discard",
+            1,
+        ),
+        (
+            "Cellar",
+            json!([{"action":"choose","prompt":"discard","labels":["Estate"]}]),
+            "discard",
+            1,
+        ),
+        (
+            "Pawn",
+            json!([{"action":"mode","labels":["+1 Buy","+$"]}]),
+            "mode",
+            1,
+        ),
+        // No other Action in hand. The engine has already reached Buy, so don't end that phase.
+        (
+            "Pawn",
+            json!([{"action":"mode","labels":["+1 Action","+$1"]},{"action":"end-phase","phase":"action"}]),
+            "turn",
+            2,
+        ),
+    ] {
+        let hub = Hub::default();
+        let seat = arena_seat(&hub, &action_hand(&hub, 6, &[card], 3, false));
+        let result = play_sequence(&seat, mixed(&seat, card, queue.clone())).await;
+        let said = text(&result);
+        assert!(
+            !failed(&result) && said.contains("Stopped before"),
+            "{said}"
+        );
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["view"]["decision"]["purpose"], purpose, "{said}");
+        assert_eq!(value["batch"]["completed"].as_array().unwrap().len(), count);
+        assert_eq!(
+            value["batch"]["remaining"],
+            json!(&queue.as_array().unwrap()[count - 1..])
+        );
+        assert_eq!(
+            value["view"],
+            json!(seat.observe().unwrap().unwrap().1.view)
+        );
+    }
+}
+
+#[tokio::test]
+async fn mixed_batch_can_change_phase_play_treasures_and_buy() {
+    use serde_json::json;
+    let hub = Hub::default();
+    let seat = arena_seat(&hub, &action_hand(&hub, 1, &["Pawn", "Smithy"], 4, false));
+    let params = mixed(
+        &seat,
+        "Pawn",
+        json!([
+            {"action":"mode","labels":["+1 Action","+$1"]},
+            {"action":"end-phase","phase":"action"},
+            {"action":"treasure","card":"Copper"},
+            {"action":"buy","card":"Moat"}
+        ]),
+    );
+    let result = play_sequence(&seat, params).await;
+    let said = text(&result);
+    let value = result.structured_content.unwrap();
+    assert!(value["batch"]["stopped"].is_null(), "{said}");
+    assert_eq!(
+        value["batch"]["completed"].as_array().unwrap().len(),
+        5,
+        "{said}"
+    );
+    assert!(said.contains("Play Copper → Buy Moat"), "{said}");
+    assert_eq!(
+        value["view"],
+        json!(seat.observe().unwrap().unwrap().1.view)
+    );
+}
+
+#[tokio::test]
+async fn mixed_queues_never_guess_a_way_or_answer_an_opponent() {
+    use serde_json::json;
+    for (card, way) in [("Pawn", true), ("Militia", false)] {
+        let hub = Hub::default();
+        let seat = arena_seat(&hub, &action_hand(&hub, 6, &[card], 3, way));
+        let queue = if way {
+            json!([{"action":"mode","labels":["Way of the Ox"]}])
+        } else {
+            json!([{"action":"discard","cards":["Estate","Estate"]}])
+        };
+        let result = play_sequence(&seat, mixed(&seat, card, queue)).await;
+        let said = text(&result);
+        let value = result.structured_content.unwrap();
+        assert!(value["batch"]["stopped"].is_string(), "{said}");
+        assert_eq!(value["batch"]["completed"], json!([format!("Play {card}")]));
+        if way {
+            assert_eq!(value["view"]["decision"]["purpose"], "mode");
+        } else {
+            let other = Seat {
+                seat: dominion_engine::PlayerId(1),
+                ..seat.seat.clone()
+            };
+            assert!(value["view"]["decision"].is_null());
+            assert_eq!(
+                hub.view(&other).unwrap().0.decision.unwrap().purpose,
+                "discard"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_mixed_queues_do_not_commit_the_first_answer() {
+    use serde_json::json;
+    let hub = Hub::default();
+    let seat = arena_seat(&hub, &action_hand(&hub, 6, &["Remodel"], 3, false));
+    let before = seat.observe().unwrap().unwrap().1.view;
+    let mut both = mixed(
+        &seat,
+        "Remodel",
+        json!([{"action":"trash","cards":["Estate"]}]),
+    );
+    both.then_play = Some(vec!["Smithy".into()]);
+    for params in [
+        both,
+        mixed(
+            &seat,
+            "Remodel",
+            json!([{"action":"play","card":"Remodel"}]),
+        ),
+        mixed(
+            &seat,
+            "Remodel",
+            json!([{"action":"end-phase","phase":"either"}]),
+        ),
+        mixed(&seat, "Remodel", json!([{"action":"trash","cards":[""]}])),
+        mixed(
+            &seat,
+            "Remodel",
+            json!(vec![json!({"action":"spend-villager"}); 7]),
+        ),
+    ] {
+        assert!(failed(&play_sequence(&seat, params).await));
+        assert_eq!(seat.observe().unwrap().unwrap().1.view, before);
+    }
+    for item in [
+        json!({"action":"trash","indices":[0]}),
+        json!({"action":"play","card":"Village","indices":[0]}),
+        json!({"action":"wait"}),
+    ] {
+        assert!(
+            serde_json::from_value::<StepParams>(
+                json!({"decision":"d1","indices":[0],"then":[item]})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn mixed_queue_can_start_on_an_effect_and_resume_play_from_hand() {
+    use serde_json::json;
+    let hub = Hub::default();
+    let seat = arena_seat(&hub, &action_hand(&hub, 1, &["Cellar", "Smithy"], 4, false));
+    let initial = play_sequence(&seat, sequence(&seat, "Cellar", &[])).await;
+    let d = initial.structured_content.unwrap()["view"]["decision"].clone();
+    assert_eq!(d["purpose"], "discard");
+    let params = serde_json::from_value(json!({
+        "decision":d["id"],"indices":[],"expect":[],
+        "then":[{"action":"play","card":"Smithy"}],"timeout_s":0
+    }))
+    .unwrap();
+    let result = play_sequence(&seat, params).await;
+    let said = text(&result);
+    let value = result.structured_content.unwrap();
+    assert_eq!(
+        value["batch"]["completed"],
+        json!(["Cellar discard []", "Play Smithy"]),
+        "{said}"
+    );
+    assert_eq!(
+        value["view"],
+        json!(seat.observe().unwrap().unwrap().1.view)
+    );
 }

@@ -182,6 +182,47 @@ async fn shared_step_rejects_stale_illegal_and_mismatched_choices_without_mutati
 }
 
 #[tokio::test]
+async fn mixed_step_returns_the_current_seat_after_every_accepted_answer() {
+    let (a, b, stop) = server().await;
+    let created = game(&a, 4).await.json.unwrap();
+    let d = &created["view"]["decision"];
+    let copper = d["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["action"] == "play" && o["card"] == "Copper")
+        .unwrap();
+    let reply = call(
+        &a,
+        "step",
+        json!({
+            "decision":d["id"], "indices":[copper["index"]], "expect":["Copper"],
+            "then":[{"action":"treasure","card":"Copper"},{"action":"buy","card":"Estate"}],
+            "timeout_s":0
+        }),
+    )
+    .await;
+    assert!(
+        reply.ok
+            && reply
+                .text
+                .contains("Play Copper → Play Copper → Buy Estate"),
+        "{}",
+        reply.text
+    );
+    let value = reply.json.unwrap();
+    assert!(value["batch"]["stopped"].is_null());
+    assert_eq!(value["batch"]["decisions"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        value["view"],
+        call(&a, "view", json!({})).await.json.unwrap()
+    );
+    a.close().await;
+    b.close().await;
+    stop.cancel();
+}
+
+#[tokio::test]
 async fn shared_loop_plays_both_seats_to_a_result() {
     let (a, b, stop) = server().await;
     let created = game(&a, 4).await.json.unwrap();

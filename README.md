@@ -215,7 +215,44 @@ keeps its seat authentication and lobby separate.
    the error includes the open decision. `step` waits for your next decision. When
    `decision` is null, call `wait`; continue until `view.game.running` is false.
 
-**Queue Action plays with `step`.** When you have already decided the order,
+**Queue decisions with `step`.** On your turn, answer the open decision as usual.
+If you already know your next choices, put up to six more answers in `then`.
+For example, when option 2 plays Remodel, this trashes an Estate and gains a Smithy
+in one call if both choices are offered.
+
+```json
+{"decision":"d17","indices":[2],"expect":["Remodel"],"then":[{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}]}
+```
+
+| `action` | Additional fields |
+| --- | --- |
+| `discard`, `trash`, `topdeck` | `cards` from hand, e.g. `["Estate","Estate"]`. List top first when ordered. Use `[]` to select nothing when allowed. |
+| `gain` | `card` naming a pile's offered top card |
+| `mode` | `labels` matching full mode labels, e.g. `["+1 Buy","+$1"]` for Pawn |
+| `choose` | Exact `prompt` and full option `labels` for another single card question |
+| `play`, `treasure` | `card` naming an Action or Treasure already in hand |
+| `buy`, `buy-landscape` | `card` naming the offered card or landscape |
+| `spend-villager` | None |
+| `spend-coffers`, `pay-debt` | Positive integer `value` during Buy |
+| `end-phase` | `phase` equal to `action`, `buy` or `night` |
+
+Include only one queue. All plays need enough copies in the starting hand.
+A malformed queue or a missing copy rejects the call before the first answer.
+The server checks each item against the very next decision in your fresh seat view.
+A card question must come from the preceding play, purchase or current card effect.
+A Way, reaction, trigger, compound question, different seat or mismatch stops the queue.
+If the engine skips a phase, an explicit request to end that phase stops there too.
+Never queue past a draw or reveal that could change your choice. A legal choice
+can still be a poor one.
+
+Each accepted answer stands. If Smithy is unavailable after trashing the Estate,
+the gain stays open. Read `BATCH` and continue from the returned view. Structured
+`batch.completed` lists accepted answers including the first, `remaining` holds
+the unexecuted items and `stopped` explains any interruption. The same safeguards
+for undo, instructions, shuffles and consecutive decisions described below apply.
+
+**Queue only Action plays with `then_play`.** Use this shorthand instead of `then`
+when you have already decided the order. To start,
 give the first play as usual. Put up to six more card names in `then_play`.
 For example, if option 2 plays Village, you can send
 

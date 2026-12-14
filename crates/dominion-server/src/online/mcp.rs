@@ -245,7 +245,7 @@ impl Session {
         self.play().observation(true)
     }
     #[tool(
-        description = "Answer the official decision, then wait. Supply expect with each chosen option label/card. Ordered indices are top first. Use then_play only for an already decided sequence of Actions in hand. A stopped batch keeps the completed plays. Stale or invalid answers change nothing. Token is ignored."
+        description = "Answer the official decision, then wait. Supply expect with each chosen option label/card. Ordered indices are top first. Optionally queue up to six fixed answers with then, or Actions already in hand with then_play. A stopped batch keeps completed answers. Stale or invalid answers change nothing. Token is ignored."
     )]
     async fn step(&self, Parameters(p): Parameters<StepParams>) -> CallToolResult {
         self.play().step(p).await
