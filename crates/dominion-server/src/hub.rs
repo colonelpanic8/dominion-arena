@@ -158,6 +158,27 @@ pub struct Meta {
     pub runs: Vec<Option<AgentRun>>,
 }
 
+impl Meta {
+    fn uses_agents(&self) -> bool {
+        self.agents.contains(&true) || self.model_controls.iter().any(|c| c.attached.is_some())
+    }
+
+    /// Each account that created, joined or sponsored a seat in this game.
+    fn participants(&self) -> impl Iterator<Item = &String> {
+        self.host
+            .iter()
+            .chain(self.owners.iter().chain(&self.seated_by).flatten())
+    }
+
+    fn agent_participants(&self) -> Vec<String> {
+        if self.uses_agents() {
+            self.participants().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// The most of an agent's error kept with its game.
 const MAX_AGENT_ERROR: usize = 1000;
 
@@ -768,6 +789,9 @@ pub struct Loaded {
 #[derive(Default)]
 struct Index {
     games: BTreeMap<String, Arc<Hosted>>,
+    /// Games claiming capacity, with the accounts to charge for agent play.
+    starting: HashMap<String, Vec<String>>,
+    agent_limits: Vec<AgentGroup>,
     seats: HashMap<String, Seat>,
     /// The seats each account plays.
     owned: HashMap<String, Vec<Seat>>,
@@ -775,11 +799,73 @@ struct Index {
     next: u64,
 }
 
+/// An account and its bots share a limit on concurrent games with agents.
+pub(crate) struct AgentGroup {
+    pub users: HashSet<String>,
+    pub limit: u32,
+}
+
+enum Admission<'a> {
+    New,
+    Reopen(&'a str),
+    Attach(&'a str),
+}
+
+struct GameSlot<'a> {
+    index: &'a Mutex<Index>,
+    id: String,
+}
+
+impl Drop for GameSlot<'_> {
+    fn drop(&mut self) {
+        lock(self.index).starting.remove(&self.id);
+    }
+}
+
 impl Index {
     fn running(&self) -> impl Iterator<Item = &Arc<Hosted>> {
         self.games
             .values()
             .filter(|g| g.status() == Status::Running)
+    }
+
+    /// A slot and its published game overlap until the caller returns.
+    fn unreserved_running(&self) -> impl Iterator<Item = (&String, &Arc<Hosted>)> {
+        self.games
+            .iter()
+            .filter(|(id, g)| !self.starting.contains_key(*id) && g.status() == Status::Running)
+    }
+
+    fn check_agent_limits(&self, players: &[String], existing: Option<&str>) -> Result<(), String> {
+        for group in &self.agent_limits {
+            let counted = |user: &String| group.users.contains(user);
+            if !players.iter().any(counted) {
+                continue;
+            }
+            let starting = self
+                .starting
+                .values()
+                .filter(|p| p.iter().any(counted))
+                .count();
+            let running = self
+                .unreserved_running()
+                .filter(|(id, game)| {
+                    if Some(id.as_str()) == existing {
+                        return false;
+                    }
+                    let meta = lock(&game.meta);
+                    meta.uses_agents() && meta.participants().any(counted)
+                })
+                .count();
+            if starting + running >= group.limit as usize {
+                return Err(format!(
+                    "this account may have {} with the server's agents at once; \
+                     finish the one running first",
+                    dominion_engine::amount(group.limit, "game", "games"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn insert(&mut self, id: &str, hosted: Hosted) {
@@ -1474,6 +1560,60 @@ impl Hub {
         self.host(config, names, meta)
     }
 
+    pub(crate) fn set_agent_limits(&self, groups: Vec<AgentGroup>) {
+        lock(&self.index).agent_limits = groups;
+    }
+
+    pub(crate) fn check_agent_limit(
+        &self,
+        user: &str,
+        existing: Option<&str>,
+    ) -> Result<(), String> {
+        lock(&self.index).check_agent_limits(&[user.into()], existing)
+    }
+
+    fn reserve_slot(
+        &self,
+        admission: Admission<'_>,
+        players: Vec<String>,
+    ) -> Result<GameSlot<'_>, HubError> {
+        let mut index = lock(&self.index);
+        let max = self.max_games.load(Ordering::Relaxed) as usize;
+        let starting = index.starting.len();
+        if !matches!(admission, Admission::Attach(_))
+            && starting + index.games.len() >= max
+            && starting + index.unreserved_running().count() >= max
+        {
+            return Err(HubError::Busy(format!(
+                "this server is hosting {max} games, as many as it will; try again later"
+            )));
+        }
+        let existing = match admission {
+            Admission::New => None,
+            Admission::Reopen(id) | Admission::Attach(id) => Some(id),
+        };
+        if let Some(id) = existing
+            && index.starting.contains_key(id)
+        {
+            return Err(HubError::Busy(format!("game {id} is still starting")));
+        }
+        index
+            .check_agent_limits(&players, existing)
+            .map_err(HubError::Conflict)?;
+        let id = match existing {
+            Some(id) => id.to_string(),
+            None => {
+                index.next += 1;
+                format!("g{}", index.next)
+            }
+        };
+        index.starting.insert(id.clone(), players);
+        Ok(GameSlot {
+            index: &self.index,
+            id,
+        })
+    }
+
     /// Starts a game of `config` with a seat per name.
     pub fn host(
         &self,
@@ -1481,21 +1621,12 @@ impl Hub {
         names: Vec<String>,
         mut meta: Meta,
     ) -> Result<Created, HubError> {
-        let id = {
-            let mut index = lock(&self.index);
-            let max = self.max_games.load(Ordering::Relaxed) as usize;
-            if index.games.len() >= max && index.running().count() >= max {
-                return Err(HubError::Busy(format!(
-                    "this server is hosting {max} games, as many as it will; try again later"
-                )));
-            }
-            index.next += 1;
-            format!("g{}", index.next)
-        };
+        let slot = self.reserve_slot(Admission::New, meta.agent_participants())?;
+        let id = &slot.id;
         let recorded = self.store.is_some() && self.record.load(Ordering::Relaxed);
         let table = engine(|| match recorded {
-            true => Table::new_recorded(&id, config, names),
-            false => Table::new(&id, config, names),
+            true => Table::new_recorded(id, config, names),
+            false => Table::new(id, config, names),
         })?
         .map_err(|e| bad(e.to_string()))?;
         let seats = table.names().len();
@@ -1528,12 +1659,12 @@ impl Hub {
         // A failed creation must not start agents or run a clock in the lobby.
         if matches!(result, Err(HubError::Indeterminate(_)))
             && let Some(store) = &self.store
-            && let Err(error) = store.retire(&id)
+            && let Err(error) = store.retire(id)
         {
             eprintln!("dominion: retiring unissued game {id}: {error}");
         }
         result?;
-        lock(&self.index).insert(&id, hosted);
+        lock(&self.index).insert(id, hosted);
         Ok(created)
     }
 
@@ -2775,6 +2906,12 @@ impl Hub {
         by: PlayerId,
         answer: usize,
     ) -> Result<Option<Ended>, HubError> {
+        let _slot = if table.is_over() {
+            let players = lock(&game.meta).agent_participants();
+            Some(self.reserve_slot(Admission::Reopen(table.id()), players)?)
+        } else {
+            None
+        };
         let (next, ()) = self.attempt(table, |next| next.rewind(by, answer))?;
         self.changed(game, table, next, |_| {})
     }
@@ -3179,12 +3316,7 @@ impl Hub {
             .iter()
             .filter(|g| {
                 let meta = lock(&g.meta);
-                let agents = meta.agents.iter().any(|a| *a)
-                    || meta.model_controls.iter().any(|c| c.attached.is_some());
-                let theirs = meta.host.as_ref().is_some_and(|h| users.contains(h))
-                    || meta.owners.iter().flatten().any(|o| users.contains(o))
-                    || meta.seated_by.iter().flatten().any(|o| users.contains(o));
-                agents && theirs
+                meta.uses_agents() && meta.participants().any(|u| users.contains(u))
             })
             .count()
     }
@@ -4248,6 +4380,67 @@ mod recording_safety_tests {
         assert!(!tmp.path().join("g1.json").exists());
         assert!(hub.game("g1").is_err());
         assert_eq!(hub.seat_view(&seats[0], None).unwrap().view, before);
+    }
+
+    #[test]
+    fn a_game_being_saved_already_occupies_a_slot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        hub.set_max_games(1);
+        let req = NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..NewGame::default()
+        };
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        *store(&hub).pause_save.lock().unwrap() = Some((entered, resume));
+        let issued = std::thread::scope(|scope| {
+            let first = scope.spawn(|| hub.create(&req));
+            paused.blocking_recv().unwrap();
+            let second = hub.create(&req);
+            release.send(()).unwrap();
+            assert!(matches!(second, Err(HubError::Busy(_))));
+            first.join().unwrap().unwrap()
+        });
+        hub.retire(&issued.game_id).unwrap();
+        store(&hub).fail_saves.store(1, SeqCst);
+        assert!(matches!(hub.create(&req), Err(HubError::Unsaved(_))));
+        hub.create(&req).unwrap();
+    }
+
+    #[test]
+    fn a_pending_game_for_a_bot_holds_its_owners_slot() {
+        let hub = Hub::default();
+        hub.set_agent_limits(vec![AgentGroup {
+            users: HashSet::from(["owner".into(), "bot".into()]),
+            limit: 1,
+        }]);
+        let held = hub
+            .reserve_slot(Admission::New, vec!["bot".into()])
+            .unwrap();
+        let claim = || hub.reserve_slot(Admission::New, vec!["owner".into()]);
+        assert!(matches!(claim(), Err(HubError::Conflict(_))));
+        hub.reserve_slot(Admission::New, vec!["other".into()])
+            .unwrap();
+        drop(held);
+        claim().unwrap();
+    }
+
+    #[test]
+    fn reopening_a_finished_game_needs_a_free_slot() {
+        let hub = Hub::default();
+        hub.set_max_games(1);
+        let first = host(&hub, Meta::default());
+        advance(&hub, &first, 10_000);
+        assert!(table(&hub).is_over());
+        let second = host(&hub, Meta::default());
+        assert!(matches!(hub.undo(&first[0], None), Err(HubError::Busy(_))));
+        assert!(table(&hub).is_over());
+        hub.resign(&second[0], "resigned").unwrap();
+        assert!(hub.undo(&first[0], None).unwrap());
+        assert!(!table(&hub).is_over());
     }
 
     #[test]

@@ -1,0 +1,130 @@
+use super::*;
+use crate::house::Offer;
+use dominion_protocol::lobby::{NewTable, SeatEdit};
+use std::collections::HashSet;
+
+pub(super) fn player(arena: &Arena, name: &str) -> Ident {
+    let user = arena
+        .db
+        .add_user(name, &Login::Password(String::new()), 0)
+        .unwrap();
+    Ident {
+        user: user.id,
+        agent: false,
+    }
+}
+
+fn with_runner() -> Arc<Arena> {
+    runner_with(Settings {
+        agent_seats_per_day: 2,
+        ..Default::default()
+    })
+}
+
+fn runner_with(settings: Settings) -> Arc<Arena> {
+    let arena = Arena::open(Default::default(), settings).unwrap();
+    let (send, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let offer = Offer {
+        name: "Agent".into(),
+        ..Default::default()
+    };
+    arena.runner_connected(vec![offer], send);
+    arena
+}
+
+fn limited_runner() -> Arc<Arena> {
+    runner_with(Settings {
+        agent_limits: vec![AgentLimit {
+            player: "Ada".into(),
+            games_at_once: 1,
+        }],
+        ..Default::default()
+    })
+}
+
+#[test]
+fn attaching_a_model_to_an_agent_game_still_counts_as_one_game() {
+    let arena = limited_runner();
+    let ada = player(&arena, "Ada");
+    let table = arena
+        .new_table(
+            &ada,
+            &NewTable {
+                seats: Some(vec![SeatEdit::Agent("Agent".into())]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    let own = arena.hub.owned_in(&game, &ada.user).pop().unwrap();
+    arena
+        .attach_model(&ada, &game, own.seat.0, "Agent", Default::default())
+        .unwrap();
+    assert_eq!(
+        arena.hub.agent_games_of(&HashSet::from([ada.user.clone()])),
+        1
+    );
+    assert!(matches!(
+        arena.reserve(&ada.user, 1),
+        Err(Error::Conflict(_))
+    ));
+}
+
+#[test]
+fn reopening_an_agent_game_respects_the_accounts_limit() {
+    let arena = limited_runner();
+    let ada = player(&arena, "Ada");
+    let request = crate::hub::NewGame {
+        players: 2,
+        agents: vec![None, Some("Agent".into())],
+        turn_limit: Some(2),
+        seed: Some(5),
+        ..Default::default()
+    };
+    let create = || {
+        let made = arena.create_game(Some(&ada), &request).unwrap();
+        arena
+            .hub
+            .claim(&made.game_id, &made.seats[0].token)
+            .unwrap()
+    };
+    let first = create();
+    let agent = crate::hub::Seat {
+        seat: dominion_engine::PlayerId(1),
+        ..first.clone()
+    };
+    arena.hub.steps(&first, "next").unwrap();
+    arena.hub.steps(&agent, "next").unwrap();
+    assert!(!arena.hub.seat_view(&first, None).unwrap().view.game.running);
+    let second = create();
+    assert!(matches!(
+        arena.hub.undo(&first, None),
+        Err(HubError::Conflict(_))
+    ));
+    assert!(!arena.hub.seat_view(&first, None).unwrap().view.game.running);
+    arena.hub.resign(&second, "resigned").unwrap();
+    assert!(arena.hub.undo(&first, None).unwrap());
+}
+
+#[test]
+fn pending_seats_count_towards_the_daily_limit_until_released() {
+    let arena = with_runner();
+    let ada = player(&arena, "Ada");
+    let left = || arena.lobby(Some(&ada)).house.left.unwrap();
+    let first = arena.reserve(&ada.user, 1).unwrap();
+    assert!(matches!(
+        arena.reserve(&ada.user, 2),
+        Err(Error::TooMany(..))
+    ));
+    assert_eq!(left(), 1);
+    let second = arena.reserve(&ada.user, 1).unwrap();
+    second.keep();
+    assert_eq!(left(), 0);
+    drop(first);
+    assert_eq!(left(), 1);
+    arena.reserve(&ada.user, 1).unwrap().keep();
+    assert!(matches!(
+        arena.reserve(&ada.user, 1),
+        Err(Error::TooMany(..))
+    ));
+}

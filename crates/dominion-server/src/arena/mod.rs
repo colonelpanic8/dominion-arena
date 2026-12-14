@@ -22,6 +22,8 @@ mod official;
 mod records;
 mod rerate;
 mod tables;
+#[cfg(test)]
+mod tests;
 pub(crate) mod transcripts;
 pub use transcripts::{is_official, uploaded};
 
@@ -452,6 +454,7 @@ impl Arena {
             },
         );
         arena.restore_model_hosts().map_err(failed)?;
+        arena.refresh_agent_limits().map_err(failed)?;
         for ended in hub.unrecorded() {
             arena.record(ended);
         }
