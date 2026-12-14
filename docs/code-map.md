@@ -86,6 +86,13 @@ crates/dominion-agent/    the dominion/agent-view@2 protocol: Table, projection,
 ## Official protocol
 
 ```text
+crates/dominion-lab/      local two-player policy experiments over CLI and MCP stdio
+  src/spec.rs             requests and frozen setup
+  src/model.rs            plans, per-case simulation, answers and hidden-sample replay
+  src/policy.rs           seat-view Rhai interface and public history
+  src/store.rs            immutable plans and atomic case files
+  src/lib.rs report.rs    scheduling, resumption, timeline, export and paired scores
+  src/main.rs mcp.rs      CLI and stdio transports
 crates/dominion-online/
   src/catalog.rs          pinned bundles and card ordinals. VERSION is for Arena hosting,
                           LIVE_VERSION for the upstream connection.
