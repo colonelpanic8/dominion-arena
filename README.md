@@ -1686,6 +1686,10 @@ CLI as one transcript or to an API as its own conversation with the original too
 `nix develop` (or direnv) provides the toolchain. Run `just check` before
 committing. See [AGENTS.md](AGENTS.md) for the architecture and invariants.
 
+The [state-machine map](tools/tla/README.md) connects the server's transitions
+to TLA+ specifications and Rust tests. Run `just model-check` to check them
+and `just model-check --traces` to replay the original failures.
+
 Dominion is a trademark of Rio Grande Games. This project is unaffiliated with
 them.
 
