@@ -46,7 +46,7 @@ pub(crate) const DEFAULT_KEEP_RESULTS: usize = 60;
 /// Times the model may stop calling tools while the game still runs.
 pub(crate) const MAX_NUDGES: u32 = 3;
 
-pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. For a fixed sequence of Actions already in hand, step can include then_play with up to six more card names in order. Check you have enough Actions in that order. Only queue plays you want regardless of draws. Read BATCH for what ran and resume from the returned decision. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never ask a person for help.";
+pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. When your next decisions are fixed, include up to six in step's then, e.g. after playing Cellar use then=[{\"action\":\"discard\",\"cards\":[\"Estate\",\"Estate\"]}]. For Actions already in hand you can use then_play with card names instead. Check Actions left. Never queue past a draw or reveal that could change your choice. Completed answers stand. Read BATCH for what ran and resume from the returned decision. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never ask a person for help.";
 pub(crate) const CLOCKED_BRIEF_NOTE: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears.";
 pub(crate) const PLAYBOOK: &str = "The Dominion playbook is open to you, read-only: its AGENTS.md follows. read_file reads its other files and card_ratings is its `python3 data/card-ratings.py` lookup. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan.";
 
@@ -115,7 +115,7 @@ fn description(tool: &str) -> &'static str {
     match tool {
         "state" => "The whole game as your seat sees it, and your decision.",
         "step" => {
-            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 60). Returns what changed and the next decision. Use then_play only for an already decided sequence of Actions in hand. A stopped batch keeps the completed plays. why, plan, standing and read are optional notes for whoever follows your game: why with an answer that changes your deck, the others when a NOTES line asks."
+            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 60). Returns what changed and the next decision. Optionally queue up to six fixed answers with then, or Actions already in hand with then_play. A stopped batch keeps completed answers. why, plan, standing and read are optional notes for whoever follows your game: why with an answer that changes your deck, the others when a NOTES line asks."
         }
         "wait" => {
             "Wait without answering until your next decision, an undo request (answer_undo) or the game's end. WAITING means call it again."
@@ -440,6 +440,18 @@ mod tests {
         let queue = &tools[1]["parameters"]["properties"]["then_play"];
         assert_eq!(queue["maxItems"], 6);
         assert_eq!(queue["items"]["type"], "string");
+        let mixed = &tools[1]["parameters"]["properties"]["then"];
+        assert_eq!(mixed["maxItems"], 6);
+        assert!(
+            mixed["items"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| {
+                    item["properties"]["action"]["const"] == "discard"
+                        && item["properties"]["cards"]["items"]["type"] == "string"
+                })
+        );
     }
     #[test]
     fn timed_instructions_load_the_configured_playbook_reference_when_available() {

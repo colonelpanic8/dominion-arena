@@ -63,6 +63,61 @@ pub struct AsideParams {
     pub timeout_s: Option<u64>,
 }
 
+// Each action tag is unique, so anyOf is equivalent for clients with limited schema support.
+fn tagged_choices(schema: &mut schemars::Schema) {
+    if let Some(variants) = schema.remove("oneOf") {
+        schema.insert("anyOf".into(), variants);
+    }
+}
+
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(inline, transform = tagged_choices)]
+pub enum FollowUp {
+    Play {
+        card: String,
+    },
+    Treasure {
+        card: String,
+    },
+    Buy {
+        card: String,
+    },
+    BuyLandscape {
+        card: String,
+    },
+    SpendCoffers {
+        value: u32,
+    },
+    SpendVillager {},
+    PayDebt {
+        value: u32,
+    },
+    EndPhase {
+        phase: String,
+    },
+    Discard {
+        cards: Vec<String>,
+    },
+    Trash {
+        cards: Vec<String>,
+    },
+    Topdeck {
+        cards: Vec<String>,
+    },
+    Gain {
+        card: String,
+    },
+    Mode {
+        labels: Vec<String>,
+    },
+    /// Other card decisions only. Match the full prompt and full option labels exactly.
+    Choose {
+        prompt: String,
+        labels: Vec<String>,
+    },
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepParams {
@@ -81,6 +136,14 @@ pub struct StepParams {
     /// Check Actions left. Omit if draws could change your plan. Completed plays stand.
     #[schemars(length(max = 6))]
     pub then_play: Option<Vec<String>>,
+    /// Up to six explicit next decisions on your turn, instead of then_play.
+    /// Example after Remodel: [{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}].
+    /// Card effects must come from the last play/buy or current source. Select from hand
+    /// in order (top first), repeat names for copies. Use full labels for modes.
+    /// play is for Actions, treasure for Treasures. end-phase requires action, buy or night.
+    /// Stops at a mismatch. Completed answers stand. Never queue choices that depend on draws.
+    #[schemars(length(max = 6))]
+    pub then: Option<Vec<FollowUp>>,
     pub timeout_s: Option<u64>,
     /// Briefly explain this answer when it buys, gains, trashes or otherwise
     /// changes your deck for good, passes up a buy, or picks between branches: what the
@@ -1376,6 +1439,7 @@ mod tests {
                 expect: Some(vec![expected]),
                 way: None,
                 then_play: None,
+                then: None,
                 timeout_s: None,
                 why: None,
                 plan: None,

@@ -813,17 +813,17 @@ impl Normalizer {
                     .filter(|v| v["decision"].is_object() || v["game"].is_object())
                 {
                     let batch = &reply["json"]["batch"];
-                    if let Some(cards) = batch["played"].as_array() {
-                        for card in cards.iter().skip(1).filter_map(Value::as_str) {
+                    // The request already emitted the first answer.
+                    let plays = batch["played"].as_array();
+                    if let Some(answers) = plays.or_else(|| batch["completed"].as_array()) {
+                        for answer in answers.iter().skip(1).filter_map(Value::as_str) {
                             let block = format!("action-{}", self.offset + 1);
-                            self.emit(
-                                &mut out,
-                                time,
-                                Kind::Action,
-                                block,
-                                false,
-                                &format!("Play {card}"),
-                            );
+                            let text = if plays.is_some() {
+                                format!("Play {answer}")
+                            } else {
+                                answer.to_owned()
+                            };
+                            self.emit(&mut out, time, Kind::Action, block, false, &text);
                         }
                     }
                     if let Some(events) = batch["log"]
@@ -1027,6 +1027,23 @@ mod tests {
         );
         let lines = events.iter().map(|e| e.text.as_str()).collect::<Vec<_>>();
         assert_eq!(lines, ["Play Laboratory", "Drew a card", "Drew two cards"]);
+    }
+
+    #[test]
+    fn mixed_batch_transcripts_keep_the_effect_and_omit_unexecuted_answers() {
+        let mut n = Normalizer::new("attempt".into());
+        let events = n.record(
+            "response",
+            &json!({"reply":{"ok":true,"json":{
+                "view":{"game":{"running":true}},
+                "batch":{"completed":["Play Remodel", "Remodel trash Estate"],
+                    "remaining":[{"action":"gain","card":"Province"}]}
+            }}}),
+            1,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, Kind::Action);
+        assert_eq!(events[0].text, "Remodel trash Estate");
     }
 
     #[test]

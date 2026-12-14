@@ -500,15 +500,17 @@ impl<S: PlaySeat> Play<'_, S> {
             indices,
             name: p.name,
         };
-        let mut batch =
-            if let Some(names) = p.then_play.as_deref().filter(|names| !names.is_empty()) {
-                match Batch::new(&seat, &observation, &answer, names, p.timeout_s) {
-                    Ok(batch) => Some(batch),
-                    Err(reason) => return self.rejected(reason),
-                }
-            } else {
-                None
-            };
+        let mut batch = match Batch::prepare(
+            &seat,
+            &observation,
+            &answer,
+            p.then_play,
+            p.then,
+            p.timeout_s,
+        ) {
+            Ok(batch) => batch,
+            Err(reason) => return self.rejected(reason),
+        };
         let submitted = match &mut batch {
             Some(batch) => {
                 batch
