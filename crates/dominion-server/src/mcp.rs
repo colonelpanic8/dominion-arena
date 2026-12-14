@@ -281,9 +281,16 @@ impl PlaySeat for ArenaSeat<'_> {
         }
     }
 
-    async fn answer(&self, answer: &Answer, _: Option<&[String]>) -> Result<(), String> {
-        let answered = self.hub.answer_with(&self.seat, answer, None);
-        answered.map(drop).map_err(|e| format!("REJECTED: {e}"))
+    async fn answer(
+        &self,
+        answer: &Answer,
+        _: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String> {
+        let answered = self.hub.answer_with(&self.seat, answer, way);
+        answered
+            .map(|a| a.note())
+            .map_err(|e| format!("REJECTED: {e}"))
     }
 
     async fn wait(&self, timeout: Duration) -> Result<(), String> {
@@ -583,7 +590,7 @@ impl Session {
     }
 
     #[tool(
-        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. Ordered indices are top first; [] chooses nothing. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision. why, plan, standing and read are optional notes for whoever follows your game, never needed for an answer to be taken: why with an answer that changes your deck, the others when a NOTES line asks."
+        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. In a game with Ways, way (\"none\" or a Way's name) also answers the \"play it as itself, or use a Way\" question for the card your answer plays, saving a call. Ordered indices are top first; [] chooses nothing. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision. why, plan, standing and read are optional notes for whoever follows your game, never needed for an answer to be taken: why with an answer that changes your deck, the others when a NOTES line asks."
     )]
     async fn step(
         &self,
@@ -2040,6 +2047,7 @@ mod tests {
             indices: Some(vec![i64::from(decision.options[0].index)]),
             name: None,
             expect: None,
+            way: None,
             timeout_s: Some(0),
             why: None,
             plan: None,

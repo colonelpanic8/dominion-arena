@@ -73,6 +73,9 @@ pub struct StepParams {
     pub name: Option<String>,
     /// Give each selected option's label or card, in index order, to detect mistakes.
     pub expect: Option<Vec<String>>,
+    /// In a game with Ways: "none" or a Way's name, answering in advance the "play it as
+    /// itself, or use a Way" question for the card this answer plays (and its replays).
+    pub way: Option<String>,
     pub timeout_s: Option<u64>,
     /// Why this answer, in at most 40 words, when it buys, gains, trashes or otherwise
     /// changes your deck for good, passes up a buy, or picks between branches: what the
@@ -1363,6 +1366,7 @@ mod tests {
                 indices: Some(vec![option.index.into()]),
                 name: None,
                 expect: Some(vec![expected]),
+                way: None,
                 timeout_s: None,
                 why: None,
                 plan: None,

@@ -3,6 +3,7 @@ use crate::hub::{PlayObservation, Seat};
 use crate::mcp::play::{
     self, CardsParams, LogParams, Play, PlaySeat, StateParams, StepParams, TurnsParams, WaitParams,
 };
+use dominion_agent::WayChoice;
 use dominion_protocol::{Answer, GlossaryEntry};
 use rmcp::{
     ServerHandler, handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_handler,
@@ -106,7 +107,18 @@ impl PlaySeat for Session {
         Ok(Some((seat, observation)))
     }
 
-    async fn answer(&self, answer: &Answer, expect: Option<&[String]>) -> Result<(), String> {
+    async fn answer(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String> {
+        if way.is_some() {
+            return Err(
+                "REJECTED: a dominion.games decision offers its Ways as options: choose the Way with the card in indices, without way"
+                    .into(),
+            );
+        }
         let expect = expect.map(<[String]>::to_vec);
         let _guard = if let Some((hosted, generation)) = &self.managed {
             let guard = hosted.control.lock().await;
@@ -115,7 +127,10 @@ impl PlaySeat for Session {
         } else {
             None
         };
-        self.client.answer(answer.clone(), expect).await
+        self.client
+            .answer(answer.clone(), expect)
+            .await
+            .map(|()| None)
     }
 
     /// While a person holds the account's seat, its model waits until it owes them a

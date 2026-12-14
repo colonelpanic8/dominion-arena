@@ -157,7 +157,7 @@ async fn answer(
         .into_response();
     }
     let answered = Session::managed(web.hosted.clone())
-        .answer(&req.answer, None)
+        .answer(&req.answer, None, None)
         .await;
     if let Err(e) = answered {
         let status = if e.starts_with("NO_GAME") {

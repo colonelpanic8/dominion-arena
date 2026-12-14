@@ -3,7 +3,7 @@
 use super::{LogParams, Play, PlaySeat, Presentation, StepParams, TurnsParams};
 use crate::hub::{Hub, PlayObservation, Seat};
 use crate::mcp::ArenaSeat;
-use dominion_agent::{Answer, GlossaryEntry, LogEntry};
+use dominion_agent::{Answer, GlossaryEntry, LogEntry, WayChoice};
 use dominion_protocol::api::NewGame;
 use rmcp::model::{CallToolResult, ContentBlock};
 use std::sync::Mutex;
@@ -49,6 +49,7 @@ async fn keeps_the_contract(seat: &impl PlaySeat) {
         indices: Some(indices),
         name: None,
         expect: expect.map(|e| e.into_iter().map(String::from).collect()),
+        way: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -150,6 +151,111 @@ async fn an_arena_seat_keeps_the_contract() {
     keeps_the_contract(&arena_seat(&hub, &seat)).await;
 }
 
+/// Plays seat 0's game on until it may play a Laboratory, and returns that decision.
+fn until_laboratory(hub: &Hub, seat: &Seat) -> dominion_agent::AgentDecision {
+    let play_lab = |o: &&dominion_agent::AgentOption| {
+        o.action == "play" && o.card.as_deref() == Some("Laboratory")
+    };
+    for _ in 0..1000 {
+        for p in 0..2 {
+            let at = Seat {
+                seat: dominion_engine::PlayerId(p),
+                ..seat.clone()
+            };
+            let Some(d) = hub.view(&at).unwrap().0.decision else {
+                continue;
+            };
+            let find = |f: &dyn Fn(&dominion_agent::AgentOption) -> bool| {
+                d.options.iter().find(|o| f(o)).map(|o| o.index)
+            };
+            let end = |o: &dominion_agent::AgentOption| o.action == "end-phase";
+            let index = if d.kind != "turn" {
+                d.options[0].index
+            } else if p == 0 && d.phase.as_deref() == Some("action") {
+                if d.options.iter().any(|o| play_lab(&o)) {
+                    return d;
+                }
+                find(&end).unwrap()
+            } else if p == 0 {
+                find(&|o| o.action == "play")
+                    .or_else(|| {
+                        find(&|o| o.action == "buy" && o.card.as_deref() == Some("Laboratory"))
+                    })
+                    .or_else(|| find(&end))
+                    .unwrap()
+            } else {
+                find(&end).unwrap()
+            };
+            hub.answer(&at, &Answer::indices(d.id.clone(), vec![index]))
+                .unwrap();
+        }
+    }
+    panic!("seat 0 never gets to play a Laboratory");
+}
+
+#[tokio::test]
+async fn step_answers_the_way_question_with_the_play() {
+    let hub = Hub::default();
+    let created = hub
+        .create(&NewGame {
+            players: 2,
+            kingdom: vec!["Laboratory".into()],
+            landscapes: vec!["Way of the Ox".into()],
+            seed: Some(2),
+            colonies: Some(false),
+            shelters: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let seat = hub
+        .claim(&created.game_id, &created.seats[0].token)
+        .unwrap();
+    let d = until_laboratory(&hub, &seat);
+    let lab = d
+        .options
+        .iter()
+        .find(|o| o.action == "play" && o.card.as_deref() == Some("Laboratory"))
+        .unwrap()
+        .index;
+    let arena = arena_seat(&hub, &seat);
+    let shown = Mutex::new(Presentation::default());
+    let play = Play {
+        seat: &arena,
+        shown: &shown,
+        clock_cues: true,
+        note_cues: false,
+        prompts_seen: None,
+    };
+    let step = |way: &str| StepParams {
+        token: None,
+        decision: d.id.clone(),
+        indices: Some(vec![i64::from(lab)]),
+        name: None,
+        expect: None,
+        way: Some(way.into()),
+        timeout_s: Some(0),
+        why: None,
+        plan: None,
+        standing: None,
+        read: None,
+    };
+    for (way, said) in [
+        ("Way of the Moose", "neither \"none\" nor the name of a Way"),
+        ("Way of the Mole", "not in this game"),
+    ] {
+        let refused = play.step(step(way)).await;
+        assert!(failed(&refused), "{}", text(&refused));
+        assert!(text(&refused).contains(said), "{}", text(&refused));
+        assert_eq!(open(&arena), Some(d.id.clone()));
+    }
+    let played = play.step(step("Way of the Ox")).await;
+    assert!(!failed(&played), "{}", text(&played));
+    let (view, ..) = hub.view(&seat).unwrap();
+    let next = view.decision.unwrap();
+    assert_eq!(next.kind, "turn", "{}", next.prompt);
+    assert_eq!(view.turn.actions, Some(2), "Way of the Ox gave +2 Actions");
+}
+
 #[tokio::test]
 async fn an_official_seat_keeps_the_contract() {
     let entry = |seq, kind: &str, text: &str| LogEntry {
@@ -169,6 +275,34 @@ async fn an_official_seat_keeps_the_contract() {
     let seat = crate::online::Session::new(client);
     keeps_the_contract(&seat).await;
 
+    // Its Ways are options of the decision itself, so a pre-answer is refused unsent.
+    let shown = Mutex::new(Presentation::default());
+    let id = open(&seat).unwrap();
+    let way = Play {
+        seat: &seat,
+        shown: &shown,
+        clock_cues: true,
+        note_cues: false,
+        prompts_seen: None,
+    }
+    .step(StepParams {
+        token: None,
+        decision: id.clone(),
+        indices: Some(vec![1]),
+        name: None,
+        expect: None,
+        way: Some("none".into()),
+        timeout_s: Some(0),
+        why: None,
+        plan: None,
+        standing: None,
+        read: None,
+    })
+    .await;
+    assert!(failed(&way), "{}", text(&way));
+    assert!(text(&way).contains("REJECTED: a dominion.games decision offers its Ways"));
+    assert_eq!(open(&seat), Some(id));
+
     // An answer the checks let through is the backend's to refuse: here it can't be sent.
     let shown = Mutex::new(Presentation::default());
     let id = open(&seat).unwrap();
@@ -185,6 +319,7 @@ async fn an_official_seat_keeps_the_contract() {
         indices: Some(vec![1]),
         name: None,
         expect: None,
+        way: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -207,8 +342,13 @@ impl PlaySeat for Relayed<'_> {
     fn observe(&self) -> Result<Option<(Seat, PlayObservation)>, String> {
         self.0.observe()
     }
-    async fn answer(&self, answer: &Answer, expect: Option<&[String]>) -> Result<(), String> {
-        self.0.answer(answer, expect).await
+    async fn answer(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String> {
+        self.0.answer(answer, expect, way).await
     }
     async fn wait(&self, timeout: Duration) -> Result<(), String> {
         self.0.wait(timeout).await
@@ -285,6 +425,7 @@ async fn an_arena_buy_says_it_ends_treasure_plays() {
         indices: Some(vec![index]),
         name: None,
         expect: None,
+        way: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
