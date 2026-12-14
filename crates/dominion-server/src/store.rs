@@ -197,21 +197,29 @@ impl Store {
     /// Moves `<key>.json` and its event stream into `expired/`, replacing older copies
     /// there.
     pub fn retire(&self, key: &str) -> io::Result<()> {
+        self.retire_snapshot(key)?;
+        self.retire_streams(key)
+    }
+
+    /// Once the snapshot moves, the hub must stop accepting writes even if the
+    /// stream move or directory sync fails.
+    pub(crate) fn retire_snapshot(&self, key: &str) -> io::Result<()> {
         let expired = self.expired_dir();
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&expired)?;
+        let name = format!("{key}.json");
+        fs::rename(self.dir.join(&name), expired.join(name))
+    }
+
+    pub(crate) fn retire_streams(&self, key: &str) -> io::Result<()> {
+        let expired = self.expired_dir();
         let names = Encoding::ALL.map(|e| format!("{key}{}", e.suffix()));
         let incomplete = Encoding::ALL.map(|e| incomplete_name(key, e));
         let stale = Encoding::ALL.map(|e| stale_name(key, e));
-        for name in [format!("{key}.json")]
-            .iter()
-            .chain(&names)
-            .chain(&incomplete)
-            .chain(&stale)
-        {
+        for name in names.iter().chain(&incomplete).chain(&stale) {
             match fs::rename(self.dir.join(name), expired.join(name)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}

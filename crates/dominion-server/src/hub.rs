@@ -415,6 +415,23 @@ const AWAY_GRACE_MS: u64 = 30_000;
 /// A seat counts as connected this long after its last call.
 const CONNECTED_MS: u64 = 20_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Running,
+    Finished,
+    Archived,
+}
+
+impl Status {
+    fn of(table: &Table) -> Self {
+        if table.is_over() {
+            Self::Finished
+        } else {
+            Self::Running
+        }
+    }
+}
+
 struct Hosted {
     table: Mutex<Table>,
     /// Set under the table lock until the published snapshot is durable.
@@ -439,8 +456,8 @@ struct Hosted {
     since: AtomicU64,
     /// When the game last changed.
     changed: AtomicU64,
-    /// Whether the game is still running (`!table.is_over()`).
-    running: AtomicBool,
+    /// Changed under the table lock. The index can read it without taking that lock.
+    status: Mutex<Status>,
     /// Bumped after every answer, for waiters.
     version: watch::Sender<u64>,
     /// Bumped after every chat message.
@@ -521,6 +538,18 @@ impl std::fmt::Display for Unfit {
 }
 
 impl Hosted {
+    fn status(&self) -> Status {
+        *lock(&self.status)
+    }
+
+    /// A writer can have looked up the game before it was retired.
+    fn writable(&self, table: &Table) -> Result<(), HubError> {
+        if self.status() == Status::Archived {
+            return Err(HubError::UnknownGame(table.id().into()));
+        }
+        self.require_durable(table)
+    }
+
     /// Which of seat `seat`'s two its caller is. A seat nobody shares is its model's: the
     /// caller plays it unless someone takes it over.
     fn party(&self, seat: &Seat) -> crate::model_control::Party {
@@ -581,7 +610,7 @@ impl Hosted {
         let now = now_ms();
         let seats = tokens.len();
         let built = matches!(stream, Stream::Reconstructed(..)).then(|| table.history());
-        let running = !table.is_over();
+        let status = Status::of(&table);
         Hosted {
             table: Mutex::new(table),
             pending_sync: AtomicBool::new(false),
@@ -598,7 +627,7 @@ impl Hosted {
             told: Mutex::new((vec![true; seats], 0)),
             since: AtomicU64::new(now),
             changed: AtomicU64::new(changed),
-            running: AtomicBool::new(running),
+            status: Mutex::new(status),
             tokens,
             version: watch::channel(0).0,
             chat: watch::channel(0).0,
@@ -611,7 +640,6 @@ impl Hosted {
         }
     }
 
-    /// Whether the model attached to seat `i` holds it: it is then who plays the seat.
     fn require_durable(&self, table: &Table) -> Result<(), HubError> {
         if self.pending_sync.load(Ordering::Acquire) {
             return Err(HubError::Indeterminate(table.id().into()));
@@ -619,6 +647,7 @@ impl Hosted {
         Ok(())
     }
 
+    /// Whether the model attached to seat `i` holds it: it is then who plays the seat.
     fn model_holds(&self, i: usize) -> bool {
         (lock(&self.meta).model_controls.get(i))
             .is_some_and(|c| c.attached.is_some() && c.controller.is_none())
@@ -750,7 +779,7 @@ impl Index {
     fn running(&self) -> impl Iterator<Item = &Arc<Hosted>> {
         self.games
             .values()
-            .filter(|g| g.running.load(Ordering::Relaxed))
+            .filter(|g| g.status() == Status::Running)
     }
 
     fn insert(&mut self, id: &str, hosted: Hosted) {
@@ -1547,6 +1576,7 @@ impl Hub {
             .inspect_err(|e| eprintln!("dominion: game {id}: {e}"))
             .unwrap_or(Stream::Off);
         let game = Arc::new(Hosted::new(table, tokens, meta, changed, stream));
+        *lock(&game.status) = Status::Archived;
         archive.push_front((id.into(), game.clone()));
         archive.truncate(ARCHIVE_CACHE);
         Some(game)
@@ -2397,7 +2427,7 @@ impl Hub {
     ) -> Result<Option<Ended>, HubError> {
         let now = now_ms();
         let elapsed = now.saturating_sub(game.since.load(Ordering::Relaxed));
-        game.require_durable(table)?;
+        game.writable(table)?;
         let committed = self.commit(game, table, Some(next), |meta, next| {
             edit(meta);
             if let Some(clock) = &mut meta.clock {
@@ -2612,7 +2642,7 @@ impl Hub {
         let mut table = lock(&game.table);
         #[cfg(test)]
         drop(wait);
-        game.require_durable(&table)?;
+        game.writable(&table)?;
         if let Some(flagged) = game.flagged(now_ms()) {
             let name = table.names()[flagged.index()].clone();
             let ended = self.resign_locked(game, &mut table, flagged, "timeout")?;
@@ -2647,7 +2677,7 @@ impl Hub {
     /// once someone resigned, and never once a game between accounts is over, as it has
     /// been recorded.
     fn may_undo(&self, game: &Hosted, table: &Table) -> bool {
-        may_undo(&lock(&game.meta), table)
+        game.status() != Status::Archived && may_undo(&lock(&game.meta), table)
     }
 
     /// Whether `seat` may ask to take back its last answer now.
@@ -2812,7 +2842,7 @@ impl Hub {
     pub fn cancel_undo(&self, seat: &Seat) -> Result<(), HubError> {
         let game = self.game(&seat.game)?;
         let table = lock(&game.table);
-        game.require_durable(&table)?;
+        game.writable(&table)?;
         game.turn_of(seat)?;
         let mut undo = lock(&game.undo);
         if !undo.request.as_ref().is_some_and(|r| r.by == seat.seat) {
@@ -2844,7 +2874,7 @@ impl Hub {
                 table
             } else {
                 let table = lock(&game.table);
-                game.require_durable(&table)?;
+                game.writable(&table)?;
                 table
             };
             self.resign_locked(&game, &mut table, seat.seat, cause)?
@@ -2940,7 +2970,7 @@ impl Hub {
     }
 
     fn due(game: &Hosted, table: &Table, timing: Timing) -> Option<(PlayerId, &'static str)> {
-        if table.is_over() || game.pending_sync.load(Ordering::Acquire) {
+        if table.is_over() || game.writable(table).is_err() {
             return None;
         }
         let now = now_ms();
@@ -2975,7 +3005,7 @@ impl Hub {
             .iter()
             .filter_map(|g| {
                 let table = lock(&g.table);
-                g.require_durable(&table).ok()?;
+                g.writable(&table).ok()?;
                 self.end_record(g, &table)
             })
             .collect()
@@ -3094,26 +3124,23 @@ impl Hub {
     /// and the unfinished ones nobody has touched for `keep_idle`, moving their files to
     /// `expired/`. How many.
     pub fn expire(&self, keep_finished: Duration, keep_idle: Duration) -> usize {
-        let games: Vec<(String, Arc<Hosted>)> = {
-            let index = lock(&self.index);
-            let games = index.games.iter();
-            games.map(|(id, g)| (id.clone(), g.clone())).collect()
-        };
+        let games: Vec<_> = lock(&self.index).games.values().cloned().collect();
         let now = now_ms();
         let mut expired = 0;
-        for (id, game) in games {
-            let over = lock(&game.table).is_over();
-            if game.pending_sync.load(Ordering::Acquire) {
+        for game in games {
+            let table = lock(&game.table);
+            if game.writable(&table).is_err() {
                 continue;
             }
+            let over = table.is_over();
             let keep = if over { keep_finished } else { keep_idle };
             if (over || !game.waited_on())
                 && u128::from(now.saturating_sub(game.last_active())) >= keep.as_millis()
             {
-                if let Err(e) = self.unhost(&id) {
+                if let Err(e) = self.unhost(&game, &table) {
                     eprintln!("dominion: {e}");
                 }
-                expired += 1;
+                expired += usize::from(game.status() == Status::Archived);
             }
         }
         expired
@@ -3167,9 +3194,9 @@ impl Hub {
     /// ends by resigning, which tells the table, the agents and the records.
     pub fn retire(&self, id: &str) -> Result<(), HubError> {
         let game = self.game(id)?;
+        let table = lock(&game.table);
+        game.writable(&table)?;
         {
-            let table = lock(&game.table);
-            game.require_durable(&table)?;
             let meta = lock(&game.meta);
             if !table.is_over() && (meta.table.is_some() || meta.agents.iter().any(|a| *a)) {
                 return Err(HubError::Conflict(format!(
@@ -3177,18 +3204,23 @@ impl Hub {
                 )));
             }
         }
-        self.unhost(id).map_err(HubError::Conflict)
+        self.unhost(&game, &table)
     }
 
-    fn unhost(&self, id: &str) -> Result<(), String> {
-        lock(&self.index).remove(id);
-        lock(&self.archive).retain(|(k, _)| k != id);
-        match &self.store {
-            Some(store) => {
-                (store.retire(id)).map_err(|e| format!("moving game {id} to expired: {e}"))
-            }
-            None => Ok(()),
+    /// Hold the table lock from the eligibility check through removal. A failure
+    /// before moving the snapshot leaves the game where it was, still writable.
+    fn unhost(&self, game: &Hosted, table: &Table) -> Result<(), HubError> {
+        let id = table.id();
+        let moving = |e| HubError::Conflict(format!("moving game {id} to expired: {e}"));
+        if let Some(store) = &self.store {
+            store.retire_snapshot(id).map_err(moving)?;
         }
+        *lock(&game.status) = Status::Archived;
+        let streams = self.store.as_ref().map(|s| s.retire_streams(id));
+        lock(&self.archive).retain(|(k, _)| k != id);
+        lock(&self.index).remove(id);
+        streams.transpose().map_err(moving)?;
+        Ok(())
     }
 
     /// Plays `steps` for `seat` (see [`crate::steps`]) until one can't be done or the seat
@@ -3260,11 +3292,7 @@ impl Hub {
     /// Before that it would show what is yet to come, or what an undo would let a seat
     /// play again knowing.
     pub fn recording(&self, id: &str) -> Result<(Encoding, Vec<u8>), HubError> {
-        let hosted = self.game(id).ok();
-        let game = match &hosted {
-            Some(game) => game.clone(),
-            None => self.read(id)?,
-        };
+        let game = self.read(id)?;
         let table = lock(&game.table);
         game.require_durable(&table)?;
         if !table.is_over() {
@@ -3273,7 +3301,7 @@ impl Hub {
                  every shuffle's order, so it is served once the game is over"
             )));
         }
-        if hosted.is_some() && self.may_undo(&game, &table) {
+        if self.may_undo(&game, &table) {
             return Err(HubError::Conflict(format!(
                 "game {id} can still be undone: its recorded stream shows every hidden card \
                  and every shuffle's order, so it is served once the game can't go back \
@@ -3891,6 +3919,8 @@ mod recording_safety_tests {
                 hub.answer(&seat, &answer)
             };
             assert!(matches!(result, Err(HubError::Indeterminate(_))));
+            assert_eq!(hub.expire(Duration::ZERO, Duration::ZERO), 0);
+            assert!(matches!(hub.retire("g1"), Err(HubError::Indeterminate(_))));
             let published = table(&hub);
             assert_ne!(old.answers(), published.answers());
             assert_eq!(published.history(), saved(dir.path()).history());
@@ -4166,6 +4196,58 @@ mod recording_safety_tests {
             hub.answer_undo(&seats[1], true),
             Err(HubError::Conflict(_))
         ));
+    }
+
+    #[test]
+    fn retiring_a_game_fences_writers_that_already_found_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(&hub, Meta::default());
+        let game = hub.game("g1").unwrap();
+        hub.retire("g1").unwrap();
+
+        // The caller fetched its Arc before retire, then acquired the table lock.
+        let result = hub.resign_locked(&game, &mut lock(&game.table), seats[0].seat, "resigned");
+        assert!(matches!(result, Err(HubError::UnknownGame(_))));
+        assert!(!tmp.path().join("g1.json").exists());
+        assert!(store(&hub).expired_dir().join("g1.json").is_file());
+        assert!(!lock(&game.table).is_over());
+        drop(hub);
+        let (_, loaded) = Hub::open(tmp.path(), KEEP).unwrap();
+        assert_eq!(loaded.games, 0);
+    }
+
+    #[test]
+    fn a_failed_snapshot_move_keeps_the_game_hosted_and_retryable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(&hub, Meta::default());
+        let blocked = store(&hub).expired_dir().join("g1.json");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(hub.retire("g1").is_err());
+        assert_eq!(hub.expire(KEEP, Duration::ZERO), 0);
+        hub.steps(&seats[0], "next").unwrap();
+        assert!(hub.seat_view(&seats[0], None).unwrap().can_undo);
+        fs::remove_dir(&blocked).unwrap();
+        assert_eq!(hub.expire(KEEP, Duration::ZERO), 1);
+        assert!(blocked.is_file());
+        assert!(hub.game("g1").is_err());
+        assert!(!hub.seat_view(&seats[0], None).unwrap().can_undo);
+    }
+
+    #[test]
+    fn a_failed_stream_move_cannot_make_an_archived_snapshot_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(&hub, Meta::default());
+        let before = hub.seat_view(&seats[0], None).unwrap().view;
+        let expired = store(&hub).expired_dir();
+        fs::create_dir_all(expired.join("g1.events.jsonl")).unwrap();
+        assert!(hub.retire("g1").is_err());
+        assert!(expired.join("g1.json").is_file());
+        assert!(!tmp.path().join("g1.json").exists());
+        assert!(hub.game("g1").is_err());
+        assert_eq!(hub.seat_view(&seats[0], None).unwrap().view, before);
     }
 
     #[test]

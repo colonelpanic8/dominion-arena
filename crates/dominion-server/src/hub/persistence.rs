@@ -307,7 +307,7 @@ impl Hub {
         edit: impl FnOnce(&mut Meta, &Table),
         noted: bool,
     ) -> Result<(), HubError> {
-        game.require_durable(table)?;
+        game.writable(table)?;
         let mut meta = lock(&game.meta);
         let mut edited = meta.clone();
         let target = next.as_mut().unwrap_or(&mut *table);
@@ -336,7 +336,7 @@ impl Hub {
         drop(meta);
         if let Some(next) = next {
             *table = next;
-            game.running.store(!table.is_over(), Ordering::Relaxed);
+            *lock(&game.status) = Status::of(table);
         }
         game.changed.store(now_ms(), Ordering::Relaxed);
         if game.pending_sync.load(Ordering::Acquire) {
