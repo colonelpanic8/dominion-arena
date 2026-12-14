@@ -2487,6 +2487,25 @@ impl Hub {
         self.answer_with(seat, answer, None).map(|_| ())
     }
 
+    /// Capture the successor under the same lock. A fast opponent may already have
+    /// answered by the time the caller observes the table again.
+    pub(crate) fn answer_and_next(
+        &self,
+        seat: &Seat,
+        answer: &Answer,
+        way: Option<WayChoice>,
+    ) -> Result<(Answered, Option<String>), HubError> {
+        self.mutate(seat, |table| {
+            let answered = table.answer_with(seat.seat, answer, way)?;
+            let next = if table.deciding() == Some(seat.seat) {
+                table.decision_id()
+            } else {
+                None
+            };
+            Ok((answered, next))
+        })
+    }
+
     /// Answers, then answers the Way questions that follow with `way` (`Table::answer_with`).
     pub fn answer_with(
         &self,

@@ -826,7 +826,24 @@ impl Normalizer {
                     .map(|v| v.get("view").unwrap_or(v))
                     .filter(|v| v["decision"].is_object() || v["game"].is_object())
                 {
-                    if let Some(events) = view["sinceLastDecision"].as_array() {
+                    let batch = &reply["json"]["batch"];
+                    if let Some(cards) = batch["played"].as_array() {
+                        for card in cards.iter().skip(1).filter_map(Value::as_str) {
+                            let block = format!("action-{}", self.offset + 1);
+                            self.emit(
+                                &mut out,
+                                time,
+                                Kind::Action,
+                                block,
+                                false,
+                                &format!("Play {card}"),
+                            );
+                        }
+                    }
+                    if let Some(events) = batch["log"]
+                        .as_array()
+                        .or_else(|| view["sinceLastDecision"].as_array())
+                    {
                         for event in events {
                             if let (Some(seq), Some(text)) =
                                 (event["seq"].as_u64(), event["text"].as_str())
@@ -1007,6 +1024,23 @@ mod tests {
         );
         assert_eq!(action[0].text, "Buy Silver ($3)");
         assert!(action[0].offset > full[1].offset);
+    }
+
+    #[test]
+    fn a_partial_batch_keeps_intermediate_events_and_only_completed_plays() {
+        let mut n = Normalizer::new("attempt".into());
+        let last = json!({"seq": 5, "text": "Drew two cards"});
+        let events = n.record(
+            "response",
+            &json!({"reply":{"ok":true,"json":{
+                "view":{"game":{"running":true},"sinceLastDecision":[last]},
+                "batch":{"played":["Village", "Laboratory"],"remaining":["Smithy"],
+                    "log":[{"seq":4,"text":"Drew a card"}, last]}
+            }}}),
+            1,
+        );
+        let lines = events.iter().map(|e| e.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(lines, ["Play Laboratory", "Drew a card", "Drew two cards"]);
     }
 
     #[test]

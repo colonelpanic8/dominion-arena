@@ -219,6 +219,35 @@ fn playbook_patches_reach_the_brief_and_every_read_at_its_lines() {
 }
 
 #[test]
+fn the_decision_after_a_batch_sees_all_its_events_once() {
+    let mut current = view("d3");
+    let last = json!({"seq":2, "text":"Play Smithy"});
+    current["sinceLastDecision"] = json!([last]);
+    let dir = archive(&[
+        rec("setup", json!({"agent":"test"})),
+        rec(
+            "seat",
+            json!({"agent":{"provider":"openai"},"job":{"game_id":"g1"}}),
+        ),
+        rec(
+            "response",
+            json!({"source":"dominion","tool":"step","reply":{"ok":true,"json":{
+                "view":current,"batch":{"log":[{"seq":1,"text":"Play Village"}, last]}
+            }}}),
+        ),
+        rec(
+            "request",
+            json!({"source":"dominion","tool":"step","arguments":{"decision":"d3","indices":[0]}}),
+        ),
+    ]);
+    let case = extract_case(dir.path(), "d3", "direct", options()).unwrap();
+    assert_eq!(
+        case.context.state["log"],
+        json!([{"seq":1,"text":"Play Village"}, last])
+    );
+}
+
+#[test]
 fn direct_captures_reread_with_the_agents_own_tool_and_report_missing_files() {
     let v = view("d10");
     let call = |id: &str, name: &str, args: &str| {

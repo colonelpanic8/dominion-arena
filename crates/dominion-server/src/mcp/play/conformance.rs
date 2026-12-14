@@ -3,7 +3,7 @@
 use super::{LogParams, Play, PlaySeat, Presentation, StepParams, TurnsParams};
 use crate::hub::{Hub, PlayObservation, Seat};
 use crate::mcp::ArenaSeat;
-use dominion_agent::{Answer, GlossaryEntry, LogEntry};
+use dominion_agent::{Answer, Answered, GlossaryEntry, LogEntry, WayChoice};
 use dominion_protocol::api::NewGame;
 use rmcp::model::{CallToolResult, ContentBlock};
 use std::sync::Mutex;
@@ -49,6 +49,8 @@ async fn keeps_the_contract(seat: &impl PlaySeat) {
         indices: Some(indices),
         name: None,
         expect: expect.map(|e| e.into_iter().map(String::from).collect()),
+        way: None,
+        then_play: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -150,6 +152,112 @@ async fn an_arena_seat_keeps_the_contract() {
     keeps_the_contract(&arena_seat(&hub, &seat)).await;
 }
 
+/// Plays seat 0's game on until it may play a Laboratory, and returns that decision.
+fn until_laboratory(hub: &Hub, seat: &Seat) -> dominion_agent::AgentDecision {
+    let play_lab = |o: &&dominion_agent::AgentOption| {
+        o.action == "play" && o.card.as_deref() == Some("Laboratory")
+    };
+    for _ in 0..1000 {
+        for p in 0..2 {
+            let at = Seat {
+                seat: dominion_engine::PlayerId(p),
+                ..seat.clone()
+            };
+            let Some(d) = hub.view(&at).unwrap().0.decision else {
+                continue;
+            };
+            let find = |f: &dyn Fn(&dominion_agent::AgentOption) -> bool| {
+                d.options.iter().find(|o| f(o)).map(|o| o.index)
+            };
+            let end = |o: &dominion_agent::AgentOption| o.action == "end-phase";
+            let index = if d.kind != "turn" {
+                d.options[0].index
+            } else if p == 0 && d.phase.as_deref() == Some("action") {
+                if d.options.iter().any(|o| play_lab(&o)) {
+                    return d;
+                }
+                find(&end).unwrap()
+            } else if p == 0 {
+                find(&|o| o.action == "play")
+                    .or_else(|| {
+                        find(&|o| o.action == "buy" && o.card.as_deref() == Some("Laboratory"))
+                    })
+                    .or_else(|| find(&end))
+                    .unwrap()
+            } else {
+                find(&end).unwrap()
+            };
+            hub.answer(&at, &Answer::indices(d.id.clone(), vec![index]))
+                .unwrap();
+        }
+    }
+    panic!("seat 0 never gets to play a Laboratory");
+}
+
+#[tokio::test]
+async fn step_answers_the_way_question_with_the_play() {
+    let hub = Hub::default();
+    let created = hub
+        .create(&NewGame {
+            players: 2,
+            kingdom: vec!["Laboratory".into()],
+            landscapes: vec!["Way of the Ox".into()],
+            seed: Some(2),
+            colonies: Some(false),
+            shelters: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let seat = hub
+        .claim(&created.game_id, &created.seats[0].token)
+        .unwrap();
+    let d = until_laboratory(&hub, &seat);
+    let lab = d
+        .options
+        .iter()
+        .find(|o| o.action == "play" && o.card.as_deref() == Some("Laboratory"))
+        .unwrap()
+        .index;
+    let arena = arena_seat(&hub, &seat);
+    let shown = Mutex::new(Presentation::default());
+    let play = Play {
+        seat: &arena,
+        shown: &shown,
+        clock_cues: true,
+        note_cues: false,
+        prompts_seen: None,
+    };
+    let step = |way: &str| StepParams {
+        token: None,
+        decision: d.id.clone(),
+        indices: Some(vec![i64::from(lab)]),
+        name: None,
+        expect: None,
+        way: Some(way.into()),
+        then_play: None,
+        timeout_s: Some(0),
+        why: None,
+        plan: None,
+        standing: None,
+        read: None,
+    };
+    for (way, said) in [
+        ("Way of the Moose", "neither \"none\" nor the name of a Way"),
+        ("Way of the Mole", "not in this game"),
+    ] {
+        let refused = play.step(step(way)).await;
+        assert!(failed(&refused), "{}", text(&refused));
+        assert!(text(&refused).contains(said), "{}", text(&refused));
+        assert_eq!(open(&arena), Some(d.id.clone()));
+    }
+    let played = play.step(step("Way of the Ox")).await;
+    assert!(!failed(&played), "{}", text(&played));
+    let (view, ..) = hub.view(&seat).unwrap();
+    let next = view.decision.unwrap();
+    assert_eq!(next.kind, "turn", "{}", next.prompt);
+    assert_eq!(view.turn.actions, Some(2), "Way of the Ox gave +2 Actions");
+}
+
 #[tokio::test]
 async fn an_official_seat_keeps_the_contract() {
     let entry = |seq, kind: &str, text: &str| LogEntry {
@@ -169,6 +277,35 @@ async fn an_official_seat_keeps_the_contract() {
     let seat = crate::online::Session::new(client);
     keeps_the_contract(&seat).await;
 
+    // Its Ways are options of the decision itself, so a pre-answer is refused unsent.
+    let shown = Mutex::new(Presentation::default());
+    let id = open(&seat).unwrap();
+    let way = Play {
+        seat: &seat,
+        shown: &shown,
+        clock_cues: true,
+        note_cues: false,
+        prompts_seen: None,
+    }
+    .step(StepParams {
+        token: None,
+        decision: id.clone(),
+        indices: Some(vec![1]),
+        name: None,
+        expect: None,
+        way: Some("none".into()),
+        then_play: None,
+        timeout_s: Some(0),
+        why: None,
+        plan: None,
+        standing: None,
+        read: None,
+    })
+    .await;
+    assert!(failed(&way), "{}", text(&way));
+    assert!(text(&way).contains("REJECTED: a dominion.games decision offers its Ways"));
+    assert_eq!(open(&seat), Some(id));
+
     // An answer the checks let through is the backend's to refuse: here it can't be sent.
     let shown = Mutex::new(Presentation::default());
     let id = open(&seat).unwrap();
@@ -185,6 +322,8 @@ async fn an_official_seat_keeps_the_contract() {
         indices: Some(vec![1]),
         name: None,
         expect: None,
+        way: None,
+        then_play: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -200,15 +339,31 @@ async fn an_official_seat_keeps_the_contract() {
     assert_eq!(open(&seat), None);
 }
 
-/// An Arena seat whose Treasures go one answer at a time, as a relaying backend's must.
-struct Relayed<'a>(ArenaSeat<'a>);
+/// Relay one answer at a time, with a hook in the gap before observing the next one.
+struct Relayed<'a>(ArenaSeat<'a>, fn(&ArenaSeat<'_>));
 
 impl PlaySeat for Relayed<'_> {
     fn observe(&self) -> Result<Option<(Seat, PlayObservation)>, String> {
         self.0.observe()
     }
-    async fn answer(&self, answer: &Answer, expect: Option<&[String]>) -> Result<(), String> {
-        self.0.answer(answer, expect).await
+    async fn answer(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String> {
+        self.0.answer(answer, expect, way).await
+    }
+    async fn answer_and_next(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+        timeout: Duration,
+    ) -> Result<(Answered, Option<String>), String> {
+        let next = self.0.answer_and_next(answer, expect, way, timeout).await?;
+        (self.1)(&self.0);
+        Ok(next)
     }
     async fn wait(&self, timeout: Duration) -> Result<(), String> {
         self.0.wait(timeout).await
@@ -226,7 +381,7 @@ async fn treasures_played_one_by_one_end_where_the_tables_own_run_does() {
     let (whole, relayed) = (Hub::default(), Hub::default());
     let (a, b) = (arena_game(&whole), arena_game(&relayed));
     let whole = arena_seat(&whole, &a);
-    let relayed = Relayed(arena_seat(&relayed, &b));
+    let relayed = Relayed(arena_seat(&relayed, &b), |_| {});
     let id = open(&whole).unwrap();
     assert_eq!(open(&relayed), Some(id.clone()));
     let played = whole.play_treasures(&id).await.unwrap();
@@ -285,6 +440,8 @@ async fn an_arena_buy_says_it_ends_treasure_plays() {
         indices: Some(vec![index]),
         name: None,
         expect: None,
+        way: None,
+        then_play: None,
         timeout_s: Some(0),
         why: None,
         plan: None,
@@ -316,4 +473,409 @@ async fn an_arena_buy_says_it_ends_treasure_plays() {
         next["decisionConsequence"]["decisionId"],
         note["decisionId"]
     );
+}
+
+/// Buy a few cards, then pass turns until the named cards are together in hand.
+fn action_hand(hub: &Hub, seed: u64, buys: &[&str], skips: usize, way: bool) -> Seat {
+    action_hand_with_meta(hub, seed, buys, skips, way, Default::default())
+}
+
+fn action_hand_with_meta(
+    hub: &Hub,
+    seed: u64,
+    buys: &[&str],
+    skips: usize,
+    way: bool,
+    meta: crate::hub::Meta,
+) -> Seat {
+    use dominion_engine::{Card::*, GameConfig, PlayerId};
+    let mut config = GameConfig::new(
+        2,
+        vec![Village, Smithy, Chapel, Militia, Moat, Market],
+        seed,
+    );
+    if way {
+        config.landscapes.push(WayOfTheOx);
+    }
+    let created = hub
+        .host(config, vec!["One".into(), "Two".into()], meta)
+        .unwrap();
+    let seat = hub
+        .claim(&created.game_id, &created.seats[0].token)
+        .unwrap();
+    let other = Seat {
+        seat: PlayerId(1),
+        ..seat.clone()
+    };
+    for turn in 0..buys.len() + skips {
+        if let Some(card) = buys.get(turn) {
+            let bought = hub.steps(&seat, &format!("treasures; buy {card}")).unwrap();
+            assert_eq!(bought.stopped, None, "buying {card}");
+        }
+        if hub.view(&seat).unwrap().0.decision.is_some() {
+            assert_eq!(hub.steps(&seat, "next").unwrap().stopped, None);
+        }
+        assert_eq!(hub.steps(&other, "next").unwrap().stopped, None);
+    }
+    seat
+}
+
+fn sequence(seat: &impl PlaySeat, first: &str, rest: &[&str]) -> StepParams {
+    let d = seat.observe().unwrap().unwrap().1.view.decision.unwrap();
+    let o = d
+        .options
+        .iter()
+        .find(|o| o.action == "play" && o.card.as_deref() == Some(first))
+        .unwrap();
+    serde_json::from_value(serde_json::json!({
+        "decision": d.id, "indices":[o.index], "expect":[first],
+        "then_play":rest, "timeout_s":0,
+    }))
+    .unwrap()
+}
+
+async fn play_sequence(seat: &impl PlaySeat, params: StepParams) -> CallToolResult {
+    let shown = Mutex::new(Presentation::default());
+    let play = Play {
+        seat,
+        shown: &shown,
+        clock_cues: true,
+        note_cues: false,
+        prompts_seen: None,
+    };
+    play.observation(true);
+    play.step(params).await
+}
+
+#[tokio::test]
+async fn a_batch_resolves_fresh_indices_and_records_each_accepted_answer() {
+    let (hub, reference) = (Hub::default(), Hub::default());
+    let setup = |h| action_hand(h, 5, &["Village", "Smithy", "Village"], 5, false);
+    let here = arena_seat(&hub, &setup(&hub));
+    let there = arena_seat(&reference, &setup(&reference));
+    let result = play_sequence(&here, sequence(&here, "Village", &["Village", "Smithy"])).await;
+    let said = text(&result);
+    assert!(!failed(&result), "{said}");
+    let value = result.structured_content.unwrap();
+    let batch = &value["batch"];
+    assert_eq!(
+        batch["played"],
+        serde_json::json!(["Village", "Village", "Smithy"]),
+        "{said}"
+    );
+    assert_eq!(batch["remaining"], serde_json::json!([]));
+    assert!(batch["stopped"].is_null());
+    assert!(said.contains("BATCH played Village, Village, Smithy."));
+    for (i, name) in ["Village", "Village", "Smithy"].into_iter().enumerate() {
+        let p = sequence(&there, name, &[]);
+        assert_eq!(batch["decisions"][i], p.decision);
+        let single = play_sequence(&there, p).await;
+        assert!(!failed(&single));
+        assert!(single.structured_content.unwrap().get("batch").is_none());
+    }
+    let expected = there.observe().unwrap().unwrap().1;
+    assert_eq!(value["view"], serde_json::json!(expected.view));
+    assert!(batch["log"].as_array().unwrap().len() > expected.view.since_last_decision.len());
+}
+
+#[tokio::test]
+async fn a_way_pre_answer_covers_only_the_first_card_of_a_batch() {
+    let (hub, reference) = (Hub::default(), Hub::default());
+    let setup = |h| action_hand(h, 1, &["Village", "Smithy"], 4, true);
+    let here = arena_seat(&hub, &setup(&hub));
+    let there = arena_seat(&reference, &setup(&reference));
+    let mut invalid = sequence(&here, "Village", &["Smithy"]);
+    let initial = invalid.decision.clone();
+    invalid.way = Some("Way of the Mole".into());
+    let rejected = play_sequence(&here, invalid).await;
+    assert!(failed(&rejected) && text(&rejected).contains("not in this game"));
+    assert_eq!(open(&here), Some(initial));
+
+    let mut batch = sequence(&here, "Village", &["Smithy"]);
+    let mut first = sequence(&there, "Village", &[]);
+    for p in [&mut batch, &mut first] {
+        p.way = Some("Way of the Ox".into());
+    }
+    let result = play_sequence(&here, batch).await;
+    assert!(!failed(&result), "{}", text(&result));
+    let value = result.structured_content.unwrap();
+    assert_eq!(
+        value["batch"]["played"],
+        serde_json::json!(["Village", "Smithy"])
+    );
+    assert!(!failed(&play_sequence(&there, first).await));
+    let single = play_sequence(&there, sequence(&there, "Smithy", &[])).await;
+    assert_eq!(value["view"], single.structured_content.unwrap()["view"]);
+    assert_eq!(value["view"]["decision"]["purpose"], "mode");
+    assert!(
+        value["view"]["decision"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["card"] == "Way of the Ox")
+    );
+}
+
+#[tokio::test]
+async fn malformed_batches_never_commit_the_first_action() {
+    let hub = Hub::default();
+    let seat = arena_seat(
+        &hub,
+        &action_hand(&hub, 1, &["Village", "Smithy"], 4, false),
+    );
+    let initial = seat.observe().unwrap().unwrap().1.view;
+    for names in [
+        &["Village"][..],
+        &["Smithy", "Smithy"],
+        &["Smihty"],
+        &["Copper"],
+        &["Smithy"; 7],
+    ] {
+        let result = play_sequence(&seat, sequence(&seat, "Village", names)).await;
+        assert!(failed(&result), "{}", text(&result));
+        assert_eq!(seat.observe().unwrap().unwrap().1.view, initial);
+    }
+    let mut params = sequence(&seat, "Village", &["Smithy"]);
+    params.expect = Some(vec!["Smithy".into()]);
+    assert!(failed(&play_sequence(&seat, params).await));
+    let mut params = sequence(&seat, "Village", &["Smithy"]);
+    params.indices = Some(vec![i64::from(
+        initial
+            .decision
+            .as_ref()
+            .unwrap()
+            .options
+            .iter()
+            .find(|o| o.action == "end-phase")
+            .unwrap()
+            .index,
+    )]);
+    params.expect = None;
+    assert!(failed(&play_sequence(&seat, params).await));
+    let mut params = sequence(&seat, "Village", &["Smithy"]);
+    params.decision = "stale".into();
+    assert!(failed(&play_sequence(&seat, params).await));
+    assert_eq!(seat.observe().unwrap().unwrap().1.view, initial);
+}
+
+#[tokio::test]
+async fn a_batch_never_finds_an_extra_action_or_advances_the_buy_phase() {
+    let hub = Hub::default();
+    let seat = arena_seat(
+        &hub,
+        &action_hand(&hub, 1, &["Village", "Smithy"], 4, false),
+    );
+    let result = play_sequence(&seat, sequence(&seat, "Smithy", &["Village"])).await;
+    let json = result.structured_content.unwrap();
+    assert_eq!(json["batch"]["played"], serde_json::json!(["Smithy"]));
+    assert_eq!(json["batch"]["remaining"], serde_json::json!(["Village"]));
+    assert_eq!(json["view"]["decision"]["phase"], "buy");
+    assert_eq!(json["view"]["you"]["hand"]["known"]["Village"], 1);
+}
+
+fn direct_model(arena: &ArenaSeat<'_>, action: dominion_protocol::api::ModelAction) {
+    use crate::model_control::Standing;
+    use dominion_protocol::api::ModelRequest;
+    arena
+        .hub
+        .model_action(
+            &arena.seat.game,
+            "admin",
+            Some(Standing::Hold),
+            &ModelRequest {
+                game: arena.seat.game.clone(),
+                seat: 0,
+                action,
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn low_time_only_bypasses_a_new_instruction_for_the_explicit_first_play() {
+    use crate::hub::{ClockState, Meta};
+    use dominion_protocol::{api::ModelAction, lobby::Clock};
+    let hub = Hub::default();
+    let meta = Meta {
+        agents: vec![true, false],
+        clock: Some(ClockState::new(Clock::new(14, 0))),
+        ..Default::default()
+    };
+    let player = action_hand_with_meta(&hub, 1, &["Village", "Smithy"], 4, false, meta);
+    let seat = arena_seat(&hub, &player);
+    let shown = Mutex::new(Presentation::default());
+    let play = Play {
+        seat: &seat,
+        shown: &shown,
+        clock_cues: true,
+        note_cues: false,
+        prompts_seen: None,
+    };
+    assert!(text(&play.observation(true)).contains("LOW TIME"));
+    let params = sequence(&seat, "Village", &["Smithy"]);
+    direct_model(
+        &seat,
+        ModelAction::Prompt {
+            text: "Reconsider Smithy.".into(),
+        },
+    );
+    let result = play.step(params).await;
+    assert!(
+        !failed(&result) && text(&result).contains("Reconsider Smithy."),
+        "{}",
+        text(&result)
+    );
+    let value = result.structured_content.unwrap();
+    assert_eq!(value["batch"]["played"], serde_json::json!(["Village"]));
+    assert_eq!(
+        value["view"]["decision"]["id"],
+        sequence(&seat, "Smithy", &[]).decision
+    );
+}
+
+#[tokio::test]
+async fn a_batch_stops_on_interruption_even_when_smithy_is_still_legal() {
+    use dominion_protocol::api::ModelAction;
+    fn steer(arena: &ArenaSeat<'_>) {
+        direct_model(
+            arena,
+            ModelAction::Prompt {
+                text: "Leave Smithy in hand.".into(),
+            },
+        );
+    }
+    fn take(arena: &ArenaSeat<'_>) {
+        direct_model(arena, ModelAction::Take);
+    }
+    fn undo(arena: &ArenaSeat<'_>) {
+        assert!(arena.hub.undo(&arena.seat, None).unwrap());
+    }
+    fn race(arena: &ArenaSeat<'_>) {
+        assert_eq!(
+            arena
+                .hub
+                .steps(&arena.seat, "play Village")
+                .unwrap()
+                .stopped,
+            None
+        );
+    }
+    for (hook, reason) in [
+        (steer as fn(&ArenaSeat<'_>), "Leave Smithy in hand."),
+        (take, "ADVISING"),
+        (undo, "undo changed"),
+        (race, "decision changed"),
+    ] {
+        let hub = Hub::default();
+        let seat = action_hand(&hub, 5, &["Village", "Smithy", "Village"], 5, false);
+        hub.mark_remote_agent(&seat);
+        let relay = Relayed(arena_seat(&hub, &seat), hook);
+        let result = play_sequence(&relay, sequence(&relay, "Village", &["Smithy"])).await;
+        assert!(
+            !failed(&result) && text(&result).contains(reason),
+            "{}",
+            text(&result)
+        );
+        let json = result.structured_content.unwrap();
+        assert_eq!(json["batch"]["played"], serde_json::json!(["Village"]));
+        assert_eq!(json["batch"]["remaining"], serde_json::json!(["Smithy"]));
+        assert_eq!(
+            json["view"]["decision"]["id"],
+            sequence(&relay, "Smithy", &[]).decision
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_batch_leaves_the_next_action_open() {
+    let hub = Hub::default();
+    let seat = arena_seat(
+        &hub,
+        &action_hand(&hub, 1, &["Village", "Smithy"], 4, false),
+    );
+    let params = sequence(&seat, "Village", &["Smithy"]);
+    let initial = params.decision.clone();
+    tokio::select! {
+        biased;
+        _ = play_sequence(&seat, params) => panic!("ran past the cancellation point"),
+        _ = std::future::ready(()) => {}
+    }
+    let smithy = sequence(&seat, "Smithy", &[]).decision;
+    assert_ne!(initial, smithy);
+    tokio::task::yield_now().await;
+    assert_eq!(open(&seat), Some(smithy));
+}
+
+#[tokio::test]
+async fn batches_stop_before_a_shuffle_new_action_or_unplanned_choice() {
+    for (seed, buys, skip, way, queue, played, reason) in [
+        (
+            0,
+            &["Village", "Smithy"][..],
+            3,
+            false,
+            &["Smithy"][..],
+            1,
+            "printed draw",
+        ),
+        (
+            5,
+            &["Village", "Smithy", "Moat"],
+            1,
+            false,
+            &["Smithy"],
+            1,
+            "new Action",
+        ),
+        (
+            1,
+            &["Village", "Smithy"],
+            4,
+            true,
+            &["Smithy"],
+            1,
+            "Action phase",
+        ),
+        (
+            40,
+            &["Village", "Chapel", "Smithy"],
+            5,
+            false,
+            &["Chapel", "Smithy"],
+            2,
+            "Action phase",
+        ),
+        (
+            64,
+            &["Village", "Militia", "Smithy"],
+            9,
+            false,
+            &["Militia", "Smithy"],
+            2,
+            "consecutive decision",
+        ),
+    ] {
+        let hub = Hub::default();
+        let seat = arena_seat(&hub, &action_hand(&hub, seed, buys, skip, way));
+        let result = play_sequence(&seat, sequence(&seat, "Village", queue)).await;
+        let said = text(&result);
+        assert!(!failed(&result) && said.contains(reason), "{said}");
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["batch"]["played"].as_array().unwrap().len(), played);
+        assert_eq!(value["batch"]["remaining"], serde_json::json!(["Smithy"]));
+        let current = seat.observe().unwrap().unwrap().1.view;
+        assert_eq!(value["view"], serde_json::json!(current));
+        if queue[0] == "Militia" {
+            assert!(current.decision.is_none());
+            let other = Seat {
+                seat: dominion_engine::PlayerId(1),
+                ..seat.seat.clone()
+            };
+            assert!(hub.view(&other).unwrap().0.decision.is_some());
+        } else {
+            let d = current.decision.unwrap();
+            assert!(said.contains(&format!("DECISION {}", d.id)));
+            assert_eq!(d.phase.is_none(), way || queue[0] == "Chapel");
+        }
+    }
 }

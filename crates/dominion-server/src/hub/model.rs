@@ -858,6 +858,8 @@ mod tests {
             indices: Some(vec![i64::from(index)]),
             name: None,
             expect: None,
+            way: None,
+            then_play: None,
             timeout_s: Some(0),
             why: None,
             plan: None,

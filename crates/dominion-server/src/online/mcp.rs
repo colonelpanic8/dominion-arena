@@ -3,6 +3,7 @@ use crate::hub::{PlayObservation, Seat};
 use crate::mcp::play::{
     self, CardsParams, LogParams, Play, PlaySeat, StateParams, StepParams, TurnsParams, WaitParams,
 };
+use dominion_agent::{Answered, WayChoice};
 use dominion_protocol::{Answer, GlossaryEntry};
 use rmcp::{
     ServerHandler, handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_handler,
@@ -106,7 +107,18 @@ impl PlaySeat for Session {
         Ok(Some((seat, observation)))
     }
 
-    async fn answer(&self, answer: &Answer, expect: Option<&[String]>) -> Result<(), String> {
+    async fn answer(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String> {
+        if way.is_some() {
+            return Err(
+                "REJECTED: a dominion.games decision offers its Ways as options: choose the Way with the card in indices, without way"
+                    .into(),
+            );
+        }
         let expect = expect.map(<[String]>::to_vec);
         let _guard = if let Some((hosted, generation)) = &self.managed {
             let guard = hosted.control.lock().await;
@@ -115,7 +127,50 @@ impl PlaySeat for Session {
         } else {
             None
         };
-        self.client.answer(answer.clone(), expect).await
+        self.client
+            .answer(answer.clone(), expect)
+            .await
+            .map(|()| None)
+    }
+
+    async fn answer_and_next(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+        timeout: Duration,
+    ) -> Result<(Answered, Option<String>), String> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let before = self.client.current();
+        if before.undo.incoming.is_some() || before.undo.asked.is_some() {
+            return Err("REJECTED: an undo request is pending".into());
+        }
+        let index = before
+            .reducer
+            .question_index()
+            .and_then(|i| i.checked_add(1));
+        self.answer(answer, expect, way).await?;
+        // Once sent, never retry. A different epoch or a gap can hide an intervening decision.
+        let wait = self.client.wait(crate::mcp::MAX_WAIT.as_secs());
+        let Ok(Ok(after)) = tokio::time::timeout_at(deadline, wait).await else {
+            return Ok((Answered::default(), None));
+        };
+        if index.is_none()
+            || after.reducer.question_index() != index
+            || after.reducer.epoch != before.reducer.epoch
+            || after.reducer.game_id != before.reducer.game_id
+            || after.undo.incoming.is_some()
+            || after.undo.asked.is_some()
+        {
+            return Ok((Answered::default(), None));
+        }
+        let next = after
+            .view()
+            .ok()
+            .flatten()
+            .and_then(|v| v.decision)
+            .map(|d| d.id);
+        Ok((Answered::default(), next))
     }
 
     /// While a person holds the account's seat, its model waits until it owes them a
@@ -190,7 +245,7 @@ impl Session {
         self.play().observation(true)
     }
     #[tool(
-        description = "Answer the official decision, then wait. Supply expect with each chosen option label/card. Ordered indices are top first. Stale or invalid answers change nothing. Token is ignored."
+        description = "Answer the official decision, then wait. Supply expect with each chosen option label/card. Ordered indices are top first. Use then_play only for an already decided sequence of Actions in hand. A stopped batch keeps the completed plays. Stale or invalid answers change nothing. Token is ignored."
     )]
     async fn step(&self, Parameters(p): Parameters<StepParams>) -> CallToolResult {
         self.play().step(p).await

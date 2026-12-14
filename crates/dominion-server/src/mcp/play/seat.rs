@@ -3,10 +3,13 @@
 //! is observed, answered and waited for ([`PlaySeat`]); what the tools check, return and
 //! say is here ([`Play`]), once for all of them.
 
+mod batch;
+
 use super::{LogParams, Presentation, StepParams, TurnsParams};
 use crate::hub::{PlayObservation, Seat};
 use crate::model_control::BesideState;
-use dominion_agent::{AgentDecision, Answer, GlossaryEntry};
+use batch::Batch;
+use dominion_agent::{AgentDecision, Answer, Answered, GlossaryEntry, WayChoice};
 use rmcp::model::{CallToolResult, ContentBlock};
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -26,8 +29,25 @@ pub(crate) trait PlaySeat {
     /// game for it.
     fn observe(&self) -> Result<Option<(Seat, PlayObservation)>, String>;
 
-    /// Answers the open decision. A refused answer changes nothing.
-    async fn answer(&self, answer: &Answer, expect: Option<&[String]>) -> Result<(), String>;
+    /// Answers the open decision, and with `way` the Way questions of the card it plays.
+    /// A refused answer changes nothing. Returns a line for the agent when its `way` went
+    /// unused.
+    async fn answer(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String>;
+
+    /// Answer once. Return an id only when the very next decision belongs to this seat.
+    /// None ends the batch, including when a relay cannot confirm the next decision.
+    async fn answer_and_next(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+        timeout: Duration,
+    ) -> Result<(Answered, Option<String>), String>;
 
     /// Waits until the seat must decide, its game ends or `timeout` passes.
     async fn wait(&self, timeout: Duration) -> Result<(), String>;
@@ -225,7 +245,7 @@ async fn treasures_one_by_one(
             indices: Some(vec![index]),
             name: None,
         };
-        seat.answer(&answer, Some(&[card])).await?;
+        seat.answer(&answer, Some(&[card]), None).await?;
         seat.wait(Duration::from_secs(30)).await?;
         played += 1;
     }
@@ -333,11 +353,15 @@ impl<S: PlaySeat> Play<'_, S> {
 
     /// The seat's view as a result: in full, or what changed since the session's last.
     pub fn observation(&self, full: bool) -> CallToolResult {
-        let (seat, mut observation) = match self.seat.observe() {
+        let (seat, observation) = match self.seat.observe() {
             Ok(Some(observed)) => observed,
             Ok(None) => return no_game(&self.seat.no_game()),
             Err(e) => return self.failure(e),
         };
+        self.present(seat, observation, full)
+    }
+
+    fn present(&self, seat: Seat, mut observation: PlayObservation, full: bool) -> CallToolResult {
         let mut value = serde_json::json!({"view": observation.view});
         if let Some(note) = observation
             .view
@@ -439,6 +463,10 @@ impl<S: PlaySeat> Play<'_, S> {
         if let Err(e) = super::validate_expect(d, &p) {
             return self.rejected(e);
         }
+        let way = match p.way.as_deref().map(WayChoice::parse).transpose() {
+            Ok(way) => way,
+            Err(e) => return self.rejected(e),
+        };
         let indices: Result<Option<Vec<u32>>, _> = (p.indices.as_ref())
             .map(|indices| indices.iter().map(|i| u32::try_from(*i)).collect())
             .transpose();
@@ -472,9 +500,27 @@ impl<S: PlaySeat> Play<'_, S> {
             indices,
             name: p.name,
         };
-        if let Err(e) = self.seat.answer(&answer, p.expect.as_deref()).await {
-            return self.failure(e);
-        }
+        let mut batch =
+            if let Some(names) = p.then_play.as_deref().filter(|names| !names.is_empty()) {
+                match Batch::new(&seat, &observation, &answer, names, p.timeout_s) {
+                    Ok(batch) => Some(batch),
+                    Err(reason) => return self.rejected(reason),
+                }
+            } else {
+                None
+            };
+        let submitted = match &mut batch {
+            Some(batch) => {
+                batch
+                    .submit(self.seat, &answer, p.expect.as_deref(), way)
+                    .await
+            }
+            None => self.seat.answer(&answer, p.expect.as_deref(), way).await,
+        };
+        let note = match submitted {
+            Ok(note) => note,
+            Err(e) => return self.failure(e),
+        };
         // What the answer said of the plan and the position is kept by the seat's
         // harness, from its arguments; here it only settles what to ask for next.
         let turn = &observation.view.turn;
@@ -483,7 +529,14 @@ impl<S: PlaySeat> Play<'_, S> {
             p.read.is_some() || p.standing.is_some(),
             turn.number.filter(|_| turn.your_turn),
         );
-        self.wait(p.timeout_s).await
+        let mut result = match batch {
+            Some(batch) => batch.finish(self).await,
+            None => self.wait(p.timeout_s).await,
+        };
+        if let Some(note) = note {
+            result.content.insert(0, ContentBlock::text(note));
+        }
+        result
     }
 
     pub async fn wait(&self, timeout_s: Option<u64>) -> CallToolResult {

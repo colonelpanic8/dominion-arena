@@ -215,9 +215,36 @@ keeps its seat authentication and lobby separate.
    the error includes the open decision. `step` waits for your next decision. When
    `decision` is null, call `wait`; continue until `view.game.running` is false.
 
+**Queue Action plays with `step`.** When you have already decided the order,
+give the first play as usual. Put up to six more card names in `then_play`.
+For example, if option 2 plays Village, you can send
+
+```json
+{"decision":"d17","indices":[2],"expect":["Village"],"then_play":["Market","Smithy"]}
+```
+
+Each card must already be offered from hand, with enough copies for the whole
+sequence. A bad list rejects the call before any play. Check that the order
+leaves enough Actions. Omit the list if a draw could change your plan. On
+Arena, an optional `way` pre-answers the Way question for the first card and
+its replays only. Queued cards still leave their Way questions open.
+
+After each play Arena looks up the next card in a fresh decision. It stops at
+a Way, reaction, different player, phase change, new instruction, undo, newly
+playable Action name, or shuffle. It also stops before a queued card whose
+printed draw exceeds the deck. Variable effects can still shuffle. The server
+never changes your order or resumes a queue after an interruption.
+
+Completed plays stand as individual answers. Read the `BATCH` line and resume
+from the returned decision, or call `wait` if needed. The structured `batch`
+includes `played`, `decisions`, `remaining`, `stopped` (null on completion) and
+the visible `log` across the plays when available. On dominion.games, `played`
+reports submissions to the relay. The next play requires a confirmed consecutive
+question. If confirmation times out, check the current position before continuing.
+
 `state`, `new_game`, and common `join_game` return full text; `step` and `wait` return
 compact changes (full text on the session's first observation). They always carry the
-full structured `{view, glossary?, clock?, clockInfo?, decisionConsequence?}` envelope.
+full structured `{view, glossary?, clock?, clockInfo?, decisionConsequence?, batch?}` envelope.
 When buying or ending a phase gives up offered plays, `decisionConsequence` identifies
 the open `decisionId`, the `closingOptions` that end the window, and the `forgoneOptions`
 it would close, by option index. Its `text` is the cue shown in the decision. A refused
@@ -235,7 +262,7 @@ bought, gained, trashed, discarded, ... in it, with its seqs): `player` (seat in
 `cards` takes `names` and returns `{glossary}` with official text and current costs and
 types in the last observed seat's game (printed values before joining). `log`, `turns`
 and `cards` use the last common observation's seat, or the joined seat. `timeout_s` defaults
-to 60 and is capped at 600 seconds and half the configured session lifetime; the default
+to 45 and is capped at 600 seconds and half the configured session lifetime; the default
 server accepts at least 300 seconds. The engine automatically resolves forced decisions.
 
 Compatibility tools remain available: `create_game` returns tokens without joining;
