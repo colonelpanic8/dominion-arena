@@ -46,7 +46,7 @@ pub(crate) const DEFAULT_KEEP_RESULTS: usize = 60;
 /// Times the model may stop calling tools while the game still runs.
 pub(crate) const MAX_NUDGES: u32 = 3;
 
-pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. When your next decisions are fixed, include up to six in step's then, e.g. after playing Cellar use then=[{\"action\":\"discard\",\"cards\":[\"Estate\",\"Estate\"]}]. For Actions already in hand you can use then_play with card names instead. Check Actions left. Never queue past a draw or reveal that could change your choice. Completed answers stand. Read BATCH for what ran and resume from the returned decision. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never ask a person for help.";
+pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. When your next decisions are fixed, include up to six in step's then — e.g. after playing Cellar use then=[{\"action\":\"discard\",\"cards\":[\"Estate\",\"Estate\"]}], or play Treasures and buy in one call with then=[{\"action\":\"treasure\",\"card\":\"Copper\"},{\"action\":\"buy\",\"card\":\"Silver\"}]. For Actions already in hand you can use then_play with card names instead. Check Actions left. Never queue past a draw or reveal that could change your choice. Completed answers stand. Read BATCH for what ran and resume from the returned decision. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never ask a person for help.";
 pub(crate) const CLOCKED_BRIEF_NOTE: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears.";
 pub(crate) const PLAYBOOK: &str = "The Dominion playbook is open to you, read-only: its AGENTS.md follows. read_file reads its other files and card_ratings is its `python3 data/card-ratings.py` lookup. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan.";
 
@@ -442,15 +442,21 @@ mod tests {
         assert_eq!(queue["items"]["type"], "string");
         let mixed = &tools[1]["parameters"]["properties"]["then"];
         assert_eq!(mixed["maxItems"], 6);
-        assert!(
-            mixed["items"]["anyOf"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| {
-                    item["properties"]["action"]["const"] == "discard"
-                        && item["properties"]["cards"]["items"]["type"] == "string"
-                })
+        let item = &mixed["items"];
+        assert_eq!(item["type"], "object");
+        assert!(item.get("anyOf").is_none());
+        assert!(item.get("oneOf").is_none());
+        assert_eq!(item["required"], json!(["action"]));
+        let actions = item["properties"]["action"]["enum"].as_array().unwrap();
+        assert_eq!(actions.len(), 14);
+        assert!(actions.contains(&json!("discard")));
+        assert!(actions.contains(&json!("treasure")));
+        assert!(actions.contains(&json!("buy")));
+        assert_eq!(item["properties"]["cards"]["items"]["type"], "string");
+        assert_eq!(item["properties"]["card"]["type"], "string");
+        assert_eq!(
+            item["properties"]["phase"]["enum"],
+            json!(["action", "buy", "night"])
         );
     }
     #[test]
