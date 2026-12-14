@@ -14,6 +14,8 @@ enum Metric {
 }
 use Metric::*;
 
+const METRICS: [Metric; 6] = [Gains, Coins, Actions, Trash, Vp, Net];
+
 impl Metric {
     fn label(self) -> &'static str {
         match self {
@@ -89,6 +91,60 @@ impl Metric {
             ),
         }
     }
+
+    fn cell(self, v: i32) -> String {
+        match self {
+            Coins => format!("${v}"),
+            Net if v > 0 => format!("+{v}"),
+            _ => v.to_string(),
+        }
+    }
+}
+
+/// One cell of the All grid: shaded by the value's share of the metric's peak in the game.
+fn grid_cell(
+    m: Metric,
+    s: &SeatFlow,
+    i: usize,
+    peak: u32,
+    selected: usize,
+    mut picked: Signal<Option<usize>>,
+) -> Element {
+    let v = m.value(s, i);
+    let share = v.map_or(0., |v| f64::from(v.unsigned_abs()) / f64::from(peak));
+    let fill = if v.is_some_and(|v| v != 0) {
+        format!(
+            "background:color-mix(in srgb,var(--tone) {:.0}%,transparent)",
+            8. + 92. * share
+        )
+    } else {
+        String::new()
+    };
+    let text = match v {
+        Some(0) => String::new(),
+        Some(v) => m.cell(v),
+        None if i < s.actions.len() => "–".into(),
+        None => String::new(),
+    };
+    let mut class = String::from("lb-turn-cell");
+    if share > 0.55 {
+        class.push_str(" strong");
+    }
+    if v.is_some_and(|v| v < 0) {
+        class.push_str(" negative");
+    }
+    if i == selected {
+        class.push_str(" picked");
+    }
+    rsx! {
+        span {
+            class,
+            style: "--tone:var(--seat-{s.seat});{fill}",
+            onmouseenter: move |_| picked.set(Some(i)),
+            onclick: move |_| picked.set(Some(i)),
+            "{text}"
+        }
+    }
 }
 
 fn turn_label(flow: &GameFlow, names: &[String], m: Metric, i: usize) -> String {
@@ -132,15 +188,30 @@ fn readout(s: &SeatFlow, i: usize) -> String {
 
 #[component]
 pub(super) fn Turns(flow: GameFlow, names: Vec<String>) -> Element {
-    let mut metric = use_signal(|| Gains);
+    // `None` is the All grid.
+    let mut metric = use_signal(|| Some(Gains));
     let mut picked = use_signal(|| None::<usize>);
-    let m = metric();
+    let all = metric().is_none();
+    let m = metric().unwrap_or(Coins);
     let n = flow
         .seats
         .iter()
         .map(|s| s.actions.len())
         .max()
         .unwrap_or_default();
+    let present: Vec<Metric> = METRICS
+        .into_iter()
+        .filter(|&m| (0..n).any(|i| flow.seats.iter().any(|s| m.value(s, i).is_some())))
+        .collect();
+    let peak = |m: Metric| {
+        flow.seats
+            .iter()
+            .flat_map(|s| (0..n).filter_map(move |i| m.value(s, i)))
+            .map(i32::unsigned_abs)
+            .max()
+            .unwrap_or_default()
+            .max(1)
+    };
     let values = |i| flow.seats.iter().filter_map(move |s| m.value(s, i));
     let selected =
         picked().unwrap_or_else(|| (0..n).max_by_key(|&i| values(i).max()).unwrap_or_default());
@@ -182,27 +253,77 @@ pub(super) fn Turns(flow: GameFlow, names: Vec<String>) -> Element {
                 span { class: "lb-actions-note", "{tags}" }
             }
             div { class: "lb-multibutton",
-                for mode in [Gains, Coins, Actions, Trash, Vp, Net] {
-                    if (0..n).any(|i| flow.seats.iter().any(|s| mode.value(s, i).is_some())) {
-                        Oval {
-                            active: mode == m,
-                            onclick: move |_| {
-                                metric.set(mode);
-                                picked.set(None);
-                            },
-                            "{mode.label()}"
+                for mode in present.iter().copied() {
+                    Oval {
+                        active: metric() == Some(mode),
+                        onclick: move |_| {
+                            metric.set(Some(mode));
+                            picked.set(None);
+                        },
+                        "{mode.label()}"
+                    }
+                }
+                if present.len() > 1 {
+                    Oval {
+                        active: all,
+                        onclick: move |_| {
+                            metric.set(None);
+                            picked.set(None);
+                        },
+                        "All"
+                    }
+                }
+            }
+            if !all {
+                div { class: "lb-turn-key",
+                    for (name, s) in names.iter().zip(&flow.seats) {
+                        span { style: "--tone:var(--seat-{s.seat})",
+                            b { "{name}" }
+                            " · {m.summary(s)}"
                         }
                     }
                 }
             }
-            div { class: "lb-turn-key",
-                for (name, s) in names.iter().zip(&flow.seats) {
-                    span { style: "--tone:var(--seat-{s.seat})",
-                        b { "{name}" }
-                        " · {m.summary(s)}"
+            if all {
+                div { class: "lb-turn-scroll lb-turn-scroll-grid",
+                    div {
+                        class: "lb-turn-grid",
+                        style: "grid-template-columns:max-content repeat({n},minmax(2.1rem,1fr))",
+                        role: "group",
+                        "aria-label": "Every quantity by own turn",
+                        for (name, s) in names.iter().zip(&flow.seats) {
+                            b { class: "lb-turn-who", style: "--tone:var(--seat-{s.seat})", "{name}" }
+                            for i in 0..n {
+                                span {
+                                    class: "lb-turn-green",
+                                    style: "--tone:var(--seat-{s.seat})",
+                                    if s.first_green == Some(i as u32 + 1) {
+                                        b { title: "First Province or Colony", "◆" }
+                                    }
+                                }
+                            }
+                            for row in present.iter().copied() {
+                                span { class: "lb-turn-row", title: "{row.note()}", "{row.label()}" }
+                                for i in 0..n {
+                                    {grid_cell(row, s, i, peak(row), selected, picked)}
+                                }
+                            }
+                        }
+                        span {}
+                        for i in 0..n {
+                            button {
+                                class: "lb-turn-col",
+                                "aria-pressed": selected == i,
+                                "aria-label": "Turn {i + 1}",
+                                onmouseenter: move |_| picked.set(Some(i)),
+                                onfocus: move |_| picked.set(Some(i)),
+                                onclick: move |_| picked.set(Some(i)),
+                                "{i + 1}"
+                            }
+                        }
                     }
                 }
-            }
+            } else {
             div { class: "lb-turn-scroll",
                 div {
                     class: "lb-turn-plot",
@@ -259,8 +380,11 @@ pub(super) fn Turns(flow: GameFlow, names: Vec<String>) -> Element {
                     }
                 }
             }
+            }
             p { class: "lb-actions-note",
-                if m == Gains && !split {
+                if all {
+                    "Each row is shaded against that quantity’s highest value in this game, for every player. A dash means no recorded value."
+                } else if m == Gains && !split {
                     "Cards gained on own turns. Purchase breakdown unavailable."
                 } else {
                     "{m.note()}"
