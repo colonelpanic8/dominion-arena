@@ -1150,6 +1150,7 @@ async fn invalid_mixed_queues_do_not_commit_the_first_answer() {
     for item in [
         json!({"action":"trash","indices":[0]}),
         json!({"action":"play","card":"Village","indices":[0]}),
+        json!({"action":"buy","card":"Silver","cards":["Estate"]}),
         json!({"action":"wait"}),
     ] {
         assert!(
@@ -1159,6 +1160,17 @@ async fn invalid_mixed_queues_do_not_commit_the_first_answer() {
             .is_err()
         );
     }
+    // Unused optional keys sent as null under the flat object schema are ignored cleanly.
+    let parsed: StepParams = serde_json::from_value(json!({
+        "decision": "d1",
+        "indices": [0],
+        "then": [
+            {"action": "buy", "card": "Silver", "cards": null, "value": null, "phase": null, "labels": null, "prompt": null},
+            {"action": "spend-villager", "card": null}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(parsed.then.unwrap().len(), 2);
 }
 
 #[tokio::test]

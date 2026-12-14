@@ -63,16 +63,78 @@ pub struct AsideParams {
     pub timeout_s: Option<u64>,
 }
 
-// Each action tag is unique, so anyOf is equivalent for clients with limited schema support.
-fn tagged_choices(schema: &mut schemars::Schema) {
-    if let Some(variants) = schema.remove("oneOf") {
-        schema.insert("anyOf".into(), variants);
+// Flat object schema (no anyOf/oneOf/const) so every MCP client—including Gemini/Antigravity,
+// which strips union item schemas down to `{}`—exposes all action tags and fields cleanly.
+impl schemars::JsonSchema for FollowUp {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("FollowUp")
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "play",
+                        "treasure",
+                        "buy",
+                        "buy-landscape",
+                        "spend-coffers",
+                        "spend-villager",
+                        "pay-debt",
+                        "end-phase",
+                        "discard",
+                        "trash",
+                        "topdeck",
+                        "gain",
+                        "mode",
+                        "choose"
+                    ],
+                    "description": "Follow-up decision kind: play/treasure/buy/buy-landscape/gain take card; discard/trash/topdeck take cards; spend-coffers/pay-debt take value; end-phase takes phase; mode takes labels; choose takes prompt and labels; spend-villager takes no extra fields."
+                },
+                "card": {
+                    "type": "string",
+                    "description": "Exact card or landscape name (for play, treasure, buy, buy-landscape, gain)."
+                },
+                "cards": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Exact card names from hand in order, top first; repeat names for copies (for discard, trash, topdeck)."
+                },
+                "value": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Amount to spend or pay (for spend-coffers, pay-debt)."
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": ["action", "buy", "night"],
+                    "description": "Phase to end (for end-phase)."
+                },
+                "labels": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Exact full option labels (for mode, choose)."
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "Exact full decision prompt (for choose)."
+                }
+            }
+        })
     }
 }
 
-#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
-#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
-#[schemars(inline, transform = tagged_choices)]
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
 pub enum FollowUp {
     Play {
         card: String,
@@ -118,6 +180,51 @@ pub enum FollowUp {
     },
 }
 
+// Flat object schemas sometimes cause models to send unused optional keys as `null`.
+// Drop `null`-valued keys before strict tagged deserialization; non-null wrong keys still fail.
+impl<'de> Deserialize<'de> for FollowUp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+        enum Raw {
+            Play { card: String },
+            Treasure { card: String },
+            Buy { card: String },
+            BuyLandscape { card: String },
+            SpendCoffers { value: u32 },
+            SpendVillager {},
+            PayDebt { value: u32 },
+            EndPhase { phase: String },
+            Discard { cards: Vec<String> },
+            Trash { cards: Vec<String> },
+            Topdeck { cards: Vec<String> },
+            Gain { card: String },
+            Mode { labels: Vec<String> },
+            Choose { prompt: String, labels: Vec<String> },
+        }
+        let mut map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        map.retain(|_, v| !v.is_null());
+        let raw: Raw = serde_json::from_value(serde_json::Value::Object(map))
+            .map_err(serde::de::Error::custom)?;
+        Ok(match raw {
+            Raw::Play { card } => Self::Play { card },
+            Raw::Treasure { card } => Self::Treasure { card },
+            Raw::Buy { card } => Self::Buy { card },
+            Raw::BuyLandscape { card } => Self::BuyLandscape { card },
+            Raw::SpendCoffers { value } => Self::SpendCoffers { value },
+            Raw::SpendVillager {} => Self::SpendVillager {},
+            Raw::PayDebt { value } => Self::PayDebt { value },
+            Raw::EndPhase { phase } => Self::EndPhase { phase },
+            Raw::Discard { cards } => Self::Discard { cards },
+            Raw::Trash { cards } => Self::Trash { cards },
+            Raw::Topdeck { cards } => Self::Topdeck { cards },
+            Raw::Gain { card } => Self::Gain { card },
+            Raw::Mode { labels } => Self::Mode { labels },
+            Raw::Choose { prompt, labels } => Self::Choose { prompt, labels },
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepParams {
@@ -137,7 +244,8 @@ pub struct StepParams {
     #[schemars(length(max = 6))]
     pub then_play: Option<Vec<String>>,
     /// Up to six explicit next decisions on your turn, instead of then_play.
-    /// Example after Remodel: [{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}].
+    /// Examples: after Remodel [{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}];
+    /// Buy phase after playing a Copper [{"action":"treasure","card":"Copper"},{"action":"buy","card":"Silver"}].
     /// Card effects must come from the last play/buy or current source. Select from hand
     /// in order (top first), repeat names for copies. Use full labels for modes.
     /// play is for Actions, treasure for Treasures. end-phase requires action, buy or night.
