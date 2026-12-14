@@ -1232,6 +1232,11 @@ reused. An expired game can still be opened: its players' seats and anyone allow
 watch it see it as it was left, read from `expired/` when asked for, and nothing more
 can be done in it.
 
+Keep the hidden `state_dir/.game-epoch.json` file with the games when moving or
+backing up the directory. Each server startup advances it before clients can
+reconnect. A restored game's change counters then start above the values a
+page could still hold from the previous run.
+
 Every game the server saves is also recorded as a `dominion/events@1` stream (every
 card's face and every shuffle's order; the format is [`protocol/events.md`](protocol/events.md))
 beside its snapshot: `state_dir/<game id>.events.jsonl`, one JSON object per line, or
@@ -1685,6 +1690,10 @@ CLI as one transcript or to an API as its own conversation with the original too
 
 `nix develop` (or direnv) provides the toolchain. Run `just check` before
 committing. See [AGENTS.md](AGENTS.md) for the architecture and invariants.
+
+The [state-machine map](tools/tla/README.md) connects the server's transitions
+to TLA+ specifications and Rust tests. Run `just model-check` to check them
+and `just model-check --traces` to replay the original failures.
 
 Dominion is a trademark of Rio Grande Games. This project is unaffiliated with
 them.

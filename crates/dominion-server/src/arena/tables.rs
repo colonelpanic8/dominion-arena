@@ -56,12 +56,16 @@ pub(super) struct Table {
     idle_since: Instant,
 }
 
+fn players(seats: &[Seat]) -> impl Iterator<Item = &str> {
+    seats.iter().filter_map(|s| match s {
+        Seat::Player { user, .. } => Some(user.as_str()),
+        _ => None,
+    })
+}
+
 impl Table {
     fn players(&self) -> impl Iterator<Item = &str> {
-        self.seats.iter().filter_map(|s| match s {
-            Seat::Player { user, .. } => Some(user.as_str()),
-            _ => None,
-        })
+        players(&self.seats)
     }
 
     /// Everyone at the table: its players, then those watching.
@@ -244,6 +248,14 @@ fn agent_seat(
     }
 }
 
+fn vacate(seats: &mut [Seat], user: &str) {
+    for seat in seats {
+        if matches!(seat, Seat::Player { user: u, .. } | Seat::Agent { by: u, .. } if u == user) {
+            *seat = Seat::Open;
+        }
+    }
+}
+
 impl State {
     /// Takes `user` out of the table they are at, with the agents they seated; the table
     /// goes with the last person at it, and the next player (else the next one watching)
@@ -252,20 +264,7 @@ impl State {
         let id = self.seated.remove(user)?;
         let name = db.user_ref(user).map(|u| u.name);
         let table = self.tables.get_mut(&id)?;
-        if table.game.is_none() && !table.starting {
-            for seat in &mut table.seats {
-                if matches!(seat, Seat::Player { user: u, .. } | Seat::Agent { by: u, .. } if u == user)
-                {
-                    *seat = Seat::Open;
-                }
-            }
-        } else {
-            for seat in &mut table.seats {
-                if matches!(seat, Seat::Player { user: u, .. } if u == user) {
-                    *seat = Seat::Open;
-                }
-            }
-        }
+        vacate(&mut table.seats, user);
         table.spectators.retain(|s| s != user);
         table.unready();
         let next = table.people().next().map(str::to_string);
@@ -533,7 +532,9 @@ impl Arena {
                 _ => None,
             })
             .collect();
+        let reset = seats.len() != old.len() || !removed.is_empty();
         for user in removed {
+            vacate(&mut seats, &user);
             state.seated.remove(&user);
             if let Some(gone) = self.db.user_ref(&user) {
                 let line = format!("{} was removed from the table.", gone.name);
@@ -541,10 +542,10 @@ impl Arena {
             }
         }
         let table = state.hosted(id, &ident.user)?;
-        if table.seats.len() != seats.len() {
+        table.seats = seats;
+        if reset {
             table.unready();
         }
-        table.seats = seats;
         table.idle_since = Instant::now();
         let info = self.table_info(&state, id);
         drop(state);
@@ -769,12 +770,10 @@ impl Arena {
         if target == ident.user {
             return bad("leave your own table instead");
         }
-        let seat = table
-            .seats
-            .iter_mut()
-            .find(|s| matches!(s,Seat::Player{user,..} if user==target))
-            .ok_or_else(|| Error::NotFound("player is not at this table".into()))?;
-        *seat = Seat::Open;
+        if !table.sits(target) {
+            return Err(Error::NotFound("player is not at this table".into()));
+        }
+        vacate(&mut table.seats, target);
         table.unready();
         state.seated.remove(target);
         let info = self.table_info(&state, id);
@@ -788,12 +787,13 @@ impl Arena {
     pub fn ready(&self, ident: &Ident, id: &str, ready: bool) -> Result<TableInfo> {
         let start = {
             let mut state = lock(&self.state);
+            let launching = state.launching.contains(&ident.user);
             let table = state.table_of(id)?;
             if table.game.is_some() || table.starting {
                 return conflict("the table's game is running");
             }
             let watching_host = table.host == ident.user && !table.sits(&ident.user);
-            if ready && !watching_host && self.hub.in_timed_game(&ident.user) {
+            if ready && !watching_host && (launching || self.hub.in_timed_game(&ident.user)) {
                 return conflict("finish or resign the game you are in first");
             }
             let seat = table.seats.iter_mut().find_map(|s| match s {
@@ -808,19 +808,26 @@ impl Arena {
                 }
             }
             table.idle_since = Instant::now();
-            let all = table.all_ready();
-            if all {
+            let start = table.all_ready().then(|| {
                 table.starting = true;
+                self.starting(table)
+            });
+            if let Some(start) = &start {
+                state
+                    .launching
+                    .extend(players(&start.seats).map(str::to_owned));
             }
             state.touch(&ident.user);
-            all.then(|| self.starting(&state, id)).flatten()
+            start
         };
         self.bump();
         if let Some(start) = start {
-            let table = start.table.clone();
-            let started = self.start(start);
+            let started = self.start(&start);
             let mut state = lock(&self.state);
-            if let Some(table) = state.tables.get_mut(&table) {
+            for user in players(&start.seats) {
+                state.launching.remove(user);
+            }
+            if let Some(table) = state.tables.get_mut(id) {
                 table.starting = false;
                 table.unready();
             }
@@ -831,8 +838,7 @@ impl Arena {
         self.table(id)
     }
 
-    fn starting(&self, state: &State, id: &str) -> Option<Start> {
-        let table = state.tables.get(id)?;
+    fn starting(&self, table: &Table) -> Start {
         let users: Vec<User> = (table.players().chain(table.agents()))
             .filter_map(|u| self.db.user(u).ok().flatten())
             .collect();
@@ -849,28 +855,24 @@ impl Arena {
             && users.len() == table.seats.len()
             && owners.len() == users.len()
             && users.iter().all(|u| u.kind() != UserKind::Guest);
-        Some(Start {
-            table: id.to_string(),
+        Start {
+            table: table.id.clone(),
             host: table.host.clone(),
             spec: table.spec.clone(),
             seats: table.seats.clone(),
             banned,
             rated,
-        })
+        }
     }
 
     /// Sets a table's game up and tells the table. No lock is held meanwhile.
-    fn start(&self, start: Start) -> Result<()> {
-        let busy = start.seats.iter().find_map(|s| match s {
-            Seat::Player { user, .. } if self.hub.in_timed_game(user) => Some(user.clone()),
-            _ => None,
-        });
-        if let Some(user) = busy {
-            let name = self.db.user_ref(&user).map(|u| u.name);
+    fn start(&self, start: &Start) -> Result<()> {
+        if let Some(user) = players(&start.seats).find(|user| self.hub.in_timed_game(user)) {
+            let name = self.db.user_ref(user).map(|u| u.name);
             return conflict(format!("{} is still in a game", name.unwrap_or_default()));
         }
         let lists = !start.banned.is_empty();
-        let banned = start.banned.into_iter().collect();
+        let banned = start.banned.iter().cloned().collect();
         let mut request = deal_request(&start.spec, start.seats.len(), banned);
         request.seed = self.settings.table_seed;
         let (mut config, _) = hub::deal_config(&request)?;
@@ -949,17 +951,44 @@ impl Arena {
             .map(|(who, seats)| self.reserve(who, seats))
             .collect::<Result<Vec<_>>>()?;
         let created = self.hub.host(config, names, meta)?;
-        let mut state = lock(&self.state);
-        if let Some(table) = state.tables.get_mut(&start.table) {
-            table.game = Some(created.game_id.clone());
-            table.tokens = (created.seats.iter())
-                .filter(|s| owners[usize::from(s.seat)].is_none())
-                .cloned()
-                .collect();
-        }
-        drop(state);
+        let tokens = created
+            .seats
+            .into_iter()
+            .filter(|s| owners[usize::from(s.seat)].is_none())
+            .collect();
+        self.publish_table_game(&start.table, &start.host, &created.game_id, tokens);
         reservations.into_iter().for_each(|r| r.keep());
         Ok(())
+    }
+
+    fn publish_table_game(&self, id: &str, host: &str, game: &str, tokens: Vec<SeatToken>) {
+        let mut state = lock(&self.state);
+        if let Some(table) = state.tables.get_mut(id) {
+            table.game = Some(game.into());
+            if table.host == host {
+                table.tokens = tokens;
+            }
+            // The end callback may have run before the table knew its game id.
+            if !self.hub.holds_table(game) {
+                self.table_game_over(&mut state, id, game);
+            }
+        }
+    }
+
+    /// Idle games expire without an end callback.
+    pub(super) fn release_expired_tables(&self) {
+        let mut state = lock(&self.state);
+        let expired: Vec<_> = state
+            .tables
+            .values()
+            .filter_map(|table| {
+                let game = table.game.as_ref()?;
+                (!self.hub.holds_table(game)).then(|| (table.id.clone(), game.clone()))
+            })
+            .collect();
+        for (id, game) in expired {
+            self.table_game_over(&mut state, &id, &game);
+        }
     }
 
     /// Tells the table that started game `game` that it is over.
@@ -975,5 +1004,51 @@ impl Arena {
                 state.touch(&user);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::{Settings, tests::player};
+
+    #[test]
+    fn a_game_that_ends_before_its_id_is_published_releases_the_table() {
+        let arena = Arena::open(Default::default(), Settings::default()).unwrap();
+        let host = player(&arena, "Ada");
+        let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+        let config = hub::config(&hub::NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let meta = Meta {
+            source: Source::Table,
+            table: Some(id.clone()),
+            ..Default::default()
+        };
+        let game = arena.hub.host(config, vec![], meta).unwrap();
+        let seat = arena.hub.find(&game.seats[0].token).unwrap();
+        arena.hub.resign(&seat, "resigned").unwrap();
+        arena.publish_table_game(&id, &host.user, &game.game_id, vec![]);
+        let table = arena.table(&id).unwrap();
+        assert_eq!((table.game, table.last_game), (None, Some(game.game_id)));
+    }
+
+    #[test]
+    fn replacing_the_seats_resets_readiness_on_the_new_roster() {
+        let arena = Arena::open(Default::default(), Settings::default()).unwrap();
+        let host = player(&arena, "Ada");
+        let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+        arena.ready(&host, &id, true).unwrap();
+        let edits = [
+            SeatEdit::Player("Ada".into()),
+            SeatEdit::Open,
+            SeatEdit::Open,
+        ];
+        let table = arena.set_seats(&host, &id, &edits).unwrap();
+        assert!(!table.seats[0].ready);
     }
 }

@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 /// The subdirectory of the state directory holding games no longer hosted.
 pub const EXPIRED: &str = "expired";
 
+/// Reserve the last range of exact JavaScript integers for immutable views.
+pub(crate) const ARCHIVED_VERSION: u64 = (1 << 53) - 1;
+const CHANGE_BITS: u32 = 32;
+
 /// A published snapshot must remain the live position even when its durability is unknown.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SaveError {
@@ -108,6 +112,24 @@ impl Store {
         &self.dir
     }
 
+    /// Reserve a range of change counters for restored games before serving any of
+    /// them. The directory lock serializes restarts. Keep JSON integers exact in JS.
+    pub(crate) fn next_game_version(&self) -> io::Result<u64> {
+        let previous: u64 = match fs::read(self.dir.join(".game-epoch.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                io::Error::new(io::ErrorKind::InvalidData, format!(".game-epoch.json: {e}"))
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e),
+        };
+        let epoch = previous
+            .checked_add(1)
+            .filter(|n| *n < ARCHIVED_VERSION >> CHANGE_BITS)
+            .ok_or_else(|| io::Error::other("game version epochs exhausted"))?;
+        self.save(".game-epoch", &epoch)?;
+        Ok(epoch << CHANGE_BITS)
+    }
+
     /// Lets the directory's group read the games' snapshots (the directory 0750, each
     /// `<key>.json` 0640 from its next save): for an external agent that searches the
     /// game it plays. Streams and the accounts' database stay the owner's.
@@ -147,11 +169,16 @@ impl Store {
         #[cfg(unix)]
         let dir = fs::File::open(&self.dir)?;
         let tmp = self.dir.join(format!(".{key}.json.tmp"));
-        let file = new_file(&tmp, if self.shared { 0o640 } else { 0o600 })?;
+        let file = private_file(&tmp)?;
         let mut out = BufWriter::new(&file);
         out.write_all(bytes)?;
         out.flush()?;
         drop(out);
+        // The creation mode is filtered by the server's umask.
+        #[cfg(unix)]
+        if self.shared {
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o640))?;
+        }
         #[cfg(test)]
         {
             let pause = self.pause_save.lock().unwrap().take();
@@ -197,21 +224,29 @@ impl Store {
     /// Moves `<key>.json` and its event stream into `expired/`, replacing older copies
     /// there.
     pub fn retire(&self, key: &str) -> io::Result<()> {
+        self.retire_snapshot(key)?;
+        self.retire_streams(key)
+    }
+
+    /// Once the snapshot moves, the hub must stop accepting writes even if the
+    /// stream move or directory sync fails.
+    pub(crate) fn retire_snapshot(&self, key: &str) -> io::Result<()> {
         let expired = self.expired_dir();
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&expired)?;
+        let name = format!("{key}.json");
+        fs::rename(self.dir.join(&name), expired.join(name))
+    }
+
+    pub(crate) fn retire_streams(&self, key: &str) -> io::Result<()> {
+        let expired = self.expired_dir();
         let names = Encoding::ALL.map(|e| format!("{key}{}", e.suffix()));
         let incomplete = Encoding::ALL.map(|e| incomplete_name(key, e));
         let stale = Encoding::ALL.map(|e| stale_name(key, e));
-        for name in [format!("{key}.json")]
-            .iter()
-            .chain(&names)
-            .chain(&incomplete)
-            .chain(&stale)
-        {
+        for name in names.iter().chain(&incomplete).chain(&stale) {
             match fs::rename(self.dir.join(name), expired.join(name)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -330,17 +365,18 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn private_file(path: &Path) -> io::Result<fs::File> {
-    new_file(path, 0o600)
-}
-
-fn new_file(path: &Path, mode: u32) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    #[cfg(not(unix))]
-    let _ = mode;
-    options.open(path)
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        // An interrupted save may have different permissions and readers.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?;
+            options.open(path)
+        }
+        result => result,
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -362,5 +398,31 @@ mod tests {
         store.share_with_group().unwrap();
         store.save_bytes("g1", b"{}").unwrap();
         assert_eq!((mode(&dir), mode(&dir.join("g1.json"))), (0o750, 0o640));
+    }
+
+    #[test]
+    fn retrying_a_snapshot_uses_the_current_sharing_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("games");
+        let mut store = Store::open(&dir).unwrap();
+        let interrupt = |store: &Store| {
+            store
+                .fail_saves
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(store.save_bytes("g1", b"interrupted").is_err());
+            std::fs::File::open(dir.join(".g1.json.tmp")).unwrap()
+        };
+        let snapshot = dir.join("g1.json");
+        interrupt(&store);
+        store.share_with_group().unwrap();
+        store.save_bytes("g1", b"shared").unwrap();
+        assert_eq!(mode(&snapshot), 0o640);
+
+        let previous = interrupt(&store);
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        store.save_bytes("g1", b"private").unwrap();
+        assert_eq!(mode(&snapshot), 0o600);
+        assert_eq!(std::io::read_to_string(previous).unwrap(), "interrupted");
     }
 }

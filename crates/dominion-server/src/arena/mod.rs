@@ -22,6 +22,8 @@ mod official;
 mod records;
 mod rerate;
 mod tables;
+#[cfg(test)]
+mod tests;
 pub(crate) mod transcripts;
 pub use transcripts::{is_official, uploaded};
 
@@ -32,7 +34,7 @@ use db::Db;
 use dominion_protocol::lobby::{
     ChatMessage, Lobby, Me, RatingInfo, Searching, Stats, UserKind, UserRef,
 };
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -250,7 +252,9 @@ struct State {
     tables: BTreeMap<String, tables::Table>,
     /// The table each account sits at.
     seated: HashMap<String, String>,
-    queue: Vec<matching::Entry>,
+    queue: Vec<Arc<matching::Entry>>,
+    /// Players committed to a match or a table start while the hub sets it up.
+    launching: HashSet<String>,
     /// Accounts an automatch found a game for, until they have seen it.
     matched: HashMap<String, matching::Matched>,
     presence: HashMap<String, Presence>,
@@ -452,6 +456,7 @@ impl Arena {
             },
         );
         arena.restore_model_hosts().map_err(failed)?;
+        arena.refresh_agent_limits().map_err(failed)?;
         for ended in hub.unrecorded() {
             arena.record(ended);
         }
@@ -660,7 +665,10 @@ impl Arena {
         self.expire_sessions();
         let expired = (self.hub).expire(self.settings.keep_finished, self.settings.keep_idle);
         if expired > 0 {
+            self.release_expired_tables();
             self.forget_chats();
+            self.bump();
+            self.dispatch();
         }
         let l = &self.limits;
         l.register.sweep();
