@@ -859,6 +859,7 @@ mod tests {
             name: None,
             expect: None,
             way: None,
+            then_play: None,
             timeout_s: Some(0),
             why: None,
             plan: None,

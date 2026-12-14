@@ -189,9 +189,11 @@ const INSTRUCTIONS: &str = "You play one seat of Dominion. Play to win. The brid
 Reply with exactly one JSON object (no prose), using one of these forms:
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"indices\":[0]}
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"name\":\"Copper\"}
+{\"tool\":\"step\",\"decision\":\"d1\",\"indices\":[0],\"expect\":[\"Village\"],\"then_play\":[\"Market\",\"Smithy\"]}
 {\"tool\":\"play_treasures\",\"decision_id\":\"d1\"}
 {\"tool\":\"card\",\"name\":\"Village\"}
 {\"tool\":\"resign\",\"why\":\"the arithmetic that makes the game lost\"}
+Use step only for a fixed sequence of Actions already in hand. Give one initial play and up to six more names in order. Check you have enough Actions in that order. Only queue plays you want regardless of draws. A stopped batch keeps completed plays. Resume from the returned decision.
 An answer may also include \"way\":\"none\" or a Way's name. Use the actual decision id and option indices in your view; ordered choices are top first. A card lookup returns official card text, then you may answer. The conversation continues throughout the game. When a tool returns an error, correct your request.";
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +203,13 @@ enum Action {
         decision_id: String,
         indices: Option<Vec<u32>>,
         name: Option<String>,
+        way: Option<String>,
+    },
+    Step {
+        decision: String,
+        indices: Vec<u32>,
+        expect: Vec<String>,
+        then_play: Vec<String>,
         way: Option<String>,
     },
     PlayTreasures {
@@ -515,8 +524,13 @@ async fn play_inner(
     }
     let mut errors = 0;
     let mut shown_prompts = 0;
+    let mut batch = None;
     loop {
-        let state = view.json.as_ref().ok_or("Dominion returned no game view")?;
+        let reply = view.json.as_ref().ok_or("Dominion returned no game view")?;
+        if let Some(result) = reply.get("batch") {
+            batch = Some(result.clone());
+        }
+        let state = reply.get("view").unwrap_or(reply);
         if state["game"]["running"] == false {
             return Ok(chat.thread.is_some());
         }
@@ -535,6 +549,9 @@ async fn play_inner(
             continue;
         }
         let mut guidance = String::new();
+        if let Some(result) = batch.take() {
+            guidance.push_str(&format!("Previous batch {result}\n"));
+        }
         for prompt in view.model_prompts.iter().skip(shown_prompts) {
             guidance.push_str(&format!(
                 "Gameplay instruction from the person directing this seat:\n{prompt}\n\n"
@@ -559,6 +576,16 @@ async fn play_inner(
                 }) => (
                     "answer",
                     json!({"decision_id":decision_id,"indices":indices,"name":name,"way":way}),
+                ),
+                Ok(Action::Step {
+                    decision,
+                    indices,
+                    expect,
+                    then_play,
+                    way,
+                }) => (
+                    "step",
+                    json!({"decision":decision,"indices":indices,"expect":expect,"then_play":then_play,"way":way,"timeout_s":0}),
                 ),
                 Ok(Action::PlayTreasures { decision_id }) => {
                     ("play_treasures", json!({"decision_id":decision_id}))

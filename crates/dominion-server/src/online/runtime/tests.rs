@@ -251,6 +251,56 @@ pub(crate) fn fixture_client(logs: Vec<LogEntry>) -> (TempDir, Client) {
     (directory, Client { tx, updates })
 }
 
+#[tokio::test]
+async fn batch_relay_needs_a_consecutive_question_in_the_same_game_and_epoch() {
+    use crate::mcp::play::PlaySeat;
+    for interruption in ["none", "gap", "undo", "game", "incoming", "timeout"] {
+        let (_dir, runtime) = active_runtime();
+        let answer = Answer::indices(decision_id(&runtime), vec![1]);
+        let mut update = runtime.update;
+        let (publish, updates) = watch::channel(update.clone());
+        let (tx, mut requests) = mpsc::channel(1);
+        let seat = crate::online::Session::new(Client { tx, updates });
+        let responder = async {
+            let Some(Request::Answer(answer, expect, reply)) = requests.recv().await else {
+                panic!("expected one answer");
+            };
+            let (index, _) = update.reducer.answer(&answer, expect.as_deref()).unwrap();
+            if interruption != "timeout" {
+                let offset = if interruption == "gap" { 2 } else { 1 };
+                update.reducer.ask(question(index + offset)).unwrap();
+            }
+            match interruption {
+                "undo" => update.reducer.epoch += 1,
+                "game" => update.reducer.game_id = Some(456),
+                "incoming" => {
+                    update.undo.incoming = Some(IncomingUndo {
+                        player: 1,
+                        decision: index,
+                    })
+                }
+                _ => {}
+            }
+            publish.send_replace(update);
+            reply.send(Ok(())).unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            seat.answer_and_next(&answer, None, None, Duration::ZERO),
+            responder
+        );
+        let (_, next) = result.unwrap();
+        if interruption == "none" {
+            assert_eq!(
+                next.unwrap(),
+                seat.observe().unwrap().unwrap().1.view.decision.unwrap().id
+            );
+        } else {
+            assert_eq!(next, None, "{interruption}");
+        }
+        assert!(requests.try_recv().is_err());
+    }
+}
+
 #[test]
 fn no_human_seats_or_silently_ignored_counts() {
     for (players, bots) in [(1, 0), (2, 0), (3, 1), (7, 6)] {
