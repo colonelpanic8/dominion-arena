@@ -1232,6 +1232,11 @@ reused. An expired game can still be opened: its players' seats and anyone allow
 watch it see it as it was left, read from `expired/` when asked for, and nothing more
 can be done in it.
 
+Keep the hidden `state_dir/.game-epoch.json` file with the games when moving or
+backing up the directory. Each server startup advances it before clients can
+reconnect. A restored game's change counters then start above the values a
+page could still hold from the previous run.
+
 Every game the server saves is also recorded as a `dominion/events@1` stream (every
 card's face and every shuffle's order; the format is [`protocol/events.md`](protocol/events.md))
 beside its snapshot: `state_dir/<game id>.events.jsonl`, one JSON object per line, or

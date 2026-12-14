@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 /// The subdirectory of the state directory holding games no longer hosted.
 pub const EXPIRED: &str = "expired";
 
+/// Reserve the last range of exact JavaScript integers for immutable views.
+pub(crate) const ARCHIVED_VERSION: u64 = (1 << 53) - 1;
+const CHANGE_BITS: u32 = 32;
+
 /// A published snapshot must remain the live position even when its durability is unknown.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SaveError {
@@ -106,6 +110,24 @@ impl Store {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Reserve a range of change counters for restored games before serving any of
+    /// them. The directory lock serializes restarts. Keep JSON integers exact in JS.
+    pub(crate) fn next_game_version(&self) -> io::Result<u64> {
+        let previous: u64 = match fs::read(self.dir.join(".game-epoch.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                io::Error::new(io::ErrorKind::InvalidData, format!(".game-epoch.json: {e}"))
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e),
+        };
+        let epoch = previous
+            .checked_add(1)
+            .filter(|n| *n < ARCHIVED_VERSION >> CHANGE_BITS)
+            .ok_or_else(|| io::Error::other("game version epochs exhausted"))?;
+        self.save(".game-epoch", &epoch)?;
+        Ok(epoch << CHANGE_BITS)
     }
 
     /// Lets the directory's group read the games' snapshots (the directory 0750, each

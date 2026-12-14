@@ -627,7 +627,14 @@ impl Hosted {
     }
 
     /// `stream` as [`stream_state`] found it for `table`.
-    fn new(table: Table, tokens: Vec<String>, meta: Meta, changed: u64, stream: Stream) -> Hosted {
+    fn new(
+        table: Table,
+        tokens: Vec<String>,
+        meta: Meta,
+        changed: u64,
+        stream: Stream,
+        version: u64,
+    ) -> Hosted {
         let now = now_ms();
         let seats = tokens.len();
         let built = matches!(stream, Stream::Reconstructed(..)).then(|| table.history());
@@ -650,9 +657,9 @@ impl Hosted {
             changed: AtomicU64::new(changed),
             status: Mutex::new(status),
             tokens,
-            version: watch::channel(0).0,
-            chat: watch::channel(0).0,
-            transcript: watch::channel(0).0,
+            version: watch::channel(version).0,
+            chat: watch::channel(version).0,
+            transcript: watch::channel(version).0,
             stream: Mutex::new(StreamFile {
                 at: stream,
                 failures: 0,
@@ -1383,6 +1390,7 @@ impl Hub {
         share: bool,
     ) -> io::Result<(Hub, Loaded)> {
         let mut store = Store::open(dir)?;
+        let version = store.next_game_version()?;
         if share {
             store.share_with_group()?;
         }
@@ -1474,7 +1482,10 @@ impl Hub {
                     Stream::Off
                 }
             };
-            index.insert(stem, Hosted::new(table, tokens, meta, changed, stream));
+            index.insert(
+                stem,
+                Hosted::new(table, tokens, meta, changed, stream, version),
+            );
         }
         loaded.games = index.games.len();
         let hub = Hub {
@@ -1653,7 +1664,7 @@ impl Hub {
                 .collect(),
         };
         let stream = if recorded { Stream::New } else { Stream::Off };
-        let hosted = Hosted::new(table, tokens, meta, now_ms(), stream);
+        let hosted = Hosted::new(table, tokens, meta, now_ms(), stream, 0);
         let result = self.commit(&hosted, &mut lock(&hosted.table), None, |_, _| {});
         // No caller has received the tokens or reserved this game's seats yet.
         // A failed creation must not start agents or run a clock in the lobby.
@@ -1706,7 +1717,15 @@ impl Hub {
         let stream = stream_state(store.dir(), &table)
             .inspect_err(|e| eprintln!("dominion: game {id}: {e}"))
             .unwrap_or(Stream::Off);
-        let game = Arc::new(Hosted::new(table, tokens, meta, changed, stream));
+        // An archived game is immutable and follows every live version.
+        let game = Arc::new(Hosted::new(
+            table,
+            tokens,
+            meta,
+            changed,
+            stream,
+            crate::store::ARCHIVED_VERSION,
+        ));
         *lock(&game.status) = Status::Archived;
         archive.push_front((id.into(), game.clone()));
         archive.truncate(ARCHIVE_CACHE);
