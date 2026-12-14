@@ -452,11 +452,22 @@ mod tests {
         assert!(actions.contains(&json!("discard")));
         assert!(actions.contains(&json!("treasure")));
         assert!(actions.contains(&json!("buy")));
-        assert_eq!(item["properties"]["cards"]["items"]["type"], "string");
-        assert_eq!(item["properties"]["card"]["type"], "string");
         assert_eq!(
-            item["properties"]["phase"]["enum"],
-            json!(["action", "buy", "night"])
+            item["properties"]["cards"]["type"],
+            json!(["array", "null"])
+        );
+        assert_eq!(item["properties"]["cards"]["items"]["type"], "string");
+        assert_eq!(
+            item["properties"]["card"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            item["properties"]["value"]["type"],
+            json!(["integer", "null"])
+        );
+        assert_eq!(
+            item["properties"]["phase"]["type"],
+            json!(["string", "null"])
         );
     }
     #[test]

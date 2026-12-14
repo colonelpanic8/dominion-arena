@@ -101,32 +101,31 @@ impl schemars::JsonSchema for FollowUp {
                     "description": "Follow-up decision kind: play/treasure/buy/buy-landscape/gain take card; discard/trash/topdeck take cards; spend-coffers/pay-debt take value; end-phase takes phase; mode takes labels; choose takes prompt and labels; spend-villager takes no extra fields."
                 },
                 "card": {
-                    "type": "string",
-                    "description": "Exact card or landscape name (for play, treasure, buy, buy-landscape, gain)."
+                    "type": ["string", "null"],
+                    "description": "Exact card or landscape name (for play, treasure, buy, buy-landscape, gain); null or omit otherwise."
                 },
                 "cards": {
-                    "type": "array",
+                    "type": ["array", "null"],
                     "items": { "type": "string" },
-                    "description": "Exact card names from hand in order, top first; repeat names for copies (for discard, trash, topdeck)."
+                    "description": "Exact card names from hand in order, top first; repeat names for copies (for discard, trash, topdeck); null or omit otherwise."
                 },
                 "value": {
-                    "type": "integer",
+                    "type": ["integer", "null"],
                     "minimum": 0,
-                    "description": "Amount to spend or pay (for spend-coffers, pay-debt)."
+                    "description": "Amount to spend or pay (for spend-coffers, pay-debt); null or omit otherwise."
                 },
                 "phase": {
-                    "type": "string",
-                    "enum": ["action", "buy", "night"],
-                    "description": "Phase to end (for end-phase)."
+                    "type": ["string", "null"],
+                    "description": "Phase to end: action, buy, or night (for end-phase); null or omit otherwise."
                 },
                 "labels": {
-                    "type": "array",
+                    "type": ["array", "null"],
                     "items": { "type": "string" },
-                    "description": "Exact full option labels (for mode, choose)."
+                    "description": "Exact full option labels (for mode, choose); null or omit otherwise."
                 },
                 "prompt": {
-                    "type": "string",
-                    "description": "Exact full decision prompt (for choose)."
+                    "type": ["string", "null"],
+                    "description": "Exact full decision prompt (for choose); null or omit otherwise."
                 }
             }
         })
