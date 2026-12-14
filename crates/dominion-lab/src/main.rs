@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dominion_lab::{
     Lab,
-    spec::{Compare, Inspect, Timeline},
+    spec::{Audit, Compare, Inspect, Timeline},
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -47,6 +47,8 @@ enum Command {
     Inspect(Inspect),
     /// Search previously chosen moves and find the exact index to rewind.
     Timeline(Timeline),
+    /// Check saved moves against a predicate and locate decisions to branch.
+    Audit(Audit),
     /// Count unfinished decisions by group, with example case numbers.
     PendingDecisions { name: String },
     /// Compare siblings on matching deals or exact fork prefixes.
@@ -153,6 +155,7 @@ fn main() -> Result<()> {
         Command::Fork { spec } => lab.fork(read(spec)?)?,
         Command::Inspect(s) => lab.inspect(s)?,
         Command::Timeline(s) => lab.timeline(s)?,
+        Command::Audit(s) => lab.audit(s)?,
         Command::PendingDecisions { name } => lab.pending(&name)?,
         Command::Compare { left, right, role } => lab.compare(Compare { left, right, role })?,
         Command::Pause { name } => lab.pause(&name)?,

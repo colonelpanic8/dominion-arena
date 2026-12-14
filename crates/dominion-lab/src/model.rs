@@ -184,14 +184,14 @@ fn sample(table: &Table, seed: u64) -> Result<Table> {
 
 impl Row {
     pub fn replay(&self, config: &GameConfig, at: usize) -> Result<Table> {
-        self.observe(config, at, |_, _, _| {})
+        self.observe(config, at, |_, _, _| Ok(()))
     }
 
     pub fn observe(
         &self,
         config: &GameConfig,
         at: usize,
-        mut visit: impl FnMut(usize, &Table, &Answer),
+        mut visit: impl FnMut(usize, &Table, &Answer) -> Result<()>,
     ) -> Result<Table> {
         ensure!(
             at <= self.history.len(),
@@ -208,7 +208,7 @@ impl Row {
                 let p = table
                     .deciding()
                     .context("record continues beyond game end")?;
-                visit(i, &table, &self.history[i]);
+                visit(i, &table, &self.history[i])?;
                 table
                     .answer(p, &self.history[i])
                     .with_context(|| format!("replay diverged at answer {i}"))?;

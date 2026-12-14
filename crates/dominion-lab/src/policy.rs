@@ -298,6 +298,47 @@ fn interpreter() -> Engine {
     e
 }
 
+pub struct AuditProgram {
+    engine: Engine,
+    predicate: AST,
+}
+
+impl AuditProgram {
+    pub fn compile(source: &str) -> Result<Self> {
+        ensure!(
+            source.len() <= MAX_SOURCE,
+            "script exceeds {MAX_SOURCE} bytes"
+        );
+        let engine = interpreter();
+        let predicate = engine.compile(source).map_err(|e| anyhow!("{e}"))?;
+        Ok(Self { engine, predicate })
+    }
+
+    pub fn matches(
+        &self,
+        table: &Table,
+        seat: PlayerId,
+        role: usize,
+        answer: &Answer,
+        history: &mut Rc<History>,
+    ) -> Result<bool> {
+        let s = Position::new(table, seat, history, role);
+        let picks = answer
+            .indices
+            .iter()
+            .flatten()
+            .map(|&i| Dynamic::from_int(i.into()))
+            .collect::<Array>();
+        let mut scope = Scope::new();
+        scope.push("s", s);
+        scope.push("picks", picks);
+        scope.push("named", answer.name.clone().unwrap_or_default());
+        self.engine
+            .eval_ast_with_scope::<bool>(&mut scope, &self.predicate)
+            .map_err(|e| anyhow!("{e}"))
+    }
+}
+
 pub struct Programs {
     engine: Engine,
     policies: [AST; 2],

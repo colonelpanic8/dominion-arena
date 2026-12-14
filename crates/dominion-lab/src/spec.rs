@@ -130,6 +130,13 @@ pub struct Resume {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Rewind {
+    pub case: usize,
+    pub at: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Fork {
     pub name: String,
     pub parent: String,
@@ -140,6 +147,9 @@ pub struct Fork {
     /// Number of answers to replay before forking, including any previous prefixes.
     /// Requires a single case. Default is the recorded stop.
     pub at: Option<usize>,
+    /// Rewind the listed answers in different cases. Use audit's positions or
+    /// supply one {case, at} per case. Exclusive with case, at and group.
+    pub positions: Option<Vec<Rewind>>,
     /// Omit for an exact copy. Otherwise sample this many possible worlds for the
     /// deciding seat, from the same RNG seeds across sibling comparisons.
     pub samples: Option<usize>,
@@ -187,6 +197,25 @@ pub struct Compare {
     /// Role to compare across runs, following swaps. Default 0.
     pub role: Option<u8>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
+#[serde(deny_unknown_fields)]
+pub struct Audit {
+    pub name: String,
+    /// Rhai predicate over s before each saved answer, picks (indices) and named (free name).
+    #[arg(long)]
+    pub when: String,
+    /// Only check answers from this policy role, following swaps.
+    #[arg(long)]
+    pub role: Option<u8>,
+    /// Starting case, zero based.
+    #[arg(long)]
+    pub from: Option<usize>,
+    /// Cases to scan, 1–100. Default 20.
+    #[arg(long)]
+    pub count: Option<usize>,
+}
+
 /// The answer index is also the rewind position immediately before that answer.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]

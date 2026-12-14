@@ -74,10 +74,39 @@ point in each game, supply a condition such as
 `play.breakpoint = 's.role == 0 && s.coins >= 5'`. A labelled breakpoint can
 divide the cases into branches.
 
+## Check a policy's actual moves
+
+A strategy can lose because of a mistake in its implementation. Inspect
+what was played before changing the strategy. For example, on a board with
+Coffers, look for spending after the last Buy. Some kingdoms can use those
+coins, so check the actual options before calling this a mistake.
+
+```sh
+dominion-lab audit patch --role 0 --when 's.buys == 0 && picks.len() == 1 && s.action(picks[0]) == "spend-coffers"'
+```
+
+This small example has no Coffers. To practice with a choice that did occur,
+find the first Copper in each case, then rewind two of those choices together.
+
+```sh
+dominion-lab audit opening --when 'picks.len() == 1 && picks[0] == s.play("Copper")'
+dominion-lab fork - <<'JSON'
+{"name":"skip","parent":"opening","positions":[{"case":0,"at":0},{"case":1,"at":0}],"first":"s.act(\"end-phase\")"}
+JSON
+```
+
+Audit replays saved answers in pages of 1–100 cases. Follow `next_from` with
+`--from` until null. It returns the number of matching moves and the first
+match per case in `positions`. Use this array in two sibling forks with the
+same parent, changing just `first`. The forks follow parent order. A case
+can appear only once in the list. Select positions by the available
+information before the decision for a prospective test. Selecting by the
+recorded answer identifies opportunities in that particular policy.
+
 ## MCP
 
 Configure the absolute path to the binary with argument `mcp` as a local
-stdio server. The MCP `simulate`, `resume`, `fork`, `inspect`, `timeline` and
+stdio server. The MCP `simulate`, `resume`, `fork`, `inspect`, `timeline`, `audit` and
 `compare` tools use the same request fields as the CLI. Send objects directly.
 Scripts travel inline. `policy_help` gives the language reference, `run_spec`
 shows scripts and limits, and `results` pages through case records.

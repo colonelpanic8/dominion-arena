@@ -2,7 +2,7 @@
 use anyhow::Result;
 use dominion_lab::{
     Lab,
-    spec::{Compare, Fork, Inspect, Named, Results, Resume, Simulate, Timeline},
+    spec::{Audit, Compare, Fork, Inspect, Named, Results, Resume, Simulate, Timeline},
 };
 use rmcp::{
     ErrorData, ServerHandler, ServiceExt,
@@ -71,6 +71,13 @@ impl Server {
     )]
     async fn timeline(&self, Parameters(s): Parameters<Timeline>) -> Reply {
         self.call(move |lab| lab.timeline(s)).await
+    }
+
+    #[tool(
+        description = "Check recorded decisions against a Rhai predicate on the deciding seat's view s and answer (picks, named). Returns the first match per case as positions usable by fork."
+    )]
+    async fn audit(&self, Parameters(s): Parameters<Audit>) -> Reply {
+        self.call(move |lab| lab.audit(s)).await
     }
 
     #[tool(

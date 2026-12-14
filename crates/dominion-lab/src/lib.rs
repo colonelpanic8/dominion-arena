@@ -1,4 +1,5 @@
 //! A local two-player simulation laboratory, independent of the Arena server.
+mod audit;
 mod model;
 mod policy;
 mod report;
@@ -103,6 +104,22 @@ impl Lab {
     pub fn fork(&self, s: Fork) -> Result<Value> {
         let parent = self.parent(&s.parent)?;
         ensure!(s.case.is_some() || s.at.is_none(), "at needs a single case");
+        let mut targets = std::collections::BTreeMap::new();
+        if let Some(wanted) = &s.positions {
+            ensure!(
+                s.case.is_none() && s.at.is_none() && s.group.is_none(),
+                "positions cannot be combined with case, at or group"
+            );
+            ensure!(!wanted.is_empty(), "positions cannot be empty");
+            for p in wanted {
+                ensure!(p.case < parent.cases.len(), "unknown case {}", p.case);
+                ensure!(
+                    targets.insert(p.case, p.at).is_none(),
+                    "duplicate case {}",
+                    p.case
+                );
+            }
+        }
         ensure!(
             s.sample_seed.is_none() || s.samples.is_some(),
             "sample_seed needs samples"
@@ -114,20 +131,22 @@ impl Lab {
         );
         let mut cases = vec![];
         for (i, c) in parent.cases.iter().enumerate() {
-            if s.case.is_some_and(|n| n != i) {
+            if s.case.is_some_and(|n| n != i) || (!targets.is_empty() && !targets.contains_key(&i))
+            {
                 continue;
             }
             let summary = self.store.read(&s.parent, i)?.summary;
             if s.group.as_ref().is_some_and(|g| g != &summary.group) {
                 continue;
             }
-            let at = s.at.unwrap_or(summary.answers);
+            let at = targets.get(&i).copied().or(s.at).unwrap_or(summary.answers);
             ensure!(
                 at <= summary.answers,
                 "at exceeds {} answers in case {i}",
                 summary.answers
             );
             if at == summary.answers && summary.deciding.is_none() {
+                ensure!(s.positions.is_none(), "case {i} already ended at {at}");
                 continue;
             }
             ensure!(

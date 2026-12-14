@@ -211,25 +211,42 @@ impl Lab {
         let find = s.find.unwrap_or_default().to_lowercase();
         let mut entries = vec![];
         let mut next = None;
-        row.observe(&plan.config,row.history.len(),|at,table,answer|{
-            let seat=table.deciding().expect("checked just before visiting");
-            if at<from || next.is_some() || s.seat.is_some_and(|p|p!=seat.0) {return;}
-            let v=table.view_from(seat,table.game().log().len());
-            if s.turn.is_some() && s.turn!=v.turn.number {return;}
-            let d=v.decision.expect("the deciding seat sees the offer");
-            let mut choices=vec![];
-            if let Some(indices)=&answer.indices{
-                for i in indices{
-                    if let Some(o)=d.options.iter().find(|o|o.index==*i) {
-                        choices.push(o.label.clone());
-                    }
+        row.observe(&plan.config, row.history.len(), |at, table, answer| {
+            let seat = table.deciding().expect("checked just before visiting");
+            if at < from || next.is_some() || s.seat.is_some_and(|p| p != seat.0) {
+                return Ok(());
+            }
+            let v = table.view_from(seat, table.game().log().len());
+            if s.turn.is_some() && s.turn != v.turn.number {
+                return Ok(());
+            }
+            let d = v.decision.expect("the deciding seat sees the offer");
+            let mut choices = vec![];
+            for i in answer.indices.iter().flatten() {
+                if let Some(o) = d.options.iter().find(|o| o.index == *i) {
+                    choices.push(o.label.clone());
                 }
             }
             choices.extend(answer.name.clone());
-            if !find.is_empty() && !choices.iter().chain(d.source.iter()).chain([&d.prompt]).any(|v|v.to_lowercase().contains(&find)) {return;}
-            if entries.len()==count {next=Some(at);return;}
-            entries.push(json!({"at":at,"turn":v.turn.number,"active":v.turn.player,"seat":seat,"role":row.summary.seat(seat.index()),
-                "prompt":d.prompt,"choices":choices,"source":d.source,"purpose":d.purpose}));
+            if !find.is_empty()
+                && !choices
+                    .iter()
+                    .chain(d.source.iter())
+                    .chain([&d.prompt])
+                    .any(|v| v.to_lowercase().contains(&find))
+            {
+                return Ok(());
+            }
+            if entries.len() == count {
+                next = Some(at);
+                return Ok(());
+            }
+            entries.push(json!({
+                "at":at, "turn":v.turn.number, "active":v.turn.player, "seat":seat,
+                "role":row.summary.seat(seat.index()), "prompt":d.prompt,
+                "choices":choices, "source":d.source, "purpose":d.purpose
+            }));
+            Ok(())
         })?;
         Ok(
             json!({"name":s.name,"case":case,"answers":row.history.len(),"entries":entries,"next_from":next}),

@@ -83,3 +83,15 @@ For trusted local experiments only. Scripts have no file, shell, network,
 module or model API. Source is limited to 64 KiB and 16 overrides per role,
 with 25,000 operations per fragment. The researcher can inspect both players'
 private decisions. Keep journals private and use a fresh holdout after tuning.
+
+## Audit recorded choices
+
+`audit` evaluates `when` as a boolean at every recorded answer from the
+deciding seat's view. In addition to `s`, the query sees `picks` (the chosen
+indices, an array) and `named` (the free card name or an empty string).
+For example, `s.buys == 0 && picks.len() == 1 && s.action(picks[0]) == "spend-coffers"`
+finds possible wasted Coffers. Limit to one policy with `role`. Count all
+matching decisions using `matches`, or the first per case using `positions`.
+Page using `from` and `count`. Give `fork` the returned list of `{case,at}`
+as `positions` to rewind a whole batch to the first match in each case.
+Omit `case`, `at` and `group` when using `positions`.

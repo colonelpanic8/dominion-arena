@@ -118,6 +118,83 @@ fn invalid_or_looping_programs_never_pick_an_arbitrary_move() {
 }
 
 #[test]
+fn audit_rewinds_the_first_matching_choice_per_case_and_preserves_swapped_roles() {
+    let (_d, lab) = new();
+    let full = format!("{TREASURES} {BUY}");
+    let played = lab
+        .simulate(parse(start(
+            "original",
+            json!({"policies":[full,full],"turns":50}),
+        )))
+        .unwrap();
+    assert_eq!(played["statuses"]["finished"], 6);
+    let query = r#"s.turn == 1 && picks.len() == 1 && s.play("Copper") == picks[0] && named == """#;
+    let page = lab
+        .audit(parse(
+            json!({"name":"original","when":query,"role":1,"from":1,"count":4}),
+        ))
+        .unwrap();
+    assert_eq!(page["matched_cases"], 4);
+    assert!(page["matches"].as_u64().unwrap() > 4);
+    assert_eq!(page["next_from"], 5);
+    let mut positions = page["positions"].as_array().unwrap().clone();
+    for (n, item) in positions.iter().enumerate() {
+        assert_eq!(item["case"], n + 1);
+        let v = lab
+            .inspect(parse(
+                json!({"name":"original","case":item["case"],"at":item["at"]}),
+            ))
+            .unwrap();
+        assert_eq!(v["role"], 1);
+        assert_eq!(v["seat"], n % 2);
+        assert_eq!(v["turn"]["coins"], 0);
+    }
+    positions.reverse();
+    let alternative = lab
+        .fork(parse(
+            json!({"name":"skip","parent":"original","positions":positions,
+        "first":"s.act(\"end-phase\")","play":{"breakpoint":"true"}}),
+        ))
+        .unwrap();
+    assert_eq!(alternative["statuses"]["breakpoint"], 4);
+    let original = rows(&lab, "original");
+    for (n, branch) in rows(&lab, "skip").iter().enumerate() {
+        let at = page["positions"][n]["at"].as_u64().unwrap() as usize;
+        let parent = &original[n + 1];
+        assert_eq!(branch["seed"], parent["seed"]);
+        assert_eq!(
+            branch["history"].as_array().unwrap()[..at],
+            parent["history"].as_array().unwrap()[..at]
+        );
+        assert_ne!(branch["history"][at], parent["history"][at]);
+        assert_eq!(branch["answers"], at + 1);
+    }
+    for bad in [
+        json!([]),
+        json!([positions[0], positions[0]]),
+        json!([{"case":10,"at":0}]),
+        json!([{"case":0,"at":original[0]["answers"]}]),
+    ] {
+        assert!(
+            lab.fork(parse(
+                json!({"name":"bad","parent":"original","positions":bad})
+            ))
+            .is_err()
+        );
+    }
+    assert!(
+        lab.fork(parse(
+            json!({"name":"bad","parent":"original","case":2,"positions":positions})
+        ))
+        .is_err()
+    );
+    assert!(
+        lab.audit(parse(json!({"name":"original","when":"42"})))
+            .is_err()
+    );
+}
+
+#[test]
 fn sampled_forks_follow_the_same_view_and_rewind_even_across_another_sample() {
     let (_d, lab) = new();
     let full = format!("{TREASURES} {BUY}");
