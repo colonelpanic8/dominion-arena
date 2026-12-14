@@ -292,3 +292,24 @@ fn public_gain_history_and_role_follow_a_policy_through_swaps_and_resumes() {
         ));
     }
 }
+#[test]
+fn a_winning_defender_has_the_right_score_on_either_side_of_a_swap() {
+    let (_dir, lab) = new();
+    let buy = format!("{TREASURES} {BUY}");
+    let result = lab
+        .simulate(parse(start(
+            "defense",
+            json!({
+                "policies":[r#"s.act("end-phase")"#,buy],"turns":60,"steps":3000
+            }),
+        )))
+        .unwrap();
+    assert_eq!(result["role1"]["wins"], 6, "{result}");
+    assert_eq!(result["role0"]["losses"], 6);
+    for row in rows(&lab, "defense") {
+        let seat = if row["swapped"] == true { 0 } else { 1 };
+        assert_eq!(row["role_points"], json!([0.0, 1.0]));
+        assert_eq!(row["role_seats"], json!([1 - seat, seat]));
+        assert_eq!(row["winners"], json!([seat]));
+    }
+}

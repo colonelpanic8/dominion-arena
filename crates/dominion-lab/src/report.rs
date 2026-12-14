@@ -47,19 +47,23 @@ impl Lab {
         let plan = self.store.plan(name)?;
         let mut groups = BTreeMap::<(Status, String), Group>::new();
         let mut status = BTreeMap::<Status, usize>::new();
-        let mut scores = Scores::default();
+        let mut scores = [Scores::default(), Scores::default()];
         let mut saved = 0;
         let mut answers = 0;
         for i in 0..plan.cases.len() {
             if !self.store.saved(name, i)? {
-                scores.push(None);
+                for score in &mut scores {
+                    score.push(None);
+                }
                 continue;
             }
             let s = self.store.read(name, i)?.summary;
             saved += 1;
             answers += s.answers;
             *status.entry(s.status).or_default() += 1;
-            scores.push(s.score(0));
+            for (role, score) in scores.iter_mut().enumerate() {
+                score.push(s.score(role));
+            }
             if s.deciding.is_some() {
                 let g = groups.entry((s.status, s.group)).or_default();
                 g.count += 1;
@@ -80,7 +84,7 @@ impl Lab {
         Ok(
             json!({"name":name,"revision":plan.revision,"parent":plan.parent,"total":plan.cases.len(),"saved":saved,
             "complete":saved==plan.cases.len(),"pause_requested": self.store.is_paused(name)?,
-            "answers":answers,"statuses":status,"role0":scores.report(),"pending_groups":count,"groups":groups}),
+            "answers":answers,"statuses":status,"role0":scores[0].report(),"role1":scores[1].report(),"pending_groups":count,"groups":groups}),
         )
     }
     pub fn inspect(&self, s: Inspect) -> Result<Value> {
@@ -177,6 +181,8 @@ impl Lab {
             let row = self.store.read(name, i)?;
             let mut v = serde_json::to_value(&row.summary)?;
             v["case"] = json!(i);
+            v["role_seats"] = json!([row.summary.seat(0), row.summary.seat(1)]);
+            v["role_points"] = json!([row.summary.score(0), row.summary.score(1)]);
             if events {
                 let table = row.replay(&plan.config, row.history.len())?;
                 v["events"] = serde_json::to_value(table.game().log())?;
