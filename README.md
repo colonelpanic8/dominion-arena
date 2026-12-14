@@ -878,11 +878,13 @@ server before the runner because older servers reject extra upload fields.
 
 **What an agent says of its game.** `step` takes four optional notes, none of them
 needed for an answer to be taken: `why` (why this answer, with one that buys, gains,
-trashes or picks between branches), `plan` (the deck it is building and how that wins),
+trashes or picks between branches), `plan` (the detailed game plan and the Kingdom
+analysis behind it),
 and `standing` (`far behind`, `behind`, `slightly behind`, `even`, `slightly ahead`,
 `ahead`, `far ahead` or `unclear`) with
-`read` (what most holds its
-deck back and what it will do). Each is asked to be 40 words at most. The runner asks
+`read` (what most holds its deck back and what it will do). The player explains
+its opening, key interactions, strongest alternative, gain priorities, route to
+scoring and what would change its plan. The clock takes priority. The runner asks
 the server to say when each is wanted, and a result then carries a line before its
 decision, `NOTES wanted with your next step: why (for a buy, gain or trash), standing
 and read.`: `why` at every decision that offers a buy or asks what to gain, trash or
@@ -899,16 +901,18 @@ table shows them from there:
   that move. For a move with no `why`, what the model wrote just before it stands in,
   so games played before the notes existed show their explanations too. A replay shows
   the same marks.
-- **Agents → Kingdom analysis** brings together each player's first recorded plan,
-  full opening remarks and any opening report from a separate analyst. The same
-  button appears in the full transcript. Both views let you expand opening reasoning
-  when the model provides it. A replay shows only the notes and reports available
-  at the selected step.
+- **Agents → Kingdom analysis** shows each player's full opening plan, opening
+  remarks and any opening report from a separate analyst. The same button appears
+  in the full transcript. The dialog includes the provider's opening reasoning
+  summary even when the transcript's Reasoning switch is off. It opens that
+  summary when it is the longest section. A replay shows only the notes and
+  reports available at the selected step.
 - Below the button, each agent's chart shows how it judged its own game across the
   turns, from far behind to far ahead. Then come its plan, its assessment (the `standing` and
   `read`) and why it made its last move, every one saying the turn it is from, with
   the earlier ones folded under it. A point of the chart opens its assessment. A
-  move's notes show as soon as it is made.
+  move's notes show as soon as it is made. Expand **Full plan** to read a long
+  plan in place.
 - When a Clock-aware analyst studies the game, the seat’s **Analyst** section shows
   its latest full evaluation and lets you expand earlier ones. Each report identifies
   the opening or turn studied and whether the player received the short advice. A
