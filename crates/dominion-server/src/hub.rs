@@ -2763,9 +2763,11 @@ impl Hub {
                     "no undo is waiting for you to allow it".into(),
                 ));
             }
-            let mut request = undo.request.take().expect("a request waits");
+            let request = undo.request.as_mut().expect("a request waits");
+            let by = request.by;
             if !allow {
-                if let Some(r) = undo.refused.get_mut(request.by.index()) {
+                undo.request = None;
+                if let Some(r) = undo.refused.get_mut(by.index()) {
                     *r = Some(seat.seat);
                 }
                 drop(undo);
@@ -2773,7 +2775,7 @@ impl Hub {
                 let line = format!(
                     "{} refused {}'s undo.",
                     names[seat.seat.index()],
-                    names[request.by.index()]
+                    names[by.index()]
                 );
                 drop(table);
                 game.version.send_modify(|v| *v += 1);
@@ -2783,21 +2785,24 @@ impl Hub {
                 return Ok(false);
             }
             if !allowed {
+                undo.request = None;
                 drop(undo);
                 game.version.send_modify(|v| *v += 1);
                 return Err(HubError::Forbidden(
                     "answers can't be taken back in this game any more".into(),
                 ));
             }
-            request.waiting.retain(|&p| p != seat.seat);
-            if !request.waiting.is_empty() {
-                undo.request = Some(request);
+            if request.waiting.len() > 1 {
+                request.waiting.retain(|&p| p != seat.seat);
                 drop(undo);
                 game.version.send_modify(|v| *v += 1);
                 return Ok(false);
             }
+            let answer = request.answer;
             drop(undo);
-            self.rewind(&game, &mut table, request.by, request.answer)?
+            let ended = self.rewind(&game, &mut table, by, answer)?;
+            lock(&game.undo).request = None;
+            ended
         };
         self.ended(ended);
         Ok(true)
@@ -4095,6 +4100,72 @@ mod recording_safety_tests {
             table(&hub).game().outcome().unwrap().resigned,
             [seats[0].seat]
         );
+    }
+
+    #[test]
+    fn a_failed_final_vote_keeps_the_undo_and_earlier_votes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let req = NewGame {
+            players: 4,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..NewGame::default()
+        };
+        let meta = Meta {
+            undo: UndoRule::Ask,
+            agents: vec![false, false, false, true],
+            ..Meta::default()
+        };
+        hub.host(config(&req).unwrap(), vec![], meta).unwrap();
+        let seats = seats_of(&hub, &table(&hub));
+        advance(&hub, &seats, 1);
+        assert!(!hub.undo(&seats[0], None).unwrap());
+        assert!(!hub.answer_undo(&seats[1], true).unwrap());
+        let view = || hub.seat_view(&seats[2], None).unwrap();
+        let before = view();
+        assert_eq!(before.undo.request.as_ref().unwrap().waiting, [2]);
+
+        store(&hub).fail_saves.store(1, SeqCst);
+        assert!(matches!(
+            hub.answer_undo(&seats[2], true),
+            Err(HubError::Unsaved(_))
+        ));
+        assert_eq!(view().version, before.version);
+        assert_eq!(view().undo, before.undo);
+        agree(&hub, tmp.path());
+        assert!(hub.answer_undo(&seats[2], true).unwrap());
+        assert_eq!((view().undos, view().undo.request), (1, None));
+        agree(&hub, tmp.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_published_rewind_clears_the_vote_even_if_sync_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(
+            &hub,
+            Meta {
+                undo: UndoRule::Ask,
+                ..Meta::default()
+            },
+        );
+        advance(&hub, &seats, 1);
+        assert!(!hub.undo(&seats[0], None).unwrap());
+        store(&hub).fail_syncs.store(2, SeqCst);
+        assert!(matches!(
+            hub.answer_undo(&seats[1], true),
+            Err(HubError::Indeterminate(_))
+        ));
+        let view = hub.seat_view(&seats[1], None).unwrap();
+        assert_eq!((view.undos, view.undo.request), (1, None));
+        hub.retry_snapshots();
+        agree(&hub, tmp.path());
+        assert!(matches!(
+            hub.answer_undo(&seats[1], true),
+            Err(HubError::Conflict(_))
+        ));
     }
 
     #[test]
