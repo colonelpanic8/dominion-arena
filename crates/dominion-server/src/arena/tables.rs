@@ -248,6 +248,14 @@ fn agent_seat(
     }
 }
 
+fn vacate(seats: &mut [Seat], user: &str) {
+    for seat in seats {
+        if matches!(seat, Seat::Player { user: u, .. } | Seat::Agent { by: u, .. } if u == user) {
+            *seat = Seat::Open;
+        }
+    }
+}
+
 impl State {
     /// Takes `user` out of the table they are at, with the agents they seated; the table
     /// goes with the last person at it, and the next player (else the next one watching)
@@ -256,20 +264,7 @@ impl State {
         let id = self.seated.remove(user)?;
         let name = db.user_ref(user).map(|u| u.name);
         let table = self.tables.get_mut(&id)?;
-        if table.game.is_none() && !table.starting {
-            for seat in &mut table.seats {
-                if matches!(seat, Seat::Player { user: u, .. } | Seat::Agent { by: u, .. } if u == user)
-                {
-                    *seat = Seat::Open;
-                }
-            }
-        } else {
-            for seat in &mut table.seats {
-                if matches!(seat, Seat::Player { user: u, .. } if u == user) {
-                    *seat = Seat::Open;
-                }
-            }
-        }
+        vacate(&mut table.seats, user);
         table.spectators.retain(|s| s != user);
         table.unready();
         let next = table.people().next().map(str::to_string);
@@ -537,7 +532,9 @@ impl Arena {
                 _ => None,
             })
             .collect();
+        let reset = seats.len() != old.len() || !removed.is_empty();
         for user in removed {
+            vacate(&mut seats, &user);
             state.seated.remove(&user);
             if let Some(gone) = self.db.user_ref(&user) {
                 let line = format!("{} was removed from the table.", gone.name);
@@ -545,10 +542,10 @@ impl Arena {
             }
         }
         let table = state.hosted(id, &ident.user)?;
-        if table.seats.len() != seats.len() {
+        table.seats = seats;
+        if reset {
             table.unready();
         }
-        table.seats = seats;
         table.idle_since = Instant::now();
         let info = self.table_info(&state, id);
         drop(state);
@@ -773,12 +770,10 @@ impl Arena {
         if target == ident.user {
             return bad("leave your own table instead");
         }
-        let seat = table
-            .seats
-            .iter_mut()
-            .find(|s| matches!(s,Seat::Player{user,..} if user==target))
-            .ok_or_else(|| Error::NotFound("player is not at this table".into()))?;
-        *seat = Seat::Open;
+        if !table.sits(target) {
+            return Err(Error::NotFound("player is not at this table".into()));
+        }
+        vacate(&mut table.seats, target);
         table.unready();
         state.seated.remove(target);
         let info = self.table_info(&state, id);
@@ -982,5 +977,26 @@ impl Arena {
                 state.touch(&user);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::{Settings, tests::player};
+
+    #[test]
+    fn replacing_the_seats_resets_readiness_on_the_new_roster() {
+        let arena = Arena::open(Default::default(), Settings::default()).unwrap();
+        let host = player(&arena, "Ada");
+        let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+        arena.ready(&host, &id, true).unwrap();
+        let edits = [
+            SeatEdit::Player("Ada".into()),
+            SeatEdit::Open,
+            SeatEdit::Open,
+        ];
+        let table = arena.set_seats(&host, &id, &edits).unwrap();
+        assert!(!table.seats[0].ready);
     }
 }

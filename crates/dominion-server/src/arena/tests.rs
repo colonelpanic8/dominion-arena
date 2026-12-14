@@ -1,6 +1,6 @@
 use super::*;
 use crate::house::Offer;
-use dominion_protocol::lobby::{MatchRequest, NewTable, SeatEdit};
+use dominion_protocol::lobby::{MatchRequest, NewTable, SeatEdit, SeatKind};
 use std::collections::HashSet;
 
 pub(super) fn player(arena: &Arena, name: &str) -> Ident {
@@ -127,6 +127,55 @@ fn pending_seats_count_towards_the_daily_limit_until_released() {
         arena.reserve(&ada.user, 1),
         Err(Error::TooMany(..))
     ));
+}
+
+#[test]
+fn a_departing_spectators_agent_plays_out_only_the_current_game() {
+    let arena = with_runner();
+    let host = player(&arena, "Ada");
+    let bo = player(&arena, "Bo");
+    let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+    arena.spectate_table(&bo, &id).unwrap();
+    arena
+        .set_table_seat(&bo, &id, 1, &SeatEdit::Agent("Agent".into()))
+        .unwrap();
+    let game = arena.ready(&host, &id, true).unwrap().game.unwrap();
+    arena.leave_table(&bo);
+    let seat = arena.hub.owned_in(&game, &host.user).pop().unwrap();
+    assert!(arena.hub.meta(&game).unwrap().agents.contains(&true));
+    arena.hub.resign(&seat, "resigned").unwrap();
+    assert!(arena.ready(&host, &id, true).unwrap().game.is_none());
+    assert_eq!(arena.table(&id).unwrap().seats[1].kind, SeatKind::Open);
+    assert_eq!(arena.lobby(Some(&bo)).house.left, Some(1));
+}
+
+#[test]
+fn removing_a_player_also_removes_their_agent() {
+    let arena = with_runner();
+    let host = player(&arena, "Ada");
+    let bo = player(&arena, "Bo");
+    let new = NewTable {
+        seats: Some(vec![SeatEdit::Open, SeatEdit::Open]),
+        ..NewTable::default()
+    };
+    let id = arena.new_table(&host, &new).unwrap().id;
+    let agent = SeatEdit::Agent("Agent".into());
+    for bulk in [false, true] {
+        arena.join_table(&bo, &id, Some(1)).unwrap();
+        arena.set_table_seat(&bo, &id, 2, &agent).unwrap();
+        let table = if bulk {
+            let seats = [
+                SeatEdit::Player("Ada".into()),
+                SeatEdit::Open,
+                agent.clone(),
+            ];
+            arena.set_seats(&host, &id, &seats).unwrap()
+        } else {
+            arena.remove_player(&host, &id, &bo.user).unwrap()
+        };
+        assert_eq!(table.seats[2].kind, SeatKind::Open);
+        assert!(arena.lobby(Some(&bo)).table.is_none());
+    }
 }
 
 #[test]
