@@ -1,6 +1,6 @@
 use super::*;
 use crate::house::Offer;
-use dominion_protocol::lobby::{NewTable, SeatEdit};
+use dominion_protocol::lobby::{MatchRequest, NewTable, SeatEdit};
 use std::collections::HashSet;
 
 pub(super) fn player(arena: &Arena, name: &str) -> Ident {
@@ -127,4 +127,32 @@ fn pending_seats_count_towards_the_daily_limit_until_released() {
         arena.reserve(&ada.user, 1),
         Err(Error::TooMany(..))
     ));
+}
+
+#[test]
+fn a_player_cannot_also_match_while_their_table_is_starting() {
+    let arena = Arena::open(Default::default(), Settings::default()).unwrap();
+    let host = player(&arena, "Ada");
+    let bo = player(&arena, "Bo");
+    let cy = player(&arena, "Cy");
+    arena.search(&cy, &MatchRequest::default()).unwrap();
+    let id = arena.new_table(&host, &NewTable::default()).unwrap().id;
+    arena.join_table(&bo, &id, None).unwrap();
+    arena.ready(&bo, &id, true).unwrap();
+    let _check = arena.check_starts(&bo, {
+        let arena = arena.clone();
+        let bo = bo.clone();
+        Arc::new(move |_, _| {
+            assert!(matches!(
+                arena.search(&bo, &MatchRequest::default()),
+                Err(Error::Conflict(_))
+            ));
+            Ok(())
+        })
+    });
+    let game = arena.ready(&host, &id, true).unwrap().game.unwrap();
+    let games = arena.hub.seats_of(&bo.user, Duration::ZERO);
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].game_id, game);
+    assert!(arena.queue_status(&bo).is_none());
 }

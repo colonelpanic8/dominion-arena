@@ -56,12 +56,16 @@ pub(super) struct Table {
     idle_since: Instant,
 }
 
+fn players(seats: &[Seat]) -> impl Iterator<Item = &str> {
+    seats.iter().filter_map(|s| match s {
+        Seat::Player { user, .. } => Some(user.as_str()),
+        _ => None,
+    })
+}
+
 impl Table {
     fn players(&self) -> impl Iterator<Item = &str> {
-        self.seats.iter().filter_map(|s| match s {
-            Seat::Player { user, .. } => Some(user.as_str()),
-            _ => None,
-        })
+        players(&self.seats)
     }
 
     /// Everyone at the table: its players, then those watching.
@@ -788,12 +792,13 @@ impl Arena {
     pub fn ready(&self, ident: &Ident, id: &str, ready: bool) -> Result<TableInfo> {
         let start = {
             let mut state = lock(&self.state);
+            let launching = state.launching.contains(&ident.user);
             let table = state.table_of(id)?;
             if table.game.is_some() || table.starting {
                 return conflict("the table's game is running");
             }
             let watching_host = table.host == ident.user && !table.sits(&ident.user);
-            if ready && !watching_host && self.hub.in_timed_game(&ident.user) {
+            if ready && !watching_host && (launching || self.hub.in_timed_game(&ident.user)) {
                 return conflict("finish or resign the game you are in first");
             }
             let seat = table.seats.iter_mut().find_map(|s| match s {
@@ -808,19 +813,26 @@ impl Arena {
                 }
             }
             table.idle_since = Instant::now();
-            let all = table.all_ready();
-            if all {
+            let start = table.all_ready().then(|| {
                 table.starting = true;
+                self.starting(table)
+            });
+            if let Some(start) = &start {
+                state
+                    .launching
+                    .extend(players(&start.seats).map(str::to_owned));
             }
             state.touch(&ident.user);
-            all.then(|| self.starting(&state, id)).flatten()
+            start
         };
         self.bump();
         if let Some(start) = start {
-            let table = start.table.clone();
-            let started = self.start(start);
+            let started = self.start(&start);
             let mut state = lock(&self.state);
-            if let Some(table) = state.tables.get_mut(&table) {
+            for user in players(&start.seats) {
+                state.launching.remove(user);
+            }
+            if let Some(table) = state.tables.get_mut(id) {
                 table.starting = false;
                 table.unready();
             }
@@ -831,8 +843,7 @@ impl Arena {
         self.table(id)
     }
 
-    fn starting(&self, state: &State, id: &str) -> Option<Start> {
-        let table = state.tables.get(id)?;
+    fn starting(&self, table: &Table) -> Start {
         let users: Vec<User> = (table.players().chain(table.agents()))
             .filter_map(|u| self.db.user(u).ok().flatten())
             .collect();
@@ -849,28 +860,24 @@ impl Arena {
             && users.len() == table.seats.len()
             && owners.len() == users.len()
             && users.iter().all(|u| u.kind() != UserKind::Guest);
-        Some(Start {
-            table: id.to_string(),
+        Start {
+            table: table.id.clone(),
             host: table.host.clone(),
             spec: table.spec.clone(),
             seats: table.seats.clone(),
             banned,
             rated,
-        })
+        }
     }
 
     /// Sets a table's game up and tells the table. No lock is held meanwhile.
-    fn start(&self, start: Start) -> Result<()> {
-        let busy = start.seats.iter().find_map(|s| match s {
-            Seat::Player { user, .. } if self.hub.in_timed_game(user) => Some(user.clone()),
-            _ => None,
-        });
-        if let Some(user) = busy {
-            let name = self.db.user_ref(&user).map(|u| u.name);
+    fn start(&self, start: &Start) -> Result<()> {
+        if let Some(user) = players(&start.seats).find(|user| self.hub.in_timed_game(user)) {
+            let name = self.db.user_ref(user).map(|u| u.name);
             return conflict(format!("{} is still in a game", name.unwrap_or_default()));
         }
         let lists = !start.banned.is_empty();
-        let banned = start.banned.into_iter().collect();
+        let banned = start.banned.iter().cloned().collect();
         let mut request = deal_request(&start.spec, start.seats.len(), banned);
         request.seed = self.settings.table_seed;
         let (mut config, _) = hub::deal_config(&request)?;

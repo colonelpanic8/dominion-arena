@@ -34,7 +34,7 @@ use db::Db;
 use dominion_protocol::lobby::{
     ChatMessage, Lobby, Me, RatingInfo, Searching, Stats, UserKind, UserRef,
 };
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -252,7 +252,9 @@ struct State {
     tables: BTreeMap<String, tables::Table>,
     /// The table each account sits at.
     seated: HashMap<String, String>,
-    queue: Vec<matching::Entry>,
+    queue: Vec<Arc<matching::Entry>>,
+    /// Players committed to a match or a table start while the hub sets it up.
+    launching: HashSet<String>,
     /// Accounts an automatch found a game for, until they have seen it.
     matched: HashMap<String, matching::Matched>,
     presence: HashMap<String, Presence>,
