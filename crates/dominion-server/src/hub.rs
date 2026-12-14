@@ -2833,11 +2833,15 @@ impl Hub {
     pub fn resign(&self, seat: &Seat, cause: &str) -> Result<(), HubError> {
         let game = self.game(&seat.game)?;
         let ended = {
-            let mut table = lock(&game.table);
-            game.require_durable(&table)?;
-            if cause == "resigned" {
+            let mut table = if cause == "resigned" {
+                let table = self.timely_table(&game)?;
                 game.turn_of(seat)?;
-            }
+                table
+            } else {
+                let table = lock(&game.table);
+                game.require_durable(&table)?;
+                table
+            };
             self.resign_locked(&game, &mut table, seat.seat, cause)?
         };
         self.ended(ended);
@@ -4068,6 +4072,29 @@ mod recording_safety_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_resignation_after_the_other_clock_expired_cannot_reverse_the_result() {
+        let hub = Hub::default();
+        let seats = host(
+            &hub,
+            Meta {
+                clock: Some(ClockState::new(Clock::new(60, 0))),
+                ..Meta::default()
+            },
+        );
+        let game = hub.game("g1").unwrap();
+        game.since.store(now_ms() - 120_000, SeqCst);
+        assert!(matches!(
+            hub.resign(&seats[1], "resigned"),
+            Err(HubError::Conflict(_))
+        ));
+        assert_eq!(hub.meta("g1").unwrap().ended.as_deref(), Some("timeout"));
+        assert_eq!(
+            table(&hub).game().outcome().unwrap().resigned,
+            [seats[0].seat]
+        );
     }
 
     #[test]
