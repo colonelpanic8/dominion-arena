@@ -29,6 +29,7 @@ pub fn card_db() -> CardDb {
                     kingdom: d.kingdom,
                     basic: d.basic,
                     removed: d.removed,
+                    unimplemented: d.unimplemented,
                     pile: d.pile.map(|p| p.name().into()),
                     text: d.text.into(),
                     online_text: None,

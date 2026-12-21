@@ -514,6 +514,9 @@ pub struct CardInfo {
     pub kingdom: bool,
     pub basic: bool,
     pub removed: bool,
+    /// Left out of the engine (Possession, Arcana's unrevealed cards): never in a game.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unimplemented: bool,
     /// The randomizer or top card of the mixed or split pile it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pile: Option<String>,

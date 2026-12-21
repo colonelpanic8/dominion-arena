@@ -858,6 +858,7 @@ pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> Card
         kingdom: d.kingdom,
         basic: d.basic,
         removed: d.removed,
+        unimplemented: d.unimplemented,
         pile: d.pile.map(|p| p.name().into()),
         text: d.text.into(),
         online_text: online.texts.get(card.name()).cloned(),

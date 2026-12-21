@@ -154,6 +154,8 @@ pub struct CardRelations {
     pub trash: &'static [Card],
     /// States this card can give players.
     pub states: &'static [Card],
+    /// Cards each player starts with, besides the usual ones, in games using this card.
+    pub starting: &'static [Card],
 }
 
 /// Static facts about a card, as printed.

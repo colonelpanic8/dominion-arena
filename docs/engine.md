@@ -16,7 +16,8 @@ the dividing line), and as applicable `cost` (`coins`, `potions`, `debt`, `varia
 `kingdom`, `unimplemented`, `basic`, `removed`, and `pile` (the randomizer or top card
 of its mixed or split pile). `related` holds engine-owned card relationships:
 `heirloom`, `piles` (extra piles, not ordinary Supply gains), `artifacts`, `trash` (setup
-cards), and `states`. Setup and reference renderers use `Card::related`, `uses_pile`,
+cards), `states`, and `starting` (cards each player starts with besides the usual ten:
+Witch's Apprentice's). Setup and reference renderers use `Card::related`, `uses_pile`,
 and `pile_sources`, never their own lists or searches of printed text. Card behavior
 such as Traveller exchange targets stays in the card scripts; Prize and Reward
 categories use the cards' types. Game-specific choices still
@@ -30,8 +31,9 @@ its pile costs for a setup choice (a Bane, Ferryman's pile). A randomizer is no 
 `build.rs` turns the JSON into `Card` (one variant per entry, named by CamelCasing
 the name), `Types` and the `CardDef` table.
 
-Arcana entries here are placeholders with names and types only. They have no Kingdom
-cards or behavior. Re-import when full data is available.
+Arcana has the cards previewed so far (their text as dominion.games' client has it).
+Its other entries are placeholders with names and types only, marked `unimplemented`, so
+nothing deals or sets them up; fill each in as it is revealed.
 Possession is deliberately unimplemented: its entry is marked `unimplemented`, which
 makes it no Kingdom card to the engine, and setup rejects it (`SetupError::Unimplemented`).
 Don't add back what it needed (another player deciding or seeing a player's cards,

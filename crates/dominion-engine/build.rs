@@ -246,7 +246,7 @@ fn main() {
             .map(|name| format!("Some({})", card_ref(name)))
             .unwrap_or_else(|| "None".into());
         write!(relations, "heirloom: {heirloom},").unwrap();
-        for key in ["piles", "artifacts", "trash", "states"] {
+        for key in ["piles", "artifacts", "trash", "states", "starting"] {
             let values = related[key]
                 .as_array()
                 .into_iter()

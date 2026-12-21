@@ -146,6 +146,10 @@ fn pile_triggers(card: Card, view: &AgentView, active: &BTreeSet<Card>) -> Vec<S
         let cards: Vec<_> = card.related().trash.iter().map(|c| c.name()).collect();
         notes.push(format!("puts {} into the trash at setup", cards.join(", ")));
     }
+    if !card.related().starting.is_empty() {
+        let cards: Vec<_> = card.related().starting.iter().map(|c| c.name()).collect();
+        notes.push(format!("each player starts with {} too", cards.join(", ")));
+    }
     notes.extend(setup_descriptions(card.name(), view));
     notes
 }
@@ -235,6 +239,7 @@ fn direct_companions(card: Card, view: &AgentView) -> Vec<Card> {
         .collect();
     related.extend(card.related().heirloom);
     related.extend(card.related().trash);
+    related.extend(card.related().starting);
     related.extend(card.related().artifacts);
     related.extend(
         view.notes

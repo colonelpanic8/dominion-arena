@@ -834,6 +834,19 @@ impl Game {
 
     // ---- Public queries ----
 
+    /// How many cards a hand is: what each player starts with and draws in Clean-up
+    /// (Witch's Apprentice makes it 6).
+    pub fn hand_size(&self) -> usize {
+        cards::hand_size(self)
+    }
+
+    /// A new turn of `p`'s, drawing a hand of [`Game::hand_size`] in its Clean-up.
+    pub(crate) fn new_turn(&self, p: PlayerId) -> Turn {
+        let mut turn = Turn::new(p);
+        turn.cleanup_draw = self.hand_size();
+        turn
+    }
+
     pub fn config(&self) -> &GameConfig {
         &self.config
     }
