@@ -211,6 +211,19 @@ pub struct SeatInfo {
     pub name: String,
 }
 
+/// `GET /api/version`: the build the server runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerVersion {
+    /// The commit it was built from, `-dirty` after it when built with changes; empty
+    /// when unknown.
+    pub commit: String,
+    /// When that commit was made: `YYYYMMDDHHMMSS`, UTC; empty when unknown.
+    pub commit_time: String,
+    /// When the server started, in milliseconds since the Unix epoch.
+    pub started: u64,
+}
+
 /// `GET /api/settings`: how the web client behaves, from the server's config file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
