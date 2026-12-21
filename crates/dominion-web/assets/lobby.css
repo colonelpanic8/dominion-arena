@@ -1146,12 +1146,13 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-study-pile { display: flex; flex-wrap: wrap; justify-content: center; gap: .5vh; max-width: 90vw; max-height: 20vh; overflow-y: auto; }
 .lb-study-card { height: 67.5vh; aspect-ratio: 630 / 994; }
 
-/* Account. */
+/* Account, About. */
 .lb-about .arena-wordmark { align-self: flex-start; width: min(50%, 12rem); }
 .lb-account-page :is(.lb-form, .lb-join-row, .lb-picture, .lb-bot-key) { padding: 0; gap: var(--gap); }
-.lb-account-page .lb-value, .lb-account-page .lb-user { font-size: 1rem; }
-.lb-account-page .lb-row { min-height: 1.5em; }
-.lb-account-page .lb-row + .lb-row { border-top: 1px solid var(--line-soft); padding-top: var(--gap); }
+.lb-account-page .lb-value, .lb-account-page .lb-user, .lb-about-page .lb-value { font-size: 1rem; }
+:is(.lb-account-page, .lb-about-page) .lb-row { min-height: 1.5em; }
+:is(.lb-account-page, .lb-about-page) .lb-row + .lb-row { border-top: 1px solid var(--line-soft); padding-top: var(--gap); }
+.lb-about-page .lb-note .lb-button { margin-left: var(--gap); }
 .lb-account-page .lb-join-button { width: auto; }
 .lb-account-page .lb-join-row { flex-wrap: wrap; }
 .lb-account-page .lb-join-row .lb-input { flex: 1 1 8rem; }

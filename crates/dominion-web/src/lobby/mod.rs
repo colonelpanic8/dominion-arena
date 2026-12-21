@@ -3,6 +3,7 @@
 //! chat), My Table (the server's table you sit at), Tables (the lobby's tables and the
 //! games to watch), Cardlists (your Banned cards list), Leaderboard and Account.
 
+mod about;
 mod account;
 pub mod agent_picker;
 pub mod avatar;
@@ -37,6 +38,7 @@ use dominion_protocol::lobby::{
 use futures_util::StreamExt;
 use rules::TableRules;
 
+pub use about::AboutTab;
 pub use account::AccountTab;
 pub use cardlists::CardlistsTab;
 pub use history::HistoryTab;
@@ -56,6 +58,7 @@ pub enum Tab {
     Stats,
     History,
     Account,
+    About,
 }
 
 impl Tab {
@@ -71,6 +74,7 @@ impl Tab {
             Self::Stats => "M4 4v16h17 M9 16v-5 M14 16V5 M19 16V9",
             Self::History => "M3 5v5h5 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2",
             Self::Account => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z M4 21a8 6 0 0 1 16 0",
+            Self::About => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M12 11v6 M12 7.5v.5",
         }
     }
 }
@@ -772,6 +776,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
         Tab::Stats => "lb-window lb-stats-window",
         Tab::History => "lb-window lb-history-window",
         Tab::Account => "lb-window lb-account",
+        Tab::About => "lb-window lb-about-window",
     };
     let tabs = [
         (Tab::Automatch, "automatch", "Automatch", Route::Lobby {}),
@@ -797,6 +802,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
         (Tab::Stats, "stats", "Stats", Route::Stats { player: None }),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
+        (Tab::About, "about", "About", Route::About {}),
     ];
     rsx! {
         div { class: "lb-page",

@@ -18,7 +18,7 @@ use dominion_agent::{AnswerError, WayChoice};
 use dominion_engine::{Card, Kind, PlayerId};
 use dominion_protocol::api::{
     AnswerRequest, ApiError, CardCost, CardInfo, Change, DealRequest, Dealt, NewGame, SeatInfo,
-    SeatView, UndoAsk, ViewQuery, WebSettings,
+    SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
     BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
@@ -87,11 +87,13 @@ pub fn router(
         native_web_dir: options.web_dir.clone(),
         cards_json,
         cards_etag,
+        started: crate::hub::now_ms(),
     };
     let api = Router::new()
         .route("/cards", get(cards))
         .route("/presets", get(presets))
         .route("/settings", get(settings))
+        .route("/version", get(version))
         .route("/settings/banned-cards", put(set_banned_cards))
         .route("/settings/allowed-cards", put(set_allowed_cards))
         .route("/games", get(list).post(create))
@@ -581,6 +583,7 @@ struct Api {
     native_web_dir: Option<std::path::PathBuf>,
     cards_json: Bytes,
     cards_etag: HeaderValue,
+    started: u64,
 }
 
 pub(crate) struct Error {
@@ -917,6 +920,14 @@ fn web_settings(api: &Api, ident: Option<&Ident>) -> WebSettings {
 
 async fn settings(State(api): State<Api>, headers: HeaderMap) -> axum::Json<WebSettings> {
     axum::Json(web_settings(&api, api.ident(&headers).as_ref()))
+}
+
+async fn version(State(api): State<Api>) -> axum::Json<ServerVersion> {
+    axum::Json(ServerVersion {
+        commit: env!("DOMINION_COMMIT").into(),
+        commit_time: env!("DOMINION_COMMIT_TIME").into(),
+        started: api.started,
+    })
 }
 
 /// Replaces the asker's Banned cards list.
