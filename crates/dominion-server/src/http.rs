@@ -40,6 +40,8 @@ use tower_http::services::{ServeDir, ServeFile};
 
 /// A year: asset files never change under their path.
 const ASSETS_CACHE: &str = "public, max-age=31536000, immutable";
+/// Revalidate on every load: `dominion assets sync` rewrites `manifest.json` in place.
+const MANIFEST_CACHE: &str = "no-cache";
 /// No request body is longer.
 pub(crate) const MAX_BODY: usize = 64 * 1024;
 /// Sixty days, as long as a session lasts unused.
@@ -183,8 +185,7 @@ pub fn router(
         (Some(only), None) | (None, Some(only)) => Router::new().fallback_service(dir(only)),
         (None, None) => Router::new(),
     }
-    .layer(middleware::map_response(cache_forever))
-    .layer(middleware::from_fn(no_manifest));
+    .layer(middleware::from_fn(asset_headers));
     let site = Router::new()
         .nest("/api", api)
         .nest_service("/assets", assets);
@@ -237,22 +238,27 @@ async fn no_client() -> &'static str {
 }
 
 /// Without an asset cache the manifest is 204 No Content rather than 404, so that a
-/// browser asking for it has no failed request to report.
-async fn no_manifest(req: Request, next: Next) -> Response {
+/// browser asking for it has no failed request to report. The manifest itself changes
+/// whenever `dominion assets sync` runs, so browsers must revalidate it instead of
+/// caching it as immutable like the asset files it points to.
+async fn asset_headers(req: Request, next: Next) -> Response {
     let manifest = req.uri().path() == "/manifest.json";
-    let res = next.run(req).await;
+    let mut res = next.run(req).await;
     if manifest && res.status() == StatusCode::NOT_FOUND {
-        return StatusCode::NO_CONTENT.into_response();
+        let mut empty = StatusCode::NO_CONTENT.into_response();
+        empty
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return empty;
     }
-    res
-}
-
-async fn cache_forever(mut res: Response) -> Response {
     if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
-        res.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(ASSETS_CACHE),
-        );
+        let cache = if manifest {
+            MANIFEST_CACHE
+        } else {
+            ASSETS_CACHE
+        };
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     }
     res
 }
