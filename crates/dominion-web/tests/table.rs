@@ -338,7 +338,8 @@ fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
             + t.players.len();
         assert_eq!(e.attached.as_ref(), p.traits.first());
         // The Bane and Obelisk's pile are told by their pile's marker. A note naming a
-        // pile is on that pile, never the hidden Black Market deck named after it.
+        // pile is on that pile, a face-down one only when no pile shown has its name.
+        let namesake = p.hidden && PileAt::all(view).any(|(_, q)| q.card == p.card && !q.hidden);
         let notes = view
             .notes
             .iter()
@@ -346,7 +347,7 @@ fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
             .filter(|n| n.setup != Some(SetupRole::SetAside))
             .filter(|n| n.setup != Some(SetupRole::Bane) && n.source != "Obelisk")
             .filter(|n| {
-                !p.hidden
+                !namesake
                     && match (&n.pile, &n.card) {
                         (Some(pile), None) => *pile == e.name,
                         (None, Some(_)) => n.source == e.name,
@@ -1292,6 +1293,41 @@ fn a_noted_split_pile_prints_its_marker() {
         }
     }
     assert!(noted.notes.is_empty(), "{:?}", noted.notes);
+}
+
+/// A note naming a face-down pile is on it, unless a pile shown has its name.
+#[test]
+fn a_noted_face_down_pile_prints_its_marker() {
+    let cards = card_db();
+    let table = Table::new("g", config(&["Sack of Loot", "Black Market"], 2, 7), vec![]).unwrap();
+    let mut view = table.view(PlayerId(0));
+    for p in view.supply.iter_mut().chain(view.non_supply.iter_mut()) {
+        p.structure = None;
+    }
+    for pile in ["Loot", "Black Market"] {
+        view.notes.push(dominion_protocol::NoteView {
+            setup: None,
+            source: "Mixed pile".into(),
+            player: None,
+            pile: Some(pile.into()),
+            card: None,
+            count: 1,
+        });
+    }
+    let b = board(&view, None, &Default::default(), &cards);
+    let piles: Vec<_> = (b.supply.kingdom.iter().flatten())
+        .chain(&b.non_supply)
+        .filter(|p| p.name == "Loot" || p.name == "Black Market")
+        .map(|p| (p.name.as_str(), p.hidden, p.markers.clone()))
+        .collect();
+    assert_eq!(
+        piles,
+        [
+            ("Black Market", false, vec![PileMarker::Mixed]),
+            ("Loot", true, vec![PileMarker::Mixed]),
+            ("Black Market", true, vec![]),
+        ],
+    );
 }
 
 /// A back shows under each pile whose cards differ and can be looked through.
