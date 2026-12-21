@@ -823,7 +823,26 @@ async fn assets_and_the_client_are_served_from_their_directories() {
         (bundled.status, bundled.text.as_str()),
         (StatusCode::OK, "wasm")
     );
-    assert_eq!(server.get("/assets/manifest.json", None).await.text, "{}");
+    assert!(
+        bundled.headers["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    let manifest = server.get("/assets/manifest.json", None).await;
+    assert_eq!(manifest.status, StatusCode::OK);
+    assert_eq!(manifest.text, "{}");
+    assert_eq!(manifest.headers["cache-control"], "no-cache");
+    let modified = manifest.headers["last-modified"].to_str().unwrap();
+    let revalidated = server
+        .http
+        .get(format!("{}/assets/manifest.json", server.base))
+        .header("if-modified-since", modified)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(revalidated.headers()["cache-control"], "no-cache");
     let missing = server.get("/assets/images/cards/nope.webp", None).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert!(missing.headers.get("cache-control").is_none());
@@ -879,10 +898,9 @@ async fn without_a_client_the_root_says_where_the_mcp_endpoint_is() {
         server.get("/assets/images/x.png", None).await.status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        server.get("/assets/manifest.json", None).await.status,
-        StatusCode::NO_CONTENT
-    );
+    let manifest = server.get("/assets/manifest.json", None).await;
+    assert_eq!(manifest.status, StatusCode::NO_CONTENT);
+    assert_eq!(manifest.headers["cache-control"], "no-store");
 }
 
 #[tokio::test]

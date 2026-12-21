@@ -18,7 +18,7 @@ use dominion_agent::{AnswerError, WayChoice};
 use dominion_engine::{Card, Kind, PlayerId};
 use dominion_protocol::api::{
     AnswerRequest, ApiError, CardCost, CardInfo, Change, DealRequest, Dealt, NewGame, SeatInfo,
-    SeatView, UndoAsk, ViewQuery, WebSettings,
+    SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
     BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
@@ -40,6 +40,8 @@ use tower_http::services::{ServeDir, ServeFile};
 
 /// A year: asset files never change under their path.
 const ASSETS_CACHE: &str = "public, max-age=31536000, immutable";
+/// Revalidate on every load: `dominion assets sync` rewrites `manifest.json` in place.
+const MANIFEST_CACHE: &str = "no-cache";
 /// No request body is longer.
 pub(crate) const MAX_BODY: usize = 64 * 1024;
 /// Sixty days, as long as a session lasts unused.
@@ -87,11 +89,13 @@ pub fn router(
         native_web_dir: options.web_dir.clone(),
         cards_json,
         cards_etag,
+        started: crate::hub::now_ms(),
     };
     let api = Router::new()
         .route("/cards", get(cards))
         .route("/presets", get(presets))
         .route("/settings", get(settings))
+        .route("/version", get(version))
         .route("/settings/banned-cards", put(set_banned_cards))
         .route("/settings/allowed-cards", put(set_allowed_cards))
         .route("/games", get(list).post(create))
@@ -181,8 +185,7 @@ pub fn router(
         (Some(only), None) | (None, Some(only)) => Router::new().fallback_service(dir(only)),
         (None, None) => Router::new(),
     }
-    .layer(middleware::map_response(cache_forever))
-    .layer(middleware::from_fn(no_manifest));
+    .layer(middleware::from_fn(asset_headers));
     let site = Router::new()
         .nest("/api", api)
         .nest_service("/assets", assets);
@@ -235,22 +238,27 @@ async fn no_client() -> &'static str {
 }
 
 /// Without an asset cache the manifest is 204 No Content rather than 404, so that a
-/// browser asking for it has no failed request to report.
-async fn no_manifest(req: Request, next: Next) -> Response {
+/// browser asking for it has no failed request to report. The manifest itself changes
+/// whenever `dominion assets sync` runs, so browsers must revalidate it instead of
+/// caching it as immutable like the asset files it points to.
+async fn asset_headers(req: Request, next: Next) -> Response {
     let manifest = req.uri().path() == "/manifest.json";
-    let res = next.run(req).await;
+    let mut res = next.run(req).await;
     if manifest && res.status() == StatusCode::NOT_FOUND {
-        return StatusCode::NO_CONTENT.into_response();
+        let mut empty = StatusCode::NO_CONTENT.into_response();
+        empty
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return empty;
     }
-    res
-}
-
-async fn cache_forever(mut res: Response) -> Response {
     if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
-        res.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(ASSETS_CACHE),
-        );
+        let cache = if manifest {
+            MANIFEST_CACHE
+        } else {
+            ASSETS_CACHE
+        };
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     }
     res
 }
@@ -581,6 +589,7 @@ struct Api {
     native_web_dir: Option<std::path::PathBuf>,
     cards_json: Bytes,
     cards_etag: HeaderValue,
+    started: u64,
 }
 
 pub(crate) struct Error {
@@ -917,6 +926,14 @@ fn web_settings(api: &Api, ident: Option<&Ident>) -> WebSettings {
 
 async fn settings(State(api): State<Api>, headers: HeaderMap) -> axum::Json<WebSettings> {
     axum::Json(web_settings(&api, api.ident(&headers).as_ref()))
+}
+
+async fn version(State(api): State<Api>) -> axum::Json<ServerVersion> {
+    axum::Json(ServerVersion {
+        commit: env!("DOMINION_COMMIT").into(),
+        commit_time: env!("DOMINION_COMMIT_TIME").into(),
+        started: api.started,
+    })
 }
 
 /// Replaces the asker's Banned cards list.

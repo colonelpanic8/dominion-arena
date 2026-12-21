@@ -3,7 +3,7 @@
 use crate::platform::{self, encode};
 use dominion_protocol::api::{
     AnswerRequest, CardInfo, Change, Created, DealRequest, Dealt, GameSummary, NewGame, SeatInfo,
-    SeatView, UndoAsk, WebSettings,
+    SeatView, ServerVersion, UndoAsk, WebSettings,
 };
 use dominion_protocol::lobby::{
     BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
@@ -56,6 +56,11 @@ pub async fn presets() -> Result<Vec<dominion_protocol::lobby::FeaturedPreset>> 
 
 pub async fn settings() -> Result<WebSettings> {
     imp::get("/api/settings", None).await
+}
+
+/// The build the server runs.
+pub async fn version() -> Result<ServerVersion> {
+    imp::get("/api/version", None).await
 }
 
 /// The games still running.

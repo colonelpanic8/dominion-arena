@@ -283,7 +283,7 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
 ```text
 crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for wasm32); depends
                           only on dominion-protocol (engine crates are dev-dependencies)
-  build.rs                the commit and its time that the Account tab's About box shows:
+  build.rs                the commit and its time that the About tab shows:
                           from git, or from the flake (its source has no .git)
   src/app.rs              routes and application context
   src/api.rs              typed client for /api and the SSE change feed
@@ -511,6 +511,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           sheet's pane has a Head to head tab (`Rivals`), whose pick
                           narrows the games to those against that opponent
     cardlists.rs          Cardlists: the account's Banned list
+    about.rs              About: the commit and time of this page's build and of the
+                          server's (`/api/version`), and when the server started
     who.rs                who played a seat, the same wherever a player is shown: `Face`
                           (a picture, else what played it on a disc), `SeatIcon` (that
                           mark alone, inline with text), the caption, an agent's maker,

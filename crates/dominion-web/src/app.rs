@@ -40,6 +40,8 @@ pub enum Route {
     },
     #[route("/account")]
     Account {},
+    #[route("/about")]
+    About {},
     #[route("/invite/:code")]
     Invited { code: String },
     #[route("/user/:name")]
@@ -206,6 +208,11 @@ fn PatternHistory(
 #[component]
 fn Account() -> Element {
     rsx! { crate::lobby::AccountTab {} }
+}
+
+#[component]
+fn About() -> Element {
+    rsx! { crate::lobby::AboutTab {} }
 }
 
 /// An invite link: the Account tab, its invite code filled in.
