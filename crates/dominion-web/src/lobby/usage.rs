@@ -206,6 +206,10 @@ pub(super) fn UsageReport(usage: UsageStats, games: u32) -> Element {
     if covered == 0 {
         return rsx! { p { class: "lb-note", "No public model usage was recorded for these games." } };
     }
+    let batching: Vec<(String, String)> = (usage.models.iter())
+        .filter(|(_, g)| !g.batching.is_empty())
+        .map(|(name, g)| (name.clone(), g.batching.summary()))
+        .collect();
     let mut rows: Vec<_> = usage
         .models
         .into_iter()
@@ -218,6 +222,12 @@ pub(super) fn UsageReport(usage: UsageStats, games: u32) -> Element {
                 span { class:"lb-stats-heading-note", "Recorded in {covered} of {games} matching games" }
             }
             Breakdown { totals: usage.all.totals, rows, aggregate:true }
+            if !batching.is_empty() {
+                h3 { class:"lb-stats-heading", "Batched steps" }
+                for (model, line) in batching {
+                    p { class: "lb-note", key: "{model}", strong { "{model}" } " · {line}" }
+                }
+            }
         }
     }
 }
@@ -402,6 +412,7 @@ mod tests {
         let row = |seat, role, model: &str, output, micros| SeatUsage {
             seat,
             role,
+            batching: Default::default(),
             model: model.into(),
             totals: UsageTotals {
                 output,

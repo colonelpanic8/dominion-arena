@@ -90,6 +90,7 @@ pub fn router(
     };
     let api = Router::new()
         .route("/cards", get(cards))
+        .route("/presets", get(presets))
         .route("/settings", get(settings))
         .route("/settings/banned-cards", put(set_banned_cards))
         .route("/settings/allowed-cards", put(set_allowed_cards))
@@ -864,6 +865,10 @@ pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> Card
         online_text: online.texts.get(card.name()).cloned(),
         online_production: online.productions.get(card.name()).cloned(),
     }
+}
+
+async fn presets() -> axum::Json<Vec<dominion_protocol::lobby::FeaturedPreset>> {
+    axum::Json(crate::presets::presets())
 }
 
 async fn cards(State(api): State<Api>, headers: HeaderMap) -> Response {

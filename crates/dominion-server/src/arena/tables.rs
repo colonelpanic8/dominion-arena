@@ -175,6 +175,7 @@ fn deal_request(spec: &TableSpec, players: usize, banned: Vec<String>) -> DealRe
         landscapes: spec.landscapes.clone(),
         slots: spec.slots.clone(),
         banned,
+        featured: spec.featured.clone(),
         seed: None,
     }
 }

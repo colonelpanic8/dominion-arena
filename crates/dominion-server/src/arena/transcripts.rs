@@ -26,6 +26,7 @@ fn check(input: &TranscriptInput) -> Result<()> {
                 || s.model.trim().is_empty()
                 || s.model.len() > 256
         })
+        || input.batch.as_ref().is_some_and(|b| !b.is_valid())
         || input.text.len() > 8192
         || input.offset > i64::MAX as u64
     {

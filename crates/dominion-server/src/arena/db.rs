@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS agent_transcript (
 CREATE INDEX IF NOT EXISTS agent_transcript_game ON agent_transcript (game, sequence);
 CREATE INDEX IF NOT EXISTS agent_transcript_usage ON agent_transcript (game, sequence)
     WHERE json_type(activity, '$.usage') = 'object';
+CREATE INDEX IF NOT EXISTS agent_transcript_batch ON agent_transcript (game, sequence)
+    WHERE json_type(activity, '$.batch') = 'object';
 -- An account's picture: a small image its owner uploaded, PNG, JPEG or WebP.
 CREATE TABLE IF NOT EXISTS avatars (
     user INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
@@ -458,11 +460,14 @@ impl Db {
         add_allowed_cards(&conn)?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS games_venue ON games (venue, ended DESC)")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        let has_usage = conn
-            .prepare(
-                "SELECT 1 FROM agent_transcript WHERE json_type(activity, '$.usage') = 'object'",
-            )?
-            .exists([])?;
+        let mut has_usage = false;
+        for field in ["usage", "batch"] {
+            has_usage |= conn
+                .prepare(&format!(
+                    "SELECT 1 FROM agent_transcript WHERE json_type(activity, '$.{field}') = 'object'"
+                ))?
+                .exists([])?;
+        }
         Ok(Db {
             has_usage: AtomicBool::new(has_usage),
             conn: Mutex::new(conn),
@@ -495,7 +500,7 @@ impl Db {
                     entry.offset,
                     text
                 ])?;
-                added_usage |= inserted > 0 && !entry.usage.is_empty();
+                added_usage |= inserted > 0 && (!entry.usage.is_empty() || entry.batch.is_some());
             }
         }
         let late = added_usage && recorded(&tx, game)?;
@@ -510,7 +515,8 @@ impl Db {
         self.has_usage.load(Ordering::Acquire)
     }
 
-    /// The partial index visits only entries carrying usage, including backfilled rows.
+    /// The partial indexes visit only entries carrying usage, including backfilled rows,
+    /// or a batch's outcome.
     pub fn game_usage(
         &self,
         game: &str,
@@ -519,19 +525,28 @@ impl Db {
         use dominion_protocol::transcript::{TranscriptInput, UsageLedger};
         let entries = {
             let conn = lock(&self.conn);
-            let mut query = conn.prepare_cached(
-                "SELECT seat, activity FROM agent_transcript
-                WHERE game=?1 AND json_type(activity, '$.usage') = 'object' ORDER BY sequence",
-            )?;
-            query
-                .query_map([game], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+            let mut entries = vec![];
+            for field in ["usage", "batch"] {
+                let mut query = conn.prepare_cached(&format!(
+                    "SELECT seat, activity FROM agent_transcript
+                    WHERE game=?1 AND json_type(activity, '$.{field}') = 'object' ORDER BY sequence"
+                ))?;
+                let rows = query
+                    .query_map([game], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                entries.extend(rows.into_iter().map(|(seat, text)| (field, seat, text)));
+            }
+            entries
         };
         let mut ledger = UsageLedger::default();
-        for (seat, text) in entries {
+        for (field, seat, text) in entries {
             let entry: TranscriptInput =
                 serde_json::from_str(&text).map_err(|e| Error::Storage(e.to_string()))?;
-            ledger.add(seat, &entry.attempt, entry.kind, entry.offset, entry.usage);
+            match (field, entry.batch) {
+                ("batch", Some(batch)) => ledger.add_batch(seat, &batch),
+                ("batch", None) => {}
+                _ => ledger.add(seat, &entry.attempt, entry.kind, entry.offset, entry.usage),
+            }
         }
         Ok(ledger.summaries_with(|s| prices.breakdown(s)))
     }
@@ -1418,6 +1433,7 @@ mod transcript_tests {
             let entry = TranscriptInput {
                 usage: Default::default(),
                 evaluation: None,
+                batch: None,
                 attempt: "attempt".into(),
                 offset,
                 time: offset,
@@ -1443,6 +1459,86 @@ mod transcript_tests {
     }
 
     #[test]
+    fn batches_count_for_the_model_that_did_most_of_the_seats_playing() {
+        use dominion_protocol::transcript::{BatchOutcome, TokenUsage, Usage};
+        let db = Db::open(None).unwrap();
+        let entry =
+            |offset, model: Option<(&str, u64)>, batch: Option<BatchOutcome>| TranscriptInput {
+                usage: Usage {
+                    samples: (model.into_iter())
+                        .map(|(model, output)| TokenUsage {
+                            model: model.into(),
+                            speed: dominion_protocol::lobby::InferenceSpeed::Standard,
+                            turn: Some(1),
+                            player: Some(0),
+                            uncached: 0,
+                            cached: 0,
+                            written: 0,
+                            output,
+                            reasoning: 0,
+                            estimated_micros: None,
+                        })
+                        .collect(),
+                    reported_micros: None,
+                },
+                evaluation: None,
+                batch,
+                attempt: "attempt".into(),
+                offset,
+                time: offset,
+                kind: TranscriptKind::Status,
+                block: format!("b{offset}"),
+                append: false,
+                text: "x".into(),
+            };
+        let outcome = |completed, reason: Option<&str>| BatchOutcome {
+            queued: 2,
+            completed,
+            shorthand: true,
+            refused: false,
+            reason: reason.map(Into::into),
+        };
+        let entries = [
+            entry(1, Some(("small", 5)), None),
+            entry(2, Some(("big", 50)), Some(outcome(2, None))),
+            entry(3, None, Some(outcome(1, Some("the deck was shuffled")))),
+        ];
+        assert!(!db.append_transcript("g1", 0, "Agent", &entries).unwrap());
+        db.append_transcript(
+            "g1",
+            1,
+            "Agent",
+            &[entry(1, None, Some(outcome(0, Some("x"))))],
+        )
+        .unwrap();
+        let rows = db
+            .game_usage("g1", &crate::usage::Prices::default())
+            .unwrap();
+        let batching = |seat, model: &str| {
+            (rows.iter())
+                .find(|r| r.seat == seat && r.model == model)
+                .map(|r| r.batching.clone())
+                .unwrap()
+        };
+        assert!(batching(0, "small").is_empty());
+        let big = batching(0, "big");
+        assert_eq!(
+            (big.steps, big.queued, big.completed, big.stopped),
+            (2, 4, 3, 1)
+        );
+        assert_eq!(big.stops["the deck was shuffled"], 1);
+        assert_eq!(batching(1, "Unknown").steps, 1);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.model == "big")
+                .unwrap()
+                .totals
+                .output,
+            50
+        );
+    }
+
+    #[test]
     fn the_notes_page_keeps_only_what_notes_are_worked_out_from() {
         let db = Db::open(None).unwrap();
         let kinds = [
@@ -1457,6 +1553,7 @@ mod transcript_tests {
             let entry = TranscriptInput {
                 usage: Default::default(),
                 evaluation: None,
+                batch: None,
                 attempt: "attempt".into(),
                 offset,
                 time: offset,
@@ -1521,6 +1618,7 @@ mod venue_tests {
             kingdom: vec![],
             landscapes: vec![],
             others: vec![],
+            featured: None,
             emptied: vec![],
             players: vec![],
             seed: None,

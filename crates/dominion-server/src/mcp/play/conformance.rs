@@ -587,6 +587,20 @@ async fn a_batch_resolves_fresh_indices_and_records_each_accepted_answer() {
     let expected = there.observe().unwrap().unwrap().1;
     assert_eq!(value["view"], serde_json::json!(expected.view));
     assert!(batch["log"].as_array().unwrap().len() > expected.view.since_last_decision.len());
+    // Each answer after the first follows the log lines of the one before it.
+    let after: Vec<u64> = (batch["after"].as_array().unwrap().iter())
+        .map(|seq| seq.as_u64().unwrap())
+        .collect();
+    assert_eq!(after.len(), 3);
+    for (pair, card) in after.windows(2).zip(["Village", "Village"]) {
+        assert!(
+            batch["log"].as_array().unwrap().iter().any(|e| {
+                let seq = e["seq"].as_u64().unwrap();
+                seq > pair[0] && seq <= pair[1] && e["text"].as_str().unwrap().contains(card)
+            }),
+            "{batch}"
+        );
+    }
 }
 
 #[tokio::test]

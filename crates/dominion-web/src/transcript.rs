@@ -944,6 +944,7 @@ mod tests {
             activity: TranscriptInput {
                 usage: Default::default(),
                 evaluation: None,
+                batch: None,
                 attempt: "attempt".into(),
                 offset: sequence,
                 time,

@@ -309,6 +309,7 @@ impl Arena {
                 kingdom: game.kingdom.clone(),
                 landscapes: game.landscapes.clone(),
                 others: game.others.clone(),
+                featured: None,
                 emptied: game.emptied.clone(),
                 players,
                 seed: None,

@@ -6,15 +6,15 @@
 use super::agent_picker::{AgentPicker, without};
 use super::chat::Chat;
 use super::rules::{
-    LandscapeSlot, MAX_PLAYERS, Pick, SLOT_KINDS, Ternary, expansion_icon, expansions,
-    free_seat_name, seat_edits, waiting_for,
+    KINGDOM_SLOTS, LandscapeSlot, MAX_PLAYERS, Pick, SLOT_KINDS, Ternary, expansion_icon,
+    expansions, free_seat_name, seat_edits, waiting_for,
 };
 use super::seat_link::SeatLink;
 use super::selector::CardSelector;
 use super::store;
 use super::{
     Fieldset, LobbyCtx, LobbyFrame, OptionRow, Switch, Tab, TooltipLayer, UserName, create_table,
-    handed_out, show_tooltip, use_lobby, use_toast, use_tooltip,
+    flash, handed_out, show_tooltip, use_lobby, use_toast, use_tooltip,
 };
 use crate::account::use_account;
 use crate::api;
@@ -633,6 +633,181 @@ pub fn GameOptions() -> Element {
                     for rule in UndoRule::ALL {
                         option { key: "{rule:?}", value: "{rule:?}", selected: r.undo == rule, "{rule.label()}" }
                     }
+                }
+            }
+            FeaturedCards {}
+        }
+    }
+}
+
+/// The featured pool: cards some Kingdom and landscape slots are dealt from first, added by
+/// name or a whole set at a time, and how many slots.
+#[component]
+fn FeaturedCards() -> Element {
+    let ctx = use_lobby();
+    let cards = use_cards();
+    let toast = use_toast();
+    let host = ctx.is_host();
+    let mut query = use_signal(String::new);
+    // Remounts the set picker after each pick, back on its prompt.
+    let mut picks = use_signal(|| 0u32);
+    let presets = use_resource(|| async { api::presets().await.unwrap_or_default() });
+    let Some(r) = ctx.rules.read().clone() else {
+        return rsx! {};
+    };
+    let featured = r.featured.clone();
+    let presets = presets.read().clone().unwrap_or_default();
+    let sets = expansions(&cards);
+    let shortfall = featured.shortfall(&cards);
+    let slots = r.slots.len();
+    let db = cards.clone();
+    let mut submit = move || {
+        let text = query();
+        if text.trim().is_empty() {
+            return;
+        }
+        let db = db.clone();
+        let mut unknown = vec![];
+        ctx.edit(|r| unknown = r.featured.apply_text(&db, &text));
+        if !unknown.is_empty() {
+            flash(
+                toast,
+                format!(
+                    "No cards or sets matching \"{}\" were found.",
+                    unknown.join(", ")
+                ),
+            );
+        }
+        query.set(String::new());
+    };
+    let db = cards.clone();
+    let count = move |kingdom: bool, value: String| {
+        let max = if kingdom { KINGDOM_SLOTS } else { slots };
+        let Ok(n) = value.trim().parse::<u8>() else {
+            return;
+        };
+        let n = n.min(max as u8);
+        ctx.edit(move |r| {
+            if kingdom {
+                r.featured.kingdom = n;
+            } else {
+                r.featured.landscapes = n;
+            }
+        });
+    };
+    rsx! {
+        div { class: "lb-featured", "data-option": "featured",
+            div { class: "lb-row", title: "Cards the kingdom features: some of its Kingdom and landscape slots are dealt from them first, the rest as usual",
+                div { class: "lb-row-label", "Featured cards" }
+                div { class: "lb-row-rule" }
+                if host && !presets.is_empty() {
+                    select {
+                        key: "preset-{picks}",
+                        class: "lb-agent-select",
+                        "data-field": "featured-preset",
+                        onchange: {
+                            let presets = presets.clone();
+                            move |e: Event<FormData>| {
+                                let name = e.value();
+                                if let Some(preset) = presets.iter().find(|p| p.name == name).cloned() {
+                                    ctx.edit(move |r| r.featured.apply_preset(&preset));
+                                }
+                                picks += 1;
+                            }
+                        },
+                        option { value: "", selected: true, "Preset…" }
+                        for preset in presets.iter() {
+                            option { key: "{preset.name}", value: "{preset.name}", title: "{preset.about}", "{preset.name}" }
+                        }
+                    }
+                }
+                if host {
+                    select {
+                        key: "{picks}",
+                        class: "lb-agent-select",
+                        "data-field": "featured-set",
+                        onchange: move |e| {
+                            let set = e.value();
+                            if !set.is_empty() {
+                                let db = db.clone();
+                                ctx.edit(move |r| { r.featured.add_set(&db, &set); });
+                            }
+                            picks += 1;
+                        },
+                        option { value: "", selected: true, "Add a set…" }
+                        for set in sets {
+                            option { key: "{set}", value: "{set}", "{set}" }
+                        }
+                    }
+                } else if featured.cards.is_empty() && featured.preset.is_none() {
+                    span { class: "lb-featured-none", "None" }
+                }
+            }
+            if host {
+                input {
+                    class: "lb-input lb-featured-input",
+                    "data-field": "featured-cards",
+                    placeholder: "Card or set names, Enter adds",
+                    value: "{query}",
+                    oninput: move |e| query.set(e.value()),
+                    onkeydown: move |e| {
+                        if e.key() == Key::Enter {
+                            submit();
+                        }
+                    },
+                }
+            }
+            if !featured.cards.is_empty() || featured.preset.is_some() {
+                div { class: "lb-featured-cards",
+                    if let Some(preset) = &featured.preset {
+                        span { class: "lb-featured-preset", "data-preset": "{preset}", "{preset}" }
+                    }
+                    for name in featured.cards.iter().cloned() {
+                        span { key: "{name}", class: "lb-featured-card", "data-featured": "{name}",
+                            "{name}"
+                            if host {
+                                button {
+                                    class: "lb-featured-remove",
+                                    "aria-label": "Remove {name}",
+                                    onclick: {
+                                        let name = name.clone();
+                                        move |_| { let name = name.clone(); ctx.edit(move |r| r.featured.remove(&name)); }
+                                    },
+                                    "×"
+                                }
+                            }
+                        }
+                    }
+                    if host {
+                        button { class: "lb-oval", "data-action": "clear-featured", onclick: move |_| ctx.edit(|r| r.featured.clear()), "Clear" }
+                    }
+                }
+                OptionRow { label: "Kingdom slots from the pool",
+                    input {
+                        class: "lb-rule-input lb-featured-count",
+                        r#type: "number",
+                        "data-field": "featured-kingdom",
+                        min: "0",
+                        max: "{KINGDOM_SLOTS}",
+                        readonly: !host,
+                        value: "{featured.kingdom}",
+                        oninput: move |e| count(true, e.value()),
+                    }
+                }
+                OptionRow { label: "Landscape slots from the pool",
+                    input {
+                        class: "lb-rule-input lb-featured-count",
+                        r#type: "number",
+                        "data-field": "featured-landscapes",
+                        min: "0",
+                        max: "{slots}",
+                        readonly: !host,
+                        value: "{featured.landscapes}",
+                        oninput: move |e| count(false, e.value()),
+                    }
+                }
+                if let Some(note) = shortfall {
+                    p { class: "lb-note lb-featured-note", role: "status", "{note}" }
                 }
             }
         }

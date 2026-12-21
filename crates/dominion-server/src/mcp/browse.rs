@@ -11,7 +11,7 @@ use dominion_protocol::lobby::{
     Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
 };
 use dominion_protocol::stats::{
-    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, VersusOutcome,
+    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats, VersusOutcome,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -812,8 +812,18 @@ pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Va
             stats.usage.all.totals.tokens()
         );
     }
+    batching(&mut text, &stats.usage);
     let value = serde_json::to_value(stats).expect("GlobalStats serializes");
     (value, text)
+}
+
+/// Each model's batched steps, for those that batched.
+fn batching(text: &mut String, usage: &UsageStats) {
+    for (model, group) in &usage.models {
+        if !group.batching.is_empty() {
+            let _ = writeln!(text, "  batching {model}: {}", group.batching.summary());
+        }
+    }
 }
 
 pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Value, String) {
@@ -870,6 +880,7 @@ pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Va
             );
         }
     }
+    batching(&mut text, &stats.usage);
     let value = serde_json::to_value(stats).expect("PlayerStats serializes");
     (value, text)
 }

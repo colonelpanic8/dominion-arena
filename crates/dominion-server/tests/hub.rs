@@ -1,7 +1,8 @@
 use dominion_agent::Answer;
-use dominion_engine::{Card, PlayerId};
-use dominion_protocol::lobby::{Clock, UndoRule};
+use dominion_engine::{Card, Kind, PlayerId, Set};
+use dominion_protocol::lobby::{Clock, FeaturedPool, UndoRule};
 use dominion_server::hub::{self, Hub, HubError, Meta, NewGame, Seat};
+use dominion_server::presets::{self, Preset};
 
 fn two_players() -> NewGame {
     NewGame {
@@ -101,6 +102,170 @@ fn a_random_kingdom_takes_the_landscapes_asked_for() {
     .unwrap();
     assert_eq!(config.landscapes, [Card::Alms, Card::WayOfTheMouse]);
     assert_eq!(config.kingdom.len(), 10);
+}
+
+#[test]
+fn a_featured_pool_is_named_by_cards_and_sets_and_dealt_around_the_required_cards() {
+    let featured = |cards: &[&str]| NewGame {
+        players: 2,
+        kingdom: strings(&["Village"]),
+        sets: strings(&["Base"]),
+        featured: Some(FeaturedPool::new(strings(cards))),
+        seed: Some(3),
+        ..NewGame::default()
+    };
+    let config = hub::config(&featured(&["Survey", "arcana"])).unwrap();
+    let pool = config.featured.clone().unwrap();
+    assert_eq!(pool.cards.len(), 8, "{pool:?}");
+    assert_eq!(pool.cards[0], Card::Survey);
+    assert_eq!((pool.kingdom, pool.landscapes), (3, 1));
+    assert_eq!(config.kingdom.len(), 10);
+    assert_eq!(config.kingdom[0], Card::Village);
+    assert!(config.kingdom[1..4].iter().all(|c| pool.cards.contains(c)));
+    assert!(config.kingdom[4..].iter().all(|c| c.set() == Set::Base));
+    assert!(pool.cards.contains(&config.landscapes[0]));
+    assert_eq!(
+        config,
+        hub::config(&featured(&["Survey", "arcana"])).unwrap()
+    );
+    Hub::default().create(&featured(&["Arcana"])).unwrap();
+
+    let unknown = refusal(featured(&["Lab Rats", "Nonsense"]));
+    assert!(
+        unknown.contains("\"Nonsense\" is not a card or set"),
+        "{unknown}"
+    );
+    let copper = refusal(featured(&["Copper"]));
+    assert!(copper.contains("Copper can't be featured"), "{copper}");
+    let empty = refusal(featured(&[]));
+    assert!(empty.contains("at least one card"), "{empty}");
+    let too_many = |kingdom, landscapes| {
+        refusal(NewGame {
+            featured: Some(FeaturedPool {
+                kingdom: Some(kingdom),
+                landscapes: Some(landscapes),
+                ..FeaturedPool::new(strings(&["Arcana"]))
+            }),
+            ..featured(&[])
+        })
+    };
+    assert!(too_many(11, 1).contains("too few to deal 11"));
+    assert!(too_many(3, 3).contains("2 landscape slots, too few to deal 3"));
+    let all = hub::config(&NewGame {
+        featured: Some(FeaturedPool {
+            kingdom: Some(10),
+            landscapes: Some(2),
+            ..FeaturedPool::new(strings(&["Arcana"]))
+        }),
+        ..featured(&[])
+    })
+    .unwrap();
+    assert_eq!(
+        all.kingdom
+            .iter()
+            .filter(|c| c.set() == Set::Arcana)
+            .count(),
+        5
+    );
+    assert_eq!(
+        all.landscapes
+            .iter()
+            .filter(|c| c.set() == Set::Arcana)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_arcana_preview_preset_is_arcanas_implemented_kingdom_cards_and_projects() {
+    let preset = Preset::find("arcana preview").unwrap();
+    let mut names: Vec<&str> = preset.cards().iter().map(|c| c.name()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Cairn",
+            "Expertise",
+            "Geology",
+            "Lab Rats",
+            "Scribe",
+            "Settlement",
+            "Survey",
+            "Witch's Apprentice"
+        ]
+    );
+    assert_eq!((preset.kingdom, preset.landscapes), (3, 1));
+    let info = &presets::presets()[0];
+    assert_eq!(info.name, "Arcana Preview");
+    assert_eq!(info.cards.len(), 8);
+}
+
+#[test]
+fn a_preset_deals_its_cards_and_counts_unless_told_otherwise() {
+    let preset = |featured: FeaturedPool| NewGame {
+        players: 2,
+        sets: strings(&["Base"]),
+        featured: Some(featured),
+        ..NewGame::default()
+    };
+    let arcana = Preset::find("Arcana Preview").unwrap().cards();
+    for seed in 0..20 {
+        let config = hub::config(&NewGame {
+            seed: Some(seed),
+            ..preset(FeaturedPool::preset("Arcana Preview"))
+        })
+        .unwrap();
+        let featured: Vec<Card> = (config.kingdom.iter().chain(&config.landscapes))
+            .copied()
+            .filter(|c| arcana.contains(c))
+            .collect();
+        assert_eq!(
+            featured.iter().filter(|c| c.def().kingdom).count(),
+            3,
+            "{config:?}"
+        );
+        assert_eq!(
+            featured
+                .iter()
+                .filter(|c| c.kind() == Kind::Project)
+                .count(),
+            1,
+            "{config:?}"
+        );
+        let pool = config.featured.unwrap();
+        assert_eq!(pool.preset.as_deref(), Some("Arcana Preview"));
+        assert_eq!((pool.cards.len(), pool.kingdom, pool.landscapes), (8, 3, 1));
+    }
+
+    let config = hub::config(&NewGame {
+        seed: Some(1),
+        ..preset(FeaturedPool {
+            cards: strings(&["Alms"]),
+            kingdom: Some(1),
+            landscapes: Some(0),
+            ..FeaturedPool::preset("Arcana Preview")
+        })
+    })
+    .unwrap();
+    let pool = config.featured.clone().unwrap();
+    assert_eq!((pool.cards.len(), pool.kingdom, pool.landscapes), (9, 1, 0));
+    assert!(pool.cards.contains(&Card::Alms));
+    assert_eq!(
+        config
+            .kingdom
+            .iter()
+            .filter(|c| c.set() == Set::Arcana)
+            .count(),
+        1
+    );
+    assert!(config.landscapes.iter().all(|c| !pool.cards.contains(c)));
+
+    let unknown = refusal(preset(FeaturedPool::preset("Arcana Previews")));
+    assert!(
+        unknown.contains("\"Arcana Previews\" is no featured-pool preset")
+            && unknown.contains("Arcana Preview"),
+        "{unknown}"
+    );
 }
 
 #[test]

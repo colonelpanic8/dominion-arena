@@ -413,6 +413,9 @@ pub struct NewGameParams {
     pub colonies: Option<bool>,
     pub shelters: Option<bool>,
     pub watchable: Option<bool>,
+    /// Cards the random kingdom features: `kingdom` of its piles and `landscapes` of its
+    /// landscapes are dealt from `cards` (names of cards or sets) first.
+    pub featured: Option<dominion_protocol::lobby::FeaturedPool>,
 }
 
 #[derive(Default)]
