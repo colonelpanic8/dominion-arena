@@ -33,7 +33,8 @@ fn card_relationships_match_the_components_added_by_setup() {
             || (related.heirloom.is_none()
                 && related.piles.is_empty()
                 && related.artifacts.is_empty()
-                && related.trash.is_empty())
+                && related.trash.is_empty()
+                && related.starting.is_empty())
         {
             continue;
         }
@@ -56,6 +57,11 @@ fn card_relationships_match_the_components_added_by_setup() {
                 g.trash.iter().any(|&c| g.card(c) == card),
                 "{source}: {card}"
             );
+        }
+        for &card in related.starting {
+            for p in [P0, P1] {
+                assert_eq!(g.count_owned(p, card), 1, "{source}: {card}");
+            }
         }
         if let Some(heirloom) = related.heirloom {
             for p in [P0, P1] {

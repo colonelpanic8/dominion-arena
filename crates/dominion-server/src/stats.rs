@@ -405,7 +405,8 @@ fn card_index() -> &'static CardIndex {
             potion_cost.insert(c, has_potion);
         }
 
-        // Heirlooms and side piles (Pasture, Demesne) score for the card that brings them.
+        // Heirlooms, starting cards and side piles (Pasture, Demesne) score for the card
+        // that brings them.
         let alt_vp: Vec<(Card, u8)> = Card::ALL
             .iter()
             .map(|&c| {
@@ -414,6 +415,7 @@ fn card_index() -> &'static CardIndex {
                     .heirloom
                     .iter()
                     .chain(related.piles)
+                    .chain(related.starting)
                     .fold(0, |bits, r| bits | tags.get(r).copied().unwrap_or(0));
                 (c, bits & TAG_ALT_VP)
             })

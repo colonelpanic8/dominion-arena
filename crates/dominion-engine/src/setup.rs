@@ -82,6 +82,7 @@ impl GameConfig {
             .filter(|c| {
                 (rules.sets.contains(&c.set()) || rules.from_sets.contains(&c.set()))
                     && !c.def().removed
+                    && !c.def().unimplemented
             })
             .filter(|c| c.def().kingdom || SLOT_KINDS.contains(&c.kind()))
             .collect();
@@ -283,6 +284,9 @@ pub(crate) fn build_with(
         if !card.kind().is_landscape() {
             return Err(SetupError::NotLandscape(*card));
         }
+        if card.def().unimplemented {
+            return Err(SetupError::Unimplemented(*card));
+        }
         if config.landscapes[..i].contains(card) {
             return Err(SetupError::Duplicate(*card));
         }
@@ -433,8 +437,8 @@ pub(crate) fn build_with(
         let mut cards = std::mem::take(&mut g.players[p.index()].deck);
         g.shuffle_for(Site::Deck(p), &mut cards);
         g.players[p.index()].deck = cards;
-        for _ in 0..5 {
-            let top = g.players[p.index()].deck.pop().expect("10 starting cards");
+        for _ in 0..g.hand_size() {
+            let top = g.players[p.index()].deck.pop().expect("a starting hand");
             g.zones[top.index()] = Zone::Hand(p);
             g.players[p.index()].hand.push(top);
         }

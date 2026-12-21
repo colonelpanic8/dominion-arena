@@ -1489,6 +1489,17 @@ fn random_games_project_the_table_state_for_every_waiting_seat() {
         for seed in 0..4 {
             let mut config = GameConfig::new(2, kingdom_with(cards), 500 + seed);
             config.landscapes.extend_from_slice(landscapes);
+            // What they set aside at random could be a card the pinned client lacks.
+            if cards.contains(&Card::Riverboat) {
+                config
+                    .setup_choices
+                    .insert(Card::Riverboat, vec![Card::Witch]);
+            }
+            if landscapes.contains(&Card::WayOfTheMouse) {
+                config
+                    .setup_choices
+                    .insert(Card::WayOfTheMouse, vec![Card::Moat]);
+            }
             let favoured = cards[seed as usize % cards.len()];
             let mut game = deal(Game::new(config).unwrap(), favoured);
             let mut rng = Rng(seed * 31 + n as u64);

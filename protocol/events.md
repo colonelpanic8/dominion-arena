@@ -1555,15 +1555,15 @@ Mountain Shrine removes the last Sun:
 {"seq":394,"by":390,"type":"pile","pile":"pile/Young Witch","card":"Young Witch","removed":true,"recipe":{"kind":"stacked","cards":[{"card":"Young Witch","count":10}]}}
 …
 {"seq":404,"by":390,"type":"pile","pile":"pile/Aristocrat","card":"Aristocrat","removed":true,"roles":[{"card":"Young Witch","role":"bane"}],"recipe":{"kind":"stacked","cards":[{"card":"Aristocrat","count":10}]}}
-{"seq":405,"by":390,"type":"chance","site":"kingdom","cards":["Dismantle","Jack of All Trades","Urchin","Druid","Archive","Settlers","Pilgrim","Raider","Shop","Conspirator"]}
-{"seq":406,"by":390,"type":"pile","pile":"pile/Dismantle","card":"Dismantle","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Dismantle","count":10}]}}
-{"seq":407,"by":390,"type":"add","cards":["Dismantle"],"to":"pile/Dismantle"}
-{"seq":408,"by":390,"type":"derived","costs":{"Dismantle":{"coins":4}}}
+{"seq":405,"by":390,"type":"chance","site":"kingdom","cards":["Survey","Jack of All Trades","Urchin","Druid","Archive","Settlers","Pilgrim","Raider","Shop","Conspirator"]}
+{"seq":406,"by":390,"type":"pile","pile":"pile/Survey","card":"Survey","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Survey","count":10}]}}
+{"seq":407,"by":390,"type":"add","cards":["Survey"],"to":"pile/Survey"}
+{"seq":408,"by":390,"type":"derived","costs":{"Survey":{"coins":3}}}
 …
-{"seq":539,"by":390,"type":"chance","site":"boons","cards":["The Sun's Gift","The Sky's Gift","The Earth's Gift","The Forest's Gift","The Wind's Gift","The Field's Gift","The River's Gift","The Sea's Gift","The Mountain's Gift","The Moon's Gift","The Flame's Gift","The Swamp's Gift"]}
-{"seq":540,"by":390,"type":"add","cards":["The Swamp's Gift","The Flame's Gift","The Moon's Gift","The Mountain's Gift","The Sea's Gift","The River's Gift","The Field's Gift","The Wind's Gift","The Forest's Gift","The Earth's Gift","The Sky's Gift","The Sun's Gift"],"to":"boons/deck"}
-{"seq":541,"by":390,"type":"chance","site":"choice","card":"Druid","cards":["The Sun's Gift","The Moon's Gift","The Sky's Gift"]}
-{"seq":542,"by":390,"type":"set-aside","player":1,"cards":["The Sun's Gift","The Moon's Gift","The Sky's Gift"],"from":"boons/deck","to":"boons/druid","pos":[0,8,0]}
+{"seq":539,"by":390,"type":"chance","site":"boons","cards":["The Sun's Gift","The Moon's Gift","The Sea's Gift","The Sky's Gift","The Mountain's Gift","The River's Gift","The Earth's Gift","The Flame's Gift","The Swamp's Gift","The Forest's Gift","The Field's Gift","The Wind's Gift"]}
+{"seq":540,"by":390,"type":"add","cards":["The Wind's Gift","The Field's Gift","The Forest's Gift","The Swamp's Gift","The Flame's Gift","The Earth's Gift","The River's Gift","The Mountain's Gift","The Sky's Gift","The Sea's Gift","The Moon's Gift","The Sun's Gift"],"to":"boons/deck"}
+{"seq":541,"by":390,"type":"chance","site":"choice","card":"Druid","cards":["The River's Gift","The Forest's Gift","The Sky's Gift"]}
+{"seq":542,"by":390,"type":"set-aside","player":1,"cards":["The River's Gift","The Forest's Gift","The Sky's Gift"],"from":"boons/deck","to":"boons/druid","pos":[5,8,3]}
 ```
 
 The Boons' deck is made with Druid in the new Kingdom, then Druid's three Boons are

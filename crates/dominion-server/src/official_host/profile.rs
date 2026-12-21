@@ -468,6 +468,7 @@ pub(crate) fn assess_setup(
             .chain(related.artifacts)
             .chain(related.trash)
             .chain(related.states)
+            .chain(related.starting)
             .copied()
             .chain(related.heirloom)
             .chain(card.def().pile);
