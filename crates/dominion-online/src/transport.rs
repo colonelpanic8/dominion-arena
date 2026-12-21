@@ -84,7 +84,7 @@ impl Failure {
             .get(usize::try_from(id).unwrap_or(usize::MAX))
             .ok_or_else(|| Error::Unsupported(format!("failure ordinal {id}")))?;
         let card = r.int()?;
-        if !(-1..881).contains(&card) {
+        if !(-1..crate::model::CARD_NAMES).contains(&card) {
             return Err(Error::Protocol("invalid failure card".into()));
         }
         Ok(Self {
@@ -334,7 +334,7 @@ fn parse_message_for(r: &mut Reader<'_>, live: bool) -> Result<Message> {
         13 => Message::TableDetails(TableDetails::parse(r)?),
         14 => Message::GameFinished {
             table: TableDetails::parse(r)?,
-            result: GameResult::parse(r)?,
+            result: GameResult::parse_for(r, live)?,
             continue_allowed: r.boolean()?,
             match_completed: r.boolean()?,
         },
@@ -369,7 +369,7 @@ fn parse_message_for(r: &mut Reader<'_>, live: bool) -> Result<Message> {
             decision: r.int()?,
         },
         36 => Message::Pong,
-        37 => Message::Question(Question::parse(r)?),
+        37 => Message::Question(Question::parse_for(r, live)?),
         38 => Message::Snapshot(Snapshot::parse(r)?),
         39 => Message::ReconnectInstruction(r.boolean()?),
         40 => Message::TimeoutInstruction,

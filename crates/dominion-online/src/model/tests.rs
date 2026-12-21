@@ -310,13 +310,13 @@ fn rejects_truncation_and_unknown_discriminants() {
     let mut w = Writer::new();
     w.int(17);
     w.int(0);
-    w.int(881);
+    w.int(crate::model::CARD_NAMES);
     assert!(Event::parse(&mut Reader::new(&w.finish())).is_err());
     let mut w = Writer::new();
     w.int(8);
     w.int(0);
     w.int(0);
-    w.int(35);
+    w.int(ZONE_NAMES);
     w.int(0);
     assert!(Event::parse(&mut Reader::new(&w.finish())).is_err());
 }
@@ -372,6 +372,44 @@ fn log_ticker_and_result_preserve_typed_payloads() {
     let result = GameResult::parse(&mut r).unwrap();
     r.finish().unwrap();
     assert_eq!(result.players[0].score.parts[0].points, 7);
+}
+
+#[test]
+fn live_game_results_carry_placed_cubes() {
+    let result = |cubes: Option<&[i32]>| {
+        let mut w = Writer::new();
+        w.long(9);
+        w.long(10);
+        w.int(-1);
+        ints(&mut w, &[2]);
+        w.int(2);
+        for player in [0, 1] {
+            w.int(player);
+            w.int(player + 1);
+            w.int(3);
+            w.int(14);
+            w.int(0);
+            w.int(0);
+            w.int(-1);
+            w.int(-1);
+            if let Some(cubes) = cubes {
+                ints(&mut w, cubes);
+            }
+        }
+        w.boolean(false);
+        w.finish()
+    };
+    let parse = |bytes: &[u8], live| {
+        let mut r = Reader::new(bytes);
+        GameResult::parse_for(&mut r, live).and_then(|result| r.finish().map(|()| result))
+    };
+    let pinned = parse(&result(None), false).unwrap();
+    assert_eq!(pinned.players.len(), 2);
+    let live = result(Some(&[CARD_NAMES - 1]));
+    assert_eq!(parse(&live, true).unwrap(), pinned);
+    assert!(parse(&live, false).is_err());
+    assert!(parse(&result(None), true).is_err());
+    assert!(parse(&result(Some(&[CARD_NAMES])), true).is_err());
 }
 
 #[test]

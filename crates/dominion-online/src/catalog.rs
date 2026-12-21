@@ -14,9 +14,14 @@ pub const BODY_SHA256: &str = "53f5163219f75d782e971d9dd96337a016c1f4d2c23a51476
 const PREV_2_3_8_VERSION: &str = "2.3.8";
 const PREV_2_3_8_BODY_SHA256: &str =
     "e05c44d51d6c147f7e8fcbc12d6b2a17ebc4c80baf002a2751d1c889fb516151";
-pub const LIVE_VERSION: &str = "2.4.0";
-pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.4.0.min.js";
-const LIVE_BODY_SHA256: &str = "6614fd6585879cff8b102b2aed92203f570fbc95470252bdae3ec0faa46ffa4b";
+const PREV_2_4_0_VERSION: &str = "2.4.0";
+const PREV_2_4_0_BODY_SHA256: &str =
+    "6614fd6585879cff8b102b2aed92203f570fbc95470252bdae3ec0faa46ffa4b";
+pub const LIVE_VERSION: &str = "2.5.0";
+pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.5.0.min.js";
+const LIVE_BODY_SHA256: &str = "7520e4c88c492921ca8ac2f4ec2221a65b303dba9ca66240638f3d2995a707cb";
+/// Earlier client versions whose verified bundles still read their recordings.
+pub const PREVIOUS_VERSIONS: [&str; 2] = [PREV_2_4_0_VERSION, PREV_2_3_8_VERSION];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CardInfo {
@@ -56,10 +61,11 @@ impl Catalog {
     }
 
     pub fn from_bundle_for(version: &str, bytes: &[u8]) -> Result<Self> {
-        let expected = match version {
-            VERSION => BODY_SHA256,
-            PREV_2_3_8_VERSION => PREV_2_3_8_BODY_SHA256,
-            LIVE_VERSION => LIVE_BODY_SHA256,
+        let (expected, counts) = match version {
+            VERSION => (BODY_SHA256, (881, 35)),
+            PREV_2_3_8_VERSION => (PREV_2_3_8_BODY_SHA256, (881, 35)),
+            PREV_2_4_0_VERSION => (PREV_2_4_0_BODY_SHA256, (881, 35)),
+            LIVE_VERSION => (LIVE_BODY_SHA256, (952, 36)),
             _ => return Err(Error::Unsupported(format!("client version {version}"))),
         };
         let hash = format!("{:x}", Sha256::digest(bytes));
@@ -70,10 +76,11 @@ impl Catalog {
         }
         let source = std::str::from_utf8(bytes)
             .map_err(|_| Error::Protocol("bundle is not UTF-8".into()))?;
-        Self::extract(source)
+        Self::extract(source, counts)
     }
 
-    fn extract(source: &str) -> Result<Self> {
+    /// `counts`: how many `CardNames` and `ZoneNames` the version has.
+    fn extract(source: &str, (card_count, zone_count): (usize, usize)) -> Result<Self> {
         let mut enums = BTreeMap::new();
         for name in [
             "Types",
@@ -109,7 +116,7 @@ impl Catalog {
             enums.insert(name.to_string(), values);
         }
         let zones = list(assignment(source, "ZoneNames").ok_or_else(|| malformed("ZoneNames"))?)?;
-        if zones.len() != 35
+        if zones.len() != zone_count
             || zones
                 .iter()
                 .any(|name| !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
@@ -177,7 +184,7 @@ impl Catalog {
                 kingdom: matches!(values[4], "!0" | "true"),
             });
         }
-        if cards.len() != 881 || cards[2].name != "Copper" || cards[31].name != "Village" {
+        if cards.len() != card_count || cards[2].name != "Copper" || cards[31].name != "Village" {
             return Err(malformed("catalog ordinals"));
         }
         let mut labels = BTreeMap::new();
@@ -537,7 +544,12 @@ mod tests {
     use super::*;
     #[test]
     fn drift_is_rejected_before_extraction() {
-        for version in [VERSION, PREV_2_3_8_VERSION, LIVE_VERSION] {
+        for version in [
+            VERSION,
+            PREV_2_3_8_VERSION,
+            PREV_2_4_0_VERSION,
+            LIVE_VERSION,
+        ] {
             let err = Catalog::from_bundle_for(version, b"CardNames={}").unwrap_err();
             assert!(
                 matches!(err, Error::Unsupported(ref msg) if msg.contains("client bundle hash")),
@@ -604,8 +616,9 @@ mod tests {
         let version =
             std::env::var("DOMINION_ONLINE_TEST_VERSION").unwrap_or_else(|_| VERSION.into());
         let catalog = Catalog::from_bundle_for(&version, &std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(catalog.cards.len(), 881);
-        assert_eq!(catalog.enums["ZoneNames"].len(), 35);
+        let live = version == LIVE_VERSION;
+        assert_eq!(catalog.cards.len(), if live { 952 } else { 881 });
+        assert_eq!(catalog.enums["ZoneNames"].len(), if live { 36 } else { 35 });
         for (index, name) in [
             (0, "HandZone"),
             (1, "DrawZone"),
@@ -639,7 +652,10 @@ mod tests {
         assert_eq!(catalog.enums["TableStati"].len(), 5);
         assert_eq!(catalog.enums["SuccessDescriptions"].len(), 11);
         assert_eq!(catalog.enums["FailureReasons"], crate::transport::FAILURES);
-        assert_eq!(catalog.enums["CardModes"].len(), 221);
+        assert_eq!(
+            catalog.enums["CardModes"].len(),
+            if live { 231 } else { 221 }
+        );
         assert_eq!(catalog.enums["GameButtons"].len(), 8);
         assert_eq!(catalog.enums["DeclineButtonIds"].len(), 71);
         assert_eq!(
@@ -668,7 +684,7 @@ mod tests {
                 .as_deref(),
             Some("gain a Gold")
         );
-        assert_eq!(catalog.texts.len(), 871);
+        assert_eq!(catalog.texts.len(), if live { 881 } else { 871 });
         assert_eq!(catalog.productions.len(), 74);
         assert_eq!(catalog.production("Fortune"), Some("x2"));
         assert!(catalog.text("Village").unwrap().starts_with("|+1 Card|//"));

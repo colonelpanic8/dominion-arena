@@ -59,7 +59,11 @@ const TYPE_NAMES: &[&str] = &[
     "OVERPAY_POTIONS",
     "REJECT_ABILITY",
     "REVEAL_SELECT",
+    "REMOVE_FROM_SCORING",
 ];
+/// The live client puts REMOVE_FROM_SCORING before REVEAL_SELECT; questions keep the
+/// pinned client's ordinals, with it last.
+const LIVE_SWAPPED: (i32, i32) = (50, 51);
 fn protocol(message: impl Into<String>) -> Error {
     Error::Protocol(message.into())
 }
@@ -416,6 +420,25 @@ impl Question {
         }
         let tag = r.int()?;
         Self::parse_at(r, index, tag, 0)
+    }
+    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
+        let mut question = Self::parse(r)?;
+        if live {
+            question.renumber_live();
+        }
+        Ok(question)
+    }
+    fn renumber_live(&mut self) {
+        let t = &mut self.description.question_type;
+        let (a, b) = LIVE_SWAPPED;
+        if *t == a {
+            *t = b;
+        } else if *t == b {
+            *t = a;
+        }
+        if let QuestionKind::Complex(children) = &mut self.kind {
+            children.iter_mut().for_each(Self::renumber_live);
+        }
     }
     fn parse_at(r: &mut Reader<'_>, index: i32, tag: i32, level: usize) -> Result<Self> {
         depth(level)?;
@@ -1826,6 +1849,30 @@ mod tests {
         }));
         assert_eq!(encode(&delayed, vec![0]), [1]);
         assert_eq!(encode(&delayed, vec![1]), [0]);
+    }
+    #[test]
+    fn live_question_types_keep_the_pinned_ordinals() {
+        let bytes = root(2, |w| {
+            description(w, 18);
+            w.int(2);
+            w.int(0);
+            choice(w, 50, 1, 1, &[]);
+            w.int(0);
+            choice(w, 51, 1, 1, &[]);
+        });
+        let types = |q: &Question| {
+            let QuestionKind::Complex(children) = &q.kind else {
+                panic!("not complex")
+            };
+            children.iter().map(Question::type_name).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            types(&parse(&bytes)),
+            ["REVEAL_SELECT", "REMOVE_FROM_SCORING"]
+        );
+        let live = Question::parse_for(&mut Reader::new(&bytes), true).unwrap();
+        assert_eq!(types(&live), ["REMOVE_FROM_SCORING", "REVEAL_SELECT"]);
+        assert_eq!(live.type_name(), "COMPLEX_OR");
     }
     #[test]
     fn nested_and_or_lengths_and_unselected_defaults() {

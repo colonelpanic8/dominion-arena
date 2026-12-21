@@ -9,7 +9,10 @@ pub use hosted::{Hosted, Ratings, router};
 
 use crate::{config::Config, store::Store};
 use dominion_online::{
-    catalog::{BODY_URL, Catalog, LIVE_BODY_URL, LIVE_VERSION as VERSION, VERSION as HOST_VERSION},
+    catalog::{
+        BODY_URL, Catalog, LIVE_BODY_URL, LIVE_VERSION as VERSION, PREVIOUS_VERSIONS,
+        VERSION as HOST_VERSION,
+    },
     transport::{Endpoint, Message, ServerState, Transport, command},
 };
 use rmcp::ServiceExt;
@@ -98,10 +101,13 @@ pub fn online_cards(config: &Config, host: Option<&crate::official_host::Host>) 
     let read = || -> Option<Catalog> {
         let (path, version) = match &config.official_server_catalog_file {
             Some(path) => (path.clone(), HOST_VERSION),
-            None => [VERSION, "2.3.8", HOST_VERSION].into_iter().find_map(|v| {
-                let path = cache_file(config, v).ok()?;
-                path.exists().then_some((path, v))
-            })?,
+            None => std::iter::once(VERSION)
+                .chain(PREVIOUS_VERSIONS)
+                .chain([HOST_VERSION])
+                .find_map(|v| {
+                    let path = cache_file(config, v).ok()?;
+                    path.exists().then_some((path, v))
+                })?,
         };
         let bytes = std::fs::read(&path).ok()?;
         Catalog::from_bundle_for(version, &bytes)
