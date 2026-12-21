@@ -179,7 +179,7 @@ fn invalid_numbers_sizes_and_enums_fail_without_panicking() {
             .is_err()
     );
     let mut bad = snapshot();
-    bad.state.zones[0].kind = 36;
+    bad.state.zones[0].kind = 35;
     assert!(
         ServerEncoder::new()
             .encode_batch(&[Message::Snapshot(bad)])

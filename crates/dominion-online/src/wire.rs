@@ -1,18 +1,74 @@
-//! Big-endian primitives used by official client 2.3.7.
+//! Big-endian primitives used by the official clients.
 use crate::{Error, Result};
 
 pub const MAX_COLLECTION: usize = 65_536;
 pub const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_SAFE_LONG: i64 = 9_007_199_254_740_991;
 
+/// How many of each enum a client has: decoding refuses any ordinal beyond them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub card_names: i32,
+    pub types: i32,
+    pub zone_names: i32,
+    pub movement_types: i32,
+    pub log_entry_names: i32,
+    pub time_settings_parameters: i32,
+    pub question_types: i32,
+}
+impl Limits {
+    /// Client 2.3.7, which the official host serves.
+    pub const PINNED: Self = Self {
+        card_names: 881,
+        types: 48,
+        zone_names: 35,
+        movement_types: 25,
+        log_entry_names: 244,
+        time_settings_parameters: 29,
+        question_types: 51,
+    };
+    /// Client 2.5.0, which dominion.games serves.
+    pub const LIVE: Self = Self {
+        card_names: 952,
+        types: 50,
+        zone_names: 36,
+        movement_types: 26,
+        log_entry_names: 254,
+        time_settings_parameters: 31,
+        question_types: 52,
+    };
+}
+
+/// Reads one client's bytes: the pinned client's unless made with [`Reader::live`].
 #[derive(Debug, Clone)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
     offset: usize,
+    live: bool,
 }
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
+        Self {
+            bytes,
+            offset: 0,
+            live: false,
+        }
+    }
+    pub fn live(bytes: &'a [u8]) -> Self {
+        Self {
+            live: true,
+            ..Self::new(bytes)
+        }
+    }
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+    pub fn limits(&self) -> &'static Limits {
+        if self.live {
+            &Limits::LIVE
+        } else {
+            &Limits::PINNED
+        }
     }
     pub fn position(&self) -> usize {
         self.offset

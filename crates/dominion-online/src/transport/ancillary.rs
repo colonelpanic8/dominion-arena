@@ -104,16 +104,13 @@ pub struct StatsProfiles {
 }
 impl StatsProfiles {
     pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
-        Self::parse_for(r, false)
-    }
-    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
         Ok(Self {
             player_name: r.string()?,
             since_day: r.string()?,
             through_day: r.string()?,
             type_keys: strings(r)?,
             playstyle_keys: strings(r)?,
-            profiles: array(r, |r| StatsProfile::parse_for(r, live))?,
+            profiles: array(r, StatsProfile::parse)?,
             card_stats: array(r, StatsCardStatVariant::parse)?,
             player_since_day: r.string()?,
             player_through_day: r.string()?,
@@ -131,15 +128,12 @@ pub struct StatsComparison {
 }
 impl StatsComparison {
     pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
-        Self::parse_for(r, false)
-    }
-    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
         Ok(Self {
             subject_player: r.string()?,
             subject_level: r.double()?,
             reference_player: r.string()?,
             reference_level: r.double()?,
-            variants: array(r, |r| StatsComparisonVariant::parse_for(r, live))?,
+            variants: array(r, StatsComparisonVariant::parse)?,
         })
     }
 }
@@ -268,9 +262,6 @@ pub struct StatsProfile {
 }
 impl StatsProfile {
     pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
-        Self::parse_for(r, false)
-    }
-    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
         Ok(Self {
             min_level: r.double()?,
             player_name: r.string()?,
@@ -278,7 +269,7 @@ impl StatsProfile {
             provinces_games: r.long()?,
             three_piles_games: r.long()?,
             resigned_games: r.long()?,
-            variants: array(r, |r| StatsProfileVariant::parse_for(r, live))?,
+            variants: array(r, StatsProfileVariant::parse)?,
         })
     }
 }
@@ -309,14 +300,11 @@ pub struct StatsComparisonVariant {
 }
 impl StatsComparisonVariant {
     pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
-        Self::parse_for(r, false)
-    }
-    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
         let filter_key = r.string()?;
         let outcome = r.string()?;
         let favorites = array(r, StatsFavoriteCard::parse)?;
         let least_favorites = array(r, StatsFavoriteCard::parse)?;
-        let (openers, least_openers, opener_buckets) = if live {
+        let (openers, least_openers, opener_buckets) = if r.is_live() {
             (vec![], vec![], array(r, StatsOpenerBucket::parse)?)
         } else {
             (
@@ -392,9 +380,6 @@ pub struct StatsProfileVariant {
 }
 impl StatsProfileVariant {
     pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
-        Self::parse_for(r, false)
-    }
-    pub fn parse_for(r: &mut Reader<'_>, live: bool) -> Result<Self> {
         let filter_key = r.string()?;
         let outcome = r.string()?;
         let games = r.long()?;
@@ -402,7 +387,7 @@ impl StatsProfileVariant {
         let playstyle = array(r, |r| r.double())?;
         let favorites = array(r, StatsFavoriteCard::parse)?;
         let least_favorites = array(r, StatsFavoriteCard::parse)?;
-        let (openers, least_openers, opener_buckets) = if live {
+        let (openers, least_openers, opener_buckets) = if r.is_live() {
             (vec![], vec![], array(r, StatsOpenerBucket::parse)?)
         } else {
             (
@@ -585,9 +570,6 @@ pub enum Message {
 }
 impl Message {
     pub fn parse(opcode: i32, r: &mut Reader<'_>) -> Result<Self> {
-        Self::parse_for(opcode, r, false)
-    }
-    pub fn parse_for(opcode: i32, r: &mut Reader<'_>, live: bool) -> Result<Self> {
         Ok(match opcode {
             17 => Self::PurchasePrice {
                 package: r.int()?,
@@ -642,9 +624,9 @@ impl Message {
                 player: NamedId::parse(r)?,
             },
             59 => Self::StatsViews(array(r, StatsView::parse)?),
-            60 => Self::StatsProfiles(StatsProfiles::parse_for(r, live)?),
-            61 => Self::StatsComparison(StatsComparison::parse_for(r, live)?),
-            62 if live => {
+            60 => Self::StatsProfiles(StatsProfiles::parse(r)?),
+            61 => Self::StatsComparison(StatsComparison::parse(r)?),
+            62 if r.is_live() => {
                 let reported_player_id = r.int()?;
                 let game_id = r.long()?;
                 Self::ReportPrefill {
@@ -652,7 +634,7 @@ impl Message {
                     game_id: (game_id != -1).then_some(game_id),
                 }
             }
-            63 if live => Self::MuteState {
+            63 if r.is_live() => Self::MuteState {
                 muted_until_millis: r.long()?,
             },
             _ => return Err(crate::Error::Unsupported(format!("server opcode {opcode}"))),

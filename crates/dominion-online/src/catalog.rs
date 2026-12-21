@@ -619,6 +619,21 @@ mod tests {
         let live = version == LIVE_VERSION;
         assert_eq!(catalog.cards.len(), if live { 952 } else { 881 });
         assert_eq!(catalog.enums["ZoneNames"].len(), if live { 36 } else { 35 });
+        let limits = match version.as_str() {
+            LIVE_VERSION => Some(crate::wire::Limits::LIVE),
+            VERSION => Some(crate::wire::Limits::PINNED),
+            _ => None,
+        };
+        if let Some(l) = limits {
+            let count = |name: &str| catalog.enums[name].len() as i32;
+            assert_eq!(catalog.cards.len() as i32, l.card_names);
+            assert_eq!(count("Types"), l.types);
+            assert_eq!(count("ZoneNames"), l.zone_names);
+            assert_eq!(count("MovementTypes"), l.movement_types);
+            assert_eq!(count("LogEntryNames"), l.log_entry_names);
+            assert_eq!(count("TimeSettingsParameters"), l.time_settings_parameters);
+            assert_eq!(count("QuestionTypes"), l.question_types);
+        }
         for (index, name) in [
             (0, "HandZone"),
             (1, "DrawZone"),
