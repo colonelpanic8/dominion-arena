@@ -5,7 +5,7 @@ mod mcp;
 pub mod recordings;
 mod runtime;
 pub(crate) use hosted::Shared;
-pub use hosted::{Hosted, router};
+pub use hosted::{Hosted, Ratings, router};
 
 use crate::{config::Config, store::Store};
 use dominion_online::{
