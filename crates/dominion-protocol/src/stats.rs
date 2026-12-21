@@ -689,6 +689,8 @@ impl FilterRecords {
 pub struct UsageGroup {
     pub games: u32,
     pub totals: crate::transcript::UsageTotals,
+    #[serde(default)]
+    pub batching: crate::transcript::BatchTotals,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

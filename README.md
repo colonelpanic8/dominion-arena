@@ -279,8 +279,9 @@ never changes your order or resumes a queue after an interruption.
 
 Completed plays stand as individual answers. Read the `BATCH` line and resume
 from the returned decision, or call `wait` if needed. The structured `batch`
-includes `played`, `decisions`, `remaining`, `stopped` (null on completion) and
-the visible `log` across the plays when available. On dominion.games, `played`
+includes `played`, `decisions`, `remaining`, `stopped` (null on completion),
+the visible `log` across the plays when available and `after`, the last log `seq`
+seen before each completed answer. On dominion.games, `played`
 reports submissions to the relay. The next play requires a confirmed consecutive
 question. If confirmation times out, check the current position before continuing.
 
@@ -877,6 +878,17 @@ model saw, its role, model and speed, and separate counts for fresh input, cache
 cache writes and output. Reasoning is part of output. Completed analyst evaluations
 and answers to side questions count separately from the player. Side questions appear
 only after the game ends.
+
+**Batched steps.** The transcript labels a `step` that queues answers with what it
+asked for, as in `Play Village [batch 1/3; then Play Market → Play Smithy]`. Each
+later answer appears as `Play Market [batch 2/3]` before the log lines it caused. A
+status line then says whether the batch completed, where it stopped and why, or why
+the server refused it. That line carries `activity.batch` (`queued`, `completed`,
+`shorthand`, `refused`, `reason`). **Stats → Model usage** and the MCP `global_stats`
+and `player_stats` tools summarize each model's batched steps: how many there were,
+how many answers they queued, the share that went through, and the most common
+reasons for stopping early or being refused. These figures come from published
+transcripts, like usage, and are credited to the model that did most of the seat's playing.
 
 **History** shows per-seat, per-model tokens and cost for finished games whose
 transcripts are public. Select a game and expand **Model usage** for its seats,
