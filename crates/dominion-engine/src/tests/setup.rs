@@ -703,6 +703,141 @@ fn landscape_slots_take_only_their_kinds_and_ones_that_cannot_stay_empty_are_fil
     assert!((0..50).all(|s| GameConfig::deal(2, &none, s).landscapes.is_empty()));
 }
 
+fn arcana_pool() -> Vec<Card> {
+    Card::in_set(Set::Arcana)
+        .filter(|&c| crate::FeaturedPool::takes(c))
+        .collect()
+}
+
+#[test]
+fn a_featured_pool_fills_its_slots_first_and_the_rest_is_dealt_as_usual() {
+    let pool = arcana_pool();
+    assert_eq!(pool.len(), 8, "{pool:?}");
+    let rules = DealRules {
+        sets: vec![Set::Base, Set::Intrigue, Set::Renaissance],
+        kingdom: vec![Card::Smithy],
+        banned: vec![Card::LabRats],
+        featured: Some(crate::FeaturedPool::new(pool.clone())),
+        ..DealRules::default()
+    };
+    for seed in 0..100 {
+        let c = GameConfig::deal(2, &rules, seed);
+        assert_eq!(c, GameConfig::deal(2, &rules, seed));
+        assert_eq!(c.featured, rules.featured);
+        assert_eq!(c.kingdom.len(), 10);
+        assert_eq!(c.kingdom[0], Card::Smithy);
+        let featured = &c.kingdom[1..4];
+        assert!(featured.iter().all(|k| pool.contains(k)), "{c:?}");
+        assert!(!c.kingdom.contains(&Card::LabRats));
+        assert!(c.kingdom[4..].iter().all(|k| rules.sets.contains(&k.set())));
+        let distinct: std::collections::BTreeSet<_> = c.kingdom.iter().collect();
+        assert_eq!(distinct.len(), 10);
+        assert!(pool.contains(&c.landscapes[0]), "{c:?}");
+        assert!(c.landscapes.len() <= 2);
+        setup_with(GameConfig {
+            colonies: Some(false),
+            shelters: Some(false),
+            ..c
+        });
+    }
+    let dealt: std::collections::BTreeSet<Vec<Card>> = (0..30)
+        .map(|seed| GameConfig::deal(2, &rules, seed).kingdom[1..4].to_vec())
+        .collect();
+    assert!(dealt.len() > 5, "{dealt:?}");
+}
+
+#[test]
+fn a_featured_pool_deals_no_more_than_it_has_or_than_fits() {
+    let pool = crate::FeaturedPool {
+        cards: vec![Card::Settlement, Card::Survey, Card::Cairn],
+        kingdom: 5,
+        landscapes: 3,
+    };
+    let rules = DealRules {
+        sets: vec![Set::Base],
+        slots: Some(vec![DEFAULT_SLOTS[0]]),
+        featured: Some(pool),
+        ..DealRules::default()
+    };
+    let only = |kingdom, landscapes, cards: &[Card]| DealRules {
+        featured: Some(crate::FeaturedPool {
+            cards: cards.to_vec(),
+            kingdom,
+            landscapes,
+        }),
+        ..rules.clone()
+    };
+    for seed in 0..40 {
+        let c = GameConfig::deal(2, &rules, seed);
+        let mut featured = c.kingdom[..2].to_vec();
+        featured.sort();
+        assert_eq!(featured, [Card::Settlement, Card::Survey]);
+        assert_eq!(c.kingdom.len(), 10);
+        assert_eq!(c.landscapes, [Card::Cairn]);
+
+        let landscapes = GameConfig::deal(2, &only(3, 1, &[Card::Cairn, Card::Geology]), seed);
+        assert!(landscapes.kingdom.iter().all(|k| k.set() == Set::Base));
+        assert_eq!(landscapes.landscapes.len(), 1);
+        assert!(matches!(
+            landscapes.landscapes[0],
+            Card::Cairn | Card::Geology
+        ));
+
+        let kingdom = GameConfig::deal(2, &only(1, 0, &[Card::Scribe, Card::Cairn]), seed);
+        assert_eq!(kingdom.kingdom[0], Card::Scribe);
+        assert!(!kingdom.landscapes.contains(&Card::Cairn));
+
+        let none = GameConfig::deal(2, &only(0, 0, &[Card::Scribe]), seed);
+        let plain = GameConfig::deal(
+            2,
+            &DealRules {
+                featured: None,
+                ..rules.clone()
+            },
+            seed,
+        );
+        assert_eq!(
+            (none.kingdom, none.landscapes),
+            (plain.kingdom, plain.landscapes)
+        );
+    }
+}
+
+#[test]
+fn a_featured_pool_must_name_cards_a_deal_can_feature() {
+    let refused = |cards: Vec<Card>| {
+        build(GameConfig {
+            featured: Some(crate::FeaturedPool::new(cards)),
+            ..config(&[Card::Village], &[], &[])
+        })
+        .err()
+    };
+    assert_eq!(refused(vec![]), Some(SetupError::EmptyPool));
+    for card in [
+        Card::Copper,
+        Card::Horse,
+        Card::DameAnna,
+        Card::FellowshipOfScribes,
+    ] {
+        assert_eq!(
+            refused(vec![Card::Survey, card]),
+            Some(SetupError::NotFeaturable(card))
+        );
+    }
+    assert_eq!(
+        refused(vec![Card::Possession]),
+        Some(SetupError::Unimplemented(Card::Possession))
+    );
+    assert_eq!(
+        refused(vec![Card::Survey, Card::Survey]),
+        Some(SetupError::Duplicate(Card::Survey))
+    );
+    assert_eq!(
+        refused(vec![Card::Survey, Card::Cairn, Card::Knights]),
+        None
+    );
+}
+
 /// The log is complete by itself: piles joining during play are logged, with what their
 /// setup makes in the open (a Bane, Necromancer's Zombies in the trash), before what that
 /// setup gives (Baker's Coffers).

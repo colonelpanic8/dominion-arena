@@ -60,6 +60,10 @@ pub struct NewGame {
     /// Count the game for ratings. Only where every seat is a different one of the
     /// server's agents; such a game allows no undo.
     pub rated: Option<bool>,
+    /// Cards the random kingdom features. With it, `kingdom` and `landscapes` are cards
+    /// the kingdom must have, as at a table, and the rest is dealt from `sets`.
+    #[serde(default)]
+    pub featured: Option<crate::lobby::FeaturedPool>,
 }
 
 /// `POST /api/deal`: a kingdom dealt by a table's rules without creating a game. Giving
@@ -91,6 +95,9 @@ pub struct DealRequest {
     /// Cards never dealt at random.
     #[serde(default)]
     pub banned: Vec<String>,
+    /// Cards some of the kingdom is dealt from first.
+    #[serde(default)]
+    pub featured: Option<crate::lobby::FeaturedPool>,
     pub seed: Option<u64>,
 }
 

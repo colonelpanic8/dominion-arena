@@ -1,6 +1,6 @@
 use dominion_agent::Answer;
-use dominion_engine::{Card, PlayerId};
-use dominion_protocol::lobby::{Clock, UndoRule};
+use dominion_engine::{Card, PlayerId, Set};
+use dominion_protocol::lobby::{Clock, FeaturedPool, UndoRule};
 use dominion_server::hub::{self, Hub, HubError, Meta, NewGame, Seat};
 
 fn two_players() -> NewGame {
@@ -101,6 +101,78 @@ fn a_random_kingdom_takes_the_landscapes_asked_for() {
     .unwrap();
     assert_eq!(config.landscapes, [Card::Alms, Card::WayOfTheMouse]);
     assert_eq!(config.kingdom.len(), 10);
+}
+
+#[test]
+fn a_featured_pool_is_named_by_cards_and_sets_and_dealt_around_the_required_cards() {
+    let featured = |cards: &[&str]| NewGame {
+        players: 2,
+        kingdom: strings(&["Village"]),
+        sets: strings(&["Base"]),
+        featured: Some(FeaturedPool::new(strings(cards))),
+        seed: Some(3),
+        ..NewGame::default()
+    };
+    let config = hub::config(&featured(&["Survey", "arcana"])).unwrap();
+    let pool = config.featured.clone().unwrap();
+    assert_eq!(pool.cards.len(), 8, "{pool:?}");
+    assert_eq!(pool.cards[0], Card::Survey);
+    assert_eq!((pool.kingdom, pool.landscapes), (3, 1));
+    assert_eq!(config.kingdom.len(), 10);
+    assert_eq!(config.kingdom[0], Card::Village);
+    assert!(config.kingdom[1..4].iter().all(|c| pool.cards.contains(c)));
+    assert!(config.kingdom[4..].iter().all(|c| c.set() == Set::Base));
+    assert!(pool.cards.contains(&config.landscapes[0]));
+    assert_eq!(
+        config,
+        hub::config(&featured(&["Survey", "arcana"])).unwrap()
+    );
+    Hub::default().create(&featured(&["Arcana"])).unwrap();
+
+    let unknown = refusal(featured(&["Lab Rats", "Nonsense"]));
+    assert!(
+        unknown.contains("\"Nonsense\" is not a card or set"),
+        "{unknown}"
+    );
+    let copper = refusal(featured(&["Copper"]));
+    assert!(copper.contains("Copper can't be featured"), "{copper}");
+    let empty = refusal(featured(&[]));
+    assert!(empty.contains("at least one card"), "{empty}");
+    let too_many = |kingdom, landscapes| {
+        refusal(NewGame {
+            featured: Some(FeaturedPool {
+                cards: strings(&["Arcana"]),
+                kingdom,
+                landscapes,
+            }),
+            ..featured(&[])
+        })
+    };
+    assert!(too_many(11, 1).contains("too few to deal 11"));
+    assert!(too_many(3, 3).contains("2 landscape slots, too few to deal 3"));
+    let all = hub::config(&NewGame {
+        featured: Some(FeaturedPool {
+            cards: strings(&["Arcana"]),
+            kingdom: 10,
+            landscapes: 2,
+        }),
+        ..featured(&[])
+    })
+    .unwrap();
+    assert_eq!(
+        all.kingdom
+            .iter()
+            .filter(|c| c.set() == Set::Arcana)
+            .count(),
+        5
+    );
+    assert_eq!(
+        all.landscapes
+            .iter()
+            .filter(|c| c.set() == Set::Arcana)
+            .count(),
+        2
+    );
 }
 
 #[test]

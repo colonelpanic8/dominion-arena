@@ -1328,6 +1328,16 @@ fn Seated(
     }
 }
 
+/// How many slots a featured pool dealt: "3 Kingdom piles, 1 landscape".
+pub fn featured_counts(pool: &dominion_protocol::lobby::FeaturedPool) -> String {
+    let plural = |n: u8, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    format!(
+        "{}, {}",
+        plural(pool.kingdom, "Kingdom pile", "Kingdom piles"),
+        plural(pool.landscapes, "landscape", "landscapes")
+    )
+}
+
 /// A kingdom as the table lays it out: its piles in two rows, its landscapes beside them
 /// and what else it was set up with under them, headed "Also in the game"; each card in
 /// full while hovered.
@@ -1478,6 +1488,12 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                 kingdom: game.kingdom.clone(),
                 landscapes: game.landscapes.clone(),
                 others: game.others.clone(),
+            }
+            if let Some(pool) = &game.featured {
+                p { class: "lb-sheet-featured", "data-featured": "{pool.cards.len()}",
+                    span { class: "lb-setup-label", "Featured pool" }
+                    " {featured_counts(pool)}: {pool.cards.join(\", \")}"
+                }
             }
             div { class: "lb-sheet-line lb-sheet-head",
                 span { class: "lb-sheet-place", "Place" }
@@ -1655,6 +1671,7 @@ mod tests {
             kingdom: vec![],
             landscapes: vec![],
             others: vec![],
+            featured: None,
             emptied: vec![],
             players,
             seed: None,

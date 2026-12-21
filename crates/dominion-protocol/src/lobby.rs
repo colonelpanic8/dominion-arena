@@ -224,6 +224,49 @@ pub struct TableSpec {
     pub clock: Option<Clock>,
     /// Whether players may take back answers.
     pub undo: UndoRule,
+    /// Cards the kingdom features: some of its slots are dealt from them first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub featured: Option<FeaturedPool>,
+}
+
+/// Cards a random kingdom features: up to `kingdom` of its Kingdom piles and `landscapes`
+/// of its landscapes (in slots that take them) are dealt from the pool before the rest is
+/// dealt as usual, besides the cards it must have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeaturedPool {
+    /// Kingdom piles and landscapes (Events, Landmarks, Projects, Ways, Traits) by name. A
+    /// set's name stands for all of its implemented ones.
+    pub cards: Vec<String>,
+    /// Kingdom piles dealt from the pool (default 3).
+    #[serde(default = "FeaturedPool::default_kingdom")]
+    pub kingdom: u8,
+    /// Landscapes dealt from the pool (default 1).
+    #[serde(default = "FeaturedPool::default_landscapes")]
+    pub landscapes: u8,
+}
+
+impl FeaturedPool {
+    pub const KINGDOM: u8 = 3;
+    pub const LANDSCAPES: u8 = 1;
+
+    fn default_kingdom() -> u8 {
+        Self::KINGDOM
+    }
+
+    fn default_landscapes() -> u8 {
+        Self::LANDSCAPES
+    }
+
+    /// A pool of `cards` dealing the default counts.
+    pub fn new(cards: Vec<String>) -> FeaturedPool {
+        FeaturedPool {
+            cards,
+            kingdom: Self::KINGDOM,
+            landscapes: Self::LANDSCAPES,
+        }
+    }
 }
 
 /// A chess clock: each player has a bank of time, which runs only while they must decide
@@ -357,6 +400,7 @@ impl Default for TableSpec {
             timed: true,
             clock: None,
             undo: UndoRule::Off,
+            featured: None,
         }
     }
 }
@@ -1243,6 +1287,9 @@ pub struct GameRecord {
     /// What it was set up with besides those: Platinum and Colony, Shelters, Heirlooms, ...
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<String>,
+    /// The pool its kingdom featured, each card by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<FeaturedPool>,
     /// The Supply piles empty when it ended, by their cards' names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emptied: Vec<String>,
@@ -1563,6 +1610,9 @@ pub struct PastGame {
     /// Empty for games recorded before it was kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<String>,
+    /// The pool an Arena game's kingdom featured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<FeaturedPool>,
     /// The Supply piles empty when it ended, by their cards' names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emptied: Vec<String>,

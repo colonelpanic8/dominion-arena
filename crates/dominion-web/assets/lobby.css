@@ -2774,3 +2774,33 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
 .lb-turn-index { top: calc(100% + .25rem); font-size: .78rem; }
 .lb-turn-readout { display: flex; gap: 1em; color: var(--text-soft); overflow-wrap: anywhere; }
 .lb-turn-readout strong { color: var(--gold-pale); flex: none; }
+
+/* Game Options' featured pool. */
+.lb-featured { display: flex; flex-direction: column; gap: var(--gap); }
+.lb-featured-input { width: 100%; box-sizing: border-box; font: inherit; }
+.lb-featured-none { color: var(--text-muted); }
+.lb-featured-cards { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.lb-featured-card {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .15rem .25rem .15rem .6rem;
+  border: 1px solid var(--gold-deep);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+  color: var(--gold-pale);
+  font: 600 .85rem var(--ui);
+}
+.lb-featured-remove {
+  border: 0;
+  background: none;
+  color: var(--text-soft);
+  font: 700 .95rem var(--ui);
+  cursor: pointer;
+  padding: 0 .2rem;
+}
+.lb-featured-remove:hover { color: var(--text); }
+.lb-table-content .lb-featured-count { width: 4.5rem; }
+.lb-table-content .lb-featured-note { margin: 0; }
+.lb-sheet-featured { margin: 0; color: var(--text-soft); font: .9rem var(--ui); }
+.lb-sheet-featured .lb-setup-label { margin-right: .3rem; }

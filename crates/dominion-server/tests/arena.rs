@@ -3,9 +3,9 @@
 use dominion_agent::Answer;
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{
-    Arranged, Beyond, ChatKind, Credentials, History, HistoryQuery, Leader, LeaderboardQuery,
-    MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState, Ranked, SeatEdit, SeatKind,
-    Source, TableSpec, UndoRule, UserKind, Venue,
+    Arranged, Beyond, ChatKind, Credentials, FeaturedPool, History, HistoryQuery, Leader,
+    LeaderboardQuery, MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState, Ranked,
+    SeatEdit, SeatKind, Source, TableSpec, UndoRule, UserKind, Venue,
 };
 use dominion_server::arena::{Arena, Error, Ident, Settings, SkillAnchor};
 use dominion_server::hub::{Hub, Seat, Timing};
@@ -74,6 +74,70 @@ fn play_out(arena: &Arena, game: &str) {
         hub.answer(&seat, &Answer::indices(&d.id, picks)).unwrap();
     }
     panic!("the game never ended");
+}
+
+#[test]
+fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
+    let arena = arena();
+    let ada = register(&arena, "Ada");
+    let bo = register(&arena, "Bo");
+    let featured = FeaturedPool {
+        cards: vec!["Lab Rats".into(), "Scribe".into(), "Cairn".into()],
+        kingdom: 2,
+        landscapes: 1,
+    };
+    let spec = TableSpec {
+        featured: Some(featured.clone()),
+        ..TableSpec::default()
+    };
+    let json = serde_json::to_value(&spec).unwrap();
+    assert_eq!(
+        json["featured"],
+        serde_json::json!({"cards": ["Lab Rats", "Scribe", "Cairn"], "kingdom": 2, "landscapes": 1})
+    );
+    assert_eq!(serde_json::from_value::<TableSpec>(json).unwrap(), spec);
+    let defaults: TableSpec =
+        serde_json::from_value(serde_json::json!({"featured": {"cards": ["Arcana"]}})).unwrap();
+    assert_eq!(
+        defaults.featured,
+        Some(FeaturedPool::new(vec!["Arcana".into()]))
+    );
+    let bad = TableSpec {
+        featured: Some(FeaturedPool::new(vec!["Estate".into()])),
+        ..TableSpec::default()
+    };
+    let table = arena.new_table(&ada, &NewTable::default()).unwrap();
+    let refused = arena.set_spec(&ada, &table.id, &bad).unwrap_err();
+    assert!(
+        refused.to_string().contains("Estate can't be featured"),
+        "{refused}"
+    );
+    arena.leave_table(&ada);
+
+    let game = start_table(&arena, spec, &ada, &[&bo]);
+    let summary = arena
+        .hub
+        .list()
+        .into_iter()
+        .find(|g| g.game_id == game)
+        .unwrap();
+    for card in ["Lab Rats", "Scribe", "Cairn"] {
+        assert!(
+            summary
+                .kingdom
+                .iter()
+                .chain(&summary.landscapes)
+                .any(|c| c == card),
+            "{summary:?}"
+        );
+    }
+    assert!(summary.rated);
+    arena
+        .hub
+        .resign(&my_seat(&arena, &ada, &game), "resigned")
+        .unwrap();
+    let history = finished(&arena, None, 10).unwrap();
+    assert_eq!(history.games[0].featured, Some(featured));
 }
 
 fn finished(arena: &Arena, user: Option<&str>, limit: usize) -> Result<History, Error> {

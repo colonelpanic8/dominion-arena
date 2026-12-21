@@ -11,8 +11,8 @@ use dominion_protocol::lobby::{
     SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
 };
 use dominion_web::lobby::rules::{
-    KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
-    free_seat_name, search, seat_edits, selectable, waiting_for,
+    Featured, KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
+    featurable, free_seat_name, search, seat_edits, selectable, waiting_for,
 };
 use dominion_web::lobby::tables::{Action, SeatMark, TableSort, TablesOrder, listing, sort_lines};
 
@@ -94,6 +94,65 @@ fn a_tables_rules_are_the_servers_spec_and_back() {
     t.turn_limit.clear();
     t.sets.clear();
     assert!(t.spec(&all).is_err(), "random cards need an expansion");
+}
+
+#[test]
+fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts() {
+    let db = card_db();
+    let all = sets();
+    let mut t = table();
+    assert_eq!(t.featured, Featured::default());
+    assert_eq!(t.spec(&all).unwrap().featured, None);
+
+    assert_eq!(t.featured.add_set(&db, "Arcana"), 8);
+    let arcana = t.featured.cards.clone();
+    assert!(arcana.iter().all(|n| featurable(db.get(n).unwrap())));
+    for left_out in ["Witch's Tower", "Herb Garden", "Adept"] {
+        assert!(!t.featured.has(left_out), "{left_out}");
+    }
+    assert_eq!(t.featured.counts(&db), (5, 3));
+    assert_eq!(t.featured.shortfall(&db), None);
+    assert_eq!(t.featured.add_set(&db, "Arcana"), 0);
+    assert!(!t.featured.add(&db, "Lab Rats"));
+    assert!(!t.featured.add(&db, "Copper"));
+    assert!(!t.featured.add(&db, "Possession"));
+    t.featured.remove("Lab Rats");
+    assert!(!t.featured.has("Lab Rats"));
+
+    let unknown = t
+        .featured
+        .apply_text(&db, "lab rats, Alms, Nonsense, promos");
+    assert_eq!(unknown, ["Nonsense"]);
+    assert!(t.featured.has("Lab Rats") && t.featured.has("Alms") && t.featured.has("Stash"));
+
+    t.featured.kingdom = 2;
+    t.featured.landscapes = 2;
+    let spec = t.spec(&all).unwrap();
+    let pool = spec.featured.clone().unwrap();
+    assert_eq!(pool.cards, t.featured.cards);
+    assert_eq!((pool.kingdom, pool.landscapes), (2, 2));
+    assert_eq!(TableRules::from_spec(&spec, &all), t);
+    assert_eq!(t.deal_request(&all, 2, &[]).unwrap().featured, Some(pool));
+
+    t.featured.landscapes = 3;
+    assert!(t.spec(&all).unwrap_err().contains("2 landscape slots"));
+    t.featured.landscapes = 1;
+    t.featured.kingdom = 11;
+    assert!(t.spec(&all).is_err());
+
+    let mut small = Featured::default();
+    small.add(&db, "Scribe");
+    assert_eq!(
+        small.shortfall(&db).as_deref(),
+        Some("The pool has only 1 Kingdom pile and 0 landscapes: only those are dealt from it.")
+    );
+    small.landscapes = 0;
+    small.kingdom = 1;
+    assert_eq!(small.shortfall(&db), None);
+
+    t.featured.kingdom = 3;
+    t.take_deal(&dominion_protocol::api::Dealt::default());
+    assert_eq!(t.spec(&all).unwrap().featured, None);
 }
 
 #[test]

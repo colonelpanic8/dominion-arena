@@ -1492,6 +1492,7 @@ mod venue_tests {
             kingdom: vec![],
             landscapes: vec![],
             others: vec![],
+            featured: None,
             emptied: vec![],
             players: vec![],
             seed: None,

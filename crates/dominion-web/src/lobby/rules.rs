@@ -5,7 +5,7 @@
 use crate::cards::{CardDb, LANDSCAPE_KINDS};
 use dominion_protocol::api::{CardInfo, DealRequest, DealSlot, Dealt};
 use dominion_protocol::lobby::{
-    Clock, SeatEdit, SeatKind, TableInfo, TableSeat, TableSpec, UndoRule,
+    Clock, FeaturedPool, SeatEdit, SeatKind, TableInfo, TableSeat, TableSpec, UndoRule,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -227,10 +227,161 @@ pub struct TableRules {
     /// Whether players may take back answers.
     #[serde(default = "no_undo")]
     pub undo: UndoRule,
+    /// Cards some of the kingdom is dealt from first.
+    #[serde(default)]
+    pub featured: Featured,
 }
 
 fn no_undo() -> UndoRule {
     UndoRule::Off
+}
+
+/// The featured pool as the host edits it: no cards, no pool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Featured {
+    pub cards: Vec<String>,
+    /// Kingdom slots dealt from the pool.
+    pub kingdom: u8,
+    /// Landscape slots dealt from the pool.
+    pub landscapes: u8,
+}
+
+impl Default for Featured {
+    fn default() -> Featured {
+        Featured {
+            cards: vec![],
+            kingdom: FeaturedPool::KINGDOM,
+            landscapes: FeaturedPool::LANDSCAPES,
+        }
+    }
+}
+
+/// What a featured pool may hold: implemented Kingdom piles, and landscapes a slot is dealt.
+pub fn featurable(c: &CardInfo) -> bool {
+    !c.unimplemented && (c.kingdom || SLOT_KINDS.iter().any(|k| k.eq_ignore_ascii_case(&c.kind)))
+}
+
+impl Featured {
+    pub fn has(&self, name: &str) -> bool {
+        self.cards.iter().any(|c| c == name)
+    }
+
+    /// Adds a card the pool may hold. Whether it did.
+    pub fn add(&mut self, db: &CardDb, name: &str) -> bool {
+        match db.get(name) {
+            Some(c) if featurable(c) && !self.has(&c.name) => {
+                self.cards.push(c.name.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Adds every card of `set` the pool may hold but those removed in second editions.
+    /// How many it added.
+    pub fn add_set(&mut self, db: &CardDb, set: &str) -> usize {
+        let mut cards: Vec<&CardInfo> = (db.all().iter())
+            .filter(|c| c.set == set && !c.removed && featurable(c))
+            .collect();
+        cards.sort_by(|a, b| card_order(db, a, b));
+        let names: Vec<String> = cards.iter().map(|c| c.name.clone()).collect();
+        names.iter().filter(|n| self.add(db, n)).count()
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.cards.retain(|c| c != name);
+    }
+
+    /// Applies a typed line: comma-separated set names (all of a set's cards) and card
+    /// names (each the best match). Returns what matched nothing.
+    pub fn apply_text(&mut self, db: &CardDb, text: &str) -> Vec<String> {
+        let sets = expansions(db);
+        let all: Vec<&CardInfo> = db.all().iter().filter(|c| featurable(c)).collect();
+        let mut unknown = vec![];
+        for part in split_list(text) {
+            if let Some(set) = sets.iter().find(|s| s.eq_ignore_ascii_case(&part)) {
+                self.add_set(db, set);
+                continue;
+            }
+            let found = search(db, &all, &part)
+                .into_iter()
+                .find(|c| c.name.eq_ignore_ascii_case(&part))
+                .or_else(|| search(db, &all, &part).into_iter().next());
+            match found {
+                Some(c) => {
+                    let name = c.name.clone();
+                    self.add(db, &name);
+                }
+                None => unknown.push(part),
+            }
+        }
+        unknown
+    }
+
+    /// The pool's Kingdom piles and landscapes.
+    pub fn counts(&self, db: &CardDb) -> (usize, usize) {
+        let count = |f: fn(&CardInfo) -> bool| {
+            (self.cards.iter())
+                .filter(|n| db.get(n).is_some_and(f))
+                .count()
+        };
+        (count(|c| c.kingdom), count(is_landscape))
+    }
+
+    /// What tells the host the pool deals fewer than its counts ask.
+    pub fn shortfall(&self, db: &CardDb) -> Option<String> {
+        if self.cards.is_empty() {
+            return None;
+        }
+        let (piles, landscapes) = self.counts(db);
+        let short = |have: usize, want: u8, one: &str, many: &str| {
+            let what = if have == 1 { one } else { many };
+            (have < usize::from(want)).then(|| format!("{have} {what}"))
+        };
+        let parts: Vec<String> = [
+            short(piles, self.kingdom, "Kingdom pile", "Kingdom piles"),
+            short(landscapes, self.landscapes, "landscape", "landscapes"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "The pool has only {}: only those are dealt from it.",
+                parts.join(" and ")
+            )
+        })
+    }
+
+    fn spec(&self, slots: usize) -> Result<Option<FeaturedPool>, String> {
+        if self.cards.is_empty() {
+            return Ok(None);
+        }
+        if usize::from(self.kingdom) > KINGDOM_SLOTS {
+            return Err(format!(
+                "At most {KINGDOM_SLOTS} Kingdom slots can be dealt from the featured pool."
+            ));
+        }
+        if usize::from(self.landscapes) > slots {
+            return Err(format!(
+                "The kingdom has {slots} landscape slots: at most that many can be dealt from \
+                 the featured pool."
+            ));
+        }
+        Ok(Some(FeaturedPool {
+            cards: self.cards.clone(),
+            kingdom: self.kingdom,
+            landscapes: self.landscapes,
+        }))
+    }
+
+    fn of(spec: Option<&FeaturedPool>) -> Featured {
+        spec.map_or_else(Featured::default, |f| Featured {
+            cards: f.cards.clone(),
+            kingdom: f.kingdom,
+            landscapes: f.landscapes,
+        })
+    }
 }
 
 impl TableRules {
@@ -269,6 +420,7 @@ impl TableRules {
             timed: spec.timed,
             clock: spec.clock,
             undo: spec.undo,
+            featured: Featured::of(spec.featured.as_ref()),
         }
     }
 
@@ -310,6 +462,7 @@ impl TableRules {
             timed: self.timed,
             clock: self.clock,
             undo: self.undo,
+            featured: self.featured.spec(self.slots.len())?,
         })
     }
 
@@ -500,16 +653,18 @@ impl TableRules {
             } else {
                 vec![]
             },
+            featured: spec.featured,
             seed: None,
         })
     }
 
     /// Replaces the random Kingdom slots and landscape slots with what was dealt for
-    /// them, so the table shows the kingdom it will start with.
+    /// them, so the table shows the kingdom it will start with. The pool has been dealt.
     pub fn take_deal(&mut self, dealt: &Dealt) {
         self.kingdom = dealt.kingdom.iter().cloned().map(Pick::Card).collect();
         self.landscapes = dealt.landscapes.clone();
         self.slots.clear();
+        self.featured.cards.clear();
     }
 }
 

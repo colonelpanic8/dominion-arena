@@ -10,7 +10,7 @@ use crate::store::Store;
 use dominion_agent::recording::{self, Encoding};
 use dominion_agent::{AgentView, Answer, AnswerError, Answered, Table, WayChoice};
 use dominion_engine::{
-    Card, DealRules, Game, GameConfig, LandscapeSlot, PlayerId, SLOT_KINDS, Set,
+    Card, DEFAULT_SLOTS, DealRules, Game, GameConfig, LandscapeSlot, PlayerId, SLOT_KINDS, Set,
 };
 pub use dominion_protocol::api::{
     Created, DealRequest, Dealt, GameSummary, NewGame, SeatToken, SeatView,
@@ -18,8 +18,8 @@ pub use dominion_protocol::api::{
 use dominion_protocol::api::{Progress, Replay, ReplayTurn, SeatProgress, UndoRequest, UndoState};
 use dominion_protocol::events::History;
 use dominion_protocol::lobby::{
-    AgentAttempt, AgentRun, AgentSetup, Clock, ClockInfo, ClockStatus, ClockView, GameMeta, MyGame,
-    RatingInfo, SeatAgent, Source, UndoRule, UserRef,
+    AgentAttempt, AgentRun, AgentSetup, Clock, ClockInfo, ClockStatus, ClockView, FeaturedPool,
+    GameMeta, MyGame, RatingInfo, SeatAgent, Source, UndoRule, UserRef,
 };
 use dominion_protocol::view::GameInfo;
 use rand::Rng;
@@ -321,6 +321,8 @@ pub struct Ended {
     pub info: GameInfo,
     /// What it was set up with besides its Kingdom piles and landscapes.
     pub setup: Vec<String>,
+    /// The pool its kingdom featured.
+    pub featured: Option<FeaturedPool>,
     /// The Supply piles empty when it ended.
     pub emptied: Vec<String>,
     /// Per-seat activity extracted from the game log for advanced statistics.
@@ -1112,6 +1114,18 @@ pub fn brief(req: &NewGame, meta: &mut Meta) -> Result<(), HubError> {
 
 pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
     let seed = req.seed.unwrap_or_else(|| rand::rng().random());
+    if req.featured.is_some() {
+        let (config, _) = deal_config(&DealRequest {
+            players: req.players,
+            sets: req.sets.clone(),
+            kingdom: req.kingdom.clone(),
+            landscapes: req.landscapes.clone(),
+            featured: req.featured.clone(),
+            seed: Some(seed),
+            ..DealRequest::default()
+        })?;
+        return finish_config(req, config);
+    }
     let sets: Vec<Set> = req.sets.iter().map(|n| set(n)).collect::<Result<_, _>>()?;
     let kingdom: Vec<Card> = req
         .kingdom
@@ -1127,7 +1141,7 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
         .iter()
         .map(|n| card(n, "landscape", |c| c.kind().is_landscape()))
         .collect::<Result<_, _>>()?;
-    let mut config = if kingdom.is_empty() {
+    let config = if kingdom.is_empty() {
         let sets = if sets.is_empty() {
             dealable_sets()
         } else {
@@ -1148,6 +1162,11 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
         config.landscapes = landscapes;
         config
     };
+    finish_config(req, config)
+}
+
+/// `config` with `req`'s rules besides its kingdom.
+fn finish_config(req: &NewGame, mut config: GameConfig) -> Result<GameConfig, HubError> {
     config.turn_limit = req.turn_limit;
     config.colonies = req.colonies;
     config.shelters = req.shelters;
@@ -1206,12 +1225,65 @@ pub fn deal_config(req: &DealRequest) -> Result<(GameConfig, u64), HubError> {
         landscapes: cards(&req.landscapes, "landscape", |c| c.kind().is_landscape())?,
         slots,
         banned: cards(&req.banned, "card", |_| true)?,
+        featured: req.featured.as_ref().map(featured_pool).transpose()?,
     };
     if rules.sets.is_empty() {
         rules.sets = dealable_sets();
     }
+    if let Some(featured) = &rules.featured {
+        let slots = rules.slots.as_ref().map_or(DEFAULT_SLOTS.len(), Vec::len);
+        if usize::from(featured.landscapes) > slots {
+            return Err(bad(format!(
+                "the deal has {slots} landscape slots, too few to deal {} from the featured pool",
+                featured.landscapes
+            )));
+        }
+    }
     let config = GameConfig::deal(req.players, &rules, seed);
     Ok((config, seed))
+}
+
+/// A featured pool by its cards' and sets' names.
+pub(crate) fn featured_pool(
+    pool: &FeaturedPool,
+) -> Result<dominion_engine::FeaturedPool, HubError> {
+    let mut cards: Vec<Card> = vec![];
+    for name in &pool.cards {
+        let named: Vec<Card> = match Card::from_name(name) {
+            Some(card) => vec![card],
+            None => {
+                let set = set(name).map_err(|_| {
+                    bad(format!(
+                        "{name:?} is not a card or set a featured pool can hold"
+                    ))
+                })?;
+                (Card::in_set(set))
+                    .filter(|&c| dominion_engine::FeaturedPool::takes(c) && !c.def().removed)
+                    .collect()
+            }
+        };
+        for card in named {
+            if !cards.contains(&card) {
+                cards.push(card);
+            }
+        }
+    }
+    let pool = dominion_engine::FeaturedPool {
+        cards,
+        kingdom: pool.kingdom,
+        landscapes: pool.landscapes,
+    };
+    pool.check().map_err(|e| bad(e.to_string()))?;
+    Ok(pool)
+}
+
+/// The pool `config` was dealt around, as the protocol names it.
+pub(crate) fn featured_names(config: &GameConfig) -> Option<FeaturedPool> {
+    config.featured.as_ref().map(|f| FeaturedPool {
+        cards: f.cards.iter().map(|c| c.name().to_string()).collect(),
+        kingdom: f.kingdom,
+        landscapes: f.landscapes,
+    })
 }
 
 /// The kingdom `req`'s rules deal, checked by setting a game up with it.
@@ -2623,6 +2695,7 @@ impl Hub {
             meta,
             seed: table.game().config().seed,
             setup: crate::setup_cards::setup_cards(&view),
+            featured: featured_names(table.game().config()),
             emptied: crate::setup_cards::emptied(&view),
             info: view.game,
         })
