@@ -1057,7 +1057,8 @@ fn kingdom_rows(mut piles: Vec<PileEntry>) -> Vec<Vec<PileEntry>> {
 
 /// Puts a note where it belongs: tokens it counts on the pile or landscape they sit on
 /// (Family of Inventors' Favors, Sinister Plot's), or the pile it names (the Bane,
-/// Obelisk's pile). Whether it found that place.
+/// Obelisk's pile), never the hidden Black Market deck named after a pile. Whether it
+/// found that place.
 fn note_badge(
     n: &dominion_protocol::NoteView,
     names: &Names<'_>,
@@ -1073,7 +1074,7 @@ fn note_badge(
         .iter_mut()
         .chain(kingdom.iter_mut())
         .chain(non_supply.iter_mut())
-        .find(|p| p.name == on)
+        .find(|p| p.name == on && !p.hidden)
     {
         let marker = match (n.setup, n.source.as_str()) {
             (Some(SetupRole::Bane), _) => Some(PileMarker::Bane),

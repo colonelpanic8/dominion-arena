@@ -338,17 +338,20 @@ fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
             + t.players.len();
         assert_eq!(e.attached.as_ref(), p.traits.first());
         // The Bane and Obelisk's pile are told by their pile's marker. A note naming a
-        // pile is on that pile, never the Black Market deck named after it.
+        // pile is on that pile, never the hidden Black Market deck named after it.
         let notes = view
             .notes
             .iter()
             .filter(|n| n.player.is_none() && n.pile.as_ref() != Some(&n.source))
             .filter(|n| n.setup != Some(SetupRole::SetAside))
             .filter(|n| n.setup != Some(SetupRole::Bane) && n.source != "Obelisk")
-            .filter(|n| match (&n.pile, &n.card) {
-                (Some(pile), None) => *pile == e.name && !p.hidden,
-                (None, Some(_)) => n.source == e.name,
-                _ => false,
+            .filter(|n| {
+                !p.hidden
+                    && match (&n.pile, &n.card) {
+                        (Some(pile), None) => *pile == e.name,
+                        (None, Some(_)) => n.source == e.name,
+                        _ => false,
+                    }
             })
             .count();
         assert_eq!(e.badges.len(), tokens + notes);
