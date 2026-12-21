@@ -394,7 +394,7 @@ fn the_selector_ranks_names_initials_and_prefixes_as_dominion_games() {
             .map(|c| c.name.clone())
             .collect()
     };
-    assert_eq!(&names("wit")[..2], ["Witch", "Witch's Hut"]);
+    assert_eq!(&names("wit")[..2], ["Witch", "Witch's Apprentice"]);
     assert_eq!(names("cotr")[0], "Coin of the Realm");
     assert!(names("tr").iter().take(5).any(|n| n == "Throne Room"));
     assert_eq!(names("mouse")[0], "Way of the Mouse");

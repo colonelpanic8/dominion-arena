@@ -3,6 +3,7 @@
 mod adventures;
 mod alchemy;
 mod allies;
+mod arcana;
 mod base;
 mod cornucopia_guilds;
 mod dark_ages;
@@ -49,6 +50,7 @@ pub(crate) const IMPLEMENTED: &[Set] = &[
     Set::Menagerie,
     Set::RisingSun,
     Set::Plunder,
+    Set::Arcana,
     Set::Promos,
 ];
 
@@ -443,7 +445,7 @@ fn card_data_is_consistent() {
     for &card in Card::ALL {
         let def = card.def();
         assert_eq!(Card::from_name(def.name), Some(card), "{card:?}");
-        if card.kind() == Kind::Card && card.set() != Set::Arcana {
+        if card.kind() == Kind::Card && !def.unimplemented {
             assert!(def.cost.is_some(), "{card} has no cost");
         }
         if let Some(pile) = def.pile {

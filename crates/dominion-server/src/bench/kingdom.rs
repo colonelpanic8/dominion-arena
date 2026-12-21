@@ -303,6 +303,7 @@ fn companions(card: Card) -> BTreeSet<Card> {
             .artifacts
             .iter()
             .chain(related.trash)
+            .chain(related.starting)
             .chain(related.states),
     );
     if card.kind() == Kind::Randomizer {

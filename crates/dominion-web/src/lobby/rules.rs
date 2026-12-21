@@ -525,7 +525,7 @@ pub fn is_landscape(c: &CardInfo) -> bool {
 
 /// What the card selector offers: Kingdom piles and landscapes.
 pub fn selectable(c: &CardInfo) -> bool {
-    c.kingdom || is_landscape(c)
+    !c.unimplemented && (c.kingdom || is_landscape(c))
 }
 
 /// The set a card is listed under in the card selector.

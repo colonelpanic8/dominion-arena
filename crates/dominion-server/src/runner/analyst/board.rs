@@ -69,6 +69,7 @@ pub(super) fn setup(view: &AgentView) -> Value {
             .into_iter()
             .chain(rel.artifacts.iter().copied())
             .chain(rel.trash.iter().copied())
+            .chain(rel.starting.iter().copied())
             .chain(rel.states.iter().copied())
             .chain(rel.piles.iter().copied())
             .chain(rel.piles.iter().flat_map(|pile| pile.pile_members()))

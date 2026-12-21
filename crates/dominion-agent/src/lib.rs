@@ -107,11 +107,17 @@ pub(crate) fn component_sources(view: &AgentView) -> std::collections::BTreeSet<
             sources.extend(card.pile_members());
         }
     }
-    let heirlooms: Vec<_> = sources
+    let brought: Vec<_> = sources
         .iter()
-        .filter_map(|card| card.related().heirloom)
+        .flat_map(|card| {
+            let related = card.related();
+            related
+                .heirloom
+                .into_iter()
+                .chain(related.starting.iter().copied())
+        })
         .collect();
-    sources.extend(heirlooms);
+    sources.extend(brought);
     sources
 }
 

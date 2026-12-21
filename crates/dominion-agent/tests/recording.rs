@@ -18,9 +18,7 @@ fn advance(table: &mut Table, n: usize) {
 }
 
 fn table(seed: u64) -> Table {
-    let sets: Vec<Set> = (Set::ALL.iter().copied())
-        .filter(|&s| s != Set::Arcana)
-        .collect();
+    let sets = Set::ALL.to_vec();
     let mut config = GameConfig::random(2 + (seed % 3) as u8, &sets, seed);
     config.turn_limit = Some(12);
     Table::new_recorded(format!("g{seed}"), config, vec![]).unwrap()

@@ -7,7 +7,9 @@ to implement every expansion.
 Status: every expansion through Rising Sun is implemented, with the promos and the
 cards removed in second editions: every Kingdom card, non-Supply card, Event,
 Landmark, Project, Way, Ally, Trait, Prophecy, Boon, Hex, State and Artifact. Arcana
-is unreleased; its entries are placeholders until its cards are public.
+is unreleased: its previewed cards are implemented (Settlement, Survey, Lab Rats, Scribe,
+Witch's Apprentice with Witch's Tower and Herb Garden; the Projects Cairn, Geology and
+Expertise), and its other entries are placeholders until their cards are public.
 
 Card data (official text, cost, types) is available without a game:
 

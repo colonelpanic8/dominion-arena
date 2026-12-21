@@ -105,18 +105,16 @@ fn a_random_kingdom_takes_the_landscapes_asked_for() {
 
 #[test]
 fn a_kingdom_is_only_dealt_from_sets_that_have_one() {
-    for name in ["Arcana", "Basee"] {
-        let refused = refusal(NewGame {
-            players: 2,
-            sets: strings(&[name]),
-            ..NewGame::default()
-        });
-        assert!(refused.contains(name), "{refused}");
-        assert!(
-            refused.contains("Base, Intrigue, Seaside") && !refused.contains("Arcana,"),
-            "the sets to choose from are missing: {refused}"
-        );
-    }
+    let refused = refusal(NewGame {
+        players: 2,
+        sets: strings(&["Basee"]),
+        ..NewGame::default()
+    });
+    assert!(refused.contains("Basee"), "{refused}");
+    assert!(
+        refused.contains("Base, Intrigue, Seaside") && refused.contains("Arcana"),
+        "the sets to choose from are missing: {refused}"
+    );
     let all = hub::config(&NewGame {
         players: 2,
         ..NewGame::default()

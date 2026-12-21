@@ -216,12 +216,8 @@ fn pile_structure_projects_and_renders_setup_without_hidden_order() {
     );
 }
 
-fn released() -> Vec<Set> {
-    Set::ALL
-        .iter()
-        .copied()
-        .filter(|&s| s != Set::Arcana)
-        .collect()
+fn all_sets() -> Vec<Set> {
+    Set::ALL.to_vec()
 }
 
 /// A random legal answer: a random number of options in the decision's bounds.
@@ -242,7 +238,7 @@ fn random_games_produce_valid_views_and_answerable_options() {
     for seed in 0..seeds(12) {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let players = rng.random_range(2..=4);
-        let mut config = GameConfig::random(players, &released(), seed);
+        let mut config = GameConfig::random(players, &all_sets(), seed);
         config.turn_limit = Some(30);
         let mut table = Table::new(format!("g{seed}"), config, vec![]).unwrap();
         let mut step = 0;
@@ -531,7 +527,7 @@ fn spectators_see_hands_and_private_looks_without_changing_seat_knowledge() {
 fn a_table_saved_without_the_watchers_knowledge_plays_on_unwatched() {
     let view_schema = validator("view");
     let mut rng = ChaCha8Rng::seed_from_u64(5);
-    let mut config = GameConfig::random(3, &released(), 5);
+    let mut config = GameConfig::random(3, &all_sets(), 5);
     config.turn_limit = Some(12);
     let mut table = Table::new("old", config, vec![]).unwrap();
     assert!(table.watchable());
@@ -591,7 +587,7 @@ fn a_restored_table_plays_on_exactly_like_the_original() {
     for seed in 0..seeds(6) {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let players = rng.random_range(2..=4);
-        let mut config = GameConfig::random(players, &released(), seed);
+        let mut config = GameConfig::random(players, &all_sets(), seed);
         config.turn_limit = Some(20);
         let mut table = Table::new(format!("g{seed}"), config, vec![]).unwrap();
         let mut copy: Option<Table> = None;
@@ -647,7 +643,7 @@ fn state_of(t: &Table) -> (Value, Value) {
 fn undo_goes_back_to_any_earlier_answer() {
     for seed in 0..seeds(4) {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let mut config = GameConfig::random(2, &released(), seed);
+        let mut config = GameConfig::random(2, &all_sets(), seed);
         config.turn_limit = Some(12);
         let mut table = Table::new(format!("g{seed}"), config, vec![]).unwrap();
         // The state before each answer, and who gave it.
