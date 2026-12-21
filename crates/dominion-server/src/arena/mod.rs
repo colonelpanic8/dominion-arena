@@ -326,6 +326,8 @@ pub struct Arena {
     history: history::HistoryModel,
     /// Which of the official accounts' games have recordings to replay.
     official_replays: Arc<OnceLock<official::Replayable>>,
+    /// dominion.games' leaderboards and the hosted accounts' ratings.
+    official_ratings: OnceLock<crate::online::Ratings>,
     leaderboard: Mutex<records::Visibility>,
     settings: Settings,
     state: Mutex<State>,
@@ -415,6 +417,7 @@ impl Arena {
             db,
             history,
             official_replays,
+            official_ratings: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
             settings,
             state: Mutex::default(),

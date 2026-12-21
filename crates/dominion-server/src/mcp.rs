@@ -1,12 +1,13 @@
 //! The MCP tools: one `Session` per MCP session, sharing the `Hub`.
 
-mod browse;
+pub(crate) mod browse;
 mod inspect;
 pub(crate) mod play;
 mod report;
 use browse::{
     ChatLogParams, GlobalStatsParams, HeadToHeadParams, HistoryParams, LeaderboardParams,
-    ListCardsParams, PlayerStatsParams, ProfileParams, SendChatParams, TableInfoParams,
+    ListCardsParams, OfficialLeaderboardParams, OfficialRatingParams, PlayerStatsParams,
+    ProfileParams, SendChatParams, TableInfoParams,
 };
 use inspect::{RecordingParams, TranscriptParams, WatchParams};
 use play::{Play, PlaySeat, failure, structured};
@@ -1706,6 +1707,47 @@ impl Session {
     }
 
     #[tool(
+        description = "dominion.games' own leaderboard for one rating type (`rating_type`: `2p` default, `3p`, `2p-blitz`, `3p-blitz`), best first, as read through this server's official accounts: rank, level and its change since the last rating period, skill and deviation, games and W-L-T, and which players are this server's accounts. Filter by `name` (substring), page with `offset`/`limit` (default 50); `total` counts the matches. Fails when no official account is connected."
+    )]
+    pub(crate) async fn official_leaderboard(
+        &self,
+        Parameters(p): Parameters<OfficialLeaderboardParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(ratings) = self.arena.official_ratings() else {
+            return Ok(failure("this server hosts no dominion.games account"));
+        };
+        match ratings.leaderboard(p.rating_type.into()).await {
+            Ok(board) => {
+                let (value, text) = browse::render_official_leaderboard(&board, &p);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e)),
+        }
+    }
+
+    #[tool(
+        description = "A hosted official account's rating on dominion.games for one rating type (`rating_type`: `2p` default, `3p`, `2p-blitz`, `3p-blitz`), as its player page shows it: level (provisional while the open rating period has results), skill, deviation, rank, W-L-T, bests and streaks, the open period, the rating history and recent games with their levels and expected scores. `account` is the account's id or dominion.games name (default: the primary account); an unknown one lists them. For any other dominion.games player use player_profile or player_stats with `official: true`."
+    )]
+    pub(crate) async fn official_rating(
+        &self,
+        Parameters(p): Parameters<OfficialRatingParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(ratings) = self.arena.official_ratings() else {
+            return Ok(failure("this server hosts no dominion.games account"));
+        };
+        match ratings
+            .rating(p.account.as_deref(), p.rating_type.into())
+            .await
+        {
+            Ok(rating) => {
+                let (value, text) = browse::render_official_rating(&rating);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e)),
+        }
+    }
+
+    #[tool(
         description = "Search and filter the full Dominion card and landscape catalog by substring (`query` in name/text), `set`, `card_type`, exact coin `cost`, `kingdom_only`, or `landscapes_only`."
     )]
     async fn list_cards(
@@ -1890,7 +1932,7 @@ impl Session {
 
 #[tool_handler(
     name = "dominion",
-    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, global_stats, and player_stats query Arena and dominion.games records; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
+    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, global_stats, and player_stats query Arena and dominion.games records; official_leaderboard and official_rating read dominion.games' own leaderboard and this server's official accounts' ratings; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
 )]
 impl ServerHandler for Session {
     async fn call_tool(
@@ -2137,6 +2179,8 @@ mod tests {
             "head_to_head",
             "global_stats",
             "player_stats",
+            "official_leaderboard",
+            "official_rating",
             "list_cards",
             "deal_kingdom",
             "lobby_state",

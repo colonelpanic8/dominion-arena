@@ -151,6 +151,17 @@ impl Arena {
         let _ = self.official_replays.set(replayable);
     }
 
+    /// Lets the MCP tools read dominion.games' leaderboards and the hosted accounts'
+    /// ratings. Only the first call counts.
+    pub fn set_official_ratings(&self, ratings: crate::online::Ratings) {
+        let _ = self.official_ratings.set(ratings);
+    }
+
+    /// None when no official account is hosted.
+    pub fn official_ratings(&self) -> Option<&crate::online::Ratings> {
+        self.official_ratings.get()
+    }
+
     /// Gives each recorded dominion.games game whose ending was never read from its
     /// result (recorded before the reducer read it) what `ending` reads from its
     /// recording: how it ended and the piles it left empty. How many it gave one.

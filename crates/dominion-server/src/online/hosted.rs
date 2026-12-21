@@ -117,6 +117,9 @@ pub fn router(
         .unwrap_or(0);
     let list: Vec<Hosted> = hosted.to_vec();
     let board = Board::new(hosted, primary);
+    arena.set_official_ratings(Ratings {
+        board: board.clone(),
+    });
     let peers: Arc<[Hosted]> = hosted.into();
     let mut dirs: Vec<PathBuf> = hosted.iter().filter_map(|h| h.recordings.clone()).collect();
     for dir in recordings {
@@ -1151,6 +1154,50 @@ impl Board {
             players,
             fetched,
         }
+    }
+}
+
+/// dominion.games' leaderboards and the hosted accounts' ratings, as `/api/online/leaderboard`
+/// and `/api/online/<id>/rating` serve them, for the MCP tools: they share those routes'
+/// caches.
+#[derive(Clone)]
+pub struct Ratings {
+    board: Board,
+}
+
+impl Ratings {
+    pub async fn leaderboard(&self, kind: OnlineRatingType) -> Result<OnlineLeaderboard, String> {
+        Ok(self.board.of(kind, self.board.read().await?))
+    }
+
+    /// The hosted accounts as (id, official name), the primary first.
+    pub fn accounts(&self) -> Vec<(String, String)> {
+        (self.board.accounts.iter())
+            .map(|a| (a.id.clone(), a.account.clone()))
+            .collect()
+    }
+
+    /// The rating of the hosted account `account` names (its id or its official name), or
+    /// of the primary account.
+    pub async fn rating(
+        &self,
+        account: Option<&str>,
+        kind: OnlineRatingType,
+    ) -> Result<OnlineRating, String> {
+        let hosted = match account.map(str::trim).filter(|a| !a.is_empty()) {
+            None => self.board.accounts.first(),
+            Some(a) => (self.board.accounts.iter())
+                .find(|h| h.id.eq_ignore_ascii_case(a) || h.account.eq_ignore_ascii_case(a)),
+        };
+        let Some(hosted) = hosted else {
+            let known: Vec<_> = self.accounts().into_iter().map(|(id, _)| id).collect();
+            return Err(format!(
+                "no hosted official account {}; this server has: {}",
+                account.unwrap_or_default(),
+                known.join(", ")
+            ));
+        };
+        hosted.rating(kind).await
     }
 }
 
