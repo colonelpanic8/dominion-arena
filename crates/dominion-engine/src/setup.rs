@@ -42,6 +42,10 @@ pub struct GameConfig {
     /// Prophecy are chosen by listing them in `landscapes`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setup_choices: BTreeMap<Card, Vec<Card>>,
+    /// The pool the kingdom was dealt around ([`DealRules::featured`]), kept with the game.
+    /// Setup only checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<FeaturedPool>,
 }
 
 impl GameConfig {
@@ -55,6 +59,7 @@ impl GameConfig {
             colonies: None,
             shelters: None,
             setup_choices: BTreeMap::new(),
+            featured: None,
         }
     }
 
@@ -71,9 +76,10 @@ impl GameConfig {
         )
     }
 
-    /// Deals a kingdom by `rules`: the piles and landscapes they require, then one
-    /// shuffled stack of randomizers from `rules.sets` fills the rest up to 10 Kingdom
-    /// piles, a landscape going to a free slot that takes its kind as it comes up.
+    /// Deals a kingdom by `rules`: the piles and landscapes they require, then those of the
+    /// featured pool, then one shuffled stack of randomizers from `rules.sets` fills the
+    /// rest up to 10 Kingdom piles, a landscape going to a free slot that takes its kind as
+    /// it comes up.
     pub fn deal(players: u8, rules: &DealRules, seed: u64) -> GameConfig {
         let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x9e37_79b9_7f4a_7c15);
         let mut stack: Vec<Card> = Card::ALL
@@ -104,6 +110,31 @@ impl GameConfig {
         }
         let slots = rules.slots.as_deref().unwrap_or(&DEFAULT_SLOTS);
         let mut dealt: Vec<Card> = vec![];
+        if let Some(featured) = &rules.featured {
+            config.featured = Some(featured.clone());
+            let mut pool = featured.cards.clone();
+            pool.shuffle(&mut rng);
+            let mut piles = usize::from(featured.kingdom);
+            let mut landscapes = featured.landscapes;
+            for card in pool {
+                if !free(&card, &config) || dealt.contains(&card) {
+                    continue;
+                }
+                if card.def().kingdom {
+                    if piles > 0 && config.kingdom.len() < KINGDOM_PILES {
+                        config.kingdom.push(card);
+                        piles -= 1;
+                    }
+                } else if landscapes > 0 {
+                    dealt.push(card);
+                    if assign(&dealt, slots, false) {
+                        landscapes -= 1;
+                    } else {
+                        dealt.pop();
+                    }
+                }
+            }
+        }
         for card in stack {
             let full = config.kingdom.len() >= KINGDOM_PILES;
             if full && assign(&dealt, slots, true) {
@@ -156,6 +187,69 @@ pub const DEFAULT_SLOTS: [LandscapeSlot; 2] = [
     },
 ];
 
+/// Cards a dealt kingdom features: up to `kingdom` of its Kingdom piles and `landscapes`
+/// of its landscapes (in slots that take them) are dealt from the pool, besides the
+/// required ones, before the rest is dealt as usual.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeaturedPool {
+    /// Kingdom piles (by card, top card or randomizer) and landscapes a slot can take.
+    pub cards: Vec<Card>,
+    pub kingdom: u8,
+    pub landscapes: u8,
+    /// The preset it was made from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+}
+
+impl FeaturedPool {
+    pub const KINGDOM: u8 = 3;
+    pub const LANDSCAPES: u8 = 1;
+
+    /// A pool of `cards` dealing the default counts.
+    pub fn new(cards: Vec<Card>) -> FeaturedPool {
+        FeaturedPool {
+            cards,
+            kingdom: Self::KINGDOM,
+            landscapes: Self::LANDSCAPES,
+            preset: None,
+        }
+    }
+
+    /// The cards of `set` a pool can hold, but for those removed in second editions.
+    pub fn of_set(set: Set) -> impl Iterator<Item = Card> {
+        Card::in_set(set).filter(|&c| FeaturedPool::takes(c) && !c.def().removed)
+    }
+
+    /// Whether a pool can hold `card`: an implemented Kingdom pile, or a landscape a slot
+    /// can be dealt.
+    pub fn takes(card: Card) -> bool {
+        !card.def().unimplemented && (card.def().kingdom || SLOT_KINDS.contains(&card.kind()))
+    }
+
+    /// Refuses a pool no kingdom can be dealt around. The deal checks the landscapes
+    /// against its slots.
+    pub fn check(&self) -> Result<(), SetupError> {
+        if self.cards.is_empty() {
+            return Err(SetupError::EmptyPool);
+        }
+        if usize::from(self.kingdom) > KINGDOM_PILES {
+            return Err(SetupError::FeaturedPiles(self.kingdom));
+        }
+        for (i, &card) in self.cards.iter().enumerate() {
+            if card.def().unimplemented {
+                return Err(SetupError::Unimplemented(card));
+            }
+            if !FeaturedPool::takes(card) {
+                return Err(SetupError::NotFeaturable(card));
+            }
+            if self.cards[..i].contains(&card) {
+                return Err(SetupError::Duplicate(card));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What a kingdom is dealt from and must contain.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DealRules {
@@ -171,6 +265,9 @@ pub struct DealRules {
     pub slots: Option<Vec<LandscapeSlot>>,
     /// Never dealt at random.
     pub banned: Vec<Card>,
+    /// Cards some of the kingdom is dealt from first.
+    #[serde(default)]
+    pub featured: Option<FeaturedPool>,
 }
 
 /// A place for one random landscape.
@@ -234,6 +331,17 @@ pub enum SetupError {
     UnusedChoice(Card),
     #[error("a game has at most {MAX_PILES} piles, Supply and non-Supply")]
     TooManyPiles,
+    #[error("a featured pool names at least one card")]
+    EmptyPool,
+    #[error(
+        "{0} can't be featured: a pool holds Kingdom piles, Events, Landmarks, Projects, Ways \
+         and Traits"
+    )]
+    NotFeaturable(Card),
+    #[error(
+        "a kingdom has {KINGDOM_PILES} Kingdom piles, too few to deal {0} from a featured pool"
+    )]
+    FeaturedPiles(u8),
 }
 
 /// The most piles setup makes: what joins mid-game (Divine Wind's new Kingdom piles and
@@ -268,6 +376,9 @@ pub(crate) fn build_with(
     let n = config.players;
     if !(2..=6).contains(&n) {
         return Err(SetupError::PlayerCount(n));
+    }
+    if let Some(featured) = &config.featured {
+        featured.check()?;
     }
     for (i, card) in config.kingdom.iter().enumerate() {
         if card.def().unimplemented {

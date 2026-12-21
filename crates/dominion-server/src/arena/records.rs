@@ -125,6 +125,7 @@ impl Arena {
             seed,
             info,
             setup,
+            featured,
             emptied,
             activity,
         } = ended;
@@ -212,6 +213,7 @@ impl Arena {
                 kingdom: info.kingdom.clone(),
                 landscapes: info.landscapes.clone(),
                 others: setup,
+                featured,
                 emptied,
                 players,
                 seed: Some(seed),
@@ -788,6 +790,7 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
         kingdom: record.kingdom,
         landscapes: record.landscapes,
         others: record.others,
+        featured: record.featured,
         emptied: record.emptied,
         players: (record.players.into_iter())
             .map(|p| {

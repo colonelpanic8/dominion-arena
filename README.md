@@ -388,12 +388,13 @@ waiting for snapshot recovery) or 500.
 | Route | Body | Returns |
 | --- | --- | --- |
 | `GET /api/cards` | | every card-shaped object as printed |
+| `GET /api/presets` | | `[{name, about, cards, kingdom, landscapes}]`: the featured-pool presets (see "Featured pools") |
 | `GET /api/settings` | | the web client's settings: `{webAnimations, webAnimationSpeed, webMoveKingdom, webConfirmSingle, webBackground, webSounds, webVolume, bannedCards, registration, guests}`; `bannedCards` is the asker's own list once they have set one |
 | `PUT /api/settings/banned-cards` | `["Witch", ...]` | the settings, after replacing the asker's Banned cards list (signed in) |
 | `PUT /api/settings/allowed-cards` | `["Base", "Moat", ...]` | the settings, after replacing the asker's Allowed cards list (signed in; a set's name stands for its Kingdom piles and landscapes; `[]` allows every card) |
 | `GET /api/games[?id=G][&running=true]` | | the games (only game `G`, only those still running), as `list_games` gives them, with `joined` (per seat, whether its token has been used since the server started), `source` (`direct`, `table`, `automatch`), `rated`, `watchable`, `users` (per seat, the account playing it), `agents` (per seat, the server's agent playing it) and, while it runs, `progress`: `{player, turn, phase, seats}`, the seat whose turn it is, its turn number and phase, and in a watchable game per seat its `vp` if the game ended now and the cards it `owned` by name |
 | `POST /api/games` | `create_game`'s arguments, including optional `agents` (profile name or `null` per seat) | 201, the game id and tokens for seats without agents |
-| `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, landscapes?, slots?, banned?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
+| `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, landscapes?, slots?, banned?, featured?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
 | `GET /api/seat` | | `{gameId, seat, name}` of the token |
 | `GET /api/games/{id}/view[?logFrom=N]` | | `{view, version, deciding, table, undos, canUndo, undo, meta}`; with `logFrom`, the log from entry N. `table` holds what the graphical table draws beside the view: each player's cards in play in the order played and the top of their discard pile, as far as the seat may see them. `undos` counts the undos done: when it changes, the log may differ from what was held at any entry. `canUndo`: the seat may ask to take back its last answer now. `undo`: `{rule, request?, refusedBy?}`, the game's rule (`off`, `ask`, `free`), the undo waiting to be allowed (`{by, answers, waiting}`: the seat asking, how many answers it takes back, the seats yet to allow it), and the seat that refused the viewer's last request. `meta`: `{source, rated, voided?, watchable, timed, users, connected, forfeitAt?, clock?, watchers, ended?, now}` (`now`: the server's clock, to read `forfeitAt` and `clock` against; `clock`: see "Chess clocks") |
 | `POST /api/games/{id}/answer` | `{decision, indices}` or `{decision, name}` | the same, after it |
@@ -450,6 +451,32 @@ in `banned` are never dealt. Creating a game with the result's `kingdom`, `lands
 `seed` sets up exactly that kingdom, and `sets` alone with a seed deals what
 `POST /api/games` deals from those sets with that seed.
 
+**Featured pools.** `featured: {preset?, cards?, kingdom?, landscapes?}` deals some of the kingdom
+from a pool of cards chosen for it, to play games built around a few cards (a new
+expansion's previews, a set to learn). `cards` names Kingdom piles and landscapes that a
+slot can be dealt (Events, Landmarks, Projects, Ways, Traits); a set's name stands for
+all of its implemented ones but those removed in second editions (`"Arcana"`: the five
+Kingdom cards and three Projects previewed so far). After the required cards and `fromSets`, `kingdom`
+random piles of the pool (default 3, at most 10) and `landscapes` of its landscapes
+(default 1, at most the number of `slots`, each going to a slot that takes it) are dealt
+from it, then the rest as usual, so a featured card is never dealt twice and may also
+come up among the rest. A pool smaller than its counts deals what it has; `0` deals none
+of that kind. Banned cards are never dealt from it. The same rules and seed deal the same
+kingdom. The pool is kept with the game and shown with it in History. A featured pool
+changes nothing about rating: a table's game is rated as its `rated` rule says, as with a
+kingdom chosen by hand.
+
+A preset is a featured pool the server offers by name (`GET /api/presets` lists them):
+`featured: {"preset": "Arcana Preview"}` is its cards and counts, any `cards` given are
+added to them, and `kingdom` or `landscapes` given replace its own. An unknown name is
+refused. A preset's cards are read from the card data when it is used, so a card
+implemented later joins it. The game's record keeps the preset's name beside the cards
+and counts it dealt, and History names it. The one preset:
+
+- **Arcana Preview**: Arcana's implemented Kingdom cards and Projects (not the cards only
+  named so far), dealing 3 Kingdom piles and 1 Project, as dominion.games' preview games
+  do.
+
 `/assets/` serves the asset cache (`assets_dir`), then the web client's own bundled files
 (`web_dir/assets`), and every other path the built web client (`web_dir`, falling back to
 its `index.html`); without a cache, `/assets/manifest.json` is 204 No Content. These
@@ -478,8 +505,9 @@ Games made by `create_game` / `POST /api/games` stay what they were: their seats
 played by token, by whoever holds it. The lobby makes games between accounts:
 
 - **Tables.** A host creates a table with its rules (`TableSpec`: what `POST /api/deal`
-  takes, plus `colonies`, `shelters`, `turnLimit`, `randomizeOrder`, `respectBanned`,
-  `rated`, `watchable`, `timed`, `clock`, `undo`: `off`, `ask` or `free`) and its seats: open ones anyone signed in may take, and
+  takes but `banned` and `seed`, `featured` among it, plus `colonies`, `shelters`,
+  `turnLimit`, `randomizeOrder`, `respectBanned`, `rated`, `watchable`, `timed`, `clock`,
+  `undo`: `off`, `ask` or `free`) and its seats: open ones anyone signed in may take, and
   token seats, which the host fills by handing out the seat's token once the game starts
   (a second player at the same screen, an agent without an account). The host changes
   the rules and the seats; changed rules make everyone unready. The game starts once no
@@ -739,6 +767,10 @@ conversation, the notes it wrote among it. The game's history says who shared a 
 away, and "with" the account's name beside an agent whose seat that account held.
 
 #### Briefs, debriefs and reports
+
+`create_game` and `new_game` take a featured pool (`featured`, see "Featured pools"). With
+one, `create_game`'s `kingdom` and `landscapes` are cards the kingdom must have, as at a
+table, and the rest is dealt from `sets`, so the pool is kept with the game.
 
 To run games between agents and learn from them, `create_game` also takes:
 
@@ -1547,7 +1579,13 @@ slots (cards you require, a random card from one set, or left to chance) with th
 kingdom written out under them, the landscape slots (each set to the kinds it may be
 dealt, or emptied), the expansions random cards come from, Colonies and Shelters
 (Random, Yes, No), whether the players' Banned cards lists apply, a turn limit, and
-whether the game is rated, may be watched and is timed. "Select Kingdom Cards" opens
+whether the game is rated, may be watched and is timed. Featured cards, in Game
+Options, is the table's featured pool (see "Featured pools"): cards added by name (Enter
+adds a typed list of card and set names, each the best match) or a whole set from "Add a
+set…", each removable, or a preset from "Preset…" (its cards and counts, editable after;
+editing its cards makes it a pool of its own), and how many Kingdom and landscape slots
+are dealt from it (3 and 1 to start); it says when the pool holds fewer than those, and Randomize, which deals the
+pool, empties it. "Select Kingdom Cards" opens
 dominion.games' card selector: the expansions, a search (Enter adds a typed list,
 `smithy, witch, Colonies` as the table writes it), Replay Last Kingdom, and Randomize,
 which deals the random slots at once (`POST /api/deal`) so the kingdom can be changed

@@ -714,7 +714,7 @@ impl Session {
     }
 
     #[tool(
-        description = "dominion/play@1: create a game, join seat 0, return its full view and all secret seat tokens. players defaults to 2. Arena has no automatic bot opponents: bots must be 0 (default); other seats need agents with their tokens. For explicit registered house-agent profiles use create_game instead. kingdom/landscapes are required inclusions, filled randomly. Extras: sets, names, seed, turn_limit, colonies, shelters, watchable (false makes the game private; anyone may watch otherwise). Never replaces or resigns your previous game."
+        description = "dominion/play@1: create a game, join seat 0, return its full view and all secret seat tokens. players defaults to 2. Arena has no automatic bot opponents: bots must be 0 (default); other seats need agents with their tokens. For explicit registered house-agent profiles use create_game instead. kingdom/landscapes are required inclusions, filled randomly. Extras: sets, names, seed, turn_limit, colonies, shelters, watchable (false makes the game private; anyone may watch otherwise), featured ({preset?, cards?, kingdom?, landscapes?}: deal `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, card or set names, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\", `cards` adding to it and counts given overriding it; GET /api/presets lists them). Never replaces or resigns your previous game."
     )]
     async fn new_game(
         &self,
@@ -727,19 +727,27 @@ impl Session {
         }
         let dealt = match crate::hub::deal(&dominion_protocol::api::DealRequest {
             players: p.players.unwrap_or(2),
-            kingdom: p.kingdom,
-            landscapes: p.landscapes,
-            sets: p.sets,
+            kingdom: p.kingdom.clone(),
+            landscapes: p.landscapes.clone(),
+            sets: p.sets.clone(),
+            featured: p.featured.clone(),
             seed: p.seed,
             ..Default::default()
         }) {
             Ok(dealt) => dealt,
             Err(e) => return Ok(failure(format!("REFUSED: {e}"))),
         };
+        // A featured pool deals as it did above, and is kept with the game.
+        let (kingdom, landscapes, sets) = match p.featured {
+            Some(_) => (p.kingdom, p.landscapes, p.sets),
+            None => (dealt.kingdom, dealt.landscapes, vec![]),
+        };
         let request = NewGame {
             players: p.players.unwrap_or(2),
-            kingdom: dealt.kingdom,
-            landscapes: dealt.landscapes,
+            kingdom,
+            landscapes,
+            sets,
+            featured: p.featured,
             seed: Some(dealt.seed),
             names: p.names,
             turn_limit: p.turn_limit,
@@ -785,7 +793,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings (no undo). Returns the game id and secret tokens only for seats without agents."
+        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `featured` ({preset?, cards?, kingdom?, landscapes?}: a random kingdom deals `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, names of cards or sets, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\" (3 of Arcana's Kingdom cards and 1 of its Projects), `cards` adding to it and counts given overriding it; with it `kingdom` and `landscapes` are cards the kingdom must have, the rest dealt from `sets`), `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings (no undo). Returns the game id and secret tokens only for seats without agents."
     )]
     async fn create_game(
         &self,
@@ -1759,7 +1767,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Deal a random Dominion kingdom and landscapes matching the given constraints (`players`, `sets`, `kingdom`, `from_sets`, `landscapes`, `slots`, `banned`, `seed`) without creating a game."
+        description = "Deal a random Dominion kingdom and landscapes matching the given constraints (`players`, `sets`, `kingdom`, `from_sets`, `landscapes`, `slots`, `banned`, `featured`, `seed`) without creating a game. `featured` is {preset?, cards?, kingdom?, landscapes?}: up to `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes are dealt from `cards` (card or set names) first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\"."
     )]
     async fn deal_kingdom(
         &self,

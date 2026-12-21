@@ -52,8 +52,8 @@ pub use position::{
     SampledCards,
 };
 pub use setup::{
-    ANY_SLOT_KIND, DEFAULT_SLOTS, DealRules, GameConfig, KINGDOM_PILES, LandscapeSlot, SLOT_KINDS,
-    SetupError,
+    ANY_SLOT_KIND, DEFAULT_SLOTS, DealRules, FeaturedPool, GameConfig, KINGDOM_PILES,
+    LandscapeSlot, SLOT_KINDS, SetupError,
 };
 pub use trace::Trace;
 pub use trigger::{Occasion, Trigger};

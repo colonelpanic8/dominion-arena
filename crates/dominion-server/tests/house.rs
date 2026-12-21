@@ -1103,3 +1103,45 @@ fn leaderboard_visibility_follows_individual_agent_accounts_across_restarts() {
     ));
     assert_eq!(arena.leaderboard(&q).unwrap(), board);
 }
+
+#[test]
+fn a_rated_agent_game_takes_the_arcana_preview_preset() {
+    let arena = arena(0);
+    let _told = runner(&arena, &["GPT-6.3-Astra High", "Neon High"]);
+    let ada = register(&arena, "Ada");
+    let req: dominion_server::hub::NewGame = serde_json::from_value(serde_json::json!({
+        "players": 2,
+        "agents": ["GPT-6.3-Astra High", "Neon High"],
+        "rated": true,
+        "featured": {"preset": "Arcana Preview"},
+    }))
+    .unwrap();
+    let arcana = dominion_server::presets::Preset::find("Arcana Preview")
+        .unwrap()
+        .cards();
+    for _ in 0..10 {
+        let game = arena.create_game(Some(&ada), &req).unwrap().game_id;
+        assert!(arena.hub.meta(&game).unwrap().rated);
+        let summary = (arena.hub.list().into_iter())
+            .find(|g| g.game_id == game)
+            .unwrap();
+        let from_pool = |cards: &[String]| {
+            (cards.iter())
+                .filter_map(|c| dominion_engine::Card::from_name(c))
+                .filter(|c| arcana.contains(c))
+                .collect::<Vec<_>>()
+        };
+        let piles = from_pool(&summary.kingdom);
+        let landscapes = from_pool(&summary.landscapes);
+        assert!(
+            piles.len() >= 3 && piles.iter().all(|c| c.def().kingdom),
+            "{summary:?}"
+        );
+        assert!(
+            !landscapes.is_empty()
+                && (landscapes.iter()).all(|c| c.kind() == dominion_engine::Kind::Project),
+            "{summary:?}"
+        );
+        arena.hub.retire(&game).ok();
+    }
+}

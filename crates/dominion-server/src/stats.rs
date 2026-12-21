@@ -2112,6 +2112,7 @@ mod tests {
             ],
             landscapes: vec!["Alms".into(), "Way of the Pig".into(), "Museum".into()],
             others: vec![],
+            featured: None,
             emptied: emptied.iter().map(|s| (*s).into()).collect(),
             players,
             seed: Some(1),

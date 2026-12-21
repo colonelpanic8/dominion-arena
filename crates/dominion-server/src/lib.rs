@@ -24,6 +24,7 @@ mod model_control;
 pub mod official_host;
 pub mod online;
 pub mod openai;
+pub mod presets;
 pub mod rating;
 pub mod runner;
 pub mod setup_cards;
