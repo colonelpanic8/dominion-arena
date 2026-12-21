@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 mod usage;
-pub use usage::{ListCost, SeatUsage, UsageLedger, UsageRole, UsageTotals, usage_totals};
+pub use usage::{
+    BatchTotals, ListCost, SeatUsage, UsageLedger, UsageRole, UsageTotals, usage_totals,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -131,6 +133,42 @@ pub struct TranscriptInput {
     pub evaluation: Option<Evaluation>,
     #[serde(default, skip_serializing_if = "Usage::is_empty")]
     pub usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<BatchOutcome>,
+}
+
+/// The most answers a `step` queues after its first.
+pub const BATCH_QUEUE: u32 = 6;
+/// The longest reason a [`BatchOutcome`] keeps.
+pub const BATCH_REASON: usize = 200;
+
+/// How far a `step` that queued answers after its first went.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchOutcome {
+    /// Answers queued after the first.
+    pub queued: u32,
+    /// Queued answers made.
+    pub completed: u32,
+    /// Queued as `then_play` card names rather than `then` answers.
+    #[serde(default)]
+    pub shorthand: bool,
+    /// The server refused the whole step, so not even the first answer was made.
+    #[serde(default)]
+    pub refused: bool,
+    /// Why it was refused, or stopped before its last queued answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl BatchOutcome {
+    pub fn is_valid(&self) -> bool {
+        self.queued > 0
+            && self.queued <= BATCH_QUEUE
+            && self.completed <= self.queued
+            && !(self.refused && self.completed > 0)
+            && self.reason.as_ref().is_none_or(|r| r.len() <= BATCH_REASON)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

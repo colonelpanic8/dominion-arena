@@ -2515,6 +2515,7 @@ mod tests {
                         append: false,
                         text: "Astra starts turn 1".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                     TranscriptInput {
@@ -2526,6 +2527,7 @@ mod tests {
                         append: false,
                         text: "Open ".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                     TranscriptInput {
@@ -2537,6 +2539,7 @@ mod tests {
                         append: true,
                         text: "Village.".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                     TranscriptInput {
@@ -2548,6 +2551,7 @@ mod tests {
                         append: false,
                         text: "state {}".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                 ],
@@ -2567,6 +2571,7 @@ mod tests {
                     append: false,
                     text: "Secret plan for Neon.".into(),
                     evaluation: None,
+                    batch: None,
                     usage: Default::default(),
                 }],
             )

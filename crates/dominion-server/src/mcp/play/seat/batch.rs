@@ -19,6 +19,8 @@ pub(super) struct Batch<'a> {
     shorthand: bool,
     source: Option<String>,
     completed: Vec<String>,
+    /// The last log entry seen before each completed answer.
+    after: Vec<Option<usize>>,
     decisions: Vec<String>,
     successor: Option<String>,
     deadline: Instant,
@@ -176,6 +178,7 @@ impl<'a> Batch<'a> {
             shorthand,
             source,
             completed: vec![description],
+            after: vec![initial.log.last().map(|e| e.seq)],
             decisions: vec![],
             successor: None,
             deadline: Instant::now() + wait,
@@ -296,6 +299,7 @@ impl<'a> Batch<'a> {
             let expected: Vec<_> = options.iter().map(|o| o.label.clone()).collect();
             self.submit(seat, &answer, Some(&expected), None).await?;
             self.source = source(d, &options);
+            self.after.push(now.log.last().map(|e| e.seq));
             self.completed.push(if self.shorthand {
                 hand_play(options[0]).unwrap().to_owned()
             } else {
@@ -337,6 +341,7 @@ impl<'a> Batch<'a> {
             summary.push_str(&format!(" Wait failed: {why}."));
         }
         batch["decisions"] = json!(self.decisions);
+        batch["after"] = json!(self.after);
         batch["stopped"] = json!(stopped);
         let mut result = match play.seat.observe() {
             Ok(Some((seat, now))) if seat == *self.seat => {

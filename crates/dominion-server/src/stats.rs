@@ -1722,7 +1722,9 @@ fn add_usage(usage: &mut UsageStats, game: &PastGame, seat: Option<u8>) {
             group.games += 1;
         }
         group.totals.merge(row.totals);
+        group.batching.merge(&row.batching);
         usage.all.totals.merge(row.totals);
+        usage.all.batching.merge(&row.batching);
     }
     if !seen.is_empty() {
         usage.all.games += 1;
@@ -2158,6 +2160,7 @@ mod tests {
         let row = |seat, role, output| SeatUsage {
             seat,
             role,
+            batching: Default::default(),
             model: "shared".into(),
             totals: UsageTotals {
                 output,

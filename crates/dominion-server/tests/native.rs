@@ -1093,6 +1093,7 @@ async fn history_and_stats_include_late_public_usage_once_and_exclude_private_ga
             append: false,
             text: "move".into(),
             evaluation: None,
+            batch: None,
             usage: Usage {
                 samples: vec![TokenUsage {
                     model: "example".into(),
@@ -1153,6 +1154,7 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     let input = TranscriptInput {
         usage: Default::default(),
         evaluation: None,
+        batch: None,
         attempt: "attempt-1".into(),
         offset: 1,
         time: 10,
