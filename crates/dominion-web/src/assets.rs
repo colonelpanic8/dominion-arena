@@ -211,10 +211,14 @@ pub fn use_provide_assets() -> Signal<Rc<AssetDb>> {
 mod imp {
     use dominion_protocol::assets::Manifest;
     use gloo_net::http::Request;
+    use web_sys::RequestCache;
 
     /// `Ok(None)`: the server has no cache.
     pub async fn manifest() -> Result<Option<Manifest>, ()> {
+        // Force revalidation so browsers that cached an older manifest as immutable still
+        // pick up a newly synced one.
         let resp = Request::get("/assets/manifest.json")
+            .cache(RequestCache::NoCache)
             .send()
             .await
             .map_err(|_| ())?;
