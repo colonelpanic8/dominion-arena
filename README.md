@@ -74,7 +74,10 @@ dominion.games client is read with that client's card list, from `online_cache_d
 Leaderboard tab's dominion.games pane shows dominion.games' own leaderboard
 (`GET /api/online/leaderboard?type=2p|3p|2p-blitz|3p-blitz`, public), asked of the first
 connected account (the primary first) at most every 10 minutes; when dominion.games
-doesn't answer, the last board read is served with the time it was read. Its
+doesn't answer, the last board read is served with the time it was read. The MCP
+tools `official_leaderboard` (that board, filtered by name and paged) and
+`official_rating` (a hosted account's `GET /api/online/<id>/rating`) read through the
+same caches. Its
 account setup, cache, state, reconnect rules, and current limitations are in
 [the official-backend guide](crates/dominion-online/README.md). Arena's hosted
 engine and existing APIs remain available through `dominion serve`.

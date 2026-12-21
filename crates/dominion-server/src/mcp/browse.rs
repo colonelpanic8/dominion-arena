@@ -1,10 +1,11 @@
 //! Browsing, analytics, catalog, lobby, and chat MCP tools:
 //! `game_history`, `leaderboard`, `player_profile`, `head_to_head`,
-//! `global_stats`, `player_stats`, `list_cards`, `deal_kingdom`,
+//! `global_stats`, `player_stats`, `official_leaderboard`, `official_rating`,
+//! `list_cards`, `deal_kingdom`,
 //! `lobby_state`, `my_games`, `table_info`, `chat_log`, and `send_chat`.
 
 use dominion_engine::Card;
-use dominion_protocol::api::Dealt;
+use dominion_protocol::api::{Dealt, OnlineLeaderboard, OnlineRating, OnlineRatingType};
 use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
     Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
@@ -92,6 +93,57 @@ impl LeaderboardParams {
             only: self.only,
         }
     }
+}
+
+/// One of dominion.games' ratings, as `/api/online/...?type=` names them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, schemars::JsonSchema)]
+pub enum RatingTypeParam {
+    #[default]
+    #[serde(rename = "2p")]
+    TwoPlayer,
+    #[serde(rename = "3p")]
+    ThreePlayer,
+    #[serde(rename = "2p-blitz")]
+    TwoPlayerBlitz,
+    #[serde(rename = "3p-blitz")]
+    ThreePlayerBlitz,
+}
+
+impl From<RatingTypeParam> for OnlineRatingType {
+    fn from(t: RatingTypeParam) -> Self {
+        match t {
+            RatingTypeParam::TwoPlayer => Self::TwoPlayer,
+            RatingTypeParam::ThreePlayer => Self::ThreePlayer,
+            RatingTypeParam::TwoPlayerBlitz => Self::TwoPlayerBlitz,
+            RatingTypeParam::ThreePlayerBlitz => Self::ThreePlayerBlitz,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfficialLeaderboardParams {
+    /// `"2p"` (default), `"3p"`, `"2p-blitz"` or `"3p-blitz"`.
+    #[serde(default)]
+    pub rating_type: RatingTypeParam,
+    /// Only players whose name contains this (case-insensitive).
+    pub name: Option<String>,
+    /// Skip this many of the matching players.
+    #[serde(default)]
+    pub offset: usize,
+    /// Maximum players to return (default 50).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfficialRatingParams {
+    /// The hosted official account: its id or its dominion.games name. Omit for the
+    /// primary account.
+    pub account: Option<String>,
+    /// `"2p"` (default), `"3p"`, `"2p-blitz"` or `"3p-blitz"`.
+    #[serde(default)]
+    pub rating_type: RatingTypeParam,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -373,6 +425,126 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
         );
     }
     let value = serde_json::to_value(board).expect("Leaderboard serializes");
+    (value, text)
+}
+
+fn rating_type_name(t: OnlineRatingType) -> String {
+    serde_json::to_value(t)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+/// dominion.games' leaderboard: the players matching `p`'s name filter, paged. The value
+/// is the leaderboard with only that page of players, plus how many matched (`total`).
+pub fn render_official_leaderboard(
+    board: &OnlineLeaderboard,
+    p: &OfficialLeaderboardParams,
+) -> (Value, String) {
+    let needle = p.name.as_deref().map(str::to_lowercase);
+    let matching: Vec<_> = (board.players.iter())
+        .filter(|l| {
+            needle
+                .as_deref()
+                .is_none_or(|n| l.name.to_lowercase().contains(n))
+        })
+        .collect();
+    let total = matching.len();
+    let page: Vec<_> = (matching.into_iter())
+        .skip(p.offset)
+        .take(p.limit.unwrap_or(50))
+        .cloned()
+        .collect();
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "DOMINION.GAMES LEADERBOARD {} ({} of {total} players from {})",
+        rating_type_name(board.rating_type),
+        page.len(),
+        p.offset,
+    );
+    for l in &page {
+        let rank = l.rank.map_or("-".into(), |r| format!("#{r}"));
+        let _ = writeln!(
+            text,
+            "  {rank:<6} {:<24} level {:>5.2} ({:+.2})  skill {:.1} ±{:.1}  {}g ({}W-{}L-{}T){}",
+            l.name,
+            l.level,
+            l.level_change,
+            l.skill,
+            l.deviation,
+            l.games,
+            l.wins,
+            l.losses,
+            l.ties,
+            if l.hosted { " [hosted]" } else { "" },
+        );
+    }
+    let mut value = serde_json::to_value(OnlineLeaderboard {
+        players: page,
+        ..board.clone()
+    })
+    .expect("OnlineLeaderboard serializes");
+    value["total"] = json!(total);
+    (value, text)
+}
+
+pub fn render_official_rating(r: &OnlineRating) -> (Value, String) {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "{} on dominion.games, {}: level {:.2}{} (skill {:.1} ±{:.1}, n={}){}",
+        r.account,
+        rating_type_name(r.rating_type),
+        r.level,
+        if r.provisional { " provisional" } else { "" },
+        r.skill,
+        r.deviation,
+        r.games,
+        r.rank.map_or(String::new(), |n| format!(", rank #{n}")),
+    );
+    let _ = writeln!(
+        text,
+        "  record {}W-{}L-{}T  best level {:.2}{}  best streaks: {} wins, {} losses",
+        r.wins,
+        r.losses,
+        r.ties,
+        r.best_level,
+        r.best_rank
+            .map_or(String::new(), |n| format!(", best rank #{n}")),
+        r.best_win_streak,
+        r.best_loss_streak,
+    );
+    if let Some(period) = &r.period {
+        let _ = writeln!(
+            text,
+            "  open period: {} games vs {} opponents, score {:.1} (expected {:.1}), from level {:.2}",
+            period.results,
+            period.distinct_opponents,
+            period.score,
+            period.expected_score,
+            period.start_level,
+        );
+    }
+    if !r.results.is_empty() {
+        let _ = writeln!(text, "  recent games (newest first):");
+        for g in r.results.iter().take(15) {
+            let opponents: Vec<_> = g.opponents.iter().map(|o| o.name.as_str()).collect();
+            let _ = writeln!(
+                text,
+                "    {} {:?} vs {} score {} (level {:.2} vs {:.2}, expected {:.2}){}",
+                g.game,
+                g.outcome,
+                opponents.join(", "),
+                g.score,
+                g.level,
+                g.opponent_level,
+                g.expected_score,
+                if g.rated { "" } else { " unrated" },
+            );
+        }
+    }
+    let value = serde_json::to_value(r).expect("OnlineRating serializes");
     (value, text)
 }
 
