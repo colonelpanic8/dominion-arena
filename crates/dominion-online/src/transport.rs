@@ -84,7 +84,7 @@ impl Failure {
             .get(usize::try_from(id).unwrap_or(usize::MAX))
             .ok_or_else(|| Error::Unsupported(format!("failure ordinal {id}")))?;
         let card = r.int()?;
-        if !(-1..881).contains(&card) {
+        if !(-1..r.limits().card_names).contains(&card) {
             return Err(Error::Protocol("invalid failure card".into()));
         }
         Ok(Self {
@@ -241,7 +241,11 @@ impl Decoder {
         result
     }
     fn decode_inner(&mut self, bytes: &[u8]) -> Result<Vec<Message>> {
-        let mut r = Reader::new(bytes);
+        let mut r = if self.live {
+            Reader::live(bytes)
+        } else {
+            Reader::new(bytes)
+        };
         let mut out = Vec::new();
         while r.remaining() > 0 {
             let counter = r.int()?;
@@ -260,7 +264,7 @@ impl Decoder {
                 r.finish()?;
                 break;
             }
-            let message = parse_message_for(&mut r, self.live)?;
+            let message = parse_message(&mut r)?;
             if self.live && matches!(message, Message::Login(_)) {
                 let _muted_until_millis = r.long()?;
                 let _league_division = r.string()?;
@@ -282,9 +286,6 @@ fn checked(r: &mut Reader<'_>, n: i32, name: &str) -> Result<i32> {
     }
 }
 pub(crate) fn parse_message(r: &mut Reader<'_>) -> Result<Message> {
-    parse_message_for(r, false)
-}
-fn parse_message_for(r: &mut Reader<'_>, live: bool) -> Result<Message> {
     Ok(match r.int()? {
         0 => Message::Chat {
             receiver: r.string()?,
@@ -397,10 +398,10 @@ fn parse_message_for(r: &mut Reader<'_>, live: bool) -> Result<Message> {
         },
         45 => Message::AnimationCompensation,
         opcode @ (17 | 18 | 21 | 23..=25 | 30 | 31 | 42 | 46..=61) => {
-            Message::Ancillary(ancillary::Message::parse_for(opcode, r, live)?)
+            Message::Ancillary(ancillary::Message::parse(opcode, r)?)
         }
-        opcode @ (62 | 63) if live => {
-            Message::Ancillary(ancillary::Message::parse_for(opcode, r, live)?)
+        opcode @ (62 | 63) if r.is_live() => {
+            Message::Ancillary(ancillary::Message::parse(opcode, r)?)
         }
         x => return Err(Error::Unsupported(format!("server opcode {x}"))),
     })
@@ -995,8 +996,7 @@ mod tests {
 
         for end in 0..profiles_payload.len() {
             assert!(
-                ancillary::Message::parse_for(60, &mut Reader::new(&profiles_payload[..end]), true)
-                    .is_err()
+                ancillary::Message::parse(60, &mut Reader::live(&profiles_payload[..end])).is_err()
             );
         }
 
@@ -1016,10 +1016,7 @@ mod tests {
         let cmp_payload = cmp_payload.finish();
 
         for end in 0..cmp_payload.len() {
-            assert!(
-                ancillary::Message::parse_for(61, &mut Reader::new(&cmp_payload[..end]), true)
-                    .is_err()
-            );
+            assert!(ancillary::Message::parse(61, &mut Reader::live(&cmp_payload[..end])).is_err());
         }
 
         let mut frame = packet(0, 60);
@@ -1285,7 +1282,7 @@ mod coverage_tests {
 
         for opcode in 0_i32..64 {
             let bytes = opcode.to_be_bytes();
-            let result = parse_message_for(&mut Reader::new(&bytes), true);
+            let result = parse_message(&mut Reader::live(&bytes));
             if let Err(error) = result {
                 assert!(
                     !error.to_string().contains("server opcode"),
@@ -1295,7 +1292,7 @@ mod coverage_tests {
         }
         let bytes = 64_i32.to_be_bytes();
         assert!(
-            parse_message_for(&mut Reader::new(&bytes), true)
+            parse_message(&mut Reader::live(&bytes))
                 .unwrap_err()
                 .to_string()
                 .contains("server opcode 64")

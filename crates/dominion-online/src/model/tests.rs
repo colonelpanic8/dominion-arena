@@ -1,5 +1,5 @@
 use super::*;
-use crate::wire::Writer;
+use crate::wire::{Limits, Writer};
 
 fn ints(w: &mut Writer, values: &[i32]) {
     w.ints(values);
@@ -307,18 +307,99 @@ fn rejects_truncation_and_unknown_discriminants() {
         w.int(value);
     }
     assert!(Event::parse(&mut Reader::new(&w.finish())).is_err());
-    let mut w = Writer::new();
-    w.int(17);
-    w.int(0);
-    w.int(881);
-    assert!(Event::parse(&mut Reader::new(&w.finish())).is_err());
-    let mut w = Writer::new();
-    w.int(8);
-    w.int(0);
-    w.int(0);
-    w.int(35);
-    w.int(0);
-    assert!(Event::parse(&mut Reader::new(&w.finish())).is_err());
+}
+#[test]
+fn ordinals_are_bounded_by_the_client_decoded() {
+    type Write = fn(&mut Writer, i32);
+    type Parse = fn(&mut Reader<'_>) -> Result<()>;
+    type Limit = fn(&Limits) -> i32;
+    fn event(r: &mut Reader<'_>) -> Result<()> {
+        Event::parse(r).map(drop)
+    }
+    let cases: [(Write, Parse, Limit); 6] = [
+        (
+            |w, v| {
+                w.int(17);
+                w.int(0);
+                w.int(v);
+            },
+            event,
+            |l| l.card_names,
+        ),
+        (
+            |w, v| {
+                w.int(8);
+                w.int(0);
+                w.int(0);
+                w.int(v);
+                w.int(0);
+            },
+            event,
+            |l| l.zone_names,
+        ),
+        (
+            |w, v| {
+                w.int(18);
+                ints(w, &[]);
+                ints(w, &[v]);
+                ints(w, &[]);
+            },
+            event,
+            |l| l.types,
+        ),
+        (
+            |w, v| {
+                w.int(0);
+                w.int(0);
+                w.int(1);
+                ints(w, &[]);
+                ints(w, &[]);
+                w.int(v);
+                w.int(0);
+            },
+            event,
+            |l| l.movement_types,
+        ),
+        (
+            |w, v| {
+                w.int(v);
+                w.int(0);
+                w.int(0);
+            },
+            |r| LogEntry::parse_named(r).map(drop),
+            |l| l.log_entry_names,
+        ),
+        (
+            |w, v| {
+                w.int(1);
+                w.int(v);
+                w.long(0);
+                w.boolean(false);
+                w.int(0);
+            },
+            |r| TimerSettings::parse(r).map(drop),
+            |l| l.time_settings_parameters,
+        ),
+    ];
+    for (write, parse, limit) in cases {
+        let parses = |value, live| {
+            let mut w = Writer::new();
+            write(&mut w, value);
+            let bytes = w.finish();
+            let mut r = if live {
+                Reader::live(&bytes)
+            } else {
+                Reader::new(&bytes)
+            };
+            parse(&mut r).and_then(|()| r.finish()).is_ok()
+        };
+        let (pinned, live) = (limit(&Limits::PINNED), limit(&Limits::LIVE));
+        assert!(parses(pinned - 1, false));
+        assert!(!parses(pinned, false));
+        assert!(parses(pinned, true));
+        assert!(parses(live - 1, true));
+        assert!(!parses(live, true));
+    }
 }
 #[test]
 fn log_ticker_and_result_preserve_typed_payloads() {
@@ -372,6 +453,49 @@ fn log_ticker_and_result_preserve_typed_payloads() {
     let result = GameResult::parse(&mut r).unwrap();
     r.finish().unwrap();
     assert_eq!(result.players[0].score.parts[0].points, 7);
+}
+
+#[test]
+fn live_game_results_carry_placed_cubes() {
+    let result = |cubes: Option<&[i32]>| {
+        let mut w = Writer::new();
+        w.long(9);
+        w.long(10);
+        w.int(-1);
+        ints(&mut w, &[2]);
+        w.int(2);
+        for player in [0, 1] {
+            w.int(player);
+            w.int(player + 1);
+            w.int(3);
+            w.int(14);
+            w.int(0);
+            w.int(0);
+            w.int(-1);
+            w.int(-1);
+            if let Some(cubes) = cubes {
+                ints(&mut w, cubes);
+            }
+        }
+        w.boolean(false);
+        w.finish()
+    };
+    let parse = |bytes: &[u8], live| {
+        let mut r = if live {
+            Reader::live(bytes)
+        } else {
+            Reader::new(bytes)
+        };
+        GameResult::parse(&mut r).and_then(|result| r.finish().map(|()| result))
+    };
+    let pinned = parse(&result(None), false).unwrap();
+    assert_eq!(pinned.players.len(), 2);
+    let cards = Limits::LIVE.card_names;
+    let live = result(Some(&[cards - 1]));
+    assert_eq!(parse(&live, true).unwrap(), pinned);
+    assert!(parse(&live, false).is_err());
+    assert!(parse(&result(None), true).is_err());
+    assert!(parse(&result(Some(&[cards])), true).is_err());
 }
 
 #[test]

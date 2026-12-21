@@ -11,10 +11,23 @@ fn ordinal(r: &mut Reader<'_>, n: i32, name: &str) -> Result<i32> {
     Ok(value)
 }
 fn card_name(r: &mut Reader<'_>) -> Result<i32> {
-    ordinal(r, 881, "CardNames")
+    let n = r.limits().card_names;
+    ordinal(r, n, "CardNames")
+}
+fn type_name(r: &mut Reader<'_>) -> Result<i32> {
+    let n = r.limits().types;
+    ordinal(r, n, "Types")
+}
+fn zone_name(r: &mut Reader<'_>) -> Result<i32> {
+    let n = r.limits().zone_names;
+    ordinal(r, n, "ZoneNames")
+}
+fn movement_type(r: &mut Reader<'_>) -> Result<i32> {
+    let n = r.limits().movement_types;
+    ordinal(r, n, "MovementTypes")
 }
 fn types(r: &mut Reader<'_>) -> Result<Vec<i32>> {
-    list(r, |r| ordinal(r, 48, "Types"))
+    list(r, type_name)
 }
 fn names(r: &mut Reader<'_>) -> Result<Vec<i32>> {
     list(r, card_name)
@@ -37,8 +50,8 @@ fn same_lengths(name: &str, expected: usize, lengths: &[usize]) -> Result<()> {
     }
     Ok(())
 }
-fn int_map(r: &mut Reader<'_>, bound: i32, name: &str) -> Result<Vec<(i32, i32)>> {
-    list(r, |r| Ok((ordinal(r, bound, name)?, r.int()?)))
+fn int_map(r: &mut Reader<'_>, key: fn(&mut Reader<'_>) -> Result<i32>) -> Result<Vec<(i32, i32)>> {
+    list(r, |r| Ok((key(r)?, r.int()?)))
 }
 macro_rules! raw {
     ($name:ident { $($field:ident : $ty:ty = $read:expr),* $(,)? }) => {
@@ -110,11 +123,11 @@ raw!(Cost {
 });
 raw!(CostReduction {
     generic:i32=Reader::int,
-    by_type:Vec<(i32,i32)>=|r| int_map(r,48,"Types"),
-    by_card:Vec<(i32,i32)>=|r| int_map(r,881,"CardNames"),
+    by_type:Vec<(i32,i32)>=|r| int_map(r,type_name),
+    by_card:Vec<(i32,i32)>=|r| int_map(r,card_name),
     cost_override:Vec<(i32,Cost)>=|r| list(r,|r| Ok((card_name(r)?,Cost::parse(r)?))),
 });
-raw!(CardMove { from_zone:i32=Reader::int, to_zone:i32=Reader::int, before:Vec<i32>=Reader::ints, after:Vec<i32>=Reader::ints, movement_type:i32=|r| ordinal(r,25,"MovementTypes"), animation_class:i32=|r| ordinal(r,7,"AnimationClassIds") });
+raw!(CardMove { from_zone:i32=Reader::int, to_zone:i32=Reader::int, before:Vec<i32>=Reader::ints, after:Vec<i32>=Reader::ints, movement_type:i32=movement_type, animation_class:i32=|r| ordinal(r,7,"AnimationClassIds") });
 raw!(CounterChange {
     index: i32 = Reader::int,
     new_value: i32 = Reader::int
@@ -136,7 +149,7 @@ raw!(TokenChange {
 raw!(ZoneCreated {
     index: i32 = Reader::int,
     owner: i32 = Reader::int,
-    kind: i32 = |r| ordinal(r, 35, "ZoneNames"),
+    kind: i32 = zone_name,
     created_by: i32 = Reader::int
 });
 raw!(ZoneDestroyed {
@@ -180,7 +193,11 @@ raw!(AutoplaySetting {
     card_name: i32 = card_name,
     value: i32 = Reader::int
 });
-raw!(TimerSettings { settings:Vec<(i32,i64)>=|r| list(r,|r| Ok((ordinal(r,29,"TimeSettingsParameters")?,r.long()?))), force_resign:bool=Reader::boolean, preset:i32=|r| ordinal(r,8,"TimerPresetOptions") });
+fn time_setting(r: &mut Reader<'_>) -> Result<(i32, i64)> {
+    let n = r.limits().time_settings_parameters;
+    Ok((ordinal(r, n, "TimeSettingsParameters")?, r.long()?))
+}
+raw!(TimerSettings { settings:Vec<(i32,i64)>=|r| list(r,time_setting), force_resign:bool=Reader::boolean, preset:i32=|r| ordinal(r,8,"TimerPresetOptions") });
 raw!(TableOptions {
     players_see_spectator_chat: bool = Reader::boolean,
     timer_settings: TimerSettings = TimerSettings::parse
@@ -231,7 +248,7 @@ impl GameState {
             }
         }
         let indices = r.ints()?;
-        let kinds = list(r, |r| ordinal(r, 35, "ZoneNames"))?;
+        let kinds = list(r, zone_name)?;
         let zone_names = names(r)?;
         let owners = r.ints()?;
         let members = list(r, |r| r.ints())?;
@@ -421,8 +438,9 @@ impl LogEntry {
         }
     }
     fn parse_named(r: &mut Reader<'_>) -> Result<Self> {
+        let names = r.limits().log_entry_names;
         Ok(Self::Named {
-            name: ordinal(r, 244, "LogEntryNames")?,
+            name: ordinal(r, names, "LogEntryNames")?,
             depth: r.int()?,
             arguments: list(r, LogArgument::parse)?,
         })
@@ -468,7 +486,18 @@ fn optional_ordinal(r: &mut Reader<'_>, bound: i32, name: &str) -> Result<Option
     }
 }
 raw!(PlayerResult { player_id:i32=Reader::int, rank:i32=Reader::int, score:Score=Score::parse, card_names:Vec<CardFrequency>=|r| list(r,CardFrequency::parse), resign_index:i32=Reader::int, resignation_type:Option<i32>=|r| optional_ordinal(r,4,"ResignationTypes") });
-raw!(GameResult { table_id:i64=Reader::long, game_id:i64=Reader::long, rating_type:Option<i32>=|r| optional_ordinal(r,4,"RatingTypes"), empty_piles:Vec<i32>=names, players:Vec<PlayerResult>=|r| list(r,PlayerResult::parse), auto_continue:bool=Reader::boolean });
+/// The live client's players' results end with the Projects they had cubes on, which
+/// nothing here reads.
+fn player_results(r: &mut Reader<'_>) -> Result<Vec<PlayerResult>> {
+    list(r, |r| {
+        let result = PlayerResult::parse(r)?;
+        if r.is_live() {
+            names(r)?;
+        }
+        Ok(result)
+    })
+}
+raw!(GameResult { table_id:i64=Reader::long, game_id:i64=Reader::long, rating_type:Option<i32>=|r| optional_ordinal(r,4,"RatingTypes"), empty_piles:Vec<i32>=names, players:Vec<PlayerResult>=player_results, auto_continue:bool=Reader::boolean });
 
 #[cfg(test)]
 mod tests;
