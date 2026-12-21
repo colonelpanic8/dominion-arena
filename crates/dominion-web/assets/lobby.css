@@ -2791,6 +2791,13 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   color: var(--gold-pale);
   font: 600 .85rem var(--ui);
 }
+.lb-featured-preset {
+  align-self: center;
+  margin-right: .2rem;
+  color: var(--gold);
+  font: 700 .85rem var(--ui);
+  letter-spacing: .02em;
+}
 .lb-featured-remove {
   border: 0;
   background: none;

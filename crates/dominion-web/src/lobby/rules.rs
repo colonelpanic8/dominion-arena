@@ -5,7 +5,8 @@
 use crate::cards::{CardDb, LANDSCAPE_KINDS};
 use dominion_protocol::api::{CardInfo, DealRequest, DealSlot, Dealt};
 use dominion_protocol::lobby::{
-    Clock, FeaturedPool, SeatEdit, SeatKind, TableInfo, TableSeat, TableSpec, UndoRule,
+    Clock, FeaturedPool, FeaturedPreset, SeatEdit, SeatKind, TableInfo, TableSeat, TableSpec,
+    UndoRule,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -239,6 +240,9 @@ fn no_undo() -> UndoRule {
 /// The featured pool as the host edits it: no cards, no pool.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Featured {
+    /// The preset the pool is, until its cards are edited.
+    #[serde(default)]
+    pub preset: Option<String>,
     pub cards: Vec<String>,
     /// Kingdom slots dealt from the pool.
     pub kingdom: u8,
@@ -249,6 +253,7 @@ pub struct Featured {
 impl Default for Featured {
     fn default() -> Featured {
         Featured {
+            preset: None,
             cards: vec![],
             kingdom: FeaturedPool::KINGDOM,
             landscapes: FeaturedPool::LANDSCAPES,
@@ -266,11 +271,22 @@ impl Featured {
         self.cards.iter().any(|c| c == name)
     }
 
+    /// Makes the pool `preset`: its cards and counts.
+    pub fn apply_preset(&mut self, preset: &FeaturedPreset) {
+        *self = Featured {
+            preset: Some(preset.name.clone()),
+            cards: preset.cards.clone(),
+            kingdom: preset.kingdom,
+            landscapes: preset.landscapes,
+        };
+    }
+
     /// Adds a card the pool may hold. Whether it did.
     pub fn add(&mut self, db: &CardDb, name: &str) -> bool {
         match db.get(name) {
             Some(c) if featurable(c) && !self.has(&c.name) => {
                 self.cards.push(c.name.clone());
+                self.preset = None;
                 true
             }
             _ => false,
@@ -289,7 +305,15 @@ impl Featured {
     }
 
     pub fn remove(&mut self, name: &str) {
-        self.cards.retain(|c| c != name);
+        if self.has(name) {
+            self.cards.retain(|c| c != name);
+            self.preset = None;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.cards.clear();
+        self.preset = None;
     }
 
     /// Applies a typed line: comma-separated set names (all of a set's cards) and card
@@ -354,7 +378,7 @@ impl Featured {
     }
 
     fn spec(&self, slots: usize) -> Result<Option<FeaturedPool>, String> {
-        if self.cards.is_empty() {
+        if self.cards.is_empty() && self.preset.is_none() {
             return Ok(None);
         }
         if usize::from(self.kingdom) > KINGDOM_SLOTS {
@@ -369,17 +393,19 @@ impl Featured {
             ));
         }
         Ok(Some(FeaturedPool {
+            preset: self.preset.clone(),
             cards: self.cards.clone(),
-            kingdom: self.kingdom,
-            landscapes: self.landscapes,
+            kingdom: Some(self.kingdom),
+            landscapes: Some(self.landscapes),
         }))
     }
 
     fn of(spec: Option<&FeaturedPool>) -> Featured {
         spec.map_or_else(Featured::default, |f| Featured {
+            preset: f.preset.clone(),
             cards: f.cards.clone(),
-            kingdom: f.kingdom,
-            landscapes: f.landscapes,
+            kingdom: f.kingdom.unwrap_or(FeaturedPool::KINGDOM),
+            landscapes: f.landscapes.unwrap_or(FeaturedPool::LANDSCAPES),
         })
     }
 }
@@ -664,7 +690,7 @@ impl TableRules {
         self.kingdom = dealt.kingdom.iter().cloned().map(Pick::Card).collect();
         self.landscapes = dealt.landscapes.clone();
         self.slots.clear();
-        self.featured.cards.clear();
+        self.featured.clear();
     }
 }
 

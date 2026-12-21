@@ -651,10 +651,12 @@ fn FeaturedCards() -> Element {
     let mut query = use_signal(String::new);
     // Remounts the set picker after each pick, back on its prompt.
     let mut picks = use_signal(|| 0u32);
+    let presets = use_resource(|| async { api::presets().await.unwrap_or_default() });
     let Some(r) = ctx.rules.read().clone() else {
         return rsx! {};
     };
     let featured = r.featured.clone();
+    let presets = presets.read().clone().unwrap_or_default();
     let sets = expansions(&cards);
     let shortfall = featured.shortfall(&cards);
     let slots = r.slots.len();
@@ -698,6 +700,27 @@ fn FeaturedCards() -> Element {
             div { class: "lb-row", title: "Cards the kingdom features: some of its Kingdom and landscape slots are dealt from them first, the rest as usual",
                 div { class: "lb-row-label", "Featured cards" }
                 div { class: "lb-row-rule" }
+                if host && !presets.is_empty() {
+                    select {
+                        key: "preset-{picks}",
+                        class: "lb-agent-select",
+                        "data-field": "featured-preset",
+                        onchange: {
+                            let presets = presets.clone();
+                            move |e: Event<FormData>| {
+                                let name = e.value();
+                                if let Some(preset) = presets.iter().find(|p| p.name == name).cloned() {
+                                    ctx.edit(move |r| r.featured.apply_preset(&preset));
+                                }
+                                picks += 1;
+                            }
+                        },
+                        option { value: "", selected: true, "Preset…" }
+                        for preset in presets.iter() {
+                            option { key: "{preset.name}", value: "{preset.name}", title: "{preset.about}", "{preset.name}" }
+                        }
+                    }
+                }
                 if host {
                     select {
                         key: "{picks}",
@@ -716,7 +739,7 @@ fn FeaturedCards() -> Element {
                             option { key: "{set}", value: "{set}", "{set}" }
                         }
                     }
-                } else if featured.cards.is_empty() {
+                } else if featured.cards.is_empty() && featured.preset.is_none() {
                     span { class: "lb-featured-none", "None" }
                 }
             }
@@ -734,8 +757,11 @@ fn FeaturedCards() -> Element {
                     },
                 }
             }
-            if !featured.cards.is_empty() {
+            if !featured.cards.is_empty() || featured.preset.is_some() {
                 div { class: "lb-featured-cards",
+                    if let Some(preset) = &featured.preset {
+                        span { class: "lb-featured-preset", "data-preset": "{preset}", "{preset}" }
+                    }
                     for name in featured.cards.iter().cloned() {
                         span { key: "{name}", class: "lb-featured-card", "data-featured": "{name}",
                             "{name}"
@@ -753,7 +779,7 @@ fn FeaturedCards() -> Element {
                         }
                     }
                     if host {
-                        button { class: "lb-oval", "data-action": "clear-featured", onclick: move |_| ctx.edit(|r| r.featured.cards.clear()), "Clear" }
+                        button { class: "lb-oval", "data-action": "clear-featured", onclick: move |_| ctx.edit(|r| r.featured.clear()), "Clear" }
                     }
                 }
                 OptionRow { label: "Kingdom slots from the pool",

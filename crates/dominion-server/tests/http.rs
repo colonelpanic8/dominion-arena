@@ -5,6 +5,7 @@ use dominion_engine::{Card, PlayerId};
 use dominion_protocol::api::{
     AnimationSpeed, CardInfo, Created, Dealt, GameSummary, SeatInfo, SeatView, WebSettings,
 };
+use dominion_protocol::lobby::FeaturedPreset;
 use dominion_server::Options;
 use dominion_server::client::Client;
 use dominion_server::hub::{Hub, Seat};
@@ -1058,6 +1059,49 @@ async fn a_deal_is_what_a_game_with_the_same_rules_and_seed_is_set_up_with() {
         )
         .await;
     assert!(bad.error(StatusCode::BAD_REQUEST).contains("slot kind"));
+}
+
+#[tokio::test]
+async fn presets_are_listed_and_named_wherever_a_pool_is_taken() {
+    let server = start().await;
+    let presets: Vec<FeaturedPreset> = server.get("/api/presets", None).await.json();
+    let arcana = presets.iter().find(|p| p.name == "Arcana Preview").unwrap();
+    assert_eq!(
+        (arcana.cards.len(), arcana.kingdom, arcana.landscapes),
+        (8, 3, 1)
+    );
+    let featured = |cards: &[String]| cards.iter().filter(|c| arcana.cards.contains(c)).count();
+    let rules = json!({
+        "players": 2,
+        "sets": ["Base"],
+        "featured": {"preset": "Arcana Preview"},
+        "seed": 5,
+    });
+    let reply = server.post("/api/deal", None, rules.to_string()).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let dealt = reply.json::<Dealt>();
+    assert_eq!(
+        (featured(&dealt.kingdom), featured(&dealt.landscapes)),
+        (3, 1)
+    );
+    let created = server.create(rules).await;
+    let summary = server.summary(&created.game_id).await;
+    assert_eq!(
+        (&summary.kingdom, &summary.landscapes),
+        (&dealt.kingdom, &dealt.landscapes)
+    );
+    let unknown = server
+        .post(
+            "/api/deal",
+            None,
+            r#"{"players": 2, "featured": {"preset": "Seaside Preview"}}"#,
+        )
+        .await;
+    assert!(
+        unknown
+            .error(StatusCode::BAD_REQUEST)
+            .contains("\"Seaside Preview\" is no featured-pool preset")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

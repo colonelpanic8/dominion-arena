@@ -82,9 +82,9 @@ fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
     let ada = register(&arena, "Ada");
     let bo = register(&arena, "Bo");
     let featured = FeaturedPool {
-        cards: vec!["Lab Rats".into(), "Scribe".into(), "Cairn".into()],
-        kingdom: 2,
-        landscapes: 1,
+        kingdom: Some(2),
+        landscapes: Some(1),
+        ..FeaturedPool::new(vec!["Lab Rats".into(), "Scribe".into(), "Cairn".into()])
     };
     let spec = TableSpec {
         featured: Some(featured.clone()),
@@ -138,6 +138,61 @@ fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
         .unwrap();
     let history = finished(&arena, None, 10).unwrap();
     assert_eq!(history.games[0].featured, Some(featured));
+}
+
+#[test]
+fn a_table_names_a_preset_and_its_record_keeps_the_name() {
+    let arena = arena();
+    let ada = register(&arena, "Ada");
+    let bo = register(&arena, "Bo");
+    let spec: TableSpec = serde_json::from_value(serde_json::json!({
+        "sets": ["Base"],
+        "featured": {"preset": "Arcana Preview"},
+    }))
+    .unwrap();
+    let unknown = TableSpec {
+        featured: Some(FeaturedPool::preset("Nope")),
+        ..spec.clone()
+    };
+    let table = arena.new_table(&ada, &NewTable::default()).unwrap();
+    let refused = arena.set_spec(&ada, &table.id, &unknown).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("\"Nope\" is no featured-pool preset"),
+        "{refused}"
+    );
+    arena.leave_table(&ada);
+
+    let game = start_table(&arena, spec, &ada, &[&bo]);
+    let summary = arena
+        .hub
+        .list()
+        .into_iter()
+        .find(|g| g.game_id == game)
+        .unwrap();
+    let arcana = |cards: &[String]| {
+        (cards.iter())
+            .filter(|c| {
+                dominion_engine::Card::from_name(c).unwrap().set() == dominion_engine::Set::Arcana
+            })
+            .count()
+    };
+    assert_eq!(arcana(&summary.kingdom), 3, "{summary:?}");
+    assert_eq!(arcana(&summary.landscapes), 1, "{summary:?}");
+    arena
+        .hub
+        .resign(&my_seat(&arena, &ada, &game), "resigned")
+        .unwrap();
+    let record = finished(&arena, None, 10).unwrap().games[0]
+        .featured
+        .clone()
+        .unwrap();
+    assert_eq!(record.preset.as_deref(), Some("Arcana Preview"));
+    assert_eq!(
+        (record.cards.len(), record.kingdom, record.landscapes),
+        (8, Some(3), Some(1))
+    );
 }
 
 fn finished(arena: &Arena, user: Option<&str>, limit: usize) -> Result<History, Error> {

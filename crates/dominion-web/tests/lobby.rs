@@ -7,8 +7,8 @@ mod common;
 use common::card_db;
 use dominion_protocol::api::{DealSlot, GameSummary, Progress, SeatProgress};
 use dominion_protocol::lobby::{
-    Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo, Searching, SeatAgent, SeatEdit,
-    SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
+    FeaturedPreset, Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo, Searching,
+    SeatAgent, SeatEdit, SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
 };
 use dominion_web::lobby::rules::{
     Featured, KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
@@ -130,7 +130,7 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     let spec = t.spec(&all).unwrap();
     let pool = spec.featured.clone().unwrap();
     assert_eq!(pool.cards, t.featured.cards);
-    assert_eq!((pool.kingdom, pool.landscapes), (2, 2));
+    assert_eq!((pool.kingdom, pool.landscapes), (Some(2), Some(2)));
     assert_eq!(TableRules::from_spec(&spec, &all), t);
     assert_eq!(t.deal_request(&all, 2, &[]).unwrap().featured, Some(pool));
 
@@ -153,6 +153,48 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     t.featured.kingdom = 3;
     t.take_deal(&dominion_protocol::api::Dealt::default());
     assert_eq!(t.spec(&all).unwrap().featured, None);
+}
+
+#[test]
+fn a_preset_fills_the_pool_and_its_counts_and_stays_named_until_its_cards_change() {
+    let db = card_db();
+    let all = sets();
+    let mut t = table();
+    let preset = FeaturedPreset {
+        name: "Arcana Preview".into(),
+        about: String::new(),
+        cards: vec!["Scribe".into(), "Cairn".into(), "Geology".into()],
+        kingdom: 3,
+        landscapes: 1,
+    };
+    t.featured.kingdom = 0;
+    t.featured.add(&db, "Alms");
+    t.featured.apply_preset(&preset);
+    assert_eq!(t.featured.cards, preset.cards);
+    assert_eq!((t.featured.kingdom, t.featured.landscapes), (3, 1));
+    t.featured.kingdom = 1;
+    let spec = t.spec(&all).unwrap();
+    let pool = spec.featured.clone().unwrap();
+    assert_eq!(pool.preset.as_deref(), Some("Arcana Preview"));
+    assert_eq!((pool.kingdom, pool.landscapes), (Some(1), Some(1)));
+    assert_eq!(TableRules::from_spec(&spec, &all), t);
+
+    t.featured.remove("Nothing");
+    assert!(t.featured.preset.is_some());
+    t.featured.remove("Cairn");
+    assert_eq!(t.featured.preset, None);
+    t.featured.apply_preset(&preset);
+    t.featured.add(&db, "Alms");
+    assert_eq!(t.featured.preset, None);
+    assert_eq!(t.spec(&all).unwrap().featured.unwrap().preset, None);
+
+    let named: TableSpec =
+        serde_json::from_value(serde_json::json!({"featured": {"preset": "Arcana Preview"}}))
+            .unwrap();
+    let t = TableRules::from_spec(&named, &all);
+    assert_eq!(t.featured.preset.as_deref(), Some("Arcana Preview"));
+    assert_eq!((t.featured.kingdom, t.featured.landscapes), (3, 1));
+    assert!(t.spec(&all).unwrap().featured.is_some());
 }
 
 #[test]

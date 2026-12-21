@@ -387,6 +387,7 @@ waiting for snapshot recovery) or 500.
 | Route | Body | Returns |
 | --- | --- | --- |
 | `GET /api/cards` | | every card-shaped object as printed |
+| `GET /api/presets` | | `[{name, about, cards, kingdom, landscapes}]`: the featured-pool presets (see "Featured pools") |
 | `GET /api/settings` | | the web client's settings: `{webAnimations, webAnimationSpeed, webMoveKingdom, webConfirmSingle, webBackground, webSounds, webVolume, bannedCards, registration, guests}`; `bannedCards` is the asker's own list once they have set one |
 | `PUT /api/settings/banned-cards` | `["Witch", ...]` | the settings, after replacing the asker's Banned cards list (signed in) |
 | `PUT /api/settings/allowed-cards` | `["Base", "Moat", ...]` | the settings, after replacing the asker's Allowed cards list (signed in; a set's name stands for its Kingdom piles and landscapes; `[]` allows every card) |
@@ -449,7 +450,7 @@ in `banned` are never dealt. Creating a game with the result's `kingdom`, `lands
 `seed` sets up exactly that kingdom, and `sets` alone with a seed deals what
 `POST /api/games` deals from those sets with that seed.
 
-**Featured pools.** `featured: {cards, kingdom?, landscapes?}` deals some of the kingdom
+**Featured pools.** `featured: {preset?, cards?, kingdom?, landscapes?}` deals some of the kingdom
 from a pool of cards chosen for it, to play games built around a few cards (a new
 expansion's previews, a set to learn). `cards` names Kingdom piles and landscapes that a
 slot can be dealt (Events, Landmarks, Projects, Ways, Traits); a set's name stands for
@@ -463,6 +464,17 @@ of that kind. Banned cards are never dealt from it. The same rules and seed deal
 kingdom. The pool is kept with the game and shown with it in History. A featured pool
 changes nothing about rating: a table's game is rated as its `rated` rule says, as with a
 kingdom chosen by hand.
+
+A preset is a featured pool the server offers by name (`GET /api/presets` lists them):
+`featured: {"preset": "Arcana Preview"}` is its cards and counts, any `cards` given are
+added to them, and `kingdom` or `landscapes` given replace its own. An unknown name is
+refused. A preset's cards are read from the card data when it is used, so a card
+implemented later joins it. The game's record keeps the preset's name beside the cards
+and counts it dealt, and History names it. The one preset:
+
+- **Arcana Preview**: Arcana's implemented Kingdom cards and Projects (not the cards only
+  named so far), dealing 3 Kingdom piles and 1 Project, as dominion.games' preview games
+  do.
 
 `/assets/` serves the asset cache (`assets_dir`), then the web client's own bundled files
 (`web_dir/assets`), and every other path the built web client (`web_dir`, falling back to
@@ -1558,8 +1570,9 @@ dealt, or emptied), the expansions random cards come from, Colonies and Shelters
 whether the game is rated, may be watched and is timed. Featured cards, in Game
 Options, is the table's featured pool (see "Featured pools"): cards added by name (Enter
 adds a typed list of card and set names, each the best match) or a whole set from "Add a
-set…", each removable, and how many Kingdom and landscape slots are dealt from it (3 and
-1 to start); it says when the pool holds fewer than those, and Randomize, which deals the
+set…", each removable, or a preset from "Preset…" (its cards and counts, editable after;
+editing its cards makes it a pool of its own), and how many Kingdom and landscape slots
+are dealt from it (3 and 1 to start); it says when the pool holds fewer than those, and Randomize, which deals the
 pool, empties it. "Select Kingdom Cards" opens
 dominion.games' card selector: the expansions, a search (Enter adds a typed list,
 `smithy, witch, Colonies` as the table writes it), Replay Last Kingdom, and Randomize,

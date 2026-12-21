@@ -50,6 +50,10 @@ pub async fn cards() -> Result<Vec<CardInfo>> {
     imp::get("/api/cards", None).await
 }
 
+pub async fn presets() -> Result<Vec<dominion_protocol::lobby::FeaturedPreset>> {
+    imp::get("/api/presets", None).await
+}
+
 pub async fn settings() -> Result<WebSettings> {
     imp::get("/api/settings", None).await
 }

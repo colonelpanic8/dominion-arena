@@ -232,41 +232,57 @@ pub struct TableSpec {
 /// Cards a random kingdom features: up to `kingdom` of its Kingdom piles and `landscapes`
 /// of its landscapes (in slots that take them) are dealt from the pool before the rest is
 /// dealt as usual, besides the cards it must have.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeaturedPool {
+    /// A preset's name (`GET /api/presets`): its cards and counts, `cards` added to them
+    /// and the counts given here taken instead of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     /// Kingdom piles and landscapes (Events, Landmarks, Projects, Ways, Traits) by name. A
     /// set's name stands for all of its implemented ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<String>,
-    /// Kingdom piles dealt from the pool (default 3).
-    #[serde(default = "FeaturedPool::default_kingdom")]
-    pub kingdom: u8,
-    /// Landscapes dealt from the pool (default 1).
-    #[serde(default = "FeaturedPool::default_landscapes")]
-    pub landscapes: u8,
+    /// Kingdom piles dealt from the pool (default: the preset's, else 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kingdom: Option<u8>,
+    /// Landscapes dealt from the pool (default: the preset's, else 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landscapes: Option<u8>,
 }
 
 impl FeaturedPool {
     pub const KINGDOM: u8 = 3;
     pub const LANDSCAPES: u8 = 1;
 
-    fn default_kingdom() -> u8 {
-        Self::KINGDOM
-    }
-
-    fn default_landscapes() -> u8 {
-        Self::LANDSCAPES
-    }
-
     /// A pool of `cards` dealing the default counts.
     pub fn new(cards: Vec<String>) -> FeaturedPool {
         FeaturedPool {
             cards,
-            kingdom: Self::KINGDOM,
-            landscapes: Self::LANDSCAPES,
+            ..FeaturedPool::default()
         }
     }
+
+    /// The preset named `name`, with its own counts.
+    pub fn preset(name: impl Into<String>) -> FeaturedPool {
+        FeaturedPool {
+            preset: Some(name.into()),
+            ..FeaturedPool::default()
+        }
+    }
+}
+
+/// `GET /api/presets`: a featured pool the server offers by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeaturedPreset {
+    pub name: String,
+    pub about: String,
+    /// Its cards by name, as this server has them.
+    pub cards: Vec<String>,
+    pub kingdom: u8,
+    pub landscapes: u8,
 }
 
 /// A chess clock: each player has a bank of time, which runs only while they must decide

@@ -704,9 +704,7 @@ fn landscape_slots_take_only_their_kinds_and_ones_that_cannot_stay_empty_are_fil
 }
 
 fn arcana_pool() -> Vec<Card> {
-    Card::in_set(Set::Arcana)
-        .filter(|&c| crate::FeaturedPool::takes(c))
-        .collect()
+    crate::FeaturedPool::of_set(Set::Arcana).collect()
 }
 
 #[test]
@@ -752,6 +750,7 @@ fn a_featured_pool_deals_no_more_than_it_has_or_than_fits() {
         cards: vec![Card::Settlement, Card::Survey, Card::Cairn],
         kingdom: 5,
         landscapes: 3,
+        preset: None,
     };
     let rules = DealRules {
         sets: vec![Set::Base],
@@ -764,6 +763,7 @@ fn a_featured_pool_deals_no_more_than_it_has_or_than_fits() {
             cards: cards.to_vec(),
             kingdom,
             landscapes,
+            preset: None,
         }),
         ..rules.clone()
     };

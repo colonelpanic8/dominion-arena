@@ -1243,24 +1243,30 @@ pub fn deal_config(req: &DealRequest) -> Result<(GameConfig, u64), HubError> {
     Ok((config, seed))
 }
 
-/// A featured pool by its cards' and sets' names.
+/// A featured pool by its preset's, cards' and sets' names.
 pub(crate) fn featured_pool(
     pool: &FeaturedPool,
 ) -> Result<dominion_engine::FeaturedPool, HubError> {
-    let mut cards: Vec<Card> = vec![];
+    let preset = match &pool.preset {
+        Some(name) => Some(crate::presets::Preset::find(name).ok_or_else(|| {
+            let names: Vec<&str> = crate::presets::PRESETS.iter().map(|p| p.name).collect();
+            bad(format!(
+                "{name:?} is no featured-pool preset; the presets are {}",
+                names.join(", ")
+            ))
+        })?),
+        None => None,
+    };
+    let mut cards: Vec<Card> = preset.map(|p| p.cards()).unwrap_or_default();
     for name in &pool.cards {
         let named: Vec<Card> = match Card::from_name(name) {
             Some(card) => vec![card],
-            None => {
-                let set = set(name).map_err(|_| {
-                    bad(format!(
-                        "{name:?} is not a card or set a featured pool can hold"
-                    ))
-                })?;
-                (Card::in_set(set))
-                    .filter(|&c| dominion_engine::FeaturedPool::takes(c) && !c.def().removed)
-                    .collect()
-            }
+            None => dominion_engine::FeaturedPool::of_set(set(name).map_err(|_| {
+                bad(format!(
+                    "{name:?} is not a card or set a featured pool can hold"
+                ))
+            })?)
+            .collect(),
         };
         for card in named {
             if !cards.contains(&card) {
@@ -1270,19 +1276,26 @@ pub(crate) fn featured_pool(
     }
     let pool = dominion_engine::FeaturedPool {
         cards,
-        kingdom: pool.kingdom,
-        landscapes: pool.landscapes,
+        kingdom: (pool.kingdom)
+            .or(preset.map(|p| p.kingdom))
+            .unwrap_or(FeaturedPool::KINGDOM),
+        landscapes: (pool.landscapes)
+            .or(preset.map(|p| p.landscapes))
+            .unwrap_or(FeaturedPool::LANDSCAPES),
+        preset: preset.map(|p| p.name.to_string()),
     };
     pool.check().map_err(|e| bad(e.to_string()))?;
     Ok(pool)
 }
 
-/// The pool `config` was dealt around, as the protocol names it.
+/// The pool `config` was dealt around, as the protocol names it: every card, with the
+/// preset's name kept beside them.
 pub(crate) fn featured_names(config: &GameConfig) -> Option<FeaturedPool> {
     config.featured.as_ref().map(|f| FeaturedPool {
+        preset: f.preset.clone(),
         cards: f.cards.iter().map(|c| c.name().to_string()).collect(),
-        kingdom: f.kingdom,
-        landscapes: f.landscapes,
+        kingdom: Some(f.kingdom),
+        landscapes: Some(f.landscapes),
     })
 }
 

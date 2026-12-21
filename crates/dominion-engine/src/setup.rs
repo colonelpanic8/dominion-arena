@@ -196,6 +196,9 @@ pub struct FeaturedPool {
     pub cards: Vec<Card>,
     pub kingdom: u8,
     pub landscapes: u8,
+    /// The preset it was made from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 impl FeaturedPool {
@@ -208,7 +211,13 @@ impl FeaturedPool {
             cards,
             kingdom: Self::KINGDOM,
             landscapes: Self::LANDSCAPES,
+            preset: None,
         }
+    }
+
+    /// The cards of `set` a pool can hold, but for those removed in second editions.
+    pub fn of_set(set: Set) -> impl Iterator<Item = Card> {
+        Card::in_set(set).filter(|&c| FeaturedPool::takes(c) && !c.def().removed)
     }
 
     /// Whether a pool can hold `card`: an implemented Kingdom pile, or a landscape a slot

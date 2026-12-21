@@ -1328,14 +1328,27 @@ fn Seated(
     }
 }
 
-/// How many slots a featured pool dealt: "3 Kingdom piles, 1 landscape".
+/// What a featured pool dealt: "Arcana Preview (3 Kingdom piles, 1 landscape)".
 pub fn featured_counts(pool: &dominion_protocol::lobby::FeaturedPool) -> String {
+    use dominion_protocol::lobby::FeaturedPool;
     let plural = |n: u8, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    format!(
+    let counts = format!(
         "{}, {}",
-        plural(pool.kingdom, "Kingdom pile", "Kingdom piles"),
-        plural(pool.landscapes, "landscape", "landscapes")
-    )
+        plural(
+            pool.kingdom.unwrap_or(FeaturedPool::KINGDOM),
+            "Kingdom pile",
+            "Kingdom piles"
+        ),
+        plural(
+            pool.landscapes.unwrap_or(FeaturedPool::LANDSCAPES),
+            "landscape",
+            "landscapes"
+        )
+    );
+    match &pool.preset {
+        Some(preset) => format!("{preset} ({counts})"),
+        None => counts,
+    }
 }
 
 /// A kingdom as the table lays it out: its piles in two rows, its landscapes beside them
