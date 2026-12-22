@@ -85,6 +85,10 @@ pub struct DealRequest {
     /// One random Kingdom pile from each of these sets, in or out of `sets`.
     #[serde(default)]
     pub from_sets: Vec<String>,
+    /// Those of `sets` and `from_sets` whose cards removed in second editions are dealt
+    /// too (default: none).
+    #[serde(default)]
+    pub removed_from: Vec<String>,
     /// Landscapes the game must have, besides the slots.
     #[serde(default)]
     pub landscapes: Vec<String>,

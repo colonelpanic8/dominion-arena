@@ -435,6 +435,12 @@ pub fn spec_note(spec: &TableSpec) -> String {
     if !spec.sets.is_empty() {
         parts.push(spec.sets.join(", "));
     }
+    if !spec.removed_from.is_empty() {
+        parts.push(format!(
+            "removed cards from {}",
+            spec.removed_from.join(", ")
+        ));
+    }
     parts.join(" · ")
 }
 

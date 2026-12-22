@@ -1770,7 +1770,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Deal a random Dominion kingdom and landscapes matching the given constraints (`players`, `sets`, `kingdom`, `from_sets`, `landscapes`, `slots`, `banned`, `featured`, `seed`) without creating a game. `featured` is {preset?, cards?, kingdom?, landscapes?}: up to `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes are dealt from `cards` (card or set names) first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\"."
+        description = "Deal a random Dominion kingdom and landscapes matching the given constraints (`players`, `sets`, `kingdom`, `from_sets`, `removed_from`, `landscapes`, `slots`, `banned`, `featured`, `seed`) without creating a game. Cards removed in second editions are dealt only from the sets in `removed_from`. `featured` is {preset?, cards?, kingdom?, landscapes?}: up to `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes are dealt from `cards` (card or set names) first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\"."
     )]
     async fn deal_kingdom(
         &self,

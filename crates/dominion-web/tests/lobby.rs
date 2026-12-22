@@ -12,7 +12,7 @@ use dominion_protocol::lobby::{
 };
 use dominion_web::lobby::rules::{
     Featured, KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
-    featurable, free_seat_name, search, seat_edits, selectable, waiting_for,
+    featurable, free_seat_name, search, seat_edits, selectable, sets_with_removed, waiting_for,
 };
 use dominion_web::lobby::tables::{Action, SeatMark, TableSort, TablesOrder, listing, sort_lines};
 
@@ -94,6 +94,48 @@ fn a_tables_rules_are_the_servers_spec_and_back() {
     t.turn_limit.clear();
     t.sets.clear();
     assert!(t.spec(&all).is_err(), "random cards need an expansion");
+}
+
+#[test]
+fn removed_cards_are_off_until_turned_on_for_an_expansion() {
+    let db = card_db();
+    let all = sets();
+    let with_removed = sets_with_removed(&db, &all);
+    assert_eq!(
+        with_removed,
+        [
+            "Base",
+            "Intrigue",
+            "Seaside",
+            "Prosperity",
+            "Cornucopia & Guilds",
+            "Hinterlands"
+        ]
+    );
+    let mut t = table();
+    assert!(t.spec(&all).unwrap().removed_from.is_empty());
+
+    t.sets = ["Base", "Seaside"].map(String::from).into();
+    t.toggle_removed("Prosperity");
+    assert!(t.sets.contains("Prosperity"));
+    let spec = t.spec(&all).unwrap();
+    assert_eq!(spec.removed_from, ["Prosperity"]);
+    assert_eq!(TableRules::from_spec(&spec, &all), t);
+    assert_eq!(
+        t.deal_request(&all, 2, &[]).unwrap().removed_from,
+        ["Prosperity"]
+    );
+
+    t.include_removed(&with_removed);
+    assert_eq!(t.removed_from, t.sets);
+    // An expansion turned off and on again deals its current cards.
+    t.toggle_set("Seaside");
+    t.toggle_set("Seaside");
+    assert!(!t.removed_from.contains("Seaside"));
+    t.toggle_removed("Prosperity");
+    assert!(t.sets.contains("Prosperity") && !t.removed_from.contains("Prosperity"));
+    t.clear_selection(&all);
+    assert!(t.removed_from.is_empty());
 }
 
 #[test]

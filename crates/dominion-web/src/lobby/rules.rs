@@ -74,6 +74,16 @@ pub fn expansions(db: &CardDb) -> Vec<String> {
     out
 }
 
+/// Those of `sets` with Kingdom cards a second edition removed.
+pub fn sets_with_removed(db: &CardDb, sets: &[String]) -> Vec<String> {
+    (sets.iter())
+        .filter(|s| {
+            (db.all().iter()).any(|c| c.set == **s && c.kingdom && c.removed && !c.unimplemented)
+        })
+        .cloned()
+        .collect()
+}
+
 /// Colonies and Shelters: chosen at setup, or forced either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ternary {
@@ -210,6 +220,9 @@ pub struct TableRules {
     pub slots: Vec<LandscapeSlot>,
     /// The expansions random cards come from.
     pub sets: BTreeSet<String>,
+    /// Those of `sets` whose cards removed in second editions are dealt too.
+    #[serde(default)]
+    pub removed_from: BTreeSet<String>,
     pub colonies: Ternary,
     pub shelters: Ternary,
     /// The Banned cards list applies.
@@ -437,6 +450,7 @@ impl TableRules {
             .iter()
             .cloned()
             .collect(),
+            removed_from: spec.removed_from.iter().cloned().collect(),
             colonies: Ternary::of(spec.colonies),
             shelters: Ternary::of(spec.shelters),
             respect_banned: spec.respect_banned,
@@ -476,6 +490,7 @@ impl TableRules {
                     Pick::Card(_) => None,
                 })
                 .collect(),
+            removed_from: self.removed_from.iter().cloned().collect(),
             landscapes: self.landscapes.clone(),
             slots: Some(self.slots.iter().map(LandscapeSlot::deal).collect()),
             respect_banned: self.respect_banned,
@@ -493,7 +508,7 @@ impl TableRules {
     }
 
     /// Back to ten random slots, the default landscape slots, Random and Random, and
-    /// every expansion ("Clear Selection").
+    /// every expansion's current cards ("Clear Selection").
     pub fn clear_selection(&mut self, sets: &[String]) {
         self.kingdom.clear();
         self.landscapes.clear();
@@ -501,6 +516,7 @@ impl TableRules {
         self.colonies = Ternary::Random;
         self.shelters = Ternary::Random;
         self.sets = sets.iter().cloned().collect();
+        self.removed_from.clear();
     }
 
     pub fn required_piles(&self) -> Vec<&str> {
@@ -587,10 +603,27 @@ impl TableRules {
         if self.sets.contains(set) {
             if self.sets.len() > 1 {
                 self.sets.remove(set);
+                self.removed_from.remove(set);
             }
         } else {
             self.sets.insert(set.to_string());
         }
+    }
+
+    /// Whether `set`'s removed cards are dealt too. Turning them on turns `set` on.
+    pub fn toggle_removed(&mut self, set: &str) {
+        if !self.removed_from.remove(set) {
+            self.sets.insert(set.to_string());
+            self.removed_from.insert(set.to_string());
+        }
+    }
+
+    /// Those of `with_removed` that are on, each dealing its removed cards too.
+    pub fn include_removed(&mut self, with_removed: &[String]) {
+        self.removed_from = (with_removed.iter())
+            .filter(|s| self.sets.contains(*s))
+            .cloned()
+            .collect();
     }
 
     /// "All": none when any is on, else every one.
@@ -599,6 +632,7 @@ impl TableRules {
             self.sets = all.iter().cloned().collect();
         } else {
             self.sets.clear();
+            self.removed_from.clear();
         }
     }
 
@@ -672,6 +706,7 @@ impl TableRules {
             sets: spec.sets,
             kingdom: spec.kingdom,
             from_sets: spec.from_sets,
+            removed_from: spec.removed_from,
             landscapes: spec.landscapes,
             slots: spec.slots,
             banned: if self.respect_banned {
