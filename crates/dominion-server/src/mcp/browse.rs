@@ -508,6 +508,13 @@ pub fn render_official_rating(r: &OnlineRating) -> (Value, String) {
     (value, text)
 }
 
+/// How many points of a rating's history a tool shows a model.
+const HISTORY_SHOWN: usize = 30;
+
+fn latest<T: Clone>(points: &[T]) -> Vec<T> {
+    points[points.len().saturating_sub(HISTORY_SHOWN)..].to_vec()
+}
+
 pub fn render_profile(p: &Profile) -> (Value, String) {
     let mut text = String::new();
     let _ = writeln!(
@@ -551,7 +558,11 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
             let _ = writeln!(text, "    {} ({}): {}", g.id, g.reason, scores.join(" vs "));
         }
     }
-    let value = serde_json::to_value(p).expect("Profile serializes");
+    let shown = Profile {
+        rating_history: latest(&p.rating_history),
+        ..p.clone()
+    };
+    let value = serde_json::to_value(shown).expect("Profile serializes");
     (value, text)
 }
 
@@ -606,7 +617,11 @@ pub fn render_official_player(p: &OfficialPlayer) -> (Value, String) {
             );
         }
     }
-    let value = serde_json::to_value(p).expect("OfficialPlayer serializes");
+    let mut shown = p.clone();
+    for series in &mut shown.recorded_levels {
+        series.points = latest(&series.points);
+    }
+    let value = serde_json::to_value(shown).expect("OfficialPlayer serializes");
     (value, text)
 }
 
