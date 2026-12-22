@@ -30,6 +30,10 @@ prompt = sys.stdin.read()
 if "--input-format" in sys.argv: prompt = json.loads(prompt)["message"]["content"]
 if 'GEMINI_HOME' in os.environ:
     Path(os.environ['GEMINI_HOME'], 'antigravity-cli/conversations/fixture.db').write_text('')
+if '--setting-sources' in sys.argv:
+    assert '--no-session-persistence' not in sys.argv
+    assert os.listdir('/home/agent/.claude/projects') == []
+    Path('/home/agent/.claude/projects/fixture.jsonl').write_text('')
 assert 'test-credential' not in prompt
 if not Path('/work/seat-mcp.json').exists() and ('preliminary plan' in prompt or 'provisional opening' in prompt or 'STRATEGY NOTE:' in prompt):
     assert not Path('/playbook').exists()
@@ -96,7 +100,7 @@ if Path('/work/seat-mcp.json').exists():
     rpc('initialize',{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
     rpc('notifications/initialized',{},None)
     tools = rpc('tools/list',{})['result']['tools']
-    assert sorted(t['name'] for t in tools)==['cards','log','play_treasures','state','step','turns','wait']
+    assert sorted(t['name'] for t in tools)==['advise','cards','log','play_treasures','resign','state','step','turns','wait']
     assert all('token' not in t['inputSchema'].get('properties',{}) for t in tools)
     assert 'error' in rpc('tools/call',{'name':'create_game','arguments':{'players':2}})
     assert 'error' in rpc('tools/call',{'name':'view','arguments':{'token':'another-seat'}})
@@ -546,10 +550,14 @@ async fn all_native_adapters_play_watchable_games_and_preserve_complete_logs() {
                 .find(|r| r["kind"] == "request" && r["data"]["tool"] == "join_game")
                 .unwrap();
             assert_eq!(joined["data"]["arguments"]["token"], "[redacted]");
-            if program == "antigravity" {
-                let kept = h._dir.path().join(format!(
-                    "auth/antigravity-cli/conversations/dominion-arena/seat-{seat}/fixture.db"
-                ));
+            let kept = match program {
+                "claude" => Some(("projects", "fixture.jsonl")),
+                "antigravity" => Some(("antigravity-cli/conversations", "fixture.db")),
+                _ => None,
+            };
+            if let Some((native, file)) = kept {
+                let kept = (h._dir.path().join("auth").join(native))
+                    .join(format!("dominion-arena/seat-{seat}/{file}"));
                 assert!(kept.is_file(), "{}", kept.display());
             }
         }
@@ -726,13 +734,13 @@ async fn runner_game(transient_failure: bool, compare_strategies: bool) {
                     .unwrap()["data"]["prompt"];
                 let aware = setup["runnerStrategy"] == "clock_aware";
                 let attempt = path.file_name().unwrap().to_str().unwrap();
-                let preliminary = path.join(format!("preliminary-{attempt}"));
-                assert_eq!(preliminary.join("interactions.jsonl").is_file(), aware);
+                let analyst = path.join(format!("analyst-{attempt}"));
+                assert_eq!(analyst.join("interactions.jsonl").is_file(), aware);
                 assert_eq!(
                     prompt
                         .as_str()
                         .unwrap()
-                        .contains("Compare Village with Silver."),
+                        .contains("A separate analyst is studying the kingdom"),
                     aware
                 );
             }

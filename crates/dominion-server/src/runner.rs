@@ -175,9 +175,10 @@ pub struct AgentSpec {
     /// `supplements/<name>/` (`harness::compose`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playbook_supplements: Vec<String>,
-    /// antigravity: where seats keep their conversations, a folder each, so what counts
-    /// Antigravity's usage from them counts the seats' (default
-    /// `<auth_dir>/antigravity-cli/conversations/dominion-arena`).
+    /// claude, antigravity: where seats keep their conversations, a folder each, so what
+    /// counts the CLI's usage from them counts the seats' (default
+    /// `<auth_dir>/projects/dominion-arena` for claude,
+    /// `<auth_dir>/antigravity-cli/conversations/dominion-arena` for antigravity).
     pub conversations_dir: Option<PathBuf>,
     /// T3 Code's provider instance (account), when program is t3code.
     pub provider_instance: Option<String>,
@@ -197,6 +198,11 @@ pub struct AgentSpec {
 }
 
 impl Program {
+    /// Whether its CLI's own conversations are kept after a seat ends.
+    pub(crate) fn keeps_conversations(self) -> bool {
+        matches!(self, Self::Claude | Self::Antigravity)
+    }
+
     /// Whether its seats are given the playbook.
     pub(crate) fn reads_playbook(self) -> bool {
         !matches!(self, Self::T3Code | Self::External)
@@ -365,9 +371,9 @@ impl AgentSpec {
                 self.name
             ));
         }
-        if self.program != Program::Antigravity && self.conversations_dir.is_some() {
+        if !self.program.keeps_conversations() && self.conversations_dir.is_some() {
             return Err(format!(
-                "{}: conversations_dir requires program = \"antigravity\"",
+                "{}: conversations_dir requires program = \"claude\" or \"antigravity\"",
                 self.name
             ));
         }
