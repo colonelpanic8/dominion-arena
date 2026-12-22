@@ -239,10 +239,9 @@ fn id(row: &Row) -> String {
 }
 
 fn label(row: &Row) -> String {
-    let name = &row.user.name;
-    match row.agent.as_ref().and_then(|a| a.model.as_ref()) {
-        Some(model) if !name.eq_ignore_ascii_case(model) => format!("{name} · {model}"),
-        _ => name.clone(),
+    match &row.agent {
+        Some(a) => a.display_name(&row.user.name),
+        None => row.user.name.clone(),
     }
 }
 
@@ -410,7 +409,7 @@ pub(super) fn Playstyles(stats: Rc<GlobalStats>, query: StatsQuery) -> Element {
                         vs_model: None,
                         player: Some(first.user.name.clone()),
                     },
-                    "Full stats for {first.user.name} →"
+                    "Full stats for {label(first)} →"
                 }
             }
         }
@@ -505,7 +504,7 @@ fn map(rows: &[&Row], first: &Row, onpick: EventHandler<String>) -> Element {
                                 "aria-pressed": focus,
                                 style: "--tone:{tone};width:{size}px;left:{x}%;bottom:{y}%;--offset:-{offset}%",
                                 onclick: move |_| onpick.call(key.clone()),
-                                span { class: if show { "visible" }, "{p.user.name}" }
+                                span { class: if show { "visible" }, "{label(p)}" }
                             }
                         }
                     }
@@ -900,5 +899,135 @@ mod tests {
         assert_eq!(percentile(3., [1., 3., 3., 4.].into_iter()), 0.5);
         assert_eq!(chance(&[1, 3, 2, 3, 1], 2), 0.6);
         assert_eq!(chance(&[1, 3, 2, 3, 1], 4), 0.1);
+    }
+
+    #[test]
+    fn playstyle_map_displays_versioned_model_names_on_dots() {
+        use dioxus::dioxus_core::Mutation;
+        use dominion_protocol::lobby::{SeatAgent, UserKind, UserRef};
+
+        let make_row = |account: &str,
+                        program: &str,
+                        model: &str,
+                        name: Option<&str>,
+                        effort: Option<&str>,
+                        turn: f64,
+                        peak: f64| Row {
+            user: UserRef {
+                name: account.into(),
+                kind: UserKind::Bot,
+                rating: None,
+                owner: None,
+                avatar: None,
+            },
+            agent: Some(SeatAgent {
+                agent: account.into(),
+                program: Some(program.into()),
+                model: Some(model.into()),
+                name: name.map(Into::into),
+                effort: effort.map(Into::into),
+                ..Default::default()
+            }),
+            rating: None,
+            games: 12,
+            wins: 6,
+            losses: 6,
+            ties: 0,
+            win_rate: 0.5,
+            three_pile_rate: None,
+            avg_turns: None,
+            avg_vp_diff: None,
+            detailed_games: 12,
+            kingdom_bought_per_game: None,
+            silver_gold_per_game: None,
+            actions_bought_per_game: None,
+            trashed_per_game: None,
+            actions_played_per_turn: None,
+            median_actions_played_per_turn: None,
+            high_action_rate: Some(0.8),
+            action_progress: vec![],
+            engine: Default::default(),
+            economy: Default::default(),
+            action_trajectories: vec![ActionStat {
+                pattern: RepeatedHighs,
+                games: 12,
+                example: None,
+                roles: vec![],
+                win_rate: None,
+            }],
+            avg_peak_actions_turn: Some(peak),
+            median_peak_actions_turn: Some(peak),
+            max_peak_actions_turn: Some(peak as u32),
+            avg_first_province_turn: Some(turn),
+        };
+
+        let rows = vec![
+            make_row(
+                "Astra High",
+                "OpenAI",
+                "gpt-6.2-astra",
+                Some("GPT-6.2-Astra"),
+                Some("high"),
+                10.0,
+                8.0,
+            ),
+            make_row(
+                "Opus High",
+                "Claude Code",
+                "claude-opus-5-5",
+                Some("Opus 5.5"),
+                Some("high"),
+                12.0,
+                10.0,
+            ),
+            make_row(
+                "Gemini Helium High",
+                "Antigravity",
+                "gemini-helium-high",
+                Some("Gemini Helium"),
+                None,
+                14.0,
+                6.0,
+            ),
+            make_row(
+                "Opus Coached High",
+                "Claude Code",
+                "claude-opus-5-5",
+                None,
+                Some("high"),
+                16.0,
+                11.0,
+            ),
+        ];
+
+        assert_eq!(label(&rows[0]), "GPT-6.2-Astra High");
+        assert_eq!(label(&rows[1]), "Opus 5.5 High");
+        assert_eq!(label(&rows[2]), "Helium High");
+        assert_eq!(label(&rows[3]), "Opus 5.5 High · Coached");
+
+        let mut dom = VirtualDom::new_with_props(
+            |rows: Vec<Row>| {
+                let refs: Vec<&Row> = rows.iter().collect();
+                map(&refs, refs[0], EventHandler::new(|_| {}))
+            },
+            rows,
+        );
+        let text = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .filter_map(|m| match m {
+                Mutation::CreateTextNode { value, .. } => Some(value),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("GPT-6.2-Astra High"), "{text}");
+        assert!(text.contains("Opus 5.5 High"), "{text}");
+        assert!(text.contains("Helium High"), "{text}");
+        assert!(text.contains("Opus 5.5 High · Coached"), "{text}");
+        assert!(!text.contains("| Astra High |"), "{text}");
+        assert!(!text.contains("| Opus High |"), "{text}");
+        assert!(!text.contains("Gemini Helium"), "{text}");
     }
 }

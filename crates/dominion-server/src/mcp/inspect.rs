@@ -351,6 +351,7 @@ pub fn render_watch(watched: &SeatView) -> (Value, String) {
                         .map(|o| o.name.as_str())
                 })
                 .unwrap_or("?");
+            let name = watched.meta.seat_display_name(pt.seat, name);
             let _ = write!(text, "\n  P{i} {name}:");
             if !pt.in_play.is_empty() {
                 let played: Vec<&str> = pt.in_play.iter().map(|c| c.card.as_str()).collect();

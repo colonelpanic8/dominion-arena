@@ -514,8 +514,28 @@ pub fn SeatPane() -> Element {
     let mut selected = use_signal(|| None::<u8>);
     let mut draft = use_signal(String::new);
     let mut picked = use_signal(|| None::<AgentSelection>);
+    let meta = ctx.state.read().meta.clone();
+    let house_models = lobby
+        .lobby
+        .read()
+        .as_ref()
+        .map(|l| l.house.models.clone())
+        .unwrap_or_default();
+    let resolve_agent = |name: &str| -> String {
+        dominion_protocol::lobby::house_display_name(&house_models, name)
+    };
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let listed = models.listed();
+    let listed: Vec<ModelSeat> = models
+        .listed()
+        .into_iter()
+        .map(|mut s| {
+            s.name = meta.seat_display_name(s.seat, &s.name);
+            if let Some(a) = &s.agent {
+                s.agent = Some(resolve_agent(a));
+            }
+            s
+        })
+        .collect();
     let chosen = listed.iter().find(|s| Some(s.seat) == selected());
     let default = listed.iter().find(|s| Some(s.seat) == shown);
     let Some(current) = chosen.or(default).or(listed.first()).cloned() else {
@@ -526,7 +546,9 @@ pub fn SeatPane() -> Element {
     let busy = (models.busy)() || standby.as_ref().is_some_and(|s| s.busy);
     let (act, run) = (models.act, models.run);
     let error = (models.error)().or_else(|| standby.as_ref().and_then(|s| s.error.clone()));
-    let stopped = standby.as_ref().and_then(|s| s.stopped.clone());
+    let stopped = standby
+        .as_ref()
+        .and_then(|s| s.stopped.as_deref().map(resolve_agent));
     let segments = switch(
         &current,
         standby.as_ref().map(|s| (s.running, s.stopped.as_deref())),
@@ -581,10 +603,7 @@ pub fn SeatPane() -> Element {
         }
     };
     // A model can be attached where none is and none stopped waits to play on.
-    let offered = (current.attach && stopped.is_none()).then(|| {
-        let models = lobby.lobby.read().as_ref().map(|l| l.house.models.clone());
-        models.unwrap_or_default()
-    });
+    let offered = (current.attach && stopped.is_none()).then_some(house_models);
     rsx! {
         style { {CSS} }
         div { class: "seat-pane dt-controls", "data-seat": "{seat}", "data-at": now.key(),
@@ -930,13 +949,20 @@ pub fn Aside() -> Element {
 #[component]
 pub fn HeldNotice(#[props(default)] style: String) -> Element {
     let ctx = use_game();
+    let lobby = use_lobby();
     let models = ctx.models;
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
     let playing = |s: &ModelSeat| s.own && !s.controlled && !s.attach;
     let Some(seat) = models.shared(shown).filter(playing) else {
         return rsx! {};
     };
-    let model = seat.agent.clone().unwrap_or_else(|| "The model".into());
+    let model = match seat.agent.as_deref() {
+        Some(a) => lobby.lobby.read().as_ref().map_or_else(
+            || a.to_string(),
+            |l| dominion_protocol::lobby::house_display_name(&l.house.models, a),
+        ),
+        None => "The model".into(),
+    };
     let (number, act) = (seat.seat, models.act);
     rsx! {
         div { class: "waiting-notice", role: "status", style, "data-held": "model",

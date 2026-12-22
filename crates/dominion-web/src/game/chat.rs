@@ -28,7 +28,7 @@ pub fn speaker(m: &ChatMessage, names: &[String]) -> Speaker {
 }
 
 #[component]
-fn ChatLine(message: ChatMessage, names: Vec<String>) -> Element {
+fn ChatLine(message: ChatMessage, names: Vec<String>, shown: Vec<String>) -> Element {
     let m = &message;
     match speaker(m, &names) {
         Speaker::System => rsx! {
@@ -41,13 +41,16 @@ fn ChatLine(message: ChatMessage, names: Vec<String>) -> Element {
             }
         },
         who => {
-            let colour = match who {
-                Speaker::Seat(s) => super::table::seat_class(s),
-                _ => String::new(),
+            let (colour, from) = match who {
+                Speaker::Seat(s) => (
+                    super::table::seat_class(s),
+                    shown.get(usize::from(s)).unwrap_or(&m.from),
+                ),
+                _ => (String::new(), &m.from),
             };
             rsx! {
                 li { class: "chat-line chat-player", "data-seq": "{m.seq}",
-                    span { class: "chat-from dt-pc {colour}", "{m.from}: " }
+                    span { class: "chat-from dt-pc {colour}", "{from}: " }
                     "{m.text}"
                 }
             }
@@ -72,6 +75,9 @@ pub fn Chat() -> Element {
     let last_seq = st.chat_from();
     let messages = st.chat.clone();
     let names = (st.view.as_ref()).map(logfmt::names).unwrap_or_default();
+    let shown = (st.view.as_ref())
+        .map(|v| logfmt::shown_names(v, &st.meta))
+        .unwrap_or_default();
     drop(st);
     let len = messages.len();
     use_effect(use_reactive!(|last_seq| {
@@ -110,7 +116,7 @@ pub fn Chat() -> Element {
         div { class: "game-chat", "data-chat": "{len}",
             ol { id: "game-chat", class: "game-chat-lines",
                 for m in messages.into_iter() {
-                    ChatLine { key: "{m.seq}", message: m, names: names.clone() }
+                    ChatLine { key: "{m.seq}", message: m, names: names.clone(), shown: shown.clone() }
                 }
             }
             if let Some(e) = error() {

@@ -5,7 +5,7 @@
 mod turns;
 
 use super::rules::{Pick, TableRules, Ternary};
-use super::who::{SeatIcon, agent_title, caption, seat_lines};
+use super::who::{SeatIcon, agent_title, seat_caption, seat_lines};
 use super::{
     Fieldset, LobbyCtx, LobbyFrame, Oval, Tab, clock, create_table, day, flash, store, use_lobby,
     use_toast,
@@ -282,7 +282,7 @@ pub fn GameBrowser(
                             }
                             if scoped {
                                 span { class: "lb-actions-note",
-                                    "{user.as_deref().unwrap_or_default()} {scope} · Stats filters"
+                                    "{user.as_deref().unwrap_or_default()} {dominion_protocol::lobby::format_model_id(&scope)} · Stats filters"
                                 }
                                 Link {
                                     class: "lb-style-link",
@@ -293,7 +293,7 @@ pub fn GameBrowser(
                         }
                         if let (Some(name), Some((_, _, against))) = (&user, vs()) {
                             div { class: "lb-h2h-chip", "data-vs": "{against}",
-                                "{name} vs "
+                                "{profile.as_deref().unwrap_or(name)} vs "
                                 b { "{against}" }
                                 button {
                                     class: "lb-h2h-clear",
@@ -389,11 +389,11 @@ pub fn GameBrowser(
                                 rated: rivals_rated(),
                                 who: who(),
                                 onpick: move |m: Matchup| {
-                                    let lines = seat_lines(&m.seat);
-                                    let against = match (&m.model, lines.effort) {
-                                        (Some(_), Some(e)) => format!("{} {e} ({})", lines.title, m.seat.name),
-                                        (Some(_), None) => format!("{} ({})", lines.title, m.seat.name),
-                                        (None, _) => m.seat.name.clone(),
+                                    let against = match &m.seat.played_by {
+                                        PlayedBy::Agent(a) if m.model.is_some() => {
+                                            a.display_name(m.seat.account.as_deref().unwrap_or(&m.seat.name))
+                                        }
+                                        _ => m.seat.name.clone(),
                                     };
                                     vs.set(Some((m.key, m.model.unwrap_or_default(), against)));
                                     venue.set(rivals_venue());
@@ -485,8 +485,9 @@ fn Rivals(
         Some(Ok(h)) => (h.opponents.iter())
             .filter(|m| {
                 let title = seat_lines(&m.seat).title;
+                let shown = m.seat.display_name(Venue::Arena);
                 who.is_empty()
-                    || [&m.seat.name, &title]
+                    || [&m.seat.name, &title, &shown]
                         .iter()
                         .any(|n| n.to_lowercase().contains(&who))
             })
@@ -769,7 +770,7 @@ fn ending(game: &PastGame) -> Ending {
         .players
         .iter()
         .find(|p| p.resigned)
-        .map(|p| p.name.as_str());
+        .map(|p| p.display_name(game.venue));
     let end = |word: &str, tone, glyph, title: &str| Ending {
         word: word.into(),
         tone,
@@ -907,11 +908,11 @@ fn seat_rating(game: &PastGame, p: &PastPlayer) -> Option<SeatRating> {
                 RatingKind::Arena(..) => o.rating.map(|r| r.0),
                 RatingKind::Level(_) => o.level,
             };
-            going_in.map(|r| (o.name.clone(), r))
+            going_in.map(|r| (o.display_name(game.venue), r))
         })
         .collect();
     Some(SeatRating {
-        name: p.name.clone(),
+        name: p.display_name(game.venue),
         kind,
         against,
         voided: game.voided.is_some(),
@@ -1050,7 +1051,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let last_title = last
         .as_ref()
         .and_then(|t| seated.get(t.seat))
-        .map(|p| format!("Turn taken through {}", p.name))
+        .map(|p| format!("Turn taken through {}", p.display_name(game.venue)))
         .unwrap_or_default();
     let end = ending(&game);
     let piles =
@@ -1270,6 +1271,8 @@ fn Seated(
     };
     let to = name_route(venue, &player);
     let behind = behind(&player).filter(|_| venue == Venue::Official);
+    let display = player.display_name(venue);
+    let cap = seat_caption(venue, &player);
     rsx! {
         span { class,
             SeatIcon { played_by: player.played_by.clone() }
@@ -1283,10 +1286,10 @@ fn Seated(
                             span {
                                 onclick: |e| e.stop_propagation(),
                                 onkeydown: |e| e.stop_propagation(),
-                                Link { class: "lb-seat-link", to, "{player.name}" }
+                                Link { class: "lb-seat-link", to, "{display}" }
                             }
                         },
-                        None => rsx! { "{player.name}" },
+                        None => rsx! { "{display}" },
                     }
                 }
                 match behind {
@@ -1299,11 +1302,11 @@ fn Seated(
                                 class: "lb-seat-link",
                                 to: Route::User { name: name.clone() },
                                 title: "Played by {name}",
-                                "{caption(&player)}"
+                                "{cap}"
                             }
                         }
                     },
-                    None => rsx! { span { class: "lb-caption lb-seat-caption", "{caption(&player)}" } },
+                    None => rsx! { span { class: "lb-caption lb-seat-caption", "{cap}" } },
                 }
                 if rating.is_some() || !usage.is_empty() {
                     span { class: "lb-seat-rating",
@@ -1434,13 +1437,18 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
         _ if winners.len() > 1 => {
             let names = winners
                 .iter()
-                .map(|p| p.name.as_str())
+                .map(|p| p.display_name(game.venue))
                 .collect::<Vec<_>>()
                 .join(" and ");
             format!("{names} tied, {}", winners[0].vp)
         }
-        Some(w) if losers.is_empty() => format!("{} won, {}", w.name, w.vp),
-        Some(w) => format!("{} won, {} to {}", w.name, w.vp, losers.join(" and ")),
+        Some(w) if losers.is_empty() => format!("{} won, {}", w.display_name(game.venue), w.vp),
+        Some(w) => format!(
+            "{} won, {} to {}",
+            w.display_name(game.venue),
+            w.vp,
+            losers.join(" and ")
+        ),
         None => String::new(),
     };
     let turns = game.players.iter().map(|p| p.turns).max().unwrap_or(0);
@@ -1492,7 +1500,7 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                                 .players
                                 .iter()
                                 .find(|p| p.seat == s.seat)
-                                .map(|p| p.name.clone())
+                                .map(|p| p.display_name(game.venue))
                                 .unwrap_or_default()
                         })
                         .collect::<Vec<_>>(),
@@ -1532,8 +1540,8 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                                     Crown {}
                                 }
                                 match own {
-                                    Some(to) => rsx! { Link { to, "{p.name}" } },
-                                    None => rsx! { "{p.name}" },
+                                    Some(to) => rsx! { Link { to, "{p.display_name(game.venue)}" } },
+                                    None => rsx! { "{p.display_name(game.venue)}" },
                                 }
                                 if p.resigned {
                                     span { class: "lb-sheet-resigned", "resigned" }

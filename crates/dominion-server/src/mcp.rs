@@ -1380,7 +1380,10 @@ impl Session {
                     format!(
                         "{}: {} ({state}); kingdom {}",
                         g.game_id,
-                        g.names.join(", "),
+                        (0..g.names.len())
+                            .map(|i| g.seat_display_name(i))
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         g.kingdom.join(", ")
                     )
                 })

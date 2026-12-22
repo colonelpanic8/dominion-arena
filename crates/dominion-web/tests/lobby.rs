@@ -895,12 +895,161 @@ fn leaderboard_versions_belong_to_the_model_and_qualifiers_to_the_caption() {
             "Claude Code",
             Some("high"),
         );
-        assert_eq!(row.title, "Claude Opus 5.5");
+        assert_eq!(row.title, "Opus 5.5");
         assert_eq!(row.caption, caption);
     }
+    let opus_api = lines(
+        "Opus API High",
+        "claude-opus-5-5",
+        "claude-opus-5-5",
+        "Claude API",
+        Some("high"),
+    );
+    assert_eq!(opus_api.title, "Opus 5.5");
+    assert_eq!(opus_api.effort.as_deref(), Some("High"));
+    assert_eq!(opus_api.caption, "Anthropic · Claude API");
+
     let id = "gemini-4-argon-high";
     let row = lines("Argon High", id, id, "Antigravity", None);
-    assert_eq!(row.title, "Gemini 4 Argon");
+    assert_eq!(row.title, "Argon");
     assert_eq!(row.effort.as_deref(), Some("High"));
     assert_eq!(row.caption, "Google · Antigravity");
+
+    let helium = lines(
+        "Gemini Helium High",
+        "gemini-helium",
+        "Gemini Helium",
+        "Antigravity",
+        Some("high"),
+    );
+    assert_eq!(helium.title, "Helium");
+    assert_eq!(helium.effort.as_deref(), Some("High"));
+    assert_eq!(helium.caption, "Google · Antigravity");
+}
+
+#[test]
+fn versioned_model_names_carry_through_history_and_tables() {
+    use dominion_protocol::lobby::{House, HouseChoice, HouseModel, PastPlayer, PlayedBy, Venue};
+    use dominion_web::lobby::who::{agent_title, seat_caption, seat_lines};
+
+    let astra = SeatAgent {
+        agent: "Astra High".into(),
+        program: Some("OpenAI".into()),
+        model: Some("gpt-6.2-astra".into()),
+        name: Some("GPT-6.2-Astra".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    let argon = SeatAgent {
+        agent: "Argon High".into(),
+        program: Some("Antigravity".into()),
+        model: Some("gemini-4-argon-high".into()),
+        name: Some("gemini-4-argon-high".into()),
+        effort: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        agent_title(&argon),
+        "Argon · High effort · Google · Antigravity"
+    );
+
+    let arena_seat = PastPlayer {
+        seat: 0,
+        name: "Astra High".into(),
+        account: Some("Astra High".into()),
+        played_by: PlayedBy::Agent(astra.clone()),
+        vp: 42,
+        rank: 1,
+        turns: 14,
+        resigned: false,
+        rating: None,
+        level: None,
+        agent: None,
+        model: None,
+        held_by: None,
+    };
+    assert_eq!(arena_seat.display_name(Venue::Arena), "GPT-6.2-Astra High");
+    assert_eq!(seat_caption(Venue::Arena, &arena_seat), "OpenAI");
+
+    let official_seat = PastPlayer {
+        name: "AstraDominion".into(),
+        ..arena_seat.clone()
+    };
+    assert_eq!(official_seat.display_name(Venue::Official), "AstraDominion");
+    assert_eq!(
+        seat_caption(Venue::Official, &official_seat),
+        "GPT-6.2-Astra · High"
+    );
+
+    let argon_seat = PastPlayer {
+        name: "Argon High".into(),
+        account: Some("Argon High".into()),
+        played_by: PlayedBy::Agent(argon),
+        ..arena_seat
+    };
+    let lines = seat_lines(&argon_seat);
+    assert_eq!(lines.title, "Argon");
+    assert_eq!(lines.effort.as_deref(), Some("High"));
+    assert_eq!(lines.caption, "Google · Antigravity");
+
+    let lobby = Lobby {
+        version: 1,
+        you: None,
+        online: 1,
+        searching: Searching::default(),
+        tables: vec![TableInfo {
+            id: "t1".into(),
+            host: "Ada".into(),
+            spec: TableSpec::default(),
+            seats: vec![
+                TableSeat {
+                    kind: SeatKind::Player,
+                    user: Some(user("Ada")),
+                    name: None,
+                    ready: true,
+                    here: true,
+                    by: None,
+                    options: Default::default(),
+                },
+                TableSeat {
+                    kind: SeatKind::Agent,
+                    user: Some(user("Astra High")),
+                    name: None,
+                    ready: true,
+                    here: true,
+                    by: Some("Ada".into()),
+                    options: Default::default(),
+                },
+            ],
+            spectators: vec![],
+            host_ready: false,
+            game: None,
+            last_game: None,
+        }],
+        table: None,
+        queue: None,
+        games: vec![],
+        house: House {
+            models: vec![HouseModel {
+                program: "OpenAI".into(),
+                model: "gpt-6.2-astra".into(),
+                name: "GPT-6.2-Astra".into(),
+                choices: vec![HouseChoice {
+                    agent: "Astra High".into(),
+                    effort: Some("high".into()),
+                    fast_mode: false,
+                    supplements: vec![],
+                    supports_clock_aware: false,
+                    speeds: vec![],
+                }],
+            }],
+            ..House::default()
+        },
+        official: vec![],
+    };
+    let listed = listing(&lobby, &[], &|_| false);
+    assert_eq!(
+        listed[0].seats[1].display_name().as_deref(),
+        Some("GPT-6.2-Astra High")
+    );
 }

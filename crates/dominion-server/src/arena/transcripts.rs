@@ -121,10 +121,33 @@ impl Arena {
 
     /// A page of `game`'s transcript; `notes`: only what its notes are worked out from.
     pub fn transcript(&self, game: &str, after: u64, notes: bool) -> Result<TranscriptPage> {
-        if !is_official(game) {
-            self.hub.meta(game)?;
+        let meta = if !is_official(game) {
+            Some(self.hub.meta(game)?)
+        } else {
+            None
+        };
+        let mut page = self.db.transcript(game, after, notes)?;
+        if !page.entries.is_empty() {
+            let setups = self.agent_setups();
+            for entry in &mut page.entries {
+                let mut agent = meta
+                    .as_ref()
+                    .and_then(|m| m.runs.get(usize::from(entry.seat)).and_then(Option::as_ref))
+                    .map(|run| dominion_protocol::lobby::SeatAgent::from(&run.setup))
+                    .or_else(|| {
+                        setups
+                            .get(&entry.agent.trim().to_lowercase())
+                            .map(dominion_protocol::lobby::SeatAgent::from)
+                    });
+                if let Some(a) = &mut agent {
+                    super::records::complete_seat_agent(a, &setups);
+                    if a.model.is_some() {
+                        entry.agent = a.display_name(&entry.agent);
+                    }
+                }
+            }
         }
-        self.db.transcript(game, after, notes)
+        Ok(page)
     }
 
     /// Bumped whenever a dominion.games game's transcript grows.

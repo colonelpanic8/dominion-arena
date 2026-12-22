@@ -1007,6 +1007,10 @@ pub fn Players() -> Element {
                                             let models = models_but(Some(&user_name));
                                             let pickable = mine_to_change && house_choice(&models, &user_name).is_some();
                                             let by = seat.by.clone().filter(|b| Some(b) != me.as_ref());
+                                            let shown_user = user.clone().map(|mut u| {
+                                                u.name = dominion_protocol::lobby::house_display_name(&house.models, &u.name);
+                                                u
+                                            });
                                             rsx! {
                                                 if pickable {
                                                     AgentPicker {
@@ -1021,7 +1025,7 @@ pub fn Players() -> Element {
                                                             }
                                                         },
                                                     }
-                                                } else if let Some(u) = user.clone() {
+                                                } else if let Some(u) = shown_user {
                                                     UserName { user: u }
                                                 }
                                                 span { class: "lb-person-away",
@@ -1253,7 +1257,7 @@ fn SeatLinks(game: GameSummary) -> Element {
         .deciding
         .filter(|&d| links.iter().any(|l| l.seat == d))
         .filter(|&d| !game.joined.get(usize::from(d)).copied().unwrap_or(true))
-        .and_then(|d| game.names.get(usize::from(d)).cloned());
+        .map(|d| game.seat_display_name(usize::from(d)));
     rsx! {
         Fieldset { title: "Seat Links", class: "lb-links",
             div { class: "lb-links-content",
@@ -1356,10 +1360,14 @@ fn LockedPlayers(game: GameSummary) -> Element {
     rsx! {
         Fieldset { title: "Players ({n}/{n})", class: "lb-players",
             div { class: "lb-players-content",
-                for (i, name) in game.names.iter().cloned().enumerate() {
+                for i in 0..n {
                     {
                         let here = held.iter().any(|h| usize::from(h.seat) == i);
-                        let user = game.users.get(i).cloned().flatten();
+                        let mut user = game.users.get(i).cloned().flatten();
+                        let display = game.seat_display_name(i);
+                        if let (Some(u), Some(Some(a))) = (&mut user, game.agents.get(i)) {
+                            u.name = a.display_name(&u.name);
+                        }
                         let joined = here || user.is_some() || game.joined.get(i).copied().unwrap_or(false);
                         let (icon, path, glyph, what) = match &user {
                             Some(u) if u.name == host => ("lb-icon lb-icon-crown c3", "elements/crown", "♛", "Host"),
@@ -1377,7 +1385,7 @@ fn LockedPlayers(game: GameSummary) -> Element {
                                     if let Some(u) = user.clone() {
                                         UserName { user: u }
                                     } else {
-                                        span { class: "lb-person-fixed", "{name}" }
+                                        span { class: "lb-person-fixed", "{display}" }
                                     }
                                     if deciding { span { class: "lb-person-turn", "to play" } }
                                 }

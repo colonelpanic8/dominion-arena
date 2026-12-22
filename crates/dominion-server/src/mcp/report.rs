@@ -65,7 +65,12 @@ pub fn render(report: &Report, detail: bool) -> (Value, String) {
         let _ = write!(text, "\n  {i} {name}");
         match (&user, agent) {
             (Some(user), true) => {
-                let _ = write!(text, " (server agent {})", user.name);
+                let model = (report.agents.get(i).and_then(Option::as_ref))
+                    .map(|a| a.display_name(&user.name))
+                    .filter(|m| !m.eq_ignore_ascii_case(&user.name))
+                    .map(|m| format!(" [{m}]"))
+                    .unwrap_or_default();
+                let _ = write!(text, " (server agent {}{model})", user.name);
             }
             (Some(user), false) if user.name != *name => {
                 let _ = write!(text, " ({})", user.name);

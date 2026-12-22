@@ -929,6 +929,15 @@ pub fn house_choice<'a>(
     })
 }
 
+/// How to name the server agent `name` for display ([`SeatAgent::display_name`]), as
+/// `models` offers it; one it doesn't offer keeps its name.
+pub fn house_display_name(models: &[HouseModel], name: &str) -> String {
+    house_choice(models, name).map_or_else(
+        || name.to_string(),
+        |(m, c)| SeatAgent::from_house(m, c).display_name(name),
+    )
+}
+
 /// The data of the lobby feed's `change` events (`GET /api/lobby/events`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1038,6 +1047,22 @@ pub struct GameMeta {
     /// told of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<Option<SeatModel>>,
+    /// Per seat: one of the server's agents playing it, when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<Option<SeatAgent>>,
+}
+
+impl GameMeta {
+    /// How to name `seat` for display: an Arena server agent is named by its model with
+    /// version and effort; any other seat keeps its in-game name.
+    pub fn seat_display_name(&self, seat: u8, fallback: &str) -> String {
+        if self.source != Source::Official
+            && let Some(Some(agent)) = self.agents.get(usize::from(seat))
+        {
+            return agent.display_name(fallback);
+        }
+        fallback.to_string()
+    }
 }
 
 /// A model attached to a person's seat.
@@ -1263,7 +1288,176 @@ impl From<&AgentSetup> for SeatAgent {
     }
 }
 
+/// A reasoning effort as the UI names it: "High", "XHigh".
+pub fn effort_title(effort: &str) -> String {
+    match effort.to_lowercase().as_str() {
+        "xhigh" => "XHigh".into(),
+        _ => {
+            let mut chars = effort.chars();
+            (chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect()))
+            .unwrap_or_default()
+        }
+    }
+}
+
+fn has_version(text: &str) -> bool {
+    text.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn strip_effort_suffix(model_lower: &str) -> (&str, Option<&str>) {
+    for suffix in ["-low", "-medium", "-high", "-xhigh", "-max"] {
+        if let Some(base) = model_lower.strip_suffix(suffix) {
+            return (base, Some(&suffix[1..]));
+        }
+    }
+    (model_lower, None)
+}
+
+fn capitalize_word(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+const GEMINI_TIERS: &[&str] = &[
+    "pro",
+    "flash",
+    "ultra",
+    "nano",
+    "lite",
+    "exp",
+    "preview",
+    "thinking",
+    "orchestrator",
+];
+
+fn is_numeric_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+fn is_gemini_tier(word: &str) -> bool {
+    GEMINI_TIERS.iter().any(|t| t.eq_ignore_ascii_case(word))
+}
+
+/// The title of a model whose id says what it is, the same whatever its provider calls it:
+/// - Claude: `<Family> <Version>` ("Opus 5.5", "Opus 4.6 Thinking")
+/// - GPT: `GPT-<Version>[-<Name>]` ("GPT-6.2-Astra", "GPT-5.4")
+/// - Gemini elements: the element alone ("Neon", "Helium"), with a version only past
+///   generation 4 ("Neon 5"), and `Gemini <Version> <Tier>` for the rest ("Gemini 2.5 Pro")
+///
+/// `None` for any other model, and for one of these with no version to show.
+fn known_model_title(id: &str) -> Option<String> {
+    let lower = id.trim().to_ascii_lowercase();
+    // A context window ("claude-opus-5-5[1m]") isn't part of the model.
+    let lower = lower.split('[').next().unwrap_or_default();
+    let (family, rest) = lower.split_once('-')?;
+    let rest = match family {
+        "gemini" => strip_effort_suffix(rest).0,
+        _ => rest,
+    };
+    let mut parts: Vec<&str> = rest.split('-').filter(|p| !p.is_empty()).collect();
+    match family {
+        "claude" => {
+            let dated = |p: &&str| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit());
+            parts.retain(|p| !dated(p));
+            let start = parts.iter().position(|p| is_numeric_token(p))?;
+            let len = (parts[start..].iter())
+                .take_while(|p| is_numeric_token(p))
+                .count();
+            let version = parts[start..start + len].join(".");
+            parts.drain(start..start + len);
+            // "claude-3-5-sonnet" puts its version first.
+            let at = start.max(1);
+            if parts.is_empty() {
+                return None;
+            }
+            let mut words: Vec<String> = parts.into_iter().map(capitalize_word).collect();
+            words.insert(at, version);
+            Some(words.join(" "))
+        }
+        "gpt"
+            if parts
+                .first()
+                .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit())) =>
+        {
+            let words: Vec<String> = parts.into_iter().map(capitalize_word).collect();
+            Some(format!("GPT-{}", words.join("-")))
+        }
+        "gemini" => {
+            let element = |p: &str| !is_numeric_token(p) && !is_gemini_tier(p);
+            match parts.as_slice() {
+                [name] | ["4", name] if element(name) => Some(capitalize_word(name)),
+                [version, name] | [name, version] if is_numeric_token(version) && element(name) => {
+                    Some(format!("{} {version}", capitalize_word(name)))
+                }
+                _ if has_version(rest) => {
+                    let words: Vec<String> = parts.into_iter().map(capitalize_word).collect();
+                    Some(format!("Gemini {}", words.join(" ")))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A raw model id as the UI shows it, without its effort: "Opus 5.5" for
+/// "claude-opus-5-5"; one of an unknown family as it is.
+pub fn format_model_id(id: &str) -> String {
+    known_model_title(id).unwrap_or_else(|| id.trim().to_string())
+}
+
+/// A model id apart from the effort Antigravity puts in its ids: "claude-sonnet-5-5" and
+/// "low" for "claude-sonnet-5-5-low". A GPT id may end in "-max" of its own.
+pub fn split_model_effort(id: &str) -> (String, Option<String>) {
+    let lower = id.trim().to_ascii_lowercase();
+    if !lower.starts_with("gemini-") && !lower.starts_with("claude-") {
+        return (id.trim().to_string(), None);
+    }
+    match strip_effort_suffix(&lower) {
+        (base, Some(effort)) => (base.to_string(), Some(effort.to_string())),
+        _ => (id.trim().to_string(), None),
+    }
+}
+
+/// A raw model id with the effort Antigravity puts in it, as usage is counted by:
+/// "Neon High" for "gemini-4-neon-high".
+pub fn model_id_label(id: &str) -> String {
+    match split_model_effort(id) {
+        (base, Some(effort)) if known_model_title(&base).is_some() => {
+            format!("{} {}", format_model_id(&base), effort_title(&effort))
+        }
+        _ => format_model_id(id),
+    }
+}
+
+/// The words `text` is made of, in lowercase, dots kept: "GPT-6.1 Terra (High)" is
+/// "gpt", "6.1", "terra", "high".
+fn name_pieces(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric() && c != '.')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+}
+
 impl SeatAgent {
+    /// Builds a `SeatAgent` from a house catalog model and choice.
+    pub fn from_house(model: &HouseModel, choice: &HouseChoice) -> SeatAgent {
+        SeatAgent {
+            agent: choice.agent.clone(),
+            program: Some(model.program.clone()).filter(|p| !p.is_empty()),
+            model: Some(model.model.clone()).filter(|m| !m.is_empty()),
+            name: Some(model.name.clone()).filter(|n| !n.is_empty()),
+            effort: choice.effort.clone(),
+            supplements: choice.supplements.clone(),
+            speed: choice.fast_mode.then_some(InferenceSpeed::Fast),
+            ..SeatAgent::default()
+        }
+    }
+
     /// Its model, the same however its harness names it: the id in lowercase, without the
     /// effort Antigravity puts in its ids ("gemini-4-neon-high" is "gemini-4-neon").
     pub fn model_key(&self) -> Option<String> {
@@ -1271,13 +1465,114 @@ impl SeatAgent {
         let base = match self.program.as_deref() {
             // An external program (`Program::External`) names what it plays itself.
             Some("Program") => return None,
-            Some("Antigravity") => ["-low", "-medium", "-high", "-xhigh", "-max"]
-                .iter()
-                .find_map(|e| model.strip_suffix(e))
-                .unwrap_or(&model),
+            Some("Antigravity") => strip_effort_suffix(&model).0,
             _ => &model,
         };
         (!base.is_empty()).then(|| base.to_string())
+    }
+
+    /// The base model id with any Antigravity/Gemini effort suffix stripped for display,
+    /// paired with that extracted effort if present.
+    fn model_base_and_effort(&self) -> (Option<String>, Option<String>) {
+        let Some(raw) = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return (None, None);
+        };
+        let lower = raw.to_ascii_lowercase();
+        if self.program.as_deref() == Some("Antigravity")
+            || (self.program.is_none() && lower.starts_with("gemini-"))
+        {
+            let (base, eff) = strip_effort_suffix(&lower);
+            if let Some(e) = eff {
+                return (Some(base.to_string()), Some(effort_title(e)));
+            }
+        }
+        (Some(raw.to_string()), None)
+    }
+
+    /// The agent's reasoning effort formatted for display ("High", "XHigh"), including
+    /// efforts encoded in Antigravity model ids.
+    pub fn display_effort(&self) -> Option<String> {
+        if let Some(e) = self
+            .effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(effort_title(e));
+        }
+        self.model_base_and_effort().1
+    }
+
+    /// Its model's title, version and all: from the model's id where that says it
+    /// ([`format_model_id`]), else its provider's name for it, else the id. An agent
+    /// whose model isn't known goes by its account.
+    pub fn model_title(&self) -> String {
+        let (id, _) = self.model_base_and_effort();
+        if let Some(title) = id.as_deref().and_then(known_model_title) {
+            return title;
+        }
+        let effort = self.display_effort().map(|e| format!("({e})"));
+        let name = (self.name.as_deref())
+            .map(str::trim)
+            .map(|n| match effort.as_deref() {
+                Some(e) => n.strip_suffix(e).unwrap_or(n).trim_end(),
+                None => n,
+            })
+            .filter(|n| !n.is_empty())
+            // A name that leaves out the version its id has.
+            .filter(|n| has_version(n) || !id.as_deref().is_some_and(has_version));
+        match (name, id) {
+            (Some(n), _) => {
+                known_model_title(&n.replace(' ', "-")).unwrap_or_else(|| n.to_string())
+            }
+            (None, Some(id)) => id,
+            (None, None) => self.agent.clone(),
+        }
+    }
+
+    /// The words of `account` ("Coached", "Fast", "API") that its model, its effort and
+    /// `extra_shown` don't already say.
+    pub fn account_variant(&self, account: &str, extra_shown: &str) -> String {
+        let title = self.model_title();
+        let effort = self.display_effort().unwrap_or_default();
+        let shown: Vec<String> = [
+            &title,
+            &effort,
+            self.model.as_deref().unwrap_or_default(),
+            self.name.as_deref().unwrap_or_default(),
+            extra_shown,
+        ]
+        .into_iter()
+        .flat_map(name_pieces)
+        .collect();
+        account
+            .split_whitespace()
+            .filter(|word| name_pieces(word).any(|p| !shown.contains(&p)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Single-line canonical display name for an agent, always including its model version
+    /// (when it has one), effort, and any profile qualifier: `"Opus 5.5 High"`,
+    /// `"Opus 5.5 High · Coached"`, `"GPT-6.2-Astra High"`, `"Neon High"`, `"Helium High"`.
+    pub fn display_name(&self, account: &str) -> String {
+        let title = self.model_title();
+        let effort = self.display_effort();
+        let shown = match &effort {
+            Some(e) => format!("{title} {e}"),
+            None => title,
+        };
+        let variant = self.account_variant(account, "");
+        if variant.is_empty() {
+            shown
+        } else {
+            format!("{shown} · {variant}")
+        }
     }
 }
 
@@ -1685,6 +1980,17 @@ impl PastPlayer {
             _ => None,
         }
     }
+
+    /// How to name this seat for display: an Arena server agent is named by its model with
+    /// version and effort; a dominion.games player or non-agent seat keeps its seat name.
+    pub fn display_name(&self, venue: Venue) -> String {
+        match &self.played_by {
+            PlayedBy::Agent(a) if venue == Venue::Arena => {
+                a.display_name(self.account.as_deref().unwrap_or(&self.name))
+            }
+            _ => self.name.clone(),
+        }
+    }
 }
 
 /// What played a seat.
@@ -1717,4 +2023,246 @@ pub struct History {
     pub next: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_id: Option<String>,
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    fn agent(
+        account: &str,
+        program: Option<&str>,
+        model: Option<&str>,
+        name: Option<&str>,
+        effort: Option<&str>,
+    ) -> SeatAgent {
+        SeatAgent {
+            agent: account.into(),
+            program: program.map(Into::into),
+            model: model.map(Into::into),
+            name: name.map(Into::into),
+            effort: effort.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn format_model_id_preserves_versions_across_families() {
+        assert_eq!(format_model_id("claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(format_model_id("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(format_model_id("claude-fable-5-2"), "Fable 5.2");
+        assert_eq!(format_model_id("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
+        assert_eq!(format_model_id("claude-3-5-sonnet-20241022"), "Sonnet 3.5");
+        assert_eq!(format_model_id("gpt-6.3-astra"), "GPT-6.3-Astra");
+        assert_eq!(format_model_id("gpt-6.2-astra"), "GPT-6.2-Astra");
+        assert_eq!(format_model_id("gpt-6-astra"), "GPT-6-Astra");
+        assert_eq!(format_model_id("gpt-5.4"), "GPT-5.4");
+        assert_eq!(format_model_id("gemini-4-neon"), "Neon");
+        assert_eq!(format_model_id("gemini-4-argon-high"), "Argon");
+        assert_eq!(format_model_id("gemini-4-hydrogen-high"), "Hydrogen");
+        assert_eq!(format_model_id("gemini-4-carbon"), "Carbon");
+        assert_eq!(format_model_id("gemini-helium"), "Helium");
+        assert_eq!(format_model_id("gemini-helium-high"), "Helium");
+        assert_eq!(format_model_id("gemini-5-neon-high"), "Neon 5");
+        assert_eq!(format_model_id("gemini-helium-2-high"), "Helium 2");
+        assert_eq!(format_model_id("gemini-2.5-pro-high"), "Gemini 2.5 Pro");
+        assert_eq!(
+            format_model_id("claude-opus-4-6-thinking"),
+            "Opus 4.6 Thinking"
+        );
+        assert_eq!(format_model_id("claude-opus-5-5[1m]"), "Opus 5.5");
+        for unknown in ["o3", "opus", "gpt-oss-120b", "gemini-pro-orchestrator"] {
+            assert_eq!(format_model_id(unknown), unknown);
+        }
+        assert_eq!(model_id_label("gemini-4-neon-high"), "Neon High");
+        assert_eq!(model_id_label("claude-sonnet-5-5-low"), "Sonnet 5.5 Low");
+        assert_eq!(model_id_label("gpt-6.2-sol"), "GPT-6.2-Sol");
+    }
+
+    #[test]
+    fn a_model_has_one_title_whatever_its_provider_calls_it() {
+        for name in [None, Some("GPT-6.1 Terra"), Some("Terra")] {
+            let terra = agent(
+                "GPT-6.1 Terra Low",
+                Some("OpenAI"),
+                Some("gpt-6.1-terra"),
+                name,
+                Some("low"),
+            );
+            assert_eq!(terra.display_name("GPT-6.1 Terra Low"), "GPT-6.1-Terra Low");
+        }
+        let oss = agent(
+            "GPT-OSS 120B Medium",
+            Some("Antigravity"),
+            Some("gpt-oss-120b-medium"),
+            Some("GPT-OSS 120B (Medium)"),
+            None,
+        );
+        assert_eq!(
+            oss.display_name("GPT-OSS 120B Medium"),
+            "GPT-OSS 120B Medium"
+        );
+    }
+
+    #[test]
+    fn display_name_always_includes_model_version_and_qualifiers() {
+        let astra = agent(
+            "Astra High",
+            Some("OpenAI"),
+            Some("gpt-6.2-astra"),
+            Some("GPT-6.2-Astra"),
+            Some("high"),
+        );
+        assert_eq!(astra.display_name("Astra High"), "GPT-6.2-Astra High");
+
+        let astra_fast = agent(
+            "Astra High Fast",
+            Some("OpenAI"),
+            Some("gpt-6.2-astra"),
+            Some("GPT-6.2-Astra"),
+            Some("high"),
+        );
+        assert_eq!(
+            astra_fast.display_name("Astra High Fast"),
+            "GPT-6.2-Astra High · Fast"
+        );
+
+        let astra_old = agent(
+            "Astra High",
+            Some("OpenAI"),
+            Some("gpt-6-astra"),
+            None,
+            Some("high"),
+        );
+        assert_eq!(astra_old.display_name("Astra High"), "GPT-6-Astra High");
+
+        let opus = agent(
+            "Opus High",
+            Some("Claude Code"),
+            Some("claude-opus-5-5"),
+            Some("Opus 5.5"),
+            Some("high"),
+        );
+        assert_eq!(opus.display_name("Opus High"), "Opus 5.5 High");
+
+        let opus_versionless_name = agent(
+            "Opus High",
+            Some("Claude Code"),
+            Some("claude-opus-5-5"),
+            Some("Opus"),
+            Some("high"),
+        );
+        assert_eq!(
+            opus_versionless_name.display_name("Opus High"),
+            "Opus 5.5 High"
+        );
+
+        let opus_coached = agent(
+            "Opus Coached High",
+            Some("Claude Code"),
+            Some("claude-opus-5-5"),
+            Some("Opus 5.5"),
+            Some("high"),
+        );
+        assert_eq!(
+            opus_coached.display_name("Opus Coached High"),
+            "Opus 5.5 High · Coached"
+        );
+
+        let opus_api = agent(
+            "Opus API High",
+            Some("Claude API"),
+            Some("claude-opus-5-5"),
+            Some("claude-opus-5-5"),
+            Some("high"),
+        );
+        assert_eq!(
+            opus_api.display_name("Opus API High"),
+            "Opus 5.5 High · API"
+        );
+
+        let helium = agent(
+            "Gemini Helium High",
+            Some("Antigravity"),
+            Some("gemini-helium-high"),
+            Some("Gemini Helium"),
+            None,
+        );
+        assert_eq!(helium.display_name("Gemini Helium High"), "Helium High");
+
+        let neon = agent(
+            "Neon High",
+            Some("Antigravity"),
+            Some("gemini-4-neon-high"),
+            Some("Gemini Neon"),
+            None,
+        );
+        assert_eq!(neon.display_name("Neon High"), "Neon High");
+
+        let neon_low = agent(
+            "Gemini 4 Neon Low",
+            Some("Antigravity"),
+            Some("gemini-4-neon"),
+            Some("Gemini 4 Neon"),
+            Some("low"),
+        );
+        assert_eq!(neon_low.display_name("Gemini 4 Neon Low"), "Neon Low");
+
+        let argon_raw = agent(
+            "Argon High",
+            Some("Antigravity"),
+            Some("gemini-4-argon-high"),
+            Some("gemini-4-argon-high"),
+            None,
+        );
+        assert_eq!(argon_raw.display_name("Argon High"), "Argon High");
+
+        let argon_parens = agent(
+            "Gemini 4 Argon (High)",
+            Some("Antigravity"),
+            Some("gemini-4-argon-high"),
+            Some("Gemini 4 Argon (High)"),
+            None,
+        );
+        assert_eq!(
+            argon_parens.display_name("Gemini 4 Argon (High)"),
+            "Argon High"
+        );
+
+        let codex = agent(
+            "GPT-6.2-Sol High Codex",
+            Some("Codex"),
+            Some("gpt-6.2-sol"),
+            Some("GPT-6.2-Sol"),
+            Some("high"),
+        );
+        assert_eq!(
+            codex.display_name("GPT-6.2-Sol High Codex"),
+            "GPT-6.2-Sol High · Codex"
+        );
+
+        let orchestrator = agent(
+            "Orchestrator",
+            Some("Antigravity"),
+            Some("gemini-pro-orchestrator"),
+            Some("Orchestrator (Argon)"),
+            None,
+        );
+        assert_eq!(
+            orchestrator.display_name("Orchestrator"),
+            "Orchestrator (Argon)"
+        );
+
+        let tactician = agent(
+            "Tactician Search",
+            Some("Program"),
+            Some("tactician/all_ppo_v2/iter_0130"),
+            Some("Tactician (all_ppo_v2 · iter 130)"),
+            None,
+        );
+        assert_eq!(
+            tactician.display_name("Tactician Search"),
+            "Tactician (all_ppo_v2 · iter 130) · Search"
+        );
+    }
 }

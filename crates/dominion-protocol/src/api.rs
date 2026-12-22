@@ -174,6 +174,17 @@ pub struct GameSummary {
     pub progress: Option<Progress>,
 }
 
+impl GameSummary {
+    /// How to name `seat` for display ([`SeatAgent::display_name`] for a server agent).
+    pub fn seat_display_name(&self, seat: usize) -> String {
+        let name = self.names.get(seat).map(String::as_str).unwrap_or_default();
+        match self.agents.get(seat) {
+            Some(Some(agent)) => agent.display_name(name),
+            _ => name.to_string(),
+        }
+    }
+}
+
 /// Where a running game stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

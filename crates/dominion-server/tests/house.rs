@@ -3,7 +3,7 @@
 
 use dominion_protocol::lobby::{
     Credentials, HistoryQuery, MatchRequest, NewTable, Opponents, PlayedBy, QueueState, SeatAgent,
-    SeatEdit, SeatKind, TableSpec, UserKind,
+    SeatEdit, SeatKind, TableSpec, UserKind, Venue,
 };
 use dominion_server::arena::{AgentLimit, Arena, Error, Ident, Settings};
 use dominion_server::house::{Job, Offer, OfferedModel, ToRunner};
@@ -848,6 +848,105 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
     };
     assert_eq!(sol(), PlayedBy::Agent(full.clone()));
     assert_eq!(arena.profile("Sol High").unwrap().agent, Some(full));
+}
+
+#[test]
+fn an_agent_recorded_without_a_model_has_the_one_its_transcript_names() {
+    use dominion_protocol::transcript::{TokenUsage, TranscriptInput, TranscriptKind, Usage};
+    let arena = arena(5);
+    let _told = runner(&arena, &["Sonnet Low"]);
+    let ada = register(&arena, "Ada");
+    let table = arena.new_table(&ada, &with_agent("Sonnet Low")).unwrap();
+    let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    let agents = arena.hub.meta(&game).unwrap().agents;
+    let at = agents.iter().position(|a| *a).unwrap();
+    let seat = dominion_server::hub::Seat {
+        game: game.clone(),
+        seat: dominion_engine::PlayerId(at as u8),
+        model: false,
+    };
+    let sample = TokenUsage {
+        model: "claude-sonnet-5-5-low".into(),
+        speed: dominion_protocol::lobby::InferenceSpeed::Standard,
+        turn: Some(1),
+        player: Some(1),
+        uncached: 2,
+        cached: 0,
+        written: 0,
+        output: 4,
+        reasoning: 0,
+        estimated_micros: None,
+    };
+    let input = TranscriptInput {
+        attempt: "run".into(),
+        offset: 1,
+        time: 100,
+        kind: TranscriptKind::Action,
+        block: "move".into(),
+        append: false,
+        text: "move".into(),
+        evaluation: None,
+        batch: None,
+        usage: Usage {
+            samples: vec![sample],
+            reported_micros: None,
+        },
+    };
+    arena.append_transcript(&seat, vec![input]).unwrap();
+    end(&arena, &game);
+
+    let games = arena.history(&HistoryQuery::default()).unwrap().games;
+    let sonnet = games[0].players.iter().find(|p| p.name == "Sonnet Low");
+    let shown = sonnet.unwrap().display_name(Venue::Arena);
+    assert_eq!(shown, "Sonnet 5.5 Low");
+}
+
+#[test]
+fn running_game_views_and_summaries_carry_versioned_agent_metadata_even_after_disconnect() {
+    let arena = arena(5);
+    let (send, _told) = unbounded_channel();
+    let runner_id = arena.runner_connected(
+        vec![Offer {
+            name: "Astra High".into(),
+            about: "OpenAI, gpt-6.2-astra, high effort".into(),
+            model: Some(OfferedModel {
+                speeds: vec![],
+                supports_clock_aware: false,
+                fast_mode: false,
+                program: "OpenAI".into(),
+                id: "gpt-6.2-astra".into(),
+                name: "GPT-6.2-Astra".into(),
+                effort: Some("high".into()),
+                supplements: vec![],
+            }),
+            on_demand: false,
+        }],
+        send,
+    );
+    let ada = register(&arena, "Ada");
+    let created = arena
+        .create_game(Some(&ada), &agent_game(false, &[None, Some("Astra High")]))
+        .unwrap();
+    let summaries = arena.hub.list_of(Some(&created.game_id), true);
+    let summary_agent = summaries[0].agents[1].as_ref().expect("seat 1 agent");
+    assert_eq!(
+        summary_agent.display_name("Astra High"),
+        "GPT-6.2-Astra High"
+    );
+
+    let view = arena.hub.watch_view(&created.game_id, 0, None).unwrap();
+    assert_eq!(
+        view.meta.seat_display_name(1, "Astra High"),
+        "GPT-6.2-Astra High"
+    );
+
+    // Even after the runner disconnects, pinned models from SQLite preserve the version.
+    arena.runner_gone(runner_id);
+    let after = arena.hub.watch_view(&created.game_id, 0, None).unwrap();
+    assert_eq!(
+        after.meta.seat_display_name(1, "Astra High"),
+        "GPT-6.2-Astra High"
+    );
 }
 
 #[test]

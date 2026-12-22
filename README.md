@@ -1106,10 +1106,11 @@ enabled = true
 margin_seconds = 6
 ```
 
-An Antigravity seat keeps its conversation in a folder of its own under
-`conversations_dir` (default `<auth_dir>/antigravity-cli/conversations/dominion-arena`),
-where `agy` would keep it, so anything that counts Antigravity usage from those
-conversations (T3 Code's usage page) counts the seat's too. When `auth_dir` is a copy
+A Claude Code or Antigravity seat keeps its conversation in a folder of its own under
+`conversations_dir` (default `<auth_dir>/projects/dominion-arena` for Claude Code,
+`<auth_dir>/antigravity-cli/conversations/dominion-arena` for Antigravity), where the CLI
+would keep it, so anything that counts usage from those conversations (T3 Code's usage
+page) counts the seat's too. When `auth_dir` is a copy
 of a login kept elsewhere, point `conversations_dir` into the login's own home
 (`~/.gemini/antigravity-cli/conversations/dominion-arena`) to have it counted there.
 

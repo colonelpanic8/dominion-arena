@@ -2,7 +2,7 @@
 //! win rates, and player/agent playstyle comparisons.
 
 use super::history::PaneTabs;
-use super::who::{Face, agent_caption, effort_title, model_title};
+use super::who::{Face, leaderboard_lines};
 use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
 use crate::api;
 use crate::app::{Route, use_cards};
@@ -497,7 +497,7 @@ fn PlayerDrill(name: String, stats: Option<Rc<PlayerStats>>, error: Option<Strin
                 p { class: "lb-error", "{e}" }
             } else if let Some(stats) = stats {
                 if stats.overview.games == 0 {
-                    p { class: "lb-note", "No finished games of {name} match these filters." }
+                    p { class: "lb-note", "No finished games of {title} match these filters." }
                 } else {
                     PlayerStatsBody { stats }
                 }
@@ -511,11 +511,10 @@ fn PlayerDrill(name: String, stats: Option<Rc<PlayerStats>>, error: Option<Strin
 /// A comparison row's name, effort and caption, as the Players & Agents list shows them.
 fn who_lines(user: &UserRef, agent: Option<&SeatAgent>) -> (String, Option<String>, String) {
     match agent {
-        Some(a) => (
-            model_title(a),
-            a.effort.as_deref().map(effort_title),
-            agent_caption(&user.name, a),
-        ),
+        Some(a) => {
+            let lines = leaderboard_lines(&user.name, a);
+            (lines.title, lines.effort, lines.caption)
+        }
         None => (
             user.name.clone(),
             None,
@@ -1183,9 +1182,12 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
             q.is_empty()
                 || p.user.name.to_ascii_lowercase().contains(&q)
                 || p.agent.as_ref().is_some_and(|a| {
-                    a.model
-                        .as_deref()
-                        .is_some_and(|m| m.to_ascii_lowercase().contains(&q))
+                    a.display_name(&p.user.name)
+                        .to_ascii_lowercase()
+                        .contains(&q)
+                        || a.model
+                            .as_deref()
+                            .is_some_and(|m| m.to_ascii_lowercase().contains(&q))
                         || a.name
                             .as_deref()
                             .is_some_and(|n| n.to_ascii_lowercase().contains(&q))
