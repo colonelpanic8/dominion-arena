@@ -406,6 +406,8 @@ pub(super) fn Playstyles(stats: Rc<GlobalStats>, query: StatsQuery) -> Element {
                     class: "lb-style-link",
                     to: Route::Stats {
                         player: Some(first.user.name.clone()),
+                        vs: None,
+                        vs_model: None,
                     },
                     "Full stats for {label(first)} →"
                 }

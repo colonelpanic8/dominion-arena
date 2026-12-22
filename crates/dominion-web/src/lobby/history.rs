@@ -403,7 +403,7 @@ pub fn GameBrowser(
                                     rated.set(rivals_rated());
                                     text.set(String::new());
                                     picked.set(None);
-                                    main_pane.set(MainPane::Game);
+                                    main_pane.set(MainPane::Stats);
                                     on_games.set(true);
                                 },
                             }
@@ -413,6 +413,7 @@ pub fn GameBrowser(
                                 name,
                                 initial_venue: venue(),
                                 initial_rated: rated(),
+                                vs: vs().map(|(key, model, _)| (key, model)),
                             }
                         },
                         MainPane::Game => sheet(shown, user.clone()),

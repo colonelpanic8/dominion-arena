@@ -1,7 +1,7 @@
 //! Advanced Dominion statistics: global meta, card analytics, board-conditional buy and
 //! win rates, and player/agent playstyle comparisons.
 
-use crate::lobby::{SeatAgent, UserRef, Venue};
+use crate::lobby::{PastPlayer, SeatAgent, UserRef, Venue};
 use serde::{Deserialize, Serialize};
 
 fn is_false(b: &bool) -> bool {
@@ -42,6 +42,14 @@ pub struct StatsQuery {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub cards: Vec<BoardTerm>,
+    /// For a player's stats: only games against this opponent, a `Matchup::key`. The
+    /// stats then carry `PlayerStats::versus`, and the field is that opponent alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vs: Option<String>,
+    /// With `vs`: only games where that opponent was played by this model, a
+    /// `Matchup::model`, or empty for those where it was played by none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vs_model: Option<String>,
 }
 
 /// A board must contain `name` or, for `!name`, omit it. All terms must match.
@@ -733,6 +741,130 @@ pub struct PlayerStats {
     pub board_tags: Vec<BoardTagInfo>,
     #[serde(default)]
     pub filters: FilterRecords,
+    /// With `StatsQuery::vs`: the matchup against that opponent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versus: Option<Versus>,
+}
+
+/// A player's games against one opponent (`StatsQuery::vs`), beyond what `PlayerStats`
+/// says of them: the overview is the player's record against them, the field playstyle
+/// theirs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Versus {
+    /// The opponent's seat in the latest game.
+    pub opponent: PastPlayer,
+    /// The player's seat in the latest game.
+    pub player: PastPlayer,
+    /// The opponent's model usage over these games.
+    #[serde(default)]
+    pub opponent_usage: UsageStats,
+    /// Two-sided exact binomial p-value of the wins and losses (ties left out) against an
+    /// even matchup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value: Option<f64>,
+    /// 95% Wilson interval of the player's score rate (ties counted as half).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<(f64, f64)>,
+    /// Rated two-player games with both pre-game ratings: how many, the player's score
+    /// in them and what those ratings expected of it.
+    #[serde(default)]
+    pub rated_games: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rated_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_score: Option<f64>,
+    /// The record by how long a decided game lasted (the most turns any seat took).
+    #[serde(default)]
+    pub by_length: Vec<VersusBucket>,
+    /// The record by how a game ended.
+    #[serde(default)]
+    pub by_ending: Vec<VersusBucket>,
+    /// Every game, oldest first.
+    #[serde(default)]
+    pub games: Vec<VersusGame>,
+    /// Each buyable card or landscape on these boards, most boards first.
+    #[serde(default)]
+    pub cards: Vec<VersusCard>,
+}
+
+/// The player's record in some of a matchup's games.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersusBucket {
+    pub label: String,
+    pub games: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub ties: u32,
+}
+
+/// How a game came out for the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersusOutcome {
+    Win,
+    Loss,
+    Tie,
+}
+
+/// One game of a matchup, from the player's side.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersusGame {
+    pub id: String,
+    pub ended: u64,
+    pub outcome: VersusOutcome,
+    pub vp: i32,
+    pub opponent_vp: i32,
+    /// The most turns any seat took.
+    pub turns: u32,
+    pub reason: String,
+    /// The player sat before the opponent.
+    pub first: bool,
+    /// It replays at `/game/{id}/replay`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replayable: bool,
+    /// The player resigned; the opponent resigned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resigned: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opponent_resigned: bool,
+    /// Ratings after the game, where rated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opponent_rating: Option<f64>,
+}
+
+/// A card or landscape on a matchup's boards: how the player did with it there, and how
+/// each side bought it, over the games with recorded activity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersusCard {
+    pub card: String,
+    pub kind: String,
+    pub set: String,
+    pub cost: String,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub basic: bool,
+    /// Games with this on the board, and the player's score rate in them.
+    pub board_games: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// Of those, the games with recorded activity.
+    pub detailed_games: u32,
+    pub bought_rate: f64,
+    pub avg_bought: f64,
+    pub opponent_bought_rate: f64,
+    pub opponent_avg_bought: f64,
+    /// Games where one side gained more copies than the other, and how many of those the
+    /// player gained more in, and won.
+    pub more_copies_games: u32,
+    pub more_copies_mine: u32,
+    pub more_copies_wins: u32,
 }
 
 /// Public activity on one observed own turn. Unavailable recording data stays absent.
