@@ -1,8 +1,7 @@
-//! The Series tab: coached series, the one picked beside the list of them, and the form
-//! that starts one. A series' contestants are the server's agents, known by their names.
+//! The Series tab: the list of coached series beside the form that starts one, and each
+//! series' own page (`page`). A series' contestants are the server's agents, known by their names.
 
 use super::agent_picker::{AgentPicker, without};
-use super::history::{KingdomCards, reason};
 use super::who::SeatIcon;
 use super::{Fieldset, LobbyFrame, OptionRow, Oval, Switch, Tab, clock, day, use_lobby};
 use crate::api;
@@ -12,10 +11,11 @@ use dominion_protocol::lobby::{
     AgentSelection, Clock, House, HouseModel, PlayedBy, SeatAgent, house_choice, house_display_name,
 };
 use dominion_protocol::series::{
-    Coaching, Contestant, NewContestant, NewSeries, SeriesBoard, SeriesResult, SeriesRound,
-    SeriesSettings, SeriesStage, SeriesSummary,
+    Contestant, NewContestant, NewSeries, SeriesSettings, SeriesStage, SeriesSummary,
 };
 use futures_util::StreamExt;
+
+mod page;
 
 /// What can play in a series but not coach.
 const NOT_COACHES: [&str; 2] = ["Program", "T3 Code"];
@@ -93,9 +93,9 @@ pub fn opening(cards: &[String]) -> Vec<(&'static str, String)> {
 pub fn stage(s: &SeriesSummary, names: &[String]) -> String {
     let round = s.round;
     match (s.stage, s.winner) {
-        (SeriesStage::Pick, _) => format!("Round {round} · choosing kingdoms"),
-        (SeriesStage::Respond, _) => format!("Round {round} · briefing"),
-        (SeriesStage::Play, _) => format!("Round {round} · playing"),
+        (SeriesStage::Pick, _) => format!("Round {round}, choosing kingdoms"),
+        (SeriesStage::Respond, _) => format!("Round {round}, briefing"),
+        (SeriesStage::Play, _) => format!("Round {round}, playing"),
         (SeriesStage::Cancelled, _) => "Cancelled".into(),
         (SeriesStage::Finished, None) => "Drawn".into(),
         (SeriesStage::Finished, Some(side)) => {
@@ -110,6 +110,8 @@ pub fn stage(s: &SeriesSummary, names: &[String]) -> String {
 pub(super) struct Shown {
     pub name: String,
     pub coaching: String,
+    /// Its coach's name.
+    pub coach: Option<String>,
     pub played_by: PlayedBy,
 }
 
@@ -130,6 +132,7 @@ impl Shown {
         Shown {
             name: house_display_name(models, &c.player),
             coaching,
+            coach: (c.coach.as_ref()).map(|coach| house_display_name(models, coach)),
             played_by: PlayedBy::Agent(agent),
         }
     }
@@ -163,44 +166,21 @@ fn use_house() -> Memo<House> {
 
 #[component]
 pub fn SeriesTab(#[props(default)] picked: Option<String>) -> Element {
-    let list = use_series(api::series_list);
     let house = use_house();
     let models = house.read().models.clone();
-    let shown = picked.clone();
     rsx! {
         LobbyFrame { tab: Tab::Series,
-            div { class: "lb-history lb-series",
-                div { class: "lb-history-side",
-                    Fieldset { title: "Coached series", class: "lb-history-games",
-                        if picked.is_some() {
-                            Link { class: "lb-button lb-copper lb-series-new", to: Route::SeriesList {}, "New series" }
-                        }
-                        div { class: "lb-list lb-history-list",
-                            match &*list.read() {
-                                None => rsx! {},
-                                Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
-                                Some(Ok(l)) if l.series.is_empty() => rsx! {
-                                    p { class: "lb-note", "No series yet." }
-                                },
-                                Some(Ok(l)) => rsx! {
-                                    for s in l.series.iter() {
-                                        SeriesLine {
-                                            key: "{s.id}",
-                                            series: s.clone(),
-                                            models: models.clone(),
-                                            on: shown.as_ref() == Some(&s.id),
-                                        }
-                                    }
-                                },
-                            }
-                        }
-                    }
+            if let Some(id) = picked {
+                for id in [id] {
+                    page::SeriesPage { key: "{id}", id, models: models.clone() }
                 }
-                if let Some(id) = picked {
-                    for id in [id] {
-                        SeriesSheet { key: "{id}", id, models: models.clone() }
+            } else {
+                div { class: "lb-history lb-series",
+                    div { class: "lb-history-side",
+                        Fieldset { title: "Coached series", class: "lb-history-games",
+                            SeriesLines { models: models.clone() }
+                        }
                     }
-                } else {
                     NewSeriesForm { house: house() }
                 }
             }
@@ -209,17 +189,33 @@ pub fn SeriesTab(#[props(default)] picked: Option<String>) -> Element {
 }
 
 #[component]
-fn SeriesLine(series: SeriesSummary, models: Vec<HouseModel>, on: bool) -> Element {
+fn SeriesLines(models: Vec<HouseModel>) -> Element {
+    let list = use_series(api::series_list);
+    rsx! {
+        div { class: "lb-list lb-history-list",
+            match &*list.read() {
+                None => rsx! {},
+                Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
+                Some(Ok(l)) if l.series.is_empty() => rsx! {
+                    p { class: "lb-note", "No series yet." }
+                },
+                Some(Ok(l)) => rsx! {
+                    for s in l.series.iter() {
+                        SeriesLine { key: "{s.id}", series: s.clone(), models: models.clone() }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn SeriesLine(series: SeriesSummary, models: Vec<HouseModel>) -> Element {
     let sides = Shown::sides(&models, &series);
     let running = series.stage.running();
     let state = stage(&series, &names(&sides));
-    let class = if on {
-        "lb-series-line on"
-    } else {
-        "lb-series-line"
-    };
     rsx! {
-        Link { class, to: Route::Series { id: series.id.clone() }, "data-series": "{series.id}",
+        Link { class: "lb-series-line", to: Route::Series { id: series.id.clone() }, "data-series": "{series.id}",
             for (i, side) in sides.iter().enumerate() {
                 span { key: "{i}", class: if series.winner == Some(i as u8) { "lb-series-side won" } else { "lb-series-side" },
                     SeatIcon { played_by: side.played_by.clone() }
@@ -232,287 +228,8 @@ fn SeriesLine(series: SeriesSummary, models: Vec<HouseModel>, on: bool) -> Eleme
                 if running {
                     span { class: "lb-series-dot", "aria-hidden": "true" }
                 }
-                "{state} · {day(series.created)} {clock(series.created)}"
+                "{state}, {day(series.created)} {clock(series.created)}"
             }
-        }
-    }
-}
-
-/// A series: its score, what its coaches are at, and its rounds, the latest first.
-#[component]
-fn SeriesSheet(id: String, models: Vec<HouseModel>) -> Element {
-    let mut view = use_series({
-        let id = id.clone();
-        move || {
-            let id = id.clone();
-            async move { api::series(&id).await }
-        }
-    });
-    let mut sure = use_signal(|| false);
-    let mut error = use_signal(String::new);
-    let view_now = view.read().clone();
-    let v = match view_now {
-        None => return rsx! { div { class: "lb-sheet" } },
-        Some(Err(e)) => {
-            return rsx! { div { class: "lb-sheet", p { class: "lb-error", "{e.message}" } } };
-        }
-        Some(Ok(v)) => v,
-    };
-    let s = &v.summary;
-    let sides = Shown::sides(&models, s);
-    let names = names(&sides);
-    let running = s.stage.running();
-    let state = stage(s, &names);
-    let settings = &s.settings;
-    let last = v.rounds.len();
-    let act = {
-        let id = id.clone();
-        move |_| {
-            if running && !sure() {
-                sure.set(true);
-                return;
-            }
-            sure.set(false);
-            let id = id.clone();
-            spawn(async move {
-                match api::end_series(&id, running).await {
-                    Ok(v) => {
-                        error.set(String::new());
-                        view.set(Some(Ok(v)));
-                    }
-                    Err(e) => error.set(e.message),
-                }
-            });
-        }
-    };
-    // Only an admin may void: the server refuses its host.
-    let admin = crate::account::use_account()
-        .me
-        .read()
-        .as_ref()
-        .is_some_and(|me| me.admin);
-    let can_end =
-        v.manage && (running || (s.stage == SeriesStage::Finished && s.voided.is_none() && admin));
-    rsx! {
-        div { class: "lb-sheet lb-series-sheet", "data-series": "{s.id}",
-            div { class: "lb-sheet-meta",
-                if running {
-                    span { class: "lb-series-dot", "aria-hidden": "true" }
-                }
-                strong { "{state}" }
-                if s.voided.is_some() {
-                    span { class: "lb-venue voided", title: "Taken off the ratings", "Voided" }
-                }
-                span { "{settings.label()} · {settings.clock.label()}" }
-                span {
-                    "{day(s.created)} {clock(s.created)}"
-                    if let Some(host) = &s.host { " · started by {host}" }
-                }
-            }
-            div { class: "lb-series-score",
-                for (i, side) in sides.iter().enumerate() {
-                    div { key: "{i}", class: if s.winner == Some(i as u8) { "lb-series-contestant won" } else { "lb-series-contestant" },
-                        SeatIcon { played_by: side.played_by.clone() }
-                        div { class: "lb-series-who",
-                            Link { to: Route::User { name: s.contestants[i].player.clone() }, "{side.name}" }
-                            span { class: "lb-caption",
-                                "{side.coaching}"
-                                if let Some((before, after)) = s.rated.get(i) {
-                                    " · {before.round()} → {after.round()}"
-                                }
-                            }
-                            if let Some(c) = v.coaching.get(i) {
-                                CoachState { coaching: c.clone(), now: v.now, stage: s.stage }
-                            }
-                        }
-                        span { class: "lb-series-total", "{points(s.score[i])}" }
-                    }
-                }
-            }
-            if let Some(waiting) = &v.waiting {
-                p { class: "lb-note", role: "status", "{waiting}" }
-            }
-            for (i, round) in v.rounds.iter().enumerate().rev() {
-                Round {
-                    key: "{i}",
-                    number: i + 1,
-                    round: round.clone(),
-                    names: names.clone(),
-                    current: running && i + 1 == last,
-                }
-            }
-            div { class: "lb-sheet-actions",
-                Link { class: "lb-button lb-copper", to: Route::Coaches { id: s.id.clone() }, "Coaches' transcript" }
-                if can_end {
-                    button { class: "lb-button lb-copper", "data-action": "end-series", onclick: act,
-                        if !running { "Void series" } else if sure() { "Really cancel?" } else { "Cancel series" }
-                    }
-                }
-                if !error().is_empty() {
-                    p { class: "lb-error", role: "alert", "{error}" }
-                }
-            }
-        }
-    }
-}
-
-/// What a coach is at, its time counting down.
-#[component]
-fn CoachState(coaching: Coaching, now: u64, stage: SeriesStage) -> Element {
-    let mut gone = use_signal(|| 0u64);
-    use_effect(use_reactive!(|now| {
-        let _ = now;
-        gone.set(0);
-    }));
-    use_future(move || async move {
-        loop {
-            crate::platform::sleep(1000).await;
-            gone += 1000;
-        }
-    });
-    let left = (coaching.ends_at).map(|end| end.saturating_sub(now + gone()) / 1000);
-    let at = match stage {
-        SeriesStage::Pick => "Choosing a kingdom",
-        _ => "Briefing its player",
-    };
-    rsx! {
-        span { class: if coaching.warned { "lb-series-coach warned" } else { "lb-series-coach" },
-            match (coaching.done, left) {
-                (true, _) | (_, None) => "Coach done".to_string(),
-                (_, Some(left)) if coaching.warned => {
-                    format!("Last warning · {}:{:02}", left / 60, left % 60)
-                }
-                (_, Some(left)) => format!("{at} · {}:{:02}", left / 60, left % 60),
-            }
-        }
-    }
-}
-
-#[component]
-fn Round(number: usize, round: SeriesRound, names: Vec<String>, current: bool) -> Element {
-    rsx! {
-        section { class: "lb-series-round", "data-round": "{number}",
-            h3 { "Round {number}" }
-            if round.boards.is_empty() {
-                p { class: "lb-caption",
-                    if current { "Kingdoms show once both are chosen." } else { "Ended before its kingdoms were chosen." }
-                }
-            }
-            div { class: "lb-series-boards",
-                for b in round.boards.iter() {
-                    Board { key: "{b.picker}", board: b.clone(), names: names.clone() }
-                }
-            }
-            if round.notebooks.iter().any(|n| !n.trim().is_empty()) {
-                details { class: "lb-series-notes",
-                    summary { "Coaches' notebooks" }
-                    for (i, text) in round.notebooks.iter().enumerate().filter(|(_, n)| !n.trim().is_empty()) {
-                        Said { key: "{i}", what: names[i].clone(), text: text.clone() }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// How a series game went, told by its sides' names.
-fn result(g: &SeriesResult, names: &[String]) -> String {
-    let side = |i: usize| names.get(i).map_or("", String::as_str);
-    let mut out = match (g.points.as_slice(), g.vp.as_slice()) {
-        ([a, b], [x, y]) if a > b => format!("{} won, {x} to {y}", side(0)),
-        ([a, b], [x, y]) if a < b => format!("{} won, {y} to {x}", side(1)),
-        (_, [x, _]) => format!("Tied, {x}"),
-        _ => "Over".into(),
-    };
-    if !g.reason.is_empty() {
-        out.push_str(&format!(" · {}", reason(&g.reason)));
-    }
-    if let Some(turns) = g.turns.iter().max().filter(|t| **t > 0) {
-        out.push_str(&format!(", turn {turns}"));
-    }
-    out
-}
-
-#[component]
-fn Board(board: SeriesBoard, names: Vec<String>) -> Element {
-    let picker = names
-        .get(usize::from(board.picker))
-        .cloned()
-        .unwrap_or_default();
-    let said = |texts: &[Option<String>], what: &str| -> Vec<(String, String)> {
-        (texts.iter().zip(&names))
-            .filter_map(|(text, name)| {
-                let text = text.as_ref().filter(|t| !t.trim().is_empty())?;
-                Some((format!("{name}{what}"), text.clone()))
-            })
-            .collect()
-    };
-    let reasons = said(&board.reasons, "'s coach on the kingdom");
-    let mut notes = said(&board.briefs, "'s brief");
-    notes.extend(said(&board.debriefs, " afterwards"));
-    rsx! {
-        article { class: "lb-series-board",
-            h4 { "{picker}'s kingdom" }
-            p { class: "lb-caption",
-                if board.dealt { "Dealt at random · " }
-                "{picker} goes second"
-            }
-            KingdomCards {
-                kingdom: board.kingdom.clone(),
-                landscapes: board.landscapes.clone(),
-                others: board.others.clone(),
-            }
-            for (card, with) in board.setup.iter() {
-                p { key: "{card}", class: "lb-series-fact",
-                    span { class: "lb-setup-label", "{card}" }
-                    " {with.join(\", \")}"
-                }
-            }
-            for (when, cards) in opening(&board.opening) {
-                p { key: "{when}", class: "lb-series-fact", title: "The opening both players draw",
-                    span { class: "lb-setup-label", "{when}" }
-                    " {cards}"
-                }
-            }
-            for (who, text) in reasons {
-                Said { key: "{who}", what: who, text }
-            }
-            if let Some(g) = &board.game {
-                p { class: "lb-series-result",
-                    if g.running {
-                        span { class: "lb-series-dot", "aria-hidden": "true" }
-                        "Being played"
-                    } else {
-                        "{result(g, &names)}"
-                    }
-                }
-                div { class: "lb-series-links",
-                    if g.running {
-                        Link { class: "lb-button lb-copper", to: Route::Game { id: g.id.clone() }, "Watch" }
-                    } else {
-                        Link { class: "lb-button lb-copper", to: Route::GameReplay { id: g.id.clone() }, "Replay" }
-                    }
-                    Link { class: "lb-button lb-copper", to: Route::Transcript { id: g.id.clone() }, "Agents" }
-                }
-            }
-            if !notes.is_empty() {
-                details { class: "lb-series-notes",
-                    summary { "Briefs and debriefs" }
-                    for (what, text) in notes {
-                        Said { key: "{what}", what, text }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn Said(what: String, text: String) -> Element {
-    rsx! {
-        div { class: "lb-series-said",
-            span { class: "lb-setup-label", "{what}" }
-            p { "{text}" }
         }
     }
 }
@@ -793,24 +510,5 @@ mod tests {
                 ("Turn 2", "3 Copper, 2 Estate".to_string()),
             ]
         );
-    }
-
-    #[test]
-    fn a_result_is_told_from_its_winners_side() {
-        let names = cards(&["Ada", "Sol"]);
-        let mut g = SeriesResult {
-            points: vec![0.0, 1.0],
-            vp: vec![21, 34],
-            turns: vec![15, 14],
-            reason: "provinces-gone".into(),
-            ..SeriesResult::default()
-        };
-        assert_eq!(
-            result(&g, &names),
-            "Sol won, 34 to 21 · Provinces gone, turn 15"
-        );
-        g.points = vec![0.5, 0.5];
-        g.vp = vec![30, 30];
-        assert!(result(&g, &names).starts_with("Tied, 30"));
     }
 }
