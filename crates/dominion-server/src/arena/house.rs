@@ -8,7 +8,7 @@
 
 use super::db::HouseModelPin;
 use super::{Arena, Error, Login, Result, State, User, conflict};
-use crate::house::{Job, Offer, ToRunner};
+use crate::house::{CoachJob, Job, Offer, ToRunner};
 use crate::hub::{lock, now_ms};
 use crate::runner::Program;
 use dominion_protocol::lobby::{self, AgentSetup, HouseAgent, HouseChoice, HouseModel, UserKind};
@@ -60,8 +60,8 @@ struct Runner {
     /// Agents no longer offered, still playing the games they had when they were.
     retired: Vec<Agent>,
     send: UnboundedSender<ToRunner>,
-    /// The jobs it was told of last.
-    told: Option<Vec<Job>>,
+    /// The jobs it was told of last, and its coaches'.
+    told: Option<(Vec<Job>, Vec<CoachJob>)>,
 }
 
 #[derive(Clone)]
@@ -115,12 +115,17 @@ impl House {
         }
     }
 
+    /// A runner is there to play and coach.
+    pub(super) fn connected(&self) -> bool {
+        self.runner.is_some()
+    }
+
     pub(super) fn offers(&self, user: &str) -> bool {
         self.agents().iter().any(|a| a.user == user)
     }
 
     /// What the runner offers as `name`, account or not.
-    fn offer_named(&self, name: &str) -> Option<&Offer> {
+    pub(super) fn offer_named(&self, name: &str) -> Option<&Offer> {
         let key = name.trim().to_lowercase();
         (self.runner.as_ref()?.offers.iter()).find(|o| o.name.to_lowercase() == key)
     }
@@ -197,7 +202,7 @@ impl House {
         models
     }
 
-    fn used_today(&mut self, user: &str) -> u32 {
+    pub(super) fn used_today(&mut self, user: &str) -> u32 {
         let since = now_ms().saturating_sub(DAY_MS);
         let Some(seats) = self.seats.get_mut(user) else {
             return 0;
@@ -531,7 +536,10 @@ impl Arena {
             .into_iter()
             .filter(|j| {
                 j.options == lobby::LaunchOptions::default()
-                    || runner.told.as_ref().is_some_and(|jobs| jobs.contains(j))
+                    || runner
+                        .told
+                        .as_ref()
+                        .is_some_and(|(jobs, _)| jobs.contains(j))
                     || runner.offers.iter().any(|o| {
                         o.name.eq_ignore_ascii_case(&j.agent)
                             && o.model.as_ref().is_some_and(|m| {
@@ -542,9 +550,11 @@ impl Arena {
             })
             .filter(|j| !j.official || !j.game_id.is_empty())
             .collect();
-        if runner.told.as_ref() != Some(&jobs) {
-            let _ = runner.send.send(ToRunner::Jobs { jobs: jobs.clone() });
-            runner.told = Some(jobs);
+        let now = (jobs, lock(&self.coaching).clone());
+        if runner.told.as_ref() != Some(&now) {
+            let (jobs, coaching) = now.clone();
+            let _ = runner.send.send(ToRunner::Jobs { jobs, coaching });
+            runner.told = Some(now);
         }
     }
 
@@ -828,7 +838,7 @@ impl Arena {
 
     /// The limit `agent_limits` sets on `user`'s games with the server's agents, with the
     /// account it counts against: theirs, or a bot's owner's.
-    fn agent_limit(&self, user: &User) -> Result<Option<(String, u32)>> {
+    pub(super) fn agent_limit(&self, user: &User) -> Result<Option<(String, u32)>> {
         if self.settings.agent_limits.is_empty() {
             return Ok(None);
         }

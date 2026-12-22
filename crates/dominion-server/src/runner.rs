@@ -558,7 +558,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
                     line = lines.next_line() => {
                         let Ok(Some(line)) = line else { break };
                         match serde_json::from_str::<ToRunner>(&line) {
-                            Ok(ToRunner::Jobs { jobs }) => {
+                            Ok(ToRunner::Jobs { jobs, .. }) => {
                                 told = jobs;
                                 stopping.retain(|task| !task.is_finished());
                                 stopping.extend(reconcile(&settings, &known, &mut playing, told.clone(), &logs, &report));

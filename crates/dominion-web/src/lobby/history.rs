@@ -844,6 +844,7 @@ fn how(game: &PastGame) -> String {
         (Some(Arranged::Table), _) => parts.push("Table".into()),
         (Some(Arranged::Tokens), _) => parts.push("By token".into()),
         (Some(Arranged::Agents), _) => parts.push("Agents".into()),
+        (Some(Arranged::Series), _) => parts.push("Series".into()),
         (None, Some(p)) => parts.push(format!("as {}", p.name)),
         (None, None) => {}
     }
@@ -1011,6 +1012,7 @@ fn facts(game: &PastGame, why: Option<String>) -> String {
         (Some(Arranged::Table), _) => parts.push("Table".into()),
         (Some(Arranged::Tokens), _) => parts.push("By token".into()),
         (Some(Arranged::Agents), _) => parts.push("Agents".into()),
+        (Some(Arranged::Series), _) => parts.push("Series".into()),
         (None, Some(p)) => parts.push(format!("as {}", p.name)),
         (None, None) => {}
     }
@@ -1823,6 +1825,7 @@ mod tests {
             id: "g".into(),
             venue,
             arranged: None,
+            series: None,
             official_id: None,
             open: false,
             replayable: false,

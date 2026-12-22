@@ -533,6 +533,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             Source::Table => Some("Table"),
             Source::Direct => None,
             Source::Official => Some("dominion.games"),
+            Source::Series => Some("Series"),
         };
         let rated = if g.rated { "Rated" } else { "Unrated" };
         lines.push(Line {

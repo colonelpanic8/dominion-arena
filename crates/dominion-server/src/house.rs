@@ -7,6 +7,7 @@
 use crate::arena::Arena;
 use dominion_protocol::lobby::AgentSetup;
 use dominion_protocol::lobby::LaunchOptions;
+use dominion_protocol::series::SeriesStage;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
@@ -78,8 +79,13 @@ pub enum FromRunner {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToRunner {
-    /// Every seat its agents hold in a running game, in place of the last list.
-    Jobs { jobs: Vec<Job> },
+    /// Every seat its agents hold in a running game, and every series they have to coach
+    /// now, in place of the last lists.
+    Jobs {
+        jobs: Vec<Job>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        coaching: Vec<CoachJob>,
+    },
     /// An agent it offered that the server won't seat.
     Refused { agent: String, reason: String },
 }
@@ -115,6 +121,27 @@ pub struct Job {
     /// them, and plays only while they hand it the seat. `token` is the agent's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attached: bool,
+}
+
+/// One stage of a coached series for one side's coach: it is done once this is no longer
+/// among the jobs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoachJob {
+    /// The series' id.
+    pub series: String,
+    /// From 1.
+    pub round: u32,
+    pub stage: SeriesStage,
+    /// The side it coaches, 0 or 1.
+    pub side: u8,
+    pub agent: String,
+    /// What the coach's tools are called with (`POST /api/series/coach/{tool}`), its own
+    /// to this stage.
+    pub token: String,
+    /// Its time has run out: it was warned, and has the little that is left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warned: bool,
 }
 
 /// Accepts runners on `path` until `stop`: owner and group may connect.

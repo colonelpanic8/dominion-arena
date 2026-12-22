@@ -303,6 +303,7 @@ impl Arena {
                 started: started.unwrap_or(ended),
                 ended,
                 source: Source::Official,
+                series: None,
                 rated: game.rated,
                 voided: None,
                 reason: result.reason.clone().unwrap_or_default(),

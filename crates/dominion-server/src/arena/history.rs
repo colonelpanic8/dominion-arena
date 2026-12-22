@@ -328,6 +328,7 @@ mod tests {
             id: format!("{venue:?}{ended}"),
             venue,
             arranged: None,
+            series: None,
             official_id: None,
             open: false,
             replayable: false,

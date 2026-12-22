@@ -4,7 +4,7 @@
 //! acts for the seats it plays.
 
 use crate::Options;
-use crate::arena::{self, Arena, Ident, SESSION_COOKIE};
+use crate::arena::{self, Arena, CoachReply, Ident, SESSION_COOKIE};
 use crate::hub::{Hub, HubError, Seat};
 use axum::Router;
 use axum::body::Bytes;
@@ -26,6 +26,7 @@ use dominion_protocol::lobby::{
     LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
     OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
+use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
@@ -149,6 +150,13 @@ pub fn router(
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
+        .route("/series", get(series_list).post(new_series))
+        .route("/series/leaderboard", get(series_leaderboard))
+        .route("/series/events", get(series_events))
+        .route("/series/coach/{tool}", post(coach_tool))
+        .route("/series/{id}", get(series))
+        .route("/series/{id}/cancel", post(cancel_series))
+        .route("/series/{id}/void", post(void_series))
         .route("/leaderboard/visibility", put(set_leaderboard_visibility))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
@@ -1870,6 +1878,83 @@ async fn set_leaderboard_visibility(
     let change: LeaderboardVisibility = body(&req)?;
     blocking(move || api.arena.set_leaderboard_visibility(&ident, &change)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn series_list(State(api): State<Api>) -> Json<SeriesList> {
+    Ok(axum::Json(blocking(move || api.arena.series_list()).await?))
+}
+
+async fn series_leaderboard(State(api): State<Api>) -> Json<SeriesLeaderboard> {
+    Ok(axum::Json(
+        blocking(move || api.arena.series_leaderboard()).await?,
+    ))
+}
+
+async fn new_series(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {
+    let ident = api.signed_in(&headers)?;
+    let new: NewSeries = body(&req)?;
+    let series = blocking(move || api.arena.create_series(&ident, &new)).await?;
+    Ok((StatusCode::CREATED, axum::Json(series)).into_response())
+}
+
+async fn series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    game(move || {
+        let ident = api.ident(&headers);
+        Ok(axum::Json(api.arena.series(ident.as_ref(), &id)?))
+    })
+    .await
+}
+
+async fn cancel_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_series(&ident, &id)).await?,
+    ))
+}
+
+async fn void_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.void_series(&ident, &id)).await?,
+    ))
+}
+
+/// A feed of `change` events, one whenever any series changes.
+async fn series_events(State(api): State<Api>) -> Events {
+    let changes = api.arena.subscribe_series();
+    let (held, idle) = tokio::sync::watch::channel(0);
+    feed(&api, changes, idle, held, |version, _| Change {
+        version,
+        chat: 0,
+    })
+}
+
+/// A coach's tool, called with the token of its stage of a series.
+async fn coach_tool(
+    State(api): State<Api>,
+    Path(tool): Path<String>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<CoachReply> {
+    let token = bearer(&headers)
+        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "a coach's token is needed"))?
+        .to_string();
+    let args: serde_json::Value = body_or_default(&req)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.coach_tool(&token, &tool, args)).await?,
+    ))
 }
 
 async fn opponents(

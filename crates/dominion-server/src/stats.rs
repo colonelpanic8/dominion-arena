@@ -1630,6 +1630,7 @@ fn board_entries(game: &PastGame) -> Vec<(&str, bool)> {
 fn matches_game(game: &PastGame, query: &StatsQuery) -> bool {
     query.venue.is_none_or(|v| v == game.venue)
         && (!query.rated || game.rated)
+        && (query.series || game.series.is_none())
         && query
             .players
             .is_none_or(|n| game.players.len() == usize::from(n))
@@ -2156,6 +2157,7 @@ mod tests {
             id: id.into(),
             venue: Venue::Arena,
             arranged: Some(Arranged::Table),
+            series: None,
             official_id: None,
             open: false,
             replayable: false,

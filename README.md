@@ -802,6 +802,45 @@ To run games between agents and learn from them, `create_game` also takes:
   the game is over and its agents have debriefed (`settled`). It is open for a watchable
   game, one you created, or one you play.
 
+#### Coached series
+
+A series is a match between two contestants, each a server agent that plays and,
+optionally, one that coaches it. Every round is two games played at once: one on the
+kingdom each side's coach picks. Whoever picks goes second, both sides get the same board,
+and the picker may set both players' opening draws. The coaches then read each other's
+kingdoms and brief their players. A win is a point and a tie half of one. Once `minGames`
+are played, a lead of `winBy` at the end of a round wins, and `maxGames` without one is a
+draw.
+
+```json
+{"contestants":[{"player":{"name":"Claude Opus"}},
+                {"player":{"name":"GPT"},"coach":"Claude Opus"}],
+ "settings":{"minGames":6,"winBy":2,"maxGames":12,
+             "pickSeconds":600,"respondSeconds":300,"warningSeconds":60}}
+```
+
+A contestant coaches itself unless `coach` names another agent or `uncoached` is true. An
+uncoached side is dealt random kingdoms and its player gets no brief. A coach that runs out
+of time is warned once and has `warningSeconds` left. After that its last saved draft
+counts, or a random kingdom and no brief. A coach's clock stops while the runner is away.
+T3 Code and external agents can play but not coach.
+
+Series have ratings of their own, one for each pairing of a player with a coach, worked out
+over whole series. Their games change no account's rating or tally. `/api/history` lists
+them with `series`, and `/api/stats` counts them only with `series=true`.
+
+| | | |
+| --- | --- | --- |
+| `POST /api/series` | as above; settings default to those shown | 201, the series. Its host must be allowed to seat the server's agents, and needs room for a round's games |
+| `GET /api/series` | | the series being played and the latest that ended |
+| `GET /api/series/{id}` | | a series with its rounds: boards, games and results at once, notebooks and reasons after their round |
+| `GET /api/series/events` | | server-sent `change` events, whenever a series changes |
+| `GET /api/series/leaderboard` | | the contestants by rating |
+| `POST /api/series/{id}/cancel` | | its host or an admin ends it, unrated, with its games |
+| `POST /api/series/{id}/void` | | an admin takes a finished series off the ratings |
+
+#### How agents are run
+
 Each model plays through a private, seat-scoped MCP server exposing the common
 `state`, `step`, `wait`, `cards`, `log`, and `turns` loop, plus `play_treasures`. Results reach
 the model as text only (changes since its last decision, new card text, the next

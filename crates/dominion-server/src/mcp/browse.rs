@@ -185,6 +185,9 @@ pub struct GlobalStatsParams {
     /// Rated games only.
     #[serde(default)]
     pub rated: bool,
+    /// Count coached series' games too, whose kingdoms and openings were chosen.
+    #[serde(default)]
+    pub series: bool,
     /// Restrict to games with this exact player count (e.g. 2, 3, 4).
     pub players: Option<u8>,
     /// Board tags every game must have or lack (`!tag` excludes), e.g. `["trashing", "!curser"]`.
@@ -210,6 +213,9 @@ pub struct PlayerStatsParams {
     /// Rated games only.
     #[serde(default)]
     pub rated: bool,
+    /// Count coached series' games too, whose kingdoms and openings were chosen.
+    #[serde(default)]
+    pub series: bool,
     /// Restrict to games with this exact player count (e.g. 2, 3, 4).
     pub players: Option<u8>,
     /// Board tags every game must have or lack (`!tag` excludes).
@@ -243,6 +249,7 @@ impl GlobalStatsParams {
         StatsQuery {
             venue: self.venue,
             rated: self.rated,
+            series: self.series,
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
@@ -255,6 +262,7 @@ impl PlayerStatsParams {
         StatsQuery {
             venue: self.venue,
             rated: self.rated,
+            series: self.series,
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
