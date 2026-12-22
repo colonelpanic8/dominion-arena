@@ -63,8 +63,14 @@ impl Archive {
 
     pub fn publish(&mut self, server: &str, job: &crate::house::Job) -> Result<(), String> {
         if job.transcript {
-            self.live = Some(crate::transcript::Live::new(&self.dir, server, job)?);
+            self.live = Some(crate::transcript::Live::game(&self.dir, server, job)?);
         }
+        Ok(())
+    }
+
+    /// Publishes to the transcript at `url` with `token`.
+    pub(crate) fn publish_to(&mut self, url: String, token: String) -> Result<(), String> {
+        self.live = Some(crate::transcript::Live::new(&self.dir, url, token)?);
         Ok(())
     }
 

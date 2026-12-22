@@ -13,6 +13,7 @@ mod board;
 mod coach;
 mod state;
 mod store;
+pub(crate) mod tools;
 
 pub use coach::CoachReply;
 pub(super) use store::SCHEMA;
@@ -25,18 +26,22 @@ use crate::runner::Program;
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{LaunchOptions, RatingInfo, Source, UndoRule};
 use dominion_protocol::series::{
-    Coaching, Contestant, NewSeries, Response, SeriesBoard, SeriesGame, SeriesLeaderboard,
-    SeriesList, SeriesResult, SeriesRound, SeriesStage, SeriesSummary, SeriesView,
+    COACHES_PREFIX, Coaching, Contestant, NewSeries, Response, SeriesBoard, SeriesGame,
+    SeriesLeaderboard, SeriesList, SeriesResult, SeriesRound, SeriesStage, SeriesSummary,
+    SeriesView,
 };
+use dominion_protocol::transcript::{TranscriptInput, TranscriptPage};
 use rand::Rng;
 use state::{Account, Board, Contender, Outcome, Series, Side, other};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use store::{Kept, Standing};
 
 /// Which version of the coaches' instructions series are played with.
 const COACH_RULES: u32 = 1;
 /// How often a kingdom is played before a game its player never finished counts.
 const TRIES: usize = 3;
+/// How many coaches' tokens are remembered for their transcripts.
+const SENT: usize = 256;
 /// How many series the list has.
 const LISTED: usize = 50;
 
@@ -49,6 +54,8 @@ kingdom or one like it?";
 #[derive(Default)]
 pub(super) struct Live {
     running: BTreeMap<String, Entry>,
+    /// The latest coaches sent for, newest last: what one says may arrive after its stage.
+    sent: VecDeque<CoachJob>,
 }
 
 struct Entry {
@@ -85,6 +92,11 @@ fn points(half: u32) -> f64 {
     f64::from(half) / 2.0
 }
 
+/// What a series' coaches' transcript is kept under, among the games'.
+fn coaches_of(id: &str) -> String {
+    format!("{COACHES_PREFIX}{id}")
+}
+
 fn unknown(id: &str) -> Error {
     Error::NotFound(format!("no series is called {id}"))
 }
@@ -108,7 +120,7 @@ impl Arena {
                 self.end_series_game(&id);
             }
         }
-        self.publish_coaching(&live);
+        self.publish_coaching(&mut live);
         Ok(())
     }
 
@@ -294,7 +306,7 @@ impl Arena {
         }
         live.running
             .retain(|_, e| e.unsaved || e.series.stage.running());
-        let told = self.publish_coaching(&live);
+        let told = self.publish_coaching(&mut live);
         drop(live);
         if told {
             self.dispatch();
@@ -305,7 +317,7 @@ impl Arena {
     }
 
     /// Lists the coaches' work for the runner. Whether it changed.
-    fn publish_coaching(&self, live: &Live) -> bool {
+    fn publish_coaching(&self, live: &mut Live) -> bool {
         let mut jobs = vec![];
         for Entry { series, .. } in live.running.values().filter(|e| e.series.coaching()) {
             for (side, turn) in series.turns.iter().enumerate().filter(|(_, t)| !t.done) {
@@ -318,9 +330,18 @@ impl Arena {
                         agent: coach.name.clone(),
                         token: turn.token.clone(),
                         warned: turn.warned,
+                        warning_seconds: series.settings.warning_seconds,
                     });
                 }
             }
+        }
+        for job in &jobs {
+            if !live.sent.iter().any(|sent| sent.token == job.token) {
+                live.sent.push_back(job.clone());
+            }
+        }
+        while live.sent.len() > SENT {
+            live.sent.pop_front();
         }
         let mut coaching = lock(&self.coaching);
         let changed = *coaching != jobs;
@@ -634,7 +655,7 @@ impl Arena {
             series.saved = now;
             self.db.save_series(&series)?;
             live.running.remove(id);
-            self.publish_coaching(&live);
+            self.publish_coaching(&mut live);
             let slots = series.round().slots.iter();
             slots
                 .filter(|s| s.playing && s.outcome.is_none())
@@ -664,6 +685,42 @@ impl Arena {
         }
         self.series_changes.send_modify(|v| *v += 1);
         self.series(Some(who), id)
+    }
+
+    /// Adds to the transcript of the coach sent for with `token`.
+    pub fn append_coaching(&self, token: &str, inputs: &[TranscriptInput]) -> Result<()> {
+        let job = {
+            let live = lock(&self.series);
+            let found = live.sent.iter().find(|job| job.token == token);
+            found.cloned()
+        }
+        .ok_or_else(|| Error::Forbidden("no coach was sent with this token".into()))?;
+        inputs.iter().try_for_each(super::transcripts::check)?;
+        (self.db).append_transcript(&coaches_of(&job.series), job.side, &job.agent, inputs)?;
+        self.series_changes.send_modify(|v| *v += 1);
+        Ok(())
+    }
+
+    /// A page of what series `id`'s coaches were shown and said, a coach's seat being its
+    /// side. A round's shows once it is over.
+    pub fn series_transcript(&self, id: &str, after: u64) -> Result<TranscriptPage> {
+        let shown_until = {
+            let live = lock(&self.series);
+            match live.running.get(id) {
+                Some(entry) => entry.series.round().began,
+                None => u64::MAX,
+            }
+        };
+        if shown_until == u64::MAX && self.db.series(id)?.is_none() {
+            return Err(unknown(id));
+        }
+        let mut page = self.db.transcript(&coaches_of(id), after, false)?;
+        if let Some(hidden) = (page.entries.iter()).position(|e| e.activity.time >= shown_until) {
+            page.entries.truncate(hidden);
+            page.next = page.entries.last().map_or(after, |e| e.sequence);
+            page.more = false;
+        }
+        Ok(page)
     }
 
     /// Bumped whenever a series changes.
@@ -780,6 +837,10 @@ impl Arena {
             coaching,
             waiting,
             rounds,
+            usage: match self.db.has_usage() {
+                true => (self.db).game_usage(&coaches_of(id), &self.prices.snapshot())?,
+                false => vec![],
+            },
             now: now_ms(),
             manage: self.manages(who, &series.host),
         })

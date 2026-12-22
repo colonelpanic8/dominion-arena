@@ -1,13 +1,14 @@
 //! The server's agent runner. Each native harness receives game observations and
 //! returns structured actions; only Dominion's bridge holds the seat credentials.
 
-use crate::house::{FromRunner, Job, Offer, ToRunner};
+use crate::house::{CoachJob, FromRunner, Job, Offer, ToRunner};
 pub use clock_guard::ClockGuardSettings;
 pub use dominion_protocol::lobby::RunnerStrategy;
 use dominion_protocol::lobby::{AgentSetup, InferenceSpeed};
 pub(crate) mod analyst;
 pub(crate) mod aside;
 pub(crate) mod clock_guard;
+pub(crate) mod coach;
 pub(crate) mod direct;
 pub(crate) mod provider;
 pub(crate) mod strategy;
@@ -457,6 +458,13 @@ pub struct Settings {
 
 type Key = (String, u8);
 
+/// A coach at work, by its job's token.
+struct Coaching {
+    warned: tokio::sync::watch::Sender<bool>,
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+
 struct Playing {
     job: Job,
     stop: CancellationToken,
@@ -520,6 +528,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
     // Every agent offered since it started, by name: a game goes on with one no longer offered.
     let mut known: HashMap<String, AgentSpec> = HashMap::new();
     let mut playing: HashMap<Key, Playing> = HashMap::new();
+    let mut coaching: HashMap<String, Coaching> = HashMap::new();
     let mut stopping: Vec<JoinHandle<()>> = vec![];
     let mut said_unreachable = false;
     let connected = async {
@@ -553,15 +562,18 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
             let mut lines = BufReader::new(read).lines();
             // The jobs the server told last: an agent offered later may play one it skipped.
             let mut told: Vec<Job> = vec![];
+            let mut coaches: Vec<CoachJob> = vec![];
             loop {
                 tokio::select! {
                     line = lines.next_line() => {
                         let Ok(Some(line)) = line else { break };
                         match serde_json::from_str::<ToRunner>(&line) {
-                            Ok(ToRunner::Jobs { jobs, .. }) => {
+                            Ok(ToRunner::Jobs { jobs, coaching: wanted }) => {
                                 told = jobs;
+                                coaches = wanted;
                                 stopping.retain(|task| !task.is_finished());
                                 stopping.extend(reconcile(&settings, &known, &mut playing, told.clone(), &logs, &report));
+                                stopping.extend(coach::reconcile(&settings, &known, &mut coaching, &coaches, &logs));
                             }
                             Ok(ToRunner::Refused { agent, reason }) => {
                                 eprintln!("dominion agents: the server refused {agent}: {reason}");
@@ -575,6 +587,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
                         }
                         let agents = remember(&mut known, &offers.borrow_and_update());
                         stopping.extend(reconcile(&settings, &known, &mut playing, told.clone(), &logs, &report));
+                        stopping.extend(coach::reconcile(&settings, &known, &mut coaching, &coaches, &logs));
                         if send(&mut write, &FromRunner::Offers { agents }).await.is_err() {
                             break;
                         }
@@ -598,7 +611,14 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
     for p in playing.values() {
         p.stop.cancel();
     }
-    for task in playing.into_values().map(|p| p.task).chain(stopping) {
+    for c in coaching.values() {
+        c.stop.cancel();
+    }
+    let coaches = coaching.into_values().map(|c| c.task);
+    for task in (playing.into_values().map(|p| p.task))
+        .chain(coaches)
+        .chain(stopping)
+    {
         let _ = task.await;
     }
     Ok(())
@@ -770,20 +790,15 @@ async fn keep_playing(
     stop: CancellationToken,
     report: UnboundedSender<FromRunner>,
 ) {
+    let whole = settings.clone();
     let Settings {
         server,
         t3code,
         analysis,
-        mut sandbox,
         clock_guard,
         dir,
         ..
     } = settings;
-    if let Some(dir) = spec.playbook_dir.clone() {
-        sandbox.playbook = Some(dir);
-    }
-    let source = sandbox.playbook.clone();
-    let playbooks = dir.join("playbooks");
     let notices = clock_guard::Notices::default();
     let guarding = stop.child_token();
     let _guarding = guarding.clone().drop_guard();
@@ -811,17 +826,7 @@ async fn keep_playing(
                 job.game_id,
                 archive.dir.display()
             );
-            let mut sandbox = sandbox.clone();
-            if let Some(source) = source.as_ref().filter(|_| spec.program.reads_playbook()) {
-                let supplements = spec.playbook_supplements.clone();
-                let (source, cache) = (source.clone(), playbooks.clone());
-                let given = tokio::task::spawn_blocking(move || {
-                    crate::harness::compose(&source, &supplements, &cache)
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                sandbox.playbook = Some(given);
-            }
+            let (sandbox, source) = given_sandbox(&spec, &whole).await?;
             let setup = setup(&spec, &sandbox, source.as_deref(), job.options).await;
             archive.record("setup", serde_json::to_value(&setup).expect("serializable"))?;
             archived = (archive.dir.file_name())
@@ -910,6 +915,26 @@ async fn keep_playing(
             false => (retry * 2).min(max_retry),
         };
     }
+}
+
+/// What `spec`'s sessions run in, with its playbook and supplements put together, and the
+/// checkout the playbook is from.
+async fn given_sandbox(
+    spec: &AgentSpec,
+    settings: &Settings,
+) -> Result<(crate::harness::Sandbox, Option<PathBuf>), String> {
+    let mut sandbox = settings.sandbox.clone();
+    let source = (spec.playbook_dir.clone()).or_else(|| sandbox.playbook.clone());
+    sandbox.playbook = source.clone();
+    if let Some(source) = source.clone().filter(|_| spec.program.reads_playbook()) {
+        let supplements = spec.playbook_supplements.clone();
+        let cache = settings.dir.join("playbooks");
+        let given = tokio::task::spawn_blocking(move || {
+            crate::harness::compose(&source, &supplements, &cache)
+        });
+        sandbox.playbook = Some(given.await.map_err(|e| e.to_string())??);
+    }
+    Ok((sandbox, source))
 }
 
 /// What plays a seat: the agent's profile, this build, and the playbook it is given.

@@ -6,7 +6,7 @@ use dominion_protocol::transcript::{TranscriptInput, TranscriptPage};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-fn check(input: &TranscriptInput) -> Result<()> {
+pub(super) fn check(input: &TranscriptInput) -> Result<()> {
     if input.attempt.is_empty()
         || input.attempt.len() > 96
         || !input

@@ -153,8 +153,10 @@ pub fn router(
         .route("/series", get(series_list).post(new_series))
         .route("/series/leaderboard", get(series_leaderboard))
         .route("/series/events", get(series_events))
+        .route("/series/coach/transcript", post(publish_coaching))
         .route("/series/coach/{tool}", post(coach_tool))
         .route("/series/{id}", get(series))
+        .route("/series/{id}/transcript", get(series_transcript))
         .route("/series/{id}/cancel", post(cancel_series))
         .route("/series/{id}/void", post(void_series))
         .route("/leaderboard/visibility", put(set_leaderboard_visibility))
@@ -740,6 +742,18 @@ pub(crate) fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Api {
+    /// Prices the usage in a page of a transcript, or leaves it out.
+    async fn price(&self, page: &mut dominion_protocol::transcript::TranscriptPage, usage: bool) {
+        if !usage {
+            for entry in &mut page.entries {
+                entry.activity.usage = Default::default();
+            }
+        } else if (page.entries.iter()).any(|e| !e.activity.usage.samples.is_empty()) {
+            self.arena.refresh_prices().await;
+            self.arena.prices.snapshot().price(page);
+        }
+    }
+
     /// The session token or API key a request carries.
     fn credential<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         bearer(headers).or_else(|| cookie(headers))
@@ -1323,18 +1337,7 @@ async fn transcript(
         })
         .await?
     };
-    if !usage || notes {
-        for entry in &mut page.entries {
-            entry.activity.usage = Default::default();
-        }
-    } else if page
-        .entries
-        .iter()
-        .any(|e| !e.activity.usage.samples.is_empty())
-    {
-        api.arena.refresh_prices().await;
-        api.arena.prices.snapshot().price(&mut page);
-    }
+    api.price(&mut page, usage && !notes).await;
     Ok(axum::Json(page))
 }
 
@@ -1941,6 +1944,41 @@ async fn series_events(State(api): State<Api>) -> Events {
     })
 }
 
+/// What the coaches of a series said, a page at a time.
+async fn series_transcript(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    cursor: Queried<TranscriptQuery>,
+) -> Json<dominion_protocol::transcript::TranscriptPage> {
+    let TranscriptQuery { after, usage, .. } = query(cursor)?;
+    let arena = api.arena.clone();
+    let mut page = blocking(move || arena.series_transcript(&id, after)).await?;
+    api.price(&mut page, usage).await;
+    Ok(axum::Json(page))
+}
+
+async fn publish_coaching(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<StatusCode> {
+    let token = coach_token(&headers)?;
+    let inputs = crate::arena::uploaded(&req).map_err(|e| {
+        Error::new(
+            StatusCode::BAD_REQUEST,
+            format!("invalid request body: {e}"),
+        )
+    })?;
+    blocking(move || api.arena.append_coaching(&token, &inputs)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn coach_token(headers: &HeaderMap) -> Result<String> {
+    bearer(headers)
+        .map(String::from)
+        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "a coach's token is needed"))
+}
+
 /// A coach's tool, called with the token of its stage of a series.
 async fn coach_tool(
     State(api): State<Api>,
@@ -1948,9 +1986,7 @@ async fn coach_tool(
     headers: HeaderMap,
     req: Bytes,
 ) -> Json<CoachReply> {
-    let token = bearer(&headers)
-        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "a coach's token is needed"))?
-        .to_string();
+    let token = coach_token(&headers)?;
     let args: serde_json::Value = body_or_default(&req)?;
     Ok(axum::Json(
         blocking(move || api.arena.coach_tool(&token, &tool, args)).await?,

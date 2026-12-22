@@ -224,6 +224,7 @@ impl Harness {
         spec: &AgentSpec,
         url: &str,
         records: tokio::sync::mpsc::Receiver<super::bridge::Record>,
+        tools: &[&str],
     ) -> Result<(), String> {
         write_json(&self.work.join("seat-mcp.json"), &json!({"url":url}))?;
         match spec.program {
@@ -261,10 +262,10 @@ impl Harness {
                 }
             }
             Program::Antigravity => {
-                self.brief.push_str(&antigravity::tool_names());
+                self.brief.push_str(&antigravity::tool_names(tools));
                 write(&self.work.join("instructions.txt"), self.brief.as_bytes())?;
                 antigravity::write_agent(&self.work, self.playbook, &self.brief)?;
-                antigravity::enable_mcp(&self.work, url, self.playbook)?
+                antigravity::enable_mcp(&self.work, url, tools, self.playbook)?
             }
             Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                 unreachable!("only CLI agents have a native harness")
@@ -659,7 +660,7 @@ fn private_file(path: &Path) -> Result<File, String> {
 fn allowed_tool(name: &str, playbook: bool) -> bool {
     name.strip_prefix("mcp__dominion__")
         .or_else(|| name.strip_prefix("mcp_dominion_"))
-        .is_some_and(|tool| super::bridge::TOOLS.contains(&tool))
+        .is_some_and(super::bridge::served)
         || name == "call_mcp_tool"
         || name == "finish"
         || name == "StructuredOutput"
@@ -707,7 +708,7 @@ fn called_tool(event: &Value) -> Option<&str> {
 /// (Antigravity's `wait`, which only lets time pass), and the seat can call the right one
 /// next. Nothing a sandboxed seat could misuse has such a name.
 fn misnamed_game_tool(event: &Value) -> Option<&str> {
-    called_tool(event).filter(|name| super::bridge::TOOLS.contains(name))
+    called_tool(event).filter(|name| super::bridge::served(name))
 }
 
 /// Whether an event shows a seat using a tool it may not. A call to a tool its CLI
@@ -748,7 +749,7 @@ fn tool_event(event: &Value, playbook: bool, exposed: Option<&[String]>) -> bool
                 "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
             );
         }
-        return event["item"]["server"] != "dominion" || !super::bridge::TOOLS.contains(&tool);
+        return event["item"]["server"] != "dominion" || !super::bridge::served(tool);
     }
     if event["item"]["type"] == "command_execution" {
         return !playbook;

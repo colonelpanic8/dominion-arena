@@ -142,6 +142,9 @@ pub struct CoachJob {
     /// Its time has run out: it was warned, and has the little that is left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub warned: bool,
+    /// How long it has once it is warned.
+    #[serde(default)]
+    pub warning_seconds: u32,
 }
 
 /// Accepts runners on `path` until `stop`: owner and group may connect.

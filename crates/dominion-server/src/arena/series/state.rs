@@ -119,6 +119,9 @@ impl Slot {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Round {
+    /// When it began (milliseconds since the Unix epoch).
+    #[serde(default)]
+    pub began: u64,
     /// By the side that chose the kingdom.
     pub slots: [Slot; 2],
     /// Each side's notebook when its coaches were done.
@@ -171,6 +174,7 @@ impl Series {
             ..Slot::default()
         });
         self.rounds.push(Round {
+            began: now,
             slots,
             notebooks: None,
         });
