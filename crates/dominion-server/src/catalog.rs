@@ -159,30 +159,43 @@ impl CatalogSpec {
         (!model.ids.is_empty()).then_some(model)
     }
 
-    /// The models the provider lists now. Antigravity's are asked of its CLI, so this
-    /// blocks.
-    pub fn discover(&self) -> Result<Vec<Found>, String> {
+    /// Every model the provider lists now, before this catalog's `models`/`exclude`
+    /// filters. Antigravity's are asked of its CLI, so this blocks.
+    pub fn discover_all(&self) -> Result<Vec<Found>, String> {
         let dir = (self.auth_dir.clone())
             .or_else(|| self.program.native_dir())
             .ok_or("no provider directory: set auth_dir (or HOME)")?;
-        let found = match self.program {
-            Program::Claude => claude_catalog(&dir)?,
-            Program::Codex => codex_catalog(&read(&dir.join("models_cache.json"))?, false)?,
+        match self.program {
+            Program::Claude => claude_catalog(&dir),
+            Program::Codex => codex_catalog(&read(&dir.join("models_cache.json"))?, false),
             Program::OpenAi => codex_catalog(
                 &read(&dir.join("models_cache.json"))?,
                 self.api_key_env.is_some(),
-            )?,
+            ),
             Program::Antigravity => {
                 let mut cmd = std::process::Command::new(self.command.as_deref().unwrap_or("agy"));
                 cmd.arg("models");
                 if self.auth_dir.is_some() {
                     cmd.env("GEMINI_HOME", &dir);
                 }
-                antigravity_models(&run(cmd, LIST_TIMEOUT).map_err(|e| format!("agy models: {e}"))?)
+                Ok(antigravity_models(
+                    &run(cmd, LIST_TIMEOUT).map_err(|e| format!("agy models: {e}"))?,
+                ))
             }
-            Program::T3Code | Program::Anthropic | Program::External => vec![],
-        };
-        Ok(found.into_iter().filter_map(|m| self.allowed(m)).collect())
+            Program::T3Code | Program::Anthropic | Program::External => Ok(vec![]),
+        }
+    }
+
+    /// The models the provider lists now that this catalog's patterns allow. Antigravity's
+    /// are asked of its CLI, so this blocks.
+    pub fn discover(&self) -> Result<Vec<Found>, String> {
+        let found = self.discover_all()?;
+        Ok(self.filter(found))
+    }
+
+    /// Filters a raw discovery list through this catalog's `models` and `exclude` globs.
+    pub fn filter(&self, found: Vec<Found>) -> Vec<Found> {
+        found.into_iter().filter_map(|m| self.allowed(m)).collect()
     }
 
     /// The agent playing `model` at `effort`.
@@ -507,6 +520,38 @@ fn effort_label(effort: &str) -> String {
                 .collect()
         }
     }
+}
+
+/// Drops static Antigravity profiles whose model is absent from a live, non-empty
+/// `agy models` listing for the same `auth_dir`, returning `(kept, dropped)` where each
+/// dropped entry is `(agent_name, model_id)`. When no Antigravity catalog succeeded yet
+/// (or it returned nothing), every profile is kept so transient discovery failures don't
+/// withdraw working agents.
+pub fn available_profiles(
+    profiles: Vec<AgentSpec>,
+    raw_catalogs: &[(CatalogSpec, Option<&[Found]>)],
+) -> (Vec<AgentSpec>, Vec<(String, String)>) {
+    let mut kept = Vec::with_capacity(profiles.len());
+    let mut dropped = vec![];
+    for profile in profiles {
+        if profile.program == Program::Antigravity
+            && let Some(model) = profile.model.as_deref()
+        {
+            let matching: Vec<&[Found]> = raw_catalogs
+                .iter()
+                .filter(|(c, _)| {
+                    c.program == Program::Antigravity && c.auth_dir == profile.auth_dir
+                })
+                .filter_map(|(_, found)| found.filter(|f| !f.is_empty()))
+                .collect();
+            if !matching.is_empty() && !matching.iter().any(|f| f.iter().any(|m| m.runs(model))) {
+                dropped.push((profile.name.clone(), model.to_string()));
+                continue;
+            }
+        }
+        kept.push(profile);
+    }
+    (kept, dropped)
 }
 
 /// What the runner offers: every catalog's models at each effort they and it allow,
@@ -1232,6 +1277,62 @@ mod tests {
                     vec![Fast]
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn retired_antigravity_profiles_are_dropped_when_live_catalog_omits_them() {
+        let mut agy = catalog(Program::Antigravity);
+        agy.exclude = vec!["gemini-pro-*".into()];
+        let neon = Found {
+            ids: vec![("high".into(), "gemini-4-neon-high".into())],
+            ..found("gemini-4-neon", "Gemini Neon", &["high"])
+        };
+        let orchestrator = found("gemini-pro-orchestrator", "Orchestrator (Carbon)", &[]);
+        let live = vec![neon.clone(), orchestrator];
+
+        let neon_profile = AgentSpec {
+            name: "Neon High".into(),
+            model: Some("gemini-4-neon-high".into()),
+            ..agy.agent(&neon, None)
+        };
+        let retired_profile = AgentSpec {
+            name: "Argon High".into(),
+            model: Some("gemini-4-argon-high".into()),
+            ..agy.agent(&neon, None)
+        };
+        let excluded_but_live = AgentSpec {
+            name: "Orchestrator".into(),
+            model: Some("gemini-pro-orchestrator".into()),
+            ..agy.agent(&neon, None)
+        };
+        let claude_profile = AgentSpec {
+            name: "Opus High".into(),
+            program: Program::Claude,
+            model: Some("claude-opus-5-5".into()),
+            ..agy.agent(&neon, None)
+        };
+
+        let profiles = vec![
+            neon_profile,
+            retired_profile,
+            excluded_but_live,
+            claude_profile,
+        ];
+
+        // While discovery has not succeeded yet, profiles stay offered.
+        let (kept, dropped) = available_profiles(profiles.clone(), &[(agy.clone(), None)]);
+        assert_eq!(kept.len(), 4);
+        assert!(dropped.is_empty());
+
+        // Once live discovery succeeds, retired models are dropped while models present
+        // in the raw listing (even if excluded by catalog globs) and other programs stay.
+        let (kept, dropped) = available_profiles(profiles, &[(agy, Some(live.as_slice()))]);
+        let kept_names: Vec<&str> = kept.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(kept_names, ["Neon High", "Orchestrator", "Opus High"]);
+        assert_eq!(
+            dropped,
+            [("Argon High".into(), "gemini-4-argon-high".into())]
         );
     }
 }

@@ -57,11 +57,6 @@
     model = "gpt-6.1-terra";
     effort = "high";
   }
-  {
-    name = "Argon High";
-    program = "antigravity";
-    model = "gemini-4-argon-high";
-  }
 ]
 ++ map (level: {
   name = "Astra ${level.name} Fast";

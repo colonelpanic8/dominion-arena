@@ -624,6 +624,8 @@ async fn discover(
     stop: CancellationToken,
 ) {
     let mut listed: Vec<Option<Vec<crate::catalog::Found>>> = vec![None; settings.catalogs.len()];
+    let mut dropped_warned: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     let mut first = true;
     let has_metadata_files = settings.agents.iter().any(|a| a.metadata_file.is_some());
     let mut next_catalog_refresh = tokio::time::Instant::now();
@@ -632,7 +634,10 @@ async fn discover(
         if first || now >= next_catalog_refresh {
             let catalogs = settings.catalogs.clone();
             let read = tokio::task::spawn_blocking(move || {
-                catalogs.iter().map(|c| c.discover()).collect::<Vec<_>>()
+                catalogs
+                    .iter()
+                    .map(|c| c.discover_all())
+                    .collect::<Vec<_>>()
             })
             .await
             .unwrap_or_default();
@@ -649,8 +654,29 @@ async fn discover(
             .iter()
             .map(AgentSpec::with_external_metadata)
             .collect();
+        let raw_catalogs: Vec<_> = settings
+            .catalogs
+            .iter()
+            .cloned()
+            .zip(listed.iter().map(|l| l.as_deref()))
+            .collect();
+        let (agents, dropped) = crate::catalog::available_profiles(agents, &raw_catalogs);
+        let dropped_now: std::collections::HashSet<(String, String)> =
+            dropped.into_iter().collect();
+        for (name, model) in &dropped_now {
+            if !dropped_warned.contains(&(name.clone(), model.clone())) {
+                eprintln!(
+                    "dominion agents: {name} not offered: Antigravity no longer lists {model}"
+                );
+            }
+        }
+        dropped_warned = dropped_now;
         let catalogs: Vec<_> = (settings.catalogs.iter().cloned())
             .zip(listed.iter().map(|l| l.clone().unwrap_or_default()))
+            .map(|(spec, found)| {
+                let filtered = spec.filter(found);
+                (spec, filtered)
+            })
             .collect();
         let offers = crate::catalog::offers(&agents, &catalogs);
         offered.send_if_modified(|old| {
@@ -852,13 +878,11 @@ async fn keep_playing(
                 error: error.clone(),
             });
         }
-        // Only a seat that broke its sandbox's rules is stopped. Anything else (a provider
-        // error, the server away, a model that ended its conversation early) is retried
-        // for as long as the game wants the seat: one that never recovers forfeits by the
-        // server's timing, which ends the job.
-        if error.contains("native harness attempted a forbidden tool")
-            || error.contains("native harness exposed forbidden tools")
-        {
+        // Stop retrying only on deterministic, non-recoverable failures (a sandbox rule
+        // violation or a retired/unrecognized model ID). Transient failures (provider
+        // outages, quota resets, a model ending its turn early) keep retrying for as long
+        // as the game wants the seat.
+        if permanent_harness_error(&error) {
             eprintln!(
                 "dominion agents: {} in {}: {error}; stopped",
                 spec.name, job.game_id
@@ -920,5 +944,32 @@ async fn setup(
         effort: spec.effort.clone(),
         version: spec.model_version.clone().or_else(crate::commit),
         playbook,
+    }
+}
+
+fn permanent_harness_error(error: &str) -> bool {
+    error.contains("native harness attempted a forbidden tool")
+        || error.contains("native harness exposed forbidden tools")
+        || error.contains("is not recognized as a known model")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permanent_harness_error;
+
+    #[test]
+    fn stops_retrying_on_unrecognized_model_and_sandbox_violations() {
+        assert!(permanent_harness_error(
+            "Antigravity: Antigravity failed: {\"event\":\"result\",\"result\":{\"error\":\"invalid model selection (--model \\\"gemini-4-argon-high\\\" --effort \\\"\\\"): model gemini-4-argon-high is not recognized as a known model or custom model in settings\"}}"
+        ));
+        assert!(permanent_harness_error(
+            "native harness attempted a forbidden tool"
+        ));
+        assert!(permanent_harness_error(
+            "native harness exposed forbidden tools"
+        ));
+        assert!(!permanent_harness_error(
+            "Antigravity failed: Individual quota reached. Resets in 1h44m."
+        ));
     }
 }
