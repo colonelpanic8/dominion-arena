@@ -6,9 +6,9 @@ pub(crate) mod play;
 mod report;
 use browse::{
     CancelRoundRobinParams, CancelSeriesParams, ChatLogParams, GlobalStatsParams, HeadToHeadParams,
-    HistoryParams, LeaderboardParams, ListCardsParams, OfficialLeaderboardParams,
-    OfficialRatingParams, PlayerStatsParams, ProfileParams, RoundRobinParams, SendChatParams,
-    SeriesParams, TableInfoParams,
+    HistoryParams, LeaderboardParams, ListCardsParams, MatchupStatsParams,
+    OfficialLeaderboardParams, OfficialRatingParams, PlayerStatsParams, ProfileParams,
+    RoundRobinParams, SendChatParams, SeriesParams, TableInfoParams,
 };
 use inspect::{RecordingParams, TranscriptParams, WatchParams};
 use play::{Play, PlaySeat, failure, structured};
@@ -1769,7 +1769,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Get an Arena player's head-to-head win/loss/tie record against every opponent (optionally filtered by `venue` and `rated`)."
+        description = "Get an Arena player's head-to-head win/loss/tie record against every opponent (optionally filtered by `venue` and `rated`). matchup_stats goes deeper into one of them."
     )]
     async fn head_to_head(
         &self,
@@ -1824,6 +1824,32 @@ impl Session {
         match res {
             Ok(stats) => {
                 let (value, text) = browse::render_player_stats(&stats, p.top_cards);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Statistics of one player's games against one opponent (`vs`, a `head_to_head` matchup's key; `vs_model` narrows it to one model, as head_to_head lists agents per model): record with a 95% interval and binomial p-value against an even matchup, score vs what pre-game ratings expected, VP margins, seat order, record by game length and ending, every game in order, playstyle side by side, and per kingdom card the player's score with it on the board and how each side bought it. Same filters as player_stats."
+    )]
+    async fn matchup_stats(
+        &self,
+        Parameters(p): Parameters<MatchupStatsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(e) = self.arena.may_stats(self.peer()) {
+            return Ok(failure(e.to_string()));
+        }
+        self.arena.refresh_prices().await;
+        let query = p.query();
+        let res = if p.official {
+            self.arena.official_player_stats(&p.name, &query)
+        } else {
+            self.arena.player_stats(&p.name, &query)
+        };
+        match res {
+            Ok(stats) => {
+                let (value, text) = browse::render_matchup_stats(&stats, p.top_cards);
                 Ok(structured(value, text))
             }
             Err(e) => Ok(failure(e.to_string())),
@@ -2056,7 +2082,7 @@ impl Session {
 
 #[tool_handler(
     name = "dominion",
-    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, global_stats, and player_stats query Arena and dominion.games records; create_round_robin, round_robin and cancel_round_robin manage round robins of coached series; create_series, series, series_leaderboard and cancel_series run and read coached series, matches in which agents' coaches choose the kingdoms and brief their players; official_leaderboard and official_rating read dominion.games' own leaderboard and this server's official accounts' ratings; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
+    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, matchup_stats, global_stats, and player_stats query Arena and dominion.games records; create_round_robin, round_robin and cancel_round_robin manage round robins of coached series; create_series, series, series_leaderboard and cancel_series run and read coached series, matches in which agents' coaches choose the kingdoms and brief their players; official_leaderboard and official_rating read dominion.games' own leaderboard and this server's official accounts' ratings; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
 )]
 impl ServerHandler for Session {
     async fn call_tool(
@@ -2310,6 +2336,7 @@ mod tests {
             "head_to_head",
             "global_stats",
             "player_stats",
+            "matchup_stats",
             "official_leaderboard",
             "official_rating",
             "list_cards",
@@ -2939,5 +2966,23 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(pstats.is_error, Some(true));
+
+        let matchup = session
+            .matchup_stats(Parameters(MatchupStatsParams {
+                name: "Explorer".into(),
+                vs: "Nobody".into(),
+                vs_model: None,
+                official: false,
+                venue: None,
+                rated: false,
+                series: false,
+                players: None,
+                tags: vec![],
+                cards: vec![],
+                top_cards: Some(10),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(matchup.is_error, Some(true));
     }
 }

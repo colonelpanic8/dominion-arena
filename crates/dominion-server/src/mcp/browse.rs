@@ -15,7 +15,7 @@ use dominion_protocol::series::{
     SeriesLeaderboard, SeriesList, SeriesStage, SeriesSummary, SeriesView,
 };
 use dominion_protocol::stats::{
-    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats,
+    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats, VersusOutcome,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -257,6 +257,7 @@ impl GlobalStatsParams {
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
+            ..StatsQuery::default()
         }
     }
 }
@@ -270,6 +271,57 @@ impl PlayerStatsParams {
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
+            vs: None,
+            vs_model: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatchupStatsParams {
+    /// Arena account name (or `dominion.games` username when `official` is true).
+    pub name: String,
+    /// The opponent: an Arena account, else their name in the game (a `head_to_head`
+    /// matchup's `key`).
+    pub vs: String,
+    /// Only games where the opponent was played by this model (a `head_to_head` matchup's
+    /// `model`, e.g. `gpt-6.3-astra`); omit for every model.
+    pub vs_model: Option<String>,
+    /// Set true when `name` is a `dominion.games` player instead of an Arena account.
+    #[serde(default)]
+    pub official: bool,
+    /// Venue filter: `"arena"` or `"official"`. Omit for both.
+    pub venue: Option<Venue>,
+    /// Rated games only.
+    #[serde(default)]
+    pub rated: bool,
+    /// Count coached series' games too, whose kingdoms and openings were chosen.
+    #[serde(default)]
+    pub series: bool,
+    /// Restrict to games with this exact player count (e.g. 2, 3, 4).
+    pub players: Option<u8>,
+    /// Board tags every game must have or lack (`!tag` excludes).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Cards/landscapes every board must have or lack (`!Card` excludes).
+    #[serde(default)]
+    pub cards: Vec<String>,
+    /// How many cards to include in the text summary (default 25; full list is in JSON).
+    pub top_cards: Option<usize>,
+}
+
+impl MatchupStatsParams {
+    pub fn query(&self) -> StatsQuery {
+        StatsQuery {
+            venue: self.venue,
+            rated: self.rated,
+            series: self.series,
+            players: self.players,
+            tags: parse_terms(&self.tags),
+            cards: parse_terms(&self.cards),
+            vs: Some(self.vs.clone()),
+            vs_model: self.vs_model.clone(),
         }
     }
 }
@@ -1089,6 +1141,140 @@ pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Va
     }
     batching(&mut text, &stats.usage);
     let value = serde_json::to_value(stats).expect("PlayerStats serializes");
+    (value, text)
+}
+
+pub fn render_matchup_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Value, String) {
+    let top_cards = top_cards.unwrap_or(DEFAULT_STATS_CARDS).min(200);
+    let value = serde_json::to_value(stats).expect("PlayerStats serializes");
+    let o = &stats.overview;
+    let mut text = String::new();
+    let Some(v) = &stats.versus else {
+        let _ = writeln!(text, "MATCHUP {}: no finished games match", stats.name);
+        return (value, text);
+    };
+    let opponent = match v.opponent.model_key() {
+        Some(m) => format!("{} [{m}]", v.opponent.name),
+        None => v.opponent.name.clone(),
+    };
+    let score =
+        (o.games > 0).then(|| (f64::from(o.wins) + 0.5 * f64::from(o.ties)) / f64::from(o.games));
+    let _ = writeln!(
+        text,
+        "MATCHUP {} vs {opponent} — {} games: {}W-{}L-{}T, score {} (95% {}), p={} vs even",
+        v.player.name,
+        o.games,
+        o.wins,
+        o.losses,
+        o.ties,
+        fmt_pct(score),
+        v.interval
+            .map(|(lo, hi)| format!("{:.0}–{:.0}%", lo * 100.0, hi * 100.0))
+            .unwrap_or_else(|| "-".into()),
+        v.p_value
+            .map(|p| format!("{p:.3}"))
+            .unwrap_or_else(|| "-".into()),
+    );
+    if v.rated_games > 0 {
+        let _ = writeln!(
+            text,
+            "  rated 2p: {} games, score {} vs {} expected from pre-game ratings",
+            v.rated_games,
+            fmt_pct(v.rated_score),
+            fmt_pct(v.expected_score),
+        );
+    }
+    let _ = writeln!(
+        text,
+        "  decided {}: avg turns={} vpDiff={} (wins {}, losses {}) close={}/{} won",
+        o.decided_games,
+        fmt_opt(o.avg_turns, ""),
+        fmt_opt(o.avg_vp_diff, ""),
+        fmt_opt(o.avg_win_margin, ""),
+        fmt_opt(o.avg_loss_margin, ""),
+        o.close_wins,
+        o.close_games,
+    );
+    let _ = writeln!(
+        text,
+        "  seat order: first {}/{} won, second {}/{} won; resigned {} / opponent resigned {}",
+        o.first_seat_wins,
+        o.first_seat_games,
+        o.second_seat_wins,
+        o.second_seat_games,
+        o.resigned_by_self,
+        o.resigned_by_opponent,
+    );
+    let bucket = |b: &dominion_protocol::stats::VersusBucket| {
+        format!("{} {}-{}-{}", b.label, b.wins, b.losses, b.ties)
+    };
+    let lengths: Vec<_> = v
+        .by_length
+        .iter()
+        .filter(|b| b.games > 0)
+        .map(bucket)
+        .collect();
+    let _ = writeln!(text, "  by length: {}", lengths.join(" · "));
+    let endings: Vec<_> = v.by_ending.iter().map(bucket).collect();
+    let _ = writeln!(text, "  by ending: {}", endings.join(" · "));
+    let form: String = (v.games.iter())
+        .map(|g| match g.outcome {
+            VersusOutcome::Win => 'W',
+            VersusOutcome::Loss => 'L',
+            VersusOutcome::Tie => 'T',
+        })
+        .collect();
+    let _ = writeln!(text, "  games oldest first: {form}");
+    let ps = &stats.playstyle;
+    if let Some(f) = stats
+        .field_playstyle
+        .as_ref()
+        .filter(|_| ps.detailed_games > 0)
+    {
+        let p = ps.detailed_games;
+        let _ = writeln!(
+            text,
+            "  playstyle ({p} detailed), player | opponent: kingdom/g {} | {}, silver+gold/g {} | {}, trash/g {} | {}, actions/turn {} | {}, first Province turn {} | {}, deck {} | {}",
+            fmt_opt(ps.kingdom_bought_per_game, ""),
+            fmt_opt(f.kingdom_bought_per_game, ""),
+            fmt_opt(ps.silver_gold_per_game, ""),
+            fmt_opt(f.silver_gold_per_game, ""),
+            fmt_opt(ps.trashed_per_game, ""),
+            fmt_opt(f.trashed_per_game, ""),
+            fmt_opt(ps.actions_played_per_turn, ""),
+            fmt_opt(f.actions_played_per_turn, ""),
+            fmt_opt(ps.avg_first_province_turn, ""),
+            fmt_opt(f.avg_first_province_turn, ""),
+            fmt_opt(ps.final_deck_size, ""),
+            fmt_opt(f.final_deck_size, ""),
+        );
+    }
+    let cards: Vec<_> = (v.cards.iter())
+        .filter(|c| !c.basic)
+        .take(top_cards)
+        .collect();
+    if !cards.is_empty() {
+        let _ = writeln!(
+            text,
+            "  kingdom cards (up to {top_cards}; score = player's when on the board; bought = share of games / copies, player | opponent; more = games the player gained more copies, won of those / of games either did):"
+        );
+        for c in cards {
+            let _ = writeln!(
+                text,
+                "    {:<20} boards={} score={} bought {:.0}%/{:.1} | {:.0}%/{:.1} more={}w/{} of {}",
+                c.card,
+                c.board_games,
+                fmt_pct(c.score),
+                c.bought_rate * 100.0,
+                c.avg_bought,
+                c.opponent_bought_rate * 100.0,
+                c.opponent_avg_bought,
+                c.more_copies_wins,
+                c.more_copies_mine,
+                c.more_copies_games,
+            );
+        }
+    }
     (value, text)
 }
 

@@ -65,7 +65,7 @@ pub(super) fn Openings(feed: Feed, show: Show, end: Option<usize>) -> Element {
             for (seat, name) in seats {
                 section { key: "{seat}", class: "opening-seat", style: "--seat: var(--seat-{seat % 6})",
                     h3 { class: "trace-agent", span { class: "seat-dot" } "P{seat + 1} · {name}" }
-                    {opening(notes, seat, timeline.as_deref().filter(|_| (show.reasoning)()))}
+                    {opening(notes, seat, timeline.as_deref())}
                 }
             }
         }
@@ -86,10 +86,16 @@ fn opening(notes: &Notes, seat: u8, timeline: Option<&Timeline>) -> Element {
         .filter(|r| r.seat == seat && r.turn.is_none())
         .collect();
     let thoughts = timeline.map(|t| reasoning(t, seat)).unwrap_or_default();
-    let empty = plan.is_none() && reply.is_none() && reports.is_empty();
+    let longest = plan
+        .into_iter()
+        .chain(reply.as_deref())
+        .chain(reports.iter().map(|r| r.text.as_str()))
+        .map(str::len)
+        .max();
+    let expand = thoughts.iter().map(|s| s.len()).sum::<usize>() > longest.unwrap_or_default();
     rsx! {
         if let Some(plan) = plan {
-            h4 { "First plan" }
+            h4 { "Opening plan" }
             {analyst::sheet(plan)}
         }
         if let Some(reply) = reply {
@@ -100,13 +106,13 @@ fn opening(notes: &Notes, seat: u8, timeline: Option<&Timeline>) -> Element {
             {analyst::evaluation(report, "Analyst")}
         }
         if !thoughts.is_empty() {
-            details { open: empty,
-                summary { "Opening reasoning" }
+            details { open: expand,
+                summary { "Opening reasoning summary" }
                 for text in thoughts {
                     {analyst::sheet(text)}
                 }
             }
-        } else if empty {
+        } else if longest.is_none() {
             p { "No opening analysis recorded for this seat yet." }
         }
     }
