@@ -1,6 +1,9 @@
 //! Coached series, with coaches and players that do as they are told: what each side is
 //! shown, how rounds, warnings and scores go, and what a series does to ratings.
 
+#[path = "series/round_robin.rs"]
+mod round_robin;
+
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{Credentials, HistoryQuery, Source};
 use dominion_protocol::series::{
@@ -56,6 +59,8 @@ fn offers() -> Vec<Offer> {
     vec![
         offer(ADA, "Claude Code"),
         offer(SOL, "Codex"),
+        offer("Luna", "Codex"),
+        offer("Mars", "Claude Code"),
         offer(
             "Tactician",
             dominion_server::runner::Program::External.label(),
@@ -65,11 +70,15 @@ fn offers() -> Vec<Offer> {
 
 impl World {
     fn open(dir: Option<&Path>) -> World {
+        Self::with_settings(dir, settings())
+    }
+
+    fn with_settings(dir: Option<&Path>, settings: Settings) -> World {
         let hub = match dir {
             Some(dir) => Hub::open(dir, Duration::from_secs(3600)).unwrap().0,
             None => Hub::default(),
         };
-        let arena = Arena::open(Arc::new(hub), settings()).unwrap();
+        let arena = Arena::open(Arc::new(hub), settings).unwrap();
         let (send, told) = unbounded_channel();
         arena.runner_connected(offers(), send);
         let credentials = Credentials {

@@ -262,7 +262,7 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 12;
+const SCHEMA_VERSION: i32 = 13;
 
 const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
                     rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties, \
@@ -451,6 +451,12 @@ impl Db {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::series::SCHEMA)?;
+        if !conn
+            .prepare("SELECT 1 FROM pragma_table_info('series') WHERE name = 'weight'")?
+            .exists([])?
+        {
+            conn.execute_batch("ALTER TABLE series ADD COLUMN weight REAL NOT NULL DEFAULT 1")?;
+        }
         add_venues(&conn)?;
         add_rated_wins(&conn)?;
         add_rated_ties(&conn)?;

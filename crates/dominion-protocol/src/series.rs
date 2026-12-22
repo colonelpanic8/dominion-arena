@@ -182,6 +182,9 @@ pub struct SeriesGame {
 #[serde(rename_all = "camelCase")]
 pub struct SeriesSummary {
     pub id: String,
+    /// Present when this meeting belongs to a round robin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_robin: Option<crate::round_robin::MeetingRef>,
     /// The two sides.
     pub contestants: Vec<Contestant>,
     pub settings: SeriesSettings,

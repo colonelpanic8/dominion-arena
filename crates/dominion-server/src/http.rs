@@ -26,6 +26,7 @@ use dominion_protocol::lobby::{
     LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
     OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
+use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
@@ -151,6 +152,9 @@ pub fn router(
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
+        .route("/round-robins", get(round_robins).post(new_round_robin))
+        .route("/round-robins/{id}", get(round_robin))
+        .route("/round-robins/{id}/cancel", post(cancel_round_robin))
         .route("/series", get(series_list).post(new_series))
         .route("/series/leaderboard", get(series_leaderboard))
         .route("/series/events", get(series_events))
@@ -1888,8 +1892,64 @@ async fn set_leaderboard_visibility(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn series_list(State(api): State<Api>) -> Json<SeriesList> {
-    Ok(axum::Json(blocking(move || api.arena.series_list()).await?))
+async fn round_robins(State(api): State<Api>) -> Json<RoundRobinList> {
+    Ok(axum::Json(
+        blocking(move || api.arena.round_robin_list()).await?,
+    ))
+}
+
+async fn new_round_robin(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<Response> {
+    let ident = api.signed_in(&headers)?;
+    let new: NewRoundRobin = body(&req)?;
+    let event = blocking(move || api.arena.create_round_robin(&ident, &new)).await?;
+    Ok((StatusCode::CREATED, axum::Json(event)).into_response())
+}
+
+async fn round_robin(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<RoundRobinView> {
+    game(move || {
+        let ident = api.ident(&headers);
+        Ok(axum::Json(api.arena.round_robin(ident.as_ref(), &id)?))
+    })
+    .await
+}
+
+async fn cancel_round_robin(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<RoundRobinView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_round_robin(&ident, &id)).await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct SeriesListQuery {
+    #[serde(default)]
+    standalone: bool,
+}
+
+async fn series_list(State(api): State<Api>, q: Queried<SeriesListQuery>) -> Json<SeriesList> {
+    let q = query(q)?;
+    Ok(axum::Json(
+        blocking(move || {
+            if q.standalone {
+                api.arena.standalone_series()
+            } else {
+                api.arena.series_list()
+            }
+        })
+        .await?,
+    ))
 }
 
 async fn series_leaderboard(State(api): State<Api>) -> Json<SeriesLeaderboard> {
