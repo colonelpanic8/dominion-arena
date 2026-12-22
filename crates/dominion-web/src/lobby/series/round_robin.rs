@@ -205,6 +205,9 @@ fn Event(view: RoundRobinView, players: Vec<Shown>) -> Element {
                 if let Some(bye) = schedule.bye {
                     p { class: "lb-note", "{names[bye]} has a bye." }
                 }
+                if let Some(work) = super::at_work(&names, &view.studying).filter(|_| round == s.round) {
+                    p { class: "lb-note", role: "status", "{work}" }
+                }
             }
         }
         footer { class: "lb-robin-foot",
@@ -218,6 +221,9 @@ fn Event(view: RoundRobinView, players: Vec<Shown>) -> Element {
                 p {
                     "{day(s.created)} at {clock(s.created)}"
                     if let Some(host) = &s.host { ", started by {host}" }
+                }
+                if rules.downtime && s.stage != RoundRobinStage::Running {
+                    p { Link { to: Route::Coaches { id: s.id.clone() }, "What the coaches did between meetings" } }
                 }
             }
             if view.manage { Cancel { id: s.id.clone() } }

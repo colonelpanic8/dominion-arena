@@ -1,11 +1,12 @@
-//! A coach scouts only the rounds that were closed when this meeting began.
+//! A coach scouts the rounds that were closed when its meeting began. Between meetings it also
+//! sees what has finished of the round under way, which can no longer help it there.
 //! Never pass through a spectator's series view, transcript or a report's meta.
 
-use super::round_robin::standings;
+use super::round_robin::{Event, standings};
 use super::state::{Series, Side, other};
 use super::{Arena, Error, Result, bad, board, coach};
 use crate::hub::lock;
-use dominion_protocol::round_robin::{MeetingRef, RoundRobinRound};
+use dominion_protocol::round_robin::{Meeting, RoundRobinRound};
 use dominion_protocol::series::SeriesStage;
 use serde::Deserialize;
 use std::fmt::Write;
@@ -22,9 +23,22 @@ pub(super) struct ScoutArgs {
     log: Option<bool>,
 }
 
+/// What a coach may scout.
+pub(super) struct Scouting<'a> {
+    pub event: &'a Event,
+    /// Its own contestant, and the one it plays or prepares for.
+    pub me: usize,
+    pub opponent: usize,
+    /// How many event rounds it may look at. The last may still be going on: only its
+    /// finished meetings show.
+    pub rounds: usize,
+}
+
 struct Field {
     names: Vec<String>,
     earlier: Vec<RoundRobinRound>,
+    /// How many of them are over.
+    closed: usize,
 }
 
 struct Game<'a> {
@@ -43,29 +57,36 @@ impl Field {
             .rev()
             .flat_map(|(r, round)| {
                 round.pairings.iter().flat_map(move |pair| {
-                    let m = pair.series.as_ref().expect("a closed round");
-                    m.games.iter().enumerate().map(move |(index, game)| Game {
-                        round: r + 1,
-                        series: &m.id,
-                        game,
-                        pair: pair.contestants,
-                        index,
+                    let finished = |m: &&Meeting| m.stage == SeriesStage::Finished;
+                    let m = pair.series.as_ref().filter(finished);
+                    m.into_iter().flat_map(move |m| {
+                        m.games.iter().enumerate().map(move |(index, game)| Game {
+                            round: r + 1,
+                            series: &m.id,
+                            game,
+                            pair: pair.contestants,
+                            index,
+                        })
                     })
                 })
             })
     }
 
-    fn table(&self, meeting: &MeetingRef, side: Side) -> String {
+    fn table(&self, at: &Scouting<'_>) -> String {
         let mut text = format!(
-            "Round robin {}, standings after {} completed event rounds. Ties go by points among tied contestants.",
-            meeting.id,
-            self.earlier.len()
+            "Round robin {}, standings after {} completed event rounds{}. Ties go by points among tied contestants.",
+            at.event.id,
+            self.closed,
+            match self.earlier.len() > self.closed {
+                true => " and the meetings finished in the round under way",
+                false => "",
+            }
         );
         for row in standings(self.names.len(), &self.earlier) {
             let i = row.contestant;
-            let who = if i == meeting.contestants[side] {
+            let who = if i == at.me {
                 " (you)"
-            } else if i == meeting.contestants[other(side)] {
+            } else if i == at.opponent {
                 " (your opponent)"
             } else {
                 ""
@@ -86,37 +107,50 @@ impl Field {
 }
 
 impl Arena {
-    pub(super) fn scout(&self, series: &Series, side: Side, ask: ScoutArgs) -> Result<String> {
+    /// [`Self::scout`] for the coach of a meeting under way: the rounds before it.
+    pub(super) fn scout_meeting(
+        &self,
+        series: &Series,
+        side: Side,
+        ask: ScoutArgs,
+    ) -> Result<String> {
         let Some(meeting) = &series.round_robin else {
             return bad("only a round robin has earlier event rounds to scout");
         };
-        let field = {
-            let live = lock(&self.series);
-            let Some(event) = live.events.get(&meeting.id) else {
-                return bad("this round robin is over");
-            };
-            Field {
-                names: event
-                    .entrants
-                    .iter()
-                    .map(|c| {
-                        let coach = match &c.coach {
-                            Some(a) if a.user == c.player.user => "self-coached".into(),
-                            Some(a) => format!("coached by {}", a.name),
-                            None => "uncoached".into(),
-                        };
-                        format!("{} ({coach})", c.seat_name)
-                    })
-                    .collect(),
-                earlier: event.rounds[..meeting.round - 1].to_vec(),
-            }
+        let Some(event) = lock(&self.series).events.get(&meeting.id).cloned() else {
+            return bad("this round robin is over");
+        };
+        let at = Scouting {
+            event: &event,
+            me: meeting.contestants[side],
+            opponent: meeting.contestants[other(side)],
+            rounds: meeting.round - 1,
+        };
+        self.scout(&at, ask)
+    }
+
+    pub(super) fn scout(&self, at: &Scouting<'_>, ask: ScoutArgs) -> Result<String> {
+        let names = (at.event.entrants.iter())
+            .map(|c| {
+                let coach = match &c.coach {
+                    Some(a) if a.user == c.player.user => "self-coached".into(),
+                    Some(a) => format!("coached by {}", a.name),
+                    None => "uncoached".into(),
+                };
+                format!("{} ({coach})", c.seat_name)
+            })
+            .collect();
+        let field = Field {
+            names,
+            earlier: at.event.rounds[..at.rounds].to_vec(),
+            closed: at.rounds.min(at.event.round - 1),
         };
         if let Some(id) = &ask.game {
             if ask.contestant.is_some() || ask.round.is_some() || ask.offset != 0 {
                 return bad("give a game id on its own or with log");
             }
             let Some(game) = field.games().find(|g| g.game == id) else {
-                return bad("that game is not from a completed earlier round of this round robin");
+                return bad("that game is not one of this round robin you can scout");
             };
             let prior = self.scouted_series(game.series)?;
             let mut text = game.describe(&prior, true)?;
@@ -127,16 +161,14 @@ impl Arena {
             }
             return Ok(text);
         }
-        let contestant = ask
-            .contestant
-            .unwrap_or(meeting.contestants[other(side)] + 1);
+        let contestant = ask.contestant.unwrap_or(at.opponent + 1);
         if contestant > field.names.len() {
             return bad("choose a contestant number from the standings, or 0 for everyone");
         }
-        if ask.round.is_some_and(|r| r == 0 || r >= meeting.round) {
-            return bad("choose a completed earlier event round");
+        if ask.round.is_some_and(|r| r == 0 || r > at.rounds) {
+            return bad("choose an event round you can scout");
         }
-        let mut text = field.table(meeting, side);
+        let mut text = field.table(at);
         let games: Vec<_> = field
             .games()
             .filter(|g| {

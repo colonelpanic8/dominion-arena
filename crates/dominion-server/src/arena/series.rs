@@ -15,6 +15,7 @@ mod round_robin;
 mod scout;
 mod state;
 mod store;
+mod study;
 pub(crate) mod tools;
 
 pub use coach::CoachReply;
@@ -38,7 +39,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use store::{Kept, SeriesFilter, Standing};
 
 /// Which version of the coaches' instructions series are played with.
-const COACH_RULES: u32 = 2;
+const COACH_RULES: u32 = 3;
 /// How often a kingdom is played before a game its player never finished counts.
 const TRIES: usize = 3;
 /// How many coaches' tokens are remembered for their transcripts.
@@ -58,6 +59,8 @@ pub(super) struct Live {
     events: BTreeMap<String, round_robin::Event>,
     /// The latest coaches sent for, newest last: what one says may arrive after its stage.
     sent: VecDeque<CoachJob>,
+    /// Coaches working between their picks, or waiting to be woken.
+    studies: Vec<study::Study>,
 }
 
 struct Entry {
@@ -123,7 +126,7 @@ impl Arena {
                 self.end_series_game(&id);
             }
         }
-        self.publish_coaching(&mut live);
+        self.publish_coaching(&mut live, now);
         Ok(())
     }
 
@@ -204,6 +207,7 @@ impl Arena {
                 options,
                 coach,
                 notebook: String::new(),
+                plan: None,
             });
         }
         for (i, side) in sides.iter_mut().enumerate() {
@@ -300,19 +304,20 @@ impl Arena {
         changed |= self.drive_round_robins(&mut live, now);
         live.running
             .retain(|_, e| e.unsaved || e.series.stage.running());
-        let told = self.publish_coaching(&mut live);
+        let told = self.publish_coaching(&mut live, now);
         drop(live);
         if told {
             self.dispatch();
         }
-        if changed {
+        if changed || told {
             self.series_changes.send_modify(|v| *v += 1);
         }
     }
 
     /// Lists the coaches' work for the runner. Whether it changed.
-    fn publish_coaching(&self, live: &mut Live) -> bool {
-        let mut jobs = vec![];
+    fn publish_coaching(&self, live: &mut Live, now: u64) -> bool {
+        live.refresh_studies(now);
+        let mut jobs: Vec<CoachJob> = live.study_jobs().collect();
         for Entry { series, .. } in live.running.values().filter(|e| e.series.coaching()) {
             for (side, turn) in series.turns.iter().enumerate().filter(|(_, t)| !t.done) {
                 if let Some(coach) = &series.sides[side].coach {
@@ -434,6 +439,7 @@ impl Arena {
         } else {
             let notebooks = [0, 1].map(|s: Side| series.sides[s].notebook.clone());
             series.round_mut().notebooks = Some(notebooks);
+            series.round_mut().played = now;
             series.stage = SeriesStage::Play;
         }
         Ok(true)
@@ -655,7 +661,7 @@ impl Arena {
             series.cancel(now_ms());
             self.db.save_series(&series)?;
             live.running.remove(id);
-            self.publish_coaching(&mut live);
+            self.publish_coaching(&mut live, now_ms());
             series.active_games().collect::<Vec<_>>()
         };
         self.end_cancelled_games(&games);
@@ -702,16 +708,22 @@ impl Arena {
     }
 
     /// A page of what series `id`'s coaches were shown and said, a coach's seat being its
-    /// side. A round's shows once it is over.
+    /// side. A round's shows once it is over, and what they plan for the next one with that
+    /// one. A round robin's own is what its coaches do between meetings, a coach's seat being
+    /// its contestant, and shows once the event is over.
     pub fn series_transcript(&self, id: &str, after: u64) -> Result<TranscriptPage> {
         let shown_until = {
             let live = lock(&self.series);
-            match live.running.get(id) {
-                Some(entry) => entry.series.round().began,
-                None => u64::MAX,
+            if live.events.contains_key(id) {
+                return Ok(TranscriptPage {
+                    next: after,
+                    ..TranscriptPage::default()
+                });
             }
+            (live.running.get(id)).map_or(u64::MAX, |entry| entry.series.hidden_from())
         };
-        if shown_until == u64::MAX && self.db.series(id)?.is_none() {
+        if shown_until == u64::MAX && self.db.series(id)?.is_none() && self.db.event(id)?.is_none()
+        {
             return Err(unknown(id));
         }
         let mut page = self.db.transcript(&coaches_of(id), after, false)?;
@@ -800,9 +812,10 @@ impl Arena {
 
     /// Series `id` as anyone following it sees it.
     pub fn series(&self, who: Option<&Ident>, id: &str) -> Result<SeriesView> {
-        let live = {
+        let (live, studying) = {
             let live = lock(&self.series);
-            (live.running.get(id)).map(|e| (e.series.clone(), e.waiting.clone()))
+            let found = (live.running.get(id)).map(|e| (e.series.clone(), e.waiting.clone()));
+            (found, live.studying(id))
         };
         let (kept, waiting) = match live {
             Some((series, waiting)) => (
@@ -844,6 +857,7 @@ impl Arena {
         Ok(SeriesView {
             summary: self.series_summary(&kept, &self.series_ratings()?),
             coaching,
+            studying: studying.into_iter().map(|side| side as u8).collect(),
             waiting,
             rounds,
             usage: match self.db.has_usage() {

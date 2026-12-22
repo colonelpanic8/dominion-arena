@@ -46,6 +46,10 @@ look up each finished game with `series_game` to read the log, final decks and y
 player's notes and debrief. You cannot see your opponent's notes or briefs, and they
 cannot see yours.
 
+You may have worked between picks, while games were played. What you noted then is in your
+notebook, and a kingdom you planned then is your saved draft now. Check it against how the
+games ended before you submit it.
+
 ## Time
 
 Save a draft early with `save_draft`, then improve it. If you have not submitted when time

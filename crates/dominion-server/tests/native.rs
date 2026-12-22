@@ -1391,6 +1391,7 @@ effort = sys.argv[sys.argv.index('--effort')+1]
 if 'submit_pick' in names or 'submit_brief' in names:
     assert '# You are the coach' in rules and '# context/strategy.md' in rules and 'Strategy here.' in rules
     assert ('scout' in names) == ('## Round robin' in rules)
+    if "Planned by a coach" in prompt: assert 'Your saved draft' in prompt
     if 'scout' in names:
         field = call('scout', {'contestant':0})
         assert 'standings after' in field
@@ -1413,6 +1414,11 @@ if 'submit_pick' in names:
 elif 'submit_brief' in names:
     assert 'Remember this.' in prompt
     assert 'You are done' in call('submit_brief', {'brief':'Buy Gold.','reason':'It is quick.'})
+elif 'finish' in names:
+    assert 'your time between picks' in rules and 'You have time between picks' in prompt
+    call('watch', {})
+    call('save_draft', {'kingdom':['Cellar','Chapel','Moat','Village','Smithy','Militia','Market','Mine','Witch','Festival'],'brief':'Planned by a coach.'})
+    # Ending the turn is as good as calling finish.
 else:
     assert "Your coach's brief:" in prompt
     if 'you go first' in prompt: call('resign', {'why':'The fixture always loses going first.'})

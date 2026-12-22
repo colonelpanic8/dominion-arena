@@ -1619,7 +1619,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Start a round robin of coached series. Give 3 to 16 distinct contestants as in create_series. Each pair meets once on both coaches' kingdoms, picker second. Settings include gamesPerMeeting (even, default 2), scoutSeconds (extra on the first pick after the opening round, default 300), pickSeconds, respondSeconds, warningSeconds, clock, sets and chooseOpening. Coaches can scout all earlier event rounds. Requires permission to seat the server's agents. Follow with round_robin."
+        description = "Start a round robin of coached series. Give 3 to 16 distinct contestants as in create_series. Each pair meets once on both coaches' kingdoms, picker second. Settings include gamesPerMeeting (even, default 2), scoutSeconds (extra on the first pick after the opening round, default 300), pickSeconds, respondSeconds, warningSeconds, clock, sets, chooseOpening and downtime (coaches are woken during games and byes to watch and plan, default true). Coaches can scout all earlier event rounds. Requires permission to seat the server's agents. Follow with round_robin."
     )]
     async fn create_round_robin(
         &self,
@@ -1665,7 +1665,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Start a coached series between two of the server's agents: `contestants` are two of {player, coach?, uncoached?}, `player` and `coach` being agent names (a player coaches itself unless `coach` names another, or `uncoached`). Each round is two games at once, one on the kingdom each side's coach chose, where the chooser goes second; coaches review the series and brief their players. `settings` has minGames (6), winBy (2), maxGames (12), pickSeconds (600), respondSeconds (300), warningSeconds (60), clock, sets and chooseOpening. Requires an account that may seat the server's agents. Follow it with `series`."
+        description = "Start a coached series between two of the server's agents: `contestants` are two of {player, coach?, uncoached?}, `player` and `coach` being agent names (a player coaches itself unless `coach` names another, or `uncoached`). Each round is two games at once, one on the kingdom each side's coach chose, where the chooser goes second; coaches review the series and brief their players. `settings` has minGames (6), winBy (2), maxGames (12), pickSeconds (600), respondSeconds (300), warningSeconds (60), clock, sets, chooseOpening and downtime (true: coaches are woken while games are played to watch and plan). Requires an account that may seat the server's agents. Follow it with `series`."
     )]
     async fn create_series(
         &self,

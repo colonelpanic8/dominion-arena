@@ -69,6 +69,9 @@ pub(super) fn SeriesPage(id: String, models: Vec<HouseModel>) -> Element {
             if let Some(waiting) = &v.waiting {
                 p { class: "lb-note", role: "status", "{waiting}" }
             }
+            if let Some(work) = super::at_work(&names, &v.studying.iter().map(|&s| usize::from(s)).collect::<Vec<_>>()) {
+                p { class: "lb-note", role: "status", "{work}" }
+            }
             if let Some(round) = v.rounds.get(at) {
                 Round {
                     key: "{at}",

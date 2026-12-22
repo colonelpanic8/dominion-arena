@@ -44,12 +44,12 @@ fn score(half: u32) -> String {
 }
 
 /// How a coach or player is to think of whoever it meets.
-fn opponent(series: &Series, side: Side) -> &str {
+pub(super) fn opponent(series: &Series, side: Side) -> &str {
     &series.sides[other(side)].seat_name
 }
 
-fn rules(series: &Series, side: Side) -> String {
-    let s = &series.settings;
+/// What kingdoms are chosen from, and what is said of choosing openings.
+pub(super) fn choices(s: &SeriesSettings) -> (String, &'static str) {
     let opening = if s.choose_opening {
         "- You may set the opening with `opening`: the whole starting deck in the order it is \
          drawn,\n  the first hand's five cards and then the second's. **Both players get the \
@@ -61,6 +61,12 @@ fn rules(series: &Series, side: Side) -> String {
         true => "any set".into(),
         false => format!("these sets: {}", s.sets.join(", ")),
     };
+    (sets, opening)
+}
+
+fn rules(series: &Series, side: Side) -> String {
+    let s = &series.settings;
+    let (sets, opening) = choices(s);
     let (goal, length, event) = if series.round_robin.is_some() {
         (
             "Maximize your total game points across the tournament.",
@@ -96,7 +102,7 @@ fn rules(series: &Series, side: Side) -> String {
 }
 
 /// The score as `side` sees it: "you lead 3-1 after 4 games".
-fn standing(series: &Series, side: Side) -> String {
+pub(super) fn standing(series: &Series, side: Side) -> String {
     let half = series.half_points();
     let (own, theirs) = (half[side], half[other(side)]);
     let played = series.played();
@@ -145,10 +151,10 @@ pub(super) fn player_brief(series: &Series, picker: Side, side: Side) -> String 
 }
 
 /// The games so far, a line each.
-fn games(series: &Series, side: Side) -> String {
+pub(super) fn games(series: &Series, side: Side) -> String {
     let mut out = String::new();
-    for (i, round) in series.rounds.iter().enumerate().filter(|(_, r)| r.over()) {
-        for (picker, slot) in round.slots.iter().enumerate() {
+    for (i, round) in series.rounds.iter().enumerate() {
+        for (picker, slot) in (round.slots.iter().enumerate()).filter(|(_, s)| s.settled) {
             let (Some(board), Some(o), Some(game)) =
                 (&slot.board, &slot.outcome, slot.games.last())
             else {
@@ -301,7 +307,7 @@ fn state(series: &Series, side: Side, now: u64) -> String {
     out
 }
 
-fn args<T: DeserializeOwned>(args: Value) -> Result<T> {
+pub(super) fn args<T: DeserializeOwned>(args: Value) -> Result<T> {
     let args = if args.is_null() {
         Value::Object(Default::default())
     } else {
@@ -312,7 +318,7 @@ fn args<T: DeserializeOwned>(args: Value) -> Result<T> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GameArgs {
+pub(super) struct GameArgs {
     game: String,
     #[serde(default = "yes")]
     log: bool,
@@ -330,7 +336,7 @@ struct NotebookArgs {
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct CardArgs {
+pub(super) struct CardArgs {
     names: Vec<String>,
     set: Option<String>,
     r#type: Option<String>,
@@ -352,7 +358,7 @@ fn card_text(card: Card) -> String {
     )
 }
 
-fn search(settings: &SeriesSettings, q: &CardArgs) -> Result<String> {
+pub(super) fn search(settings: &SeriesSettings, q: &CardArgs) -> Result<String> {
     if !q.names.is_empty() {
         let mut out = vec![];
         for name in &q.names {
@@ -411,6 +417,19 @@ fn search(settings: &SeriesSettings, q: &CardArgs) -> Result<String> {
     }
     let texts: Vec<String> = found.into_iter().map(card_text).collect();
     Ok(texts.join("\n\n"))
+}
+
+/// The notebook a coach means to write.
+pub(super) fn notebook(given: Value) -> Result<String> {
+    let NotebookArgs { text } = args(given)?;
+    let text = text.trim().to_string();
+    if text.len() > MAX_NOTEBOOK {
+        return bad(format!(
+            "the notebook is {} bytes; at most {MAX_NOTEBOOK}",
+            text.len()
+        ));
+    }
+    Ok(text)
 }
 
 fn cut(text: &str, max: usize) -> &str {
@@ -492,6 +511,9 @@ impl Arena {
     /// offered, `rules` gives its runner what to instruct it with.
     pub fn coach_tool(&self, token: &str, tool: &str, given: Value) -> Result<CoachReply> {
         let now = crate::hub::now_ms();
+        if let Some(desk) = self.desk(token)? {
+            return self.study_tool(&desk, tool, given, now);
+        }
         let (series, side) = self.coached(token)?;
         let mut done = false;
         let mut text = match tool {
@@ -508,17 +530,10 @@ impl Arena {
                 });
             }
             "series_game" => self.coach_game(&series, side, &args(given)?)?,
-            "scout" => self.scout(&series, side, args(given)?)?,
+            "scout" => self.scout_meeting(&series, side, args(given)?)?,
             "cards" => search(&series.settings, &args(given)?)?,
             "write_notebook" => {
-                let NotebookArgs { text } = args(given)?;
-                let text = text.trim().to_string();
-                if text.len() > MAX_NOTEBOOK {
-                    return bad(format!(
-                        "the notebook is {} bytes; at most {MAX_NOTEBOOK}",
-                        text.len()
-                    ));
-                }
+                let text = notebook(given)?;
                 self.coach_change(token, now, |s, side| {
                     s.sides[side].notebook = text;
                     Ok(())
@@ -603,10 +618,10 @@ impl Arena {
     }
 
     /// One finished game of the series: how it went, and `side`'s own words about it.
-    fn coach_game(&self, series: &Series, side: Side, ask: &GameArgs) -> Result<String> {
-        let found = (series.rounds.iter().filter(|r| r.over()))
+    pub(super) fn coach_game(&self, series: &Series, side: Side, ask: &GameArgs) -> Result<String> {
+        let found = (series.rounds.iter())
             .flat_map(|r| r.slots.iter().enumerate())
-            .find(|(_, slot)| slot.games.last() == Some(&ask.game));
+            .find(|(_, slot)| slot.settled && slot.games.last() == Some(&ask.game));
         let Some((picker, slot)) = found else {
             return bad(format!(
                 "{:?} is not a finished game of this series; `series` lists them",

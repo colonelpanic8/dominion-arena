@@ -124,11 +124,11 @@ pub struct Job {
 }
 
 /// One stage of a coached series for one side's coach: it is done once this is no longer
-/// among the jobs.
+/// among the jobs. With [`SeriesStage::Play`], one waking between its picks to watch and plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoachJob {
-    /// The series' id.
+    /// The series' id, or the round robin's between its meetings.
     pub series: String,
     /// The coach can scout completed event rounds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -136,7 +136,7 @@ pub struct CoachJob {
     /// From 1.
     pub round: u32,
     pub stage: SeriesStage,
-    /// The side it coaches, 0 or 1.
+    /// The side it coaches, 0 or 1, or its contestant in the round robin.
     pub side: u8,
     pub agent: String,
     /// What the coach's tools are called with (`POST /api/series/coach/{tool}`), its own

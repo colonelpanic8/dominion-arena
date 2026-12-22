@@ -13,6 +13,7 @@ use crate::arena::{CoachReply, coach_tools};
 use crate::harness::{Sandbox, bridge::Bridge, process::Harness};
 use crate::house::CoachJob;
 use dominion_protocol::api::ApiError;
+use dominion_protocol::series::SeriesStage;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -209,8 +210,12 @@ impl Conversation for Coach<'_> {
         )))
     }
 
-    async fn no_calls(&mut self, _: &mut Archive, said: String) -> Result<Next, String> {
+    async fn no_calls(&mut self, archive: &mut Archive, said: String) -> Result<Next, String> {
         if self.done {
+            return Ok(Next::Done(said));
+        }
+        if self.job.stage == SeriesStage::Play {
+            (self.client.archived(archive, "finish", json!({}))).await?;
             return Ok(Next::Done(said));
         }
         self.nudges += 1;
@@ -327,6 +332,11 @@ async fn session(
                 answer?;
                 match client.archived(archive, "series", json!({})).await?.done {
                     true => Ok(Ended::Done),
+                    // Nothing was due: stopping is as good as saying so.
+                    false if job.stage == SeriesStage::Play => {
+                        client.archived(archive, "finish", json!({})).await?;
+                        Ok(Ended::Done)
+                    }
                     false => Err("the coach stopped before it submitted".into()),
                 }
             }
@@ -489,7 +499,6 @@ pub(super) fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dominion_protocol::series::SeriesStage;
 
     /// Serves a coach's tools: `submit_pick` is accepted, anything else is over.
     async fn served() -> String {
