@@ -11,6 +11,9 @@ use dominion_protocol::lobby::{
     MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer,
     Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
+use dominion_protocol::series::{
+    COACHES_PREFIX, NewSeries, SeriesLeaderboard, SeriesList, SeriesView,
+};
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery, terms};
 use std::fmt;
 
@@ -486,6 +489,9 @@ fn stats_query_string(q: &StatsQuery) -> String {
     if q.rated {
         parts.push("rated=true".to_string());
     }
+    if q.series {
+        parts.push("series=true".to_string());
+    }
     if let Some(p) = q.players {
         parts.push(format!("players={p}"));
     }
@@ -791,11 +797,47 @@ mod imp {
     }
 }
 
+// Coached series.
+
+pub async fn series_list() -> Result<SeriesList> {
+    imp::get("/api/series", None).await
+}
+
+pub async fn series(id: &str) -> Result<SeriesView> {
+    imp::get(&format!("/api/series/{}", encode(id)), None).await
+}
+
+pub async fn series_leaderboard() -> Result<SeriesLeaderboard> {
+    imp::get("/api/series/leaderboard", None).await
+}
+
+pub async fn new_series(new: &NewSeries) -> Result<SeriesView> {
+    imp::post("/api/series", None, new).await
+}
+
+/// Cancels a `running` series, or takes a finished one off the ratings.
+pub async fn end_series(id: &str, running: bool) -> Result<SeriesView> {
+    let how = if running { "cancel" } else { "void" };
+    let url = format!("/api/series/{}/{how}", encode(id));
+    imp::send("POST", &url, None, None::<&()>).await
+}
+
+/// Follows the changes of every series.
+pub async fn watch_series(on_change: impl FnMut(Change)) {
+    follow("/api/series/events", on_change).await
+}
+
+/// A game's transcript, or with a series' `COACHES_PREFIX` its coaches'.
 pub async fn transcript(
     game: &str,
     token: Option<&str>,
     after: u64,
 ) -> Result<dominion_protocol::transcript::TranscriptPage> {
+    if let Some(series) = game.strip_prefix(COACHES_PREFIX) {
+        let id = encode(series);
+        let url = format!("/api/series/{id}/transcript?after={after}&usage=true");
+        return imp::get(&url, None).await;
+    }
     imp::get(
         &format!(
             "/api/games/{}/transcript?after={after}&usage=true",
@@ -823,6 +865,9 @@ pub async fn transcript_notes(
 }
 
 pub async fn watch_transcript(game: &str, token: Option<&str>, on_change: impl FnMut(Change)) {
+    if game.starts_with(COACHES_PREFIX) {
+        return watch_series(on_change).await;
+    }
     let mut url = format!("/api/games/{}/transcript/events", encode(game));
     if let Some(token) = token {
         url.push_str(&format!("?token={}", encode(token)));

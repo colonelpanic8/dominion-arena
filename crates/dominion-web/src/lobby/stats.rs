@@ -220,6 +220,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
     let mut venue = use_signal(|| None::<Venue>);
     let mut players = use_signal(|| opening_query().players);
     let mut rated = use_signal(|| false);
+    let mut series = use_signal(|| false);
     let tags = use_signal(Vec::<BoardTerm>::new);
     let mut cards = use_signal(Vec::<BoardTerm>::new);
     let mut last_stats = use_signal(|| None::<Rc<GlobalStats>>);
@@ -230,7 +231,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
     let mut summary_of = use_signal(|| None::<StatsQuery>);
 
     let query = use_memo(move || StatsQuery {
-        series: false,
+        series: series(),
         venue: venue(),
         rated: rated(),
         players: players(),
@@ -386,6 +387,10 @@ pub fn StatsTab(player: Option<String>) -> Element {
                             Switch { on: rated(), onclick: move |_| rated.toggle() }
                             "Rated"
                             WinRate { record: rated_rate }
+                        }
+                        label { class: "lb-history-rated", title: "Count coached series' games, whose kingdoms were chosen",
+                            Switch { on: series(), onclick: move |_| series.toggle() }
+                            "Series"
                         }
                         CardFilters { cards }
                         if (loading || cards_loading) && (shown.is_some() || picked.is_some()) {
@@ -1420,13 +1425,14 @@ pub fn PlayerStatsPane(
     });
     let mut players = use_signal(|| None::<u8>);
     let mut rated = use_signal(move || initial_rated);
+    let mut series = use_signal(|| false);
     let cards = use_signal(Vec::<BoardTerm>::new);
     let tags = use_signal(Vec::<BoardTerm>::new);
     let mut last_stats = use_signal(|| None::<Rc<PlayerStats>>);
     let mut last_error = use_signal(|| None::<String>);
 
     let query = use_memo(move || StatsQuery {
-        series: false,
+        series: series(),
         venue: if official {
             Some(Venue::Official)
         } else {
@@ -1499,6 +1505,12 @@ pub fn PlayerStatsPane(
                     Switch { on: rated(), onclick: move |_| rated.toggle() }
                     "Rated"
                     WinRate { record: rated_rate }
+                }
+                if !official {
+                    label { class: "lb-history-rated", title: "Count coached series' games, whose kingdoms were chosen",
+                        Switch { on: series(), onclick: move |_| series.toggle() }
+                        "Series"
+                    }
                 }
                 CardFilters { cards }
                 if loading && shown.is_some() {

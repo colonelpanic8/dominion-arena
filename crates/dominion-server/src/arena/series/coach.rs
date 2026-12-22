@@ -179,7 +179,7 @@ fn state(series: &Series, side: Side, now: u64) -> String {
     let task = match series.stage {
         SeriesStage::Pick => format!(
             "Round {round}, pick: choose your kingdom and brief your player on it, then call \
-             `submit_pick`."
+             `submit_pick`. Your player goes second on it."
         ),
         _ => format!(
             "Round {round}, respond: brief your player on your opponent's kingdom, then call \

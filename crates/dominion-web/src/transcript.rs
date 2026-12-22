@@ -11,6 +11,7 @@ use crate::notes::{Note, NoteKind, Notes, Standing, Turns};
 use dioxus::prelude::*;
 use dominion_protocol::card_words::expand_card_name_forms;
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
+use dominion_protocol::series::COACHES_PREFIX;
 use dominion_protocol::transcript::{
     Evaluation, TranscriptEntry, TranscriptKind as Kind, TranscriptPage as Page,
 };
@@ -368,6 +369,10 @@ fn use_follow(feed: Feed, show: Show, script: &'static str) {
 /// Scrolls every transcript that scrolls by itself (`data-trace-scroll`) to its end.
 const SCROLL_OWN: &str = "requestAnimationFrame(() => { for (const e of document.querySelectorAll('[data-trace-scroll]')) e.scrollTop = e.scrollHeight; })";
 
+/// Scrolls the page to its transcript's end.
+const SCROLL_PAGE: &str =
+    "document.querySelector('[data-trace-end]')?.scrollIntoView({block:'end'})";
+
 const DESCRIPTION: &str = "Everything each model was given and everything it returned, in order: its system prompt, prompts, reasoning, replies, tool calls and what they returned, with the game's events. Long inputs and results are folded; open them, or expand everything. Transcripts may reveal hidden cards. Reasoning appears when the model provides it. Times are UTC.";
 
 #[component]
@@ -375,11 +380,7 @@ pub fn TranscriptPage(id: String) -> Element {
     let game = use_signal(move || id);
     let feed = use_feed(use_memo(move || Some(game())), None);
     let show = use_show();
-    use_follow(
-        feed,
-        show,
-        "document.querySelector('[data-trace-end]')?.scrollIntoView({block:'end'})",
-    );
+    use_follow(feed, show, SCROLL_PAGE);
     // An official account's game is shown on that account's page.
     let lobby = crate::lobby::use_lobby().lobby;
     let back = match game().strip_prefix(OFFICIAL_GAME_PREFIX) {
@@ -393,22 +394,47 @@ pub fn TranscriptPage(id: String) -> Element {
     rsx! {
         document::Title { "Agent transcript · Dominion" }
         document::Style { "{CSS}" }
-        Full { feed, show, game: game(),
+        Full { feed, show, eyebrow: "Game {game}",
             Link { class:"button copper",to:back,"Back to game" }
         }
     }
 }
 
-/// The whole transcript: the seats and what is shown beside the timeline. `children` is
-/// the way back to the game.
+/// What a series' coaches were given and said, each round's once it is over.
 #[component]
-fn Full(feed: Feed, show: Show, game: String, children: Element) -> Element {
+pub fn CoachesPage(id: String) -> Element {
+    let series = use_signal(move || id);
+    let feed = use_feed(
+        use_memo(move || Some(format!("{COACHES_PREFIX}{series}"))),
+        None,
+    );
+    let show = use_show();
+    use_follow(feed, show, SCROLL_PAGE);
+    rsx! {
+        document::Title { "Coaches' transcript · Dominion" }
+        document::Style { "{CSS}" }
+        Full { feed, show, eyebrow: "Series {series}", title: "Coaches' Transcript",
+            Link { class: "button copper", to: Route::Series { id: series() }, "Back to series" }
+        }
+    }
+}
+
+/// The whole transcript: the seats and what is shown beside the timeline. `children` is
+/// the way back to what it is of.
+#[component]
+fn Full(
+    feed: Feed,
+    show: Show,
+    eyebrow: String,
+    #[props(default = "Agent Transcript".into())] title: String,
+    children: Element,
+) -> Element {
     rsx! {
         section { class:"agent-transcript",
             header { class:"transcript-heading",
                 div {
-                    p { class:"transcript-eyebrow", "Game {game}" }
-                    h1 { "Agent Transcript" }
+                    p { class:"transcript-eyebrow", "{eyebrow}" }
+                    h1 { "{title}" }
                     p { class:"transcript-description", "{DESCRIPTION}" }
                 }
                 {children}
@@ -557,7 +583,7 @@ pub fn AgentsPane(feed: Feed, show: Show, game: String) -> Element {
                 },
                 onkeydown: move |e| { if e.key() == Key::Escape { e.prevent_default(); full.set(false); } },
                 onclick: move |e| e.stop_propagation(),
-                Full { feed, show, game,
+                Full { feed, show, eyebrow: "Game {game}",
                     button { class: "copper", "data-action": "transcript-close", autofocus: true,
                         onclick: move |_| full.set(false), "Close" }
                 }

@@ -29,6 +29,12 @@ pub enum Route {
     Leaderboard {},
     #[route("/stats?:player")]
     Stats { player: Option<String> },
+    #[route("/series")]
+    SeriesList {},
+    #[route("/series/:id/coaches")]
+    Coaches { id: String },
+    #[route("/series/:id")]
+    Series { id: String },
     #[route("/history")]
     History {},
     #[route("/history/:pattern?:focus&:model&:boards")]
@@ -180,6 +186,21 @@ fn Leaderboard() -> Element {
 #[component]
 fn Stats(player: Option<String>) -> Element {
     rsx! { crate::lobby::StatsTab { player } }
+}
+
+#[component]
+fn SeriesList() -> Element {
+    rsx! { crate::lobby::SeriesTab {} }
+}
+
+#[component]
+fn Series(id: String) -> Element {
+    rsx! { crate::lobby::SeriesTab { picked: id } }
+}
+
+#[component]
+fn Coaches(id: String) -> Element {
+    rsx! { for id in [id] { crate::transcript::CoachesPage { key: "{id}", id } } }
 }
 
 #[component]
