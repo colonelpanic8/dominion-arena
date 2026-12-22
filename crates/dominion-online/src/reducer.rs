@@ -1111,6 +1111,7 @@ impl Reducer {
                                     | "Ally"
                                     | "Trait"
                                     | "Prophecy"
+                                    | "Study"
                             )
                         })
                         .cloned()
@@ -2316,6 +2317,7 @@ impl QuestionContext for Reducer {
                                 | "Ally"
                                 | "Trait"
                                 | "Prophecy"
+                                | "Study"
                                 | "State"
                                 | "Artifact"
                                 | "Boon"

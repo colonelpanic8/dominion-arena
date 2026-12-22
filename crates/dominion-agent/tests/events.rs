@@ -1363,11 +1363,18 @@ fn check_causes(events: &[Event], what: &str) {
                         }
                         | What::Derived { .. }
                         | What::Kept { .. }
+                        | What::Counter(events::CounterChange {
+                            counter: CounterKey {
+                                name: CounterName::NextHand,
+                                ..
+                            },
+                            ..
+                        })
                 ) =>
             {
                 fail(
-                    "only phases, start-of-turn abilities, effects expiring and the turn's end \
-                     happen directly in a turn",
+                    "only phases, start-of-turn abilities, effects expiring, a changed next hand and \
+                     the turn's end happen directly in a turn",
                 );
             }
             _ if matches!(by, Some(What::TurnEnd { .. }))

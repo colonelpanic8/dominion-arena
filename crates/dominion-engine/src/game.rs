@@ -102,7 +102,7 @@ pub struct Player {
     pub debt: u32,
     /// Coin tokens on the Pirate Ship mat.
     pub pirate_ship: u32,
-    /// Projects this player has a cube on.
+    /// Projects and Studies this player has a cube on.
     pub projects: Vec<Card>,
     /// States this player has (Lost in the Woods, Deluded, ...).
     pub states: Vec<Card>,
@@ -132,6 +132,10 @@ pub struct Player {
 }
 
 impl Player {
+    pub(crate) fn can_place_cube(&self, card: Card) -> bool {
+        self.projects.len() < 2 && !self.projects.contains(&card)
+    }
+
     pub fn mat(&self, mat: Mat) -> &[CardId] {
         self.mats.get(&mat).map_or(&[], Vec::as_slice)
     }

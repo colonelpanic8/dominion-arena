@@ -585,6 +585,7 @@ fn draw(
         .filter(|t| assets.has(t));
     let template = trait_template.as_deref().or(template);
     let fallback = template.is_none();
+    let dark_band = template.is_some_and(|t| t.ends_with("-learning.webp"));
     let template_box = shape.template(size);
     let title = title_text(title.unwrap_or(&info.name), assets);
     let mut name_box = shape.name(size);
@@ -764,13 +765,13 @@ fn draw(
         }
         if let Some(ft) = full_text.as_deref() {
             if let Some((rect, s, lines)) = &ft.online {
-                {online_text_node(*rect, *s, lines, shape.landscape, shape.dark_text)}
+                {online_text_node(*rect, *s, lines, shape.landscape, shape.dark_text, dark_band)}
             }
             if let Some((rect, l)) = &ft.text_layout {
                 {text_node(*rect, l, shape.dark_text, "dc-text")}
             }
             if let Some((rect, l)) = &ft.heirloom_layout {
-                {text_node(*rect, l, false, "dc-text dc-heirloom")}
+                {text_node(*rect, l, dark_band, "dc-text dc-heirloom")}
             }
         }
         if let Some((rect, p)) = cost {
@@ -881,6 +882,7 @@ fn online_text_node(
     lines: &[Line],
     landscape: bool,
     light: bool,
+    light_band: bool,
 ) -> Element {
     let (separator, gap) = fit::online_spacing(landscape);
     rsx! {
@@ -899,7 +901,10 @@ fn online_text_node(
                             div { key: "{i}", class: "dc-ol-line", style: "height:{gap}em;" }
                         },
                         Line::Text { kind, pieces } => rsx! {
-                            div { key: "{i}", class: "dc-ol-line {online_line_class(*kind)}",
+                            div {
+                                key: "{i}",
+                                class: "dc-ol-line {online_line_class(*kind)}",
+                                class: if light_band && *kind == LineKind::Heirloom { "dc-light" },
                                 for p in pieces.iter() {
                                     {online_block(p)}
                                 }
@@ -972,6 +977,7 @@ fn online_block(p: &Piece) -> Element {
             }
         },
         Piece::Sun => rsx! { span { class: "dc-i dc-sun" } },
+        Piece::Book => rsx! { span { class: "dc-i dc-book" } },
     }
 }
 
@@ -999,6 +1005,7 @@ fn piece_node(p: &Piece) -> Element {
         Piece::Debt(v) => rsx! { span { class: "dc-i dc-debt", "{n(v)}" } },
         Piece::Potion => rsx! { span { class: "dc-i dc-potion" } },
         Piece::Sun => rsx! { span { class: "dc-i dc-sun" } },
+        Piece::Book => rsx! { span { class: "dc-i dc-book" } },
         Piece::Vp(v) => rsx! {
             span { class: "dc-vp",
                 if let Some(v) = v {

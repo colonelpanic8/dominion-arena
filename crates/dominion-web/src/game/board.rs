@@ -107,10 +107,10 @@ impl Board {
     }
 
     /// The Project cubes `player`'s bar shows: dominion.games gives each player one per
-    /// Project in the game, at most two, and takes one off for each Project they bought.
+    /// Project or Study in the game, at most two, and takes one off for each they hold.
     pub fn project_cubes(&self, player: &PlayerEntry) -> usize {
         (self.landscapes.iter())
-            .filter(|l| l.kind == "project")
+            .filter(|l| matches!(l.kind.as_str(), "project" | "study"))
             .count()
             .min(2)
             .saturating_sub(player.projects.len())
