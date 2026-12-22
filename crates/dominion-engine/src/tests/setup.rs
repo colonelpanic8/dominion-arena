@@ -662,6 +662,32 @@ fn a_deal_keeps_required_cards_takes_one_from_each_named_set_and_skips_banned_on
 }
 
 #[test]
+fn removed_cards_are_dealt_only_from_the_sets_named_for_them() {
+    let deal = |sets: &[Set], from_sets: &[Set], removed_from: &[Set]| {
+        let rules = DealRules {
+            sets: sets.to_vec(),
+            from_sets: from_sets.to_vec(),
+            removed_from: removed_from.to_vec(),
+            ..DealRules::default()
+        };
+        let mut removed = std::collections::BTreeSet::new();
+        for seed in 0..200 {
+            let kingdom = GameConfig::deal(2, &rules, seed).kingdom;
+            assert_eq!(kingdom.len(), 10);
+            removed.extend(kingdom.into_iter().filter(|c| c.def().removed));
+        }
+        removed
+    };
+    let both = [Set::Prosperity, Set::Seaside];
+    assert!(deal(&both, &[], &[]).is_empty());
+    let dealt = deal(&both, &[], &[Set::Prosperity]);
+    assert!(dealt.contains(&Card::Goons));
+    assert!(dealt.iter().all(|c| c.set() == Set::Prosperity));
+    assert!(deal(&[Set::Base], &[], &[Set::Prosperity]).is_empty());
+    assert!(!deal(&[Set::Menagerie], &[Set::Prosperity], &[Set::Prosperity]).is_empty());
+}
+
+#[test]
 fn landscape_slots_take_only_their_kinds_and_ones_that_cannot_stay_empty_are_filled() {
     let event = 1 << 0;
     let project_or_way = (1 << 2) | (1 << 3);
