@@ -10,7 +10,7 @@ use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
     KeptAccount, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility, OfficialName,
     OfficialPlayer, PastGame, PastPlayer, PlayedBy, Profile, RecordPlayer, RecordedLevel,
-    RecordedLevels, SeatAgent, Sitter, Source, UserKind, Venue,
+    RecordedLevels, SeatAgent, Sitter, Source, UserKind, Venue, split_model_effort,
 };
 use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -640,11 +640,11 @@ impl Arena {
         }
         Ok(stats)
     }
-    /// Every known agent setup: pinned models from SQLite overlaid with the live setups
-    /// last offered by the runner, so retired agents and offline runners still resolve to
-    /// their versioned models.
+    /// Every known agent setup: the models old transcripts name, overlaid with those pinned
+    /// in SQLite, then with the live setups last offered by the runner, so retired agents
+    /// and offline runners still resolve to their versioned models.
     pub(super) fn agent_setups(&self) -> Setups {
-        let mut setups = Setups::new();
+        let mut setups = self.unpinned.get_or_init(|| self.unpinned_setups()).clone();
         if let Ok(pins) = self.db.all_house_models() {
             for (name, pin) in pins {
                 setups.insert(
@@ -663,6 +663,25 @@ impl Arena {
             setups.insert(key, setup);
         }
         setups
+    }
+
+    fn unpinned_setups(&self) -> Setups {
+        let models = self.db.unpinned_agent_models().unwrap_or_else(|e| {
+            eprintln!("dominion: the models of old agents are unknown: {e}");
+            vec![]
+        });
+        (models.into_iter())
+            .map(|(name, id)| {
+                let (model, effort) = split_model_effort(&id);
+                let setup = AgentSetup {
+                    agent: name.clone(),
+                    model: Some(model),
+                    effort,
+                    ..AgentSetup::default()
+                };
+                (name.trim().to_lowercase(), setup)
+            })
+            .collect()
     }
 
     /// Fills in missing model metadata on games' seat agents from known setups, which are

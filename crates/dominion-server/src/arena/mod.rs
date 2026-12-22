@@ -328,6 +328,8 @@ pub struct Arena {
     official_replays: Arc<OnceLock<official::Replayable>>,
     /// dominion.games' leaderboards and the hosted accounts' ratings.
     official_ratings: OnceLock<crate::online::Ratings>,
+    /// What agents from before models were recorded played ([`Db::unpinned_agent_models`]).
+    unpinned: OnceLock<HashMap<String, dominion_protocol::lobby::AgentSetup>>,
     leaderboard: Mutex<records::Visibility>,
     settings: Settings,
     state: Mutex<State>,
@@ -418,6 +420,7 @@ impl Arena {
             history,
             official_replays,
             official_ratings: OnceLock::new(),
+            unpinned: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
             settings,
             state: Mutex::default(),
@@ -475,6 +478,8 @@ impl Arena {
                 .name("stats-index".into())
                 .spawn(move || {
                     if let Some(arena) = indexer.upgrade() {
+                        // Reads old transcripts the first time.
+                        arena.agent_setups();
                         match arena.index_game_stats() {
                             Ok(0) => {}
                             Ok(n) => eprintln!("dominion: indexed advanced stats for {n} games"),

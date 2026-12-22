@@ -1411,16 +1411,27 @@ pub fn format_model_id(id: &str) -> String {
     known_model_title(id).unwrap_or_else(|| id.trim().to_string())
 }
 
-/// A raw model id with the effort a Gemini id carries, as usage is counted by:
+/// A model id apart from the effort Antigravity puts in its ids: "claude-sonnet-5-5" and
+/// "low" for "claude-sonnet-5-5-low". A GPT id may end in "-max" of its own.
+pub fn split_model_effort(id: &str) -> (String, Option<String>) {
+    let lower = id.trim().to_ascii_lowercase();
+    if !lower.starts_with("gemini-") && !lower.starts_with("claude-") {
+        return (id.trim().to_string(), None);
+    }
+    match strip_effort_suffix(&lower) {
+        (base, Some(effort)) => (base.to_string(), Some(effort.to_string())),
+        _ => (id.trim().to_string(), None),
+    }
+}
+
+/// A raw model id with the effort Antigravity puts in it, as usage is counted by:
 /// "Neon High" for "gemini-4-neon-high".
 pub fn model_id_label(id: &str) -> String {
-    let title = format_model_id(id);
-    let lower = id.trim().to_ascii_lowercase();
-    match strip_effort_suffix(&lower).1 {
-        Some(effort) if lower.starts_with("gemini-") && title != id.trim() => {
-            format!("{title} {}", effort_title(effort))
+    match split_model_effort(id) {
+        (base, Some(effort)) if known_model_title(&base).is_some() => {
+            format!("{} {}", format_model_id(&base), effort_title(&effort))
         }
-        _ => title,
+        _ => format_model_id(id),
     }
 }
 
@@ -2064,6 +2075,7 @@ mod display_tests {
             assert_eq!(format_model_id(unknown), unknown);
         }
         assert_eq!(model_id_label("gemini-4-neon-high"), "Neon High");
+        assert_eq!(model_id_label("claude-sonnet-5-5-low"), "Sonnet 5.5 Low");
         assert_eq!(model_id_label("gpt-6.2-sol"), "GPT-6.2-Sol");
     }
 

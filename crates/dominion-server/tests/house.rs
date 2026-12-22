@@ -3,7 +3,7 @@
 
 use dominion_protocol::lobby::{
     Credentials, HistoryQuery, MatchRequest, NewTable, Opponents, PlayedBy, QueueState, SeatAgent,
-    SeatEdit, SeatKind, TableSpec, UserKind,
+    SeatEdit, SeatKind, TableSpec, UserKind, Venue,
 };
 use dominion_server::arena::{AgentLimit, Arena, Error, Ident, Settings};
 use dominion_server::house::{Job, Offer, OfferedModel, ToRunner};
@@ -848,6 +848,57 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
     };
     assert_eq!(sol(), PlayedBy::Agent(full.clone()));
     assert_eq!(arena.profile("Sol High").unwrap().agent, Some(full));
+}
+
+#[test]
+fn an_agent_recorded_without_a_model_has_the_one_its_transcript_names() {
+    use dominion_protocol::transcript::{TokenUsage, TranscriptInput, TranscriptKind, Usage};
+    let arena = arena(5);
+    let _told = runner(&arena, &["Sonnet Low"]);
+    let ada = register(&arena, "Ada");
+    let table = arena.new_table(&ada, &with_agent("Sonnet Low")).unwrap();
+    let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    let agents = arena.hub.meta(&game).unwrap().agents;
+    let at = agents.iter().position(|a| *a).unwrap();
+    let seat = dominion_server::hub::Seat {
+        game: game.clone(),
+        seat: dominion_engine::PlayerId(at as u8),
+        model: false,
+    };
+    let sample = TokenUsage {
+        model: "claude-sonnet-5-5-low".into(),
+        speed: dominion_protocol::lobby::InferenceSpeed::Standard,
+        turn: Some(1),
+        player: Some(1),
+        uncached: 2,
+        cached: 0,
+        written: 0,
+        output: 4,
+        reasoning: 0,
+        estimated_micros: None,
+    };
+    let input = TranscriptInput {
+        attempt: "run".into(),
+        offset: 1,
+        time: 100,
+        kind: TranscriptKind::Action,
+        block: "move".into(),
+        append: false,
+        text: "move".into(),
+        evaluation: None,
+        batch: None,
+        usage: Usage {
+            samples: vec![sample],
+            reported_micros: None,
+        },
+    };
+    arena.append_transcript(&seat, vec![input]).unwrap();
+    end(&arena, &game);
+
+    let games = arena.history(&HistoryQuery::default()).unwrap().games;
+    let sonnet = games[0].players.iter().find(|p| p.name == "Sonnet Low");
+    let shown = sonnet.unwrap().display_name(Venue::Arena);
+    assert_eq!(shown, "Sonnet 5.5 Low");
 }
 
 #[test]
