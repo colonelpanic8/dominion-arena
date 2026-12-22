@@ -114,6 +114,10 @@ impl Arena {
                     (None, false, false) => Some("is not rated"),
                     (None, true, true) => Some("is rated: void it without --record-only"),
                 };
+                let refused = match &r.series {
+                    Some(_) => Some("is a game of a series, which is rated as a whole"),
+                    None => refused,
+                };
                 if let Some(why) = refused {
                     return Err(Error::Conflict(format!("{id} {why}")));
                 }
@@ -201,6 +205,11 @@ impl Arena {
                 };
                 if r.rated {
                     return Err(Error::Conflict(format!("{id} is rated already")));
+                }
+                if r.series.is_some() {
+                    return Err(Error::Conflict(format!(
+                        "{id} is a game of a series, which is rated as a whole"
+                    )));
                 }
                 // An unrated game counted for its accounts when it ended; a voided one no
                 // longer does.
@@ -613,6 +622,7 @@ mod tests {
                         started: 0,
                         ended,
                         source: Source::Direct,
+                        series: None,
                         rated: true,
                         voided: None,
                         reason: String::new(),

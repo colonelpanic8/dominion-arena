@@ -29,6 +29,16 @@ pub enum Route {
     Leaderboard {},
     #[route("/stats?:player&:vs&:vs_model")]
     Stats { player: Option<String>, vs: Option<String>, vs_model: Option<String> },
+    #[route("/round-robins")]
+    RoundRobins {},
+    #[route("/round-robins/:id")]
+    RoundRobin { id: String },
+    #[route("/series")]
+    SeriesList {},
+    #[route("/series/:id/coaches")]
+    Coaches { id: String },
+    #[route("/series/:id")]
+    Series { id: String },
     #[route("/history")]
     History {},
     #[route("/history/:pattern?:focus&:model&:boards")]
@@ -180,6 +190,31 @@ fn Leaderboard() -> Element {
 #[component]
 fn Stats(player: Option<String>, vs: Option<String>, vs_model: Option<String>) -> Element {
     rsx! { crate::lobby::StatsTab { player, vs, vs_model } }
+}
+
+#[component]
+fn RoundRobins() -> Element {
+    rsx! { crate::lobby::SeriesTab { round_robins: true } }
+}
+
+#[component]
+fn RoundRobin(id: String) -> Element {
+    rsx! { crate::lobby::SeriesTab { round_robins: true, picked: id } }
+}
+
+#[component]
+fn SeriesList() -> Element {
+    rsx! { crate::lobby::SeriesTab {} }
+}
+
+#[component]
+fn Series(id: String) -> Element {
+    rsx! { crate::lobby::SeriesTab { picked: id } }
+}
+
+#[component]
+fn Coaches(id: String) -> Element {
+    rsx! { for id in [id] { crate::transcript::CoachesPage { key: "{id}", id } } }
 }
 
 #[component]

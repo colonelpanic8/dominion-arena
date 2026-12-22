@@ -845,6 +845,7 @@ fn how(game: &PastGame) -> String {
         (Some(Arranged::Table), _) => parts.push("Table".into()),
         (Some(Arranged::Tokens), _) => parts.push("By token".into()),
         (Some(Arranged::Agents), _) => parts.push("Agents".into()),
+        (Some(Arranged::Series), _) => parts.push("Series".into()),
         (None, Some(p)) => parts.push(format!("as {}", p.name)),
         (None, None) => {}
     }
@@ -1012,6 +1013,7 @@ fn facts(game: &PastGame, why: Option<String>) -> String {
         (Some(Arranged::Table), _) => parts.push("Table".into()),
         (Some(Arranged::Tokens), _) => parts.push("By token".into()),
         (Some(Arranged::Agents), _) => parts.push("Agents".into()),
+        (Some(Arranged::Series), _) => parts.push("Series".into()),
         (None, Some(p)) => parts.push(format!("as {}", p.name)),
         (None, None) => {}
     }
@@ -1501,7 +1503,11 @@ pub fn featured_counts(pool: &dominion_protocol::lobby::FeaturedPool) -> String 
 /// and what else it was set up with under them, headed "Also in the game"; each card in
 /// full while hovered.
 #[component]
-fn KingdomCards(kingdom: Vec<String>, landscapes: Vec<String>, others: Vec<String>) -> Element {
+pub(super) fn KingdomCards(
+    kingdom: Vec<String>,
+    landscapes: Vec<String>,
+    others: Vec<String>,
+) -> Element {
     rsx! {
         div { class: "lb-setup-cards",
             div { class: "lb-sheet-kingdom",
@@ -1742,6 +1748,9 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                     Link { class: "lb-button lb-copper", "data-action": "replay", to: Route::GameReplay { id: game.id.clone() }, "Replay" }
                 }
                 button { class: "lb-button lb-copper", "data-action": "play-kingdom", onclick: replay, "Play this kingdom" }
+                if let Some(series) = &game.series {
+                    Link { class: "lb-button lb-copper", to: Route::Series { id: series.id.clone() }, "Series, round {series.round}" }
+                }
                 if let Some(number) = game.official_id.clone() {
                     span { class: "lb-sheet-official",
                         "dominion.games game "
@@ -1827,6 +1836,7 @@ mod tests {
             id: "g".into(),
             venue,
             arranged: None,
+            series: None,
             official_id: None,
             open: false,
             replayable: false,

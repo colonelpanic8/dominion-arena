@@ -156,9 +156,11 @@ impl Arena {
             let after = rating::after_game(&before, &ranks, now / 1000);
             // Everyone tied for first has no win to show for it.
             let won = ranks.iter().filter(|&&r| r == 1).count() < ranks.len();
+            // A series is rated and counted as one result of its own.
+            let tallied = voided.is_none() && meta.series.is_none();
             let mut players = vec![];
             for (i, p) in result.players.iter().enumerate() {
-                if let Some(user) = accounts[i].as_ref().filter(|_| voided.is_none()) {
+                if let Some(user) = accounts[i].as_ref().filter(|_| tallied) {
                     let tally = Tally {
                         user: &user.id,
                         win: p.rank == 1 && won,
@@ -206,6 +208,7 @@ impl Arena {
                 started: meta.started,
                 ended: now,
                 source: meta.source,
+                series: meta.series.clone(),
                 rated,
                 voided,
                 reason: (meta.ended.clone())
@@ -963,8 +966,10 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
             Source::Table => Some(Arranged::Table),
             Source::Direct if agents => Some(Arranged::Agents),
             Source::Direct => Some(Arranged::Tokens),
+            Source::Series => Some(Arranged::Series),
             Source::Official => None,
         },
+        series: record.series,
         official_id: None,
         open: false,
         replayable: false,

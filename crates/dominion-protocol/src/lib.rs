@@ -8,6 +8,8 @@ pub mod card_words;
 pub mod contract;
 pub mod events;
 pub mod lobby;
+pub mod round_robin;
+pub mod series;
 pub mod stats;
 pub mod transcript;
 pub mod view;

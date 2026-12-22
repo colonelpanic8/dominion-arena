@@ -55,6 +55,10 @@ pub fn render(report: &Report, detail: bool) -> (Value, String) {
         let _ = write!(text, "\n  setup {card}: {chosen}");
     }
 
+    if let Some(opening) = &config.opening {
+        let _ = write!(text, "\n  opening: {}", names(opening).join(", "));
+    }
+
     let mut seats = vec![];
     text.push_str("\nSEATS");
     for (i, name) in report.names.iter().enumerate() {
@@ -181,6 +185,7 @@ pub fn render(report: &Report, detail: bool) -> (Value, String) {
             "shelters": config.shelters,
             "turn_limit": config.turn_limit,
             "setup": setup,
+            "opening": config.opening.as_deref().map(names),
         },
         "seats": seats,
         "debrief_question": if over { json!(meta.debrief) } else { Value::Null },

@@ -4,7 +4,7 @@
 //! acts for the seats it plays.
 
 use crate::Options;
-use crate::arena::{self, Arena, Ident, SESSION_COOKIE};
+use crate::arena::{self, Arena, CoachReply, Ident, SESSION_COOKIE};
 use crate::hub::{Hub, HubError, Seat};
 use axum::Router;
 use axum::body::Bytes;
@@ -26,6 +26,8 @@ use dominion_protocol::lobby::{
     LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
     OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
+use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
+use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
@@ -150,6 +152,18 @@ pub fn router(
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
+        .route("/round-robins", get(round_robins).post(new_round_robin))
+        .route("/round-robins/{id}", get(round_robin))
+        .route("/round-robins/{id}/cancel", post(cancel_round_robin))
+        .route("/series", get(series_list).post(new_series))
+        .route("/series/leaderboard", get(series_leaderboard))
+        .route("/series/events", get(series_events))
+        .route("/series/coach/transcript", post(publish_coaching))
+        .route("/series/coach/{tool}", post(coach_tool))
+        .route("/series/{id}", get(series))
+        .route("/series/{id}/transcript", get(series_transcript))
+        .route("/series/{id}/cancel", post(cancel_series))
+        .route("/series/{id}/void", post(void_series))
         .route("/leaderboard/visibility", put(set_leaderboard_visibility))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
@@ -733,6 +747,18 @@ pub(crate) fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Api {
+    /// Prices the usage in a page of a transcript, or leaves it out.
+    async fn price(&self, page: &mut dominion_protocol::transcript::TranscriptPage, usage: bool) {
+        if !usage {
+            for entry in &mut page.entries {
+                entry.activity.usage = Default::default();
+            }
+        } else if (page.entries.iter()).any(|e| !e.activity.usage.samples.is_empty()) {
+            self.arena.refresh_prices().await;
+            self.arena.prices.snapshot().price(page);
+        }
+    }
+
     /// The session token or API key a request carries.
     fn credential<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         bearer(headers).or_else(|| cookie(headers))
@@ -1316,18 +1342,7 @@ async fn transcript(
         })
         .await?
     };
-    if !usage || notes {
-        for entry in &mut page.entries {
-            entry.activity.usage = Default::default();
-        }
-    } else if page
-        .entries
-        .iter()
-        .any(|e| !e.activity.usage.samples.is_empty())
-    {
-        api.arena.refresh_prices().await;
-        api.arena.prices.snapshot().price(&mut page);
-    }
+    api.price(&mut page, usage && !notes).await;
     Ok(axum::Json(page))
 }
 
@@ -1875,6 +1890,172 @@ async fn set_leaderboard_visibility(
     let change: LeaderboardVisibility = body(&req)?;
     blocking(move || api.arena.set_leaderboard_visibility(&ident, &change)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn round_robins(State(api): State<Api>) -> Json<RoundRobinList> {
+    Ok(axum::Json(
+        blocking(move || api.arena.round_robin_list()).await?,
+    ))
+}
+
+async fn new_round_robin(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<Response> {
+    let ident = api.signed_in(&headers)?;
+    let new: NewRoundRobin = body(&req)?;
+    let event = blocking(move || api.arena.create_round_robin(&ident, &new)).await?;
+    Ok((StatusCode::CREATED, axum::Json(event)).into_response())
+}
+
+async fn round_robin(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<RoundRobinView> {
+    game(move || {
+        let ident = api.ident(&headers);
+        Ok(axum::Json(api.arena.round_robin(ident.as_ref(), &id)?))
+    })
+    .await
+}
+
+async fn cancel_round_robin(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<RoundRobinView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_round_robin(&ident, &id)).await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct SeriesListQuery {
+    #[serde(default)]
+    standalone: bool,
+}
+
+async fn series_list(State(api): State<Api>, q: Queried<SeriesListQuery>) -> Json<SeriesList> {
+    let q = query(q)?;
+    Ok(axum::Json(
+        blocking(move || {
+            if q.standalone {
+                api.arena.standalone_series()
+            } else {
+                api.arena.series_list()
+            }
+        })
+        .await?,
+    ))
+}
+
+async fn series_leaderboard(State(api): State<Api>) -> Json<SeriesLeaderboard> {
+    Ok(axum::Json(
+        blocking(move || api.arena.series_leaderboard()).await?,
+    ))
+}
+
+async fn new_series(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {
+    let ident = api.signed_in(&headers)?;
+    let new: NewSeries = body(&req)?;
+    let series = blocking(move || api.arena.create_series(&ident, &new)).await?;
+    Ok((StatusCode::CREATED, axum::Json(series)).into_response())
+}
+
+async fn series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    game(move || {
+        let ident = api.ident(&headers);
+        Ok(axum::Json(api.arena.series(ident.as_ref(), &id)?))
+    })
+    .await
+}
+
+async fn cancel_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_series(&ident, &id)).await?,
+    ))
+}
+
+async fn void_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.void_series(&ident, &id)).await?,
+    ))
+}
+
+/// A feed of `change` events, one whenever any series changes.
+async fn series_events(State(api): State<Api>) -> Events {
+    let changes = api.arena.subscribe_series();
+    let (held, idle) = tokio::sync::watch::channel(0);
+    feed(&api, changes, idle, held, |version, _| Change {
+        version,
+        chat: 0,
+    })
+}
+
+/// What the coaches of a series said, a page at a time.
+async fn series_transcript(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    cursor: Queried<TranscriptQuery>,
+) -> Json<dominion_protocol::transcript::TranscriptPage> {
+    let TranscriptQuery { after, usage, .. } = query(cursor)?;
+    let arena = api.arena.clone();
+    let mut page = blocking(move || arena.series_transcript(&id, after)).await?;
+    api.price(&mut page, usage).await;
+    Ok(axum::Json(page))
+}
+
+async fn publish_coaching(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<StatusCode> {
+    let token = coach_token(&headers)?;
+    let inputs = crate::arena::uploaded(&req).map_err(|e| {
+        Error::new(
+            StatusCode::BAD_REQUEST,
+            format!("invalid request body: {e}"),
+        )
+    })?;
+    blocking(move || api.arena.append_coaching(&token, &inputs)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn coach_token(headers: &HeaderMap) -> Result<String> {
+    bearer(headers)
+        .map(String::from)
+        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "a coach's token is needed"))
+}
+
+/// A coach's tool, called with the token of its stage of a series.
+async fn coach_tool(
+    State(api): State<Api>,
+    Path(tool): Path<String>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<CoachReply> {
+    let token = coach_token(&headers)?;
+    let args: serde_json::Value = body_or_default(&req)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.coach_tool(&token, &tool, args)).await?,
+    ))
 }
 
 async fn opponents(

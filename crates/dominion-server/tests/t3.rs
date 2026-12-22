@@ -317,7 +317,7 @@ fn request() -> NewGame {
 fn dispatched(jobs: &mut tokio::sync::mpsc::UnboundedReceiver<ToRunner>) -> Vec<Job> {
     let mut result = vec![];
     while let Ok(message) = jobs.try_recv() {
-        if let ToRunner::Jobs { jobs } = message {
+        if let ToRunner::Jobs { jobs, .. } = message {
             result = jobs;
         }
     }

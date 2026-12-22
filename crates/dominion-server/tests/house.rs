@@ -49,7 +49,7 @@ fn runner(arena: &Arena, names: &[&str]) -> UnboundedReceiver<ToRunner> {
 fn jobs(told: &mut UnboundedReceiver<ToRunner>) -> Option<Vec<Job>> {
     let mut last = None;
     while let Ok(message) = told.try_recv() {
-        if let ToRunner::Jobs { jobs } = message {
+        if let ToRunner::Jobs { jobs, .. } = message {
             last = Some(jobs);
         }
     }

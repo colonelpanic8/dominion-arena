@@ -266,7 +266,7 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 11;
+const SCHEMA_VERSION: i32 = 13;
 
 const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
                     rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties, \
@@ -281,12 +281,12 @@ fn avatar_set(conn: &Connection, id: &str) -> rusqlite::Result<Option<u64>> {
         .map(|t| t.map(|t| t as u64))
 }
 
-fn id_of(row: i64) -> String {
+pub(super) fn id_of(row: i64) -> String {
     format!("u{row}")
 }
 
 /// The row of account `id` (`u<row>`); no row has -1.
-fn row_of(id: &str) -> i64 {
+pub(super) fn row_of(id: &str) -> i64 {
     let row = id.strip_prefix('u').and_then(|n| n.parse().ok());
     row.unwrap_or(-1)
 }
@@ -454,6 +454,13 @@ impl Db {
         // Someone looking into the file with another program holds it only briefly.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(super::series::SCHEMA)?;
+        if !conn
+            .prepare("SELECT 1 FROM pragma_table_info('series') WHERE name = 'weight'")?
+            .exists([])?
+        {
+            conn.execute_batch("ALTER TABLE series ADD COLUMN weight REAL NOT NULL DEFAULT 1")?;
+        }
         add_venues(&conn)?;
         add_rated_wins(&conn)?;
         add_rated_ties(&conn)?;
@@ -1049,6 +1056,14 @@ impl Db {
         drop(conn);
         self.changed();
         Ok(out)
+    }
+
+    /// Runs `read`, which changes nothing.
+    pub(super) fn read<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        Ok(read(&lock(&self.conn))?)
     }
 
     /// Allocates a lobby identity that will never be reused after restart.
@@ -1664,6 +1679,7 @@ mod venue_tests {
             started: 0,
             ended,
             source,
+            series: None,
             rated: false,
             voided: None,
             reason: String::new(),

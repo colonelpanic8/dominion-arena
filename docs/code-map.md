@@ -151,6 +151,20 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           its jobs (every seat they hold in a running game, sent when they
                           change), each player's agent seats a day, and the agent
                           games an account `agent_limits` names (with its bots) has at once
+    series.rs             coached series (README "Coached series"): the API and the driver
+                          (`drive_series`, every second) that takes each from picking to
+                          briefing to playing, saved before every step and safe to repeat.
+                          Its games carry `Meta::series`, by which one made just before a
+                          crash is found again
+    series/state.rs       a series as saved, its stages and score
+    series/round_robin.rs schedules and scores the event. Each new round and its series
+                          are saved in one transaction. The series supply live results
+    series/scout.rs       a coach's view of earlier event rounds, without coaching material
+    series/board.rs       a pick checked, dealt at random or shown
+    series/coach.rs       what a coach is told (`coach.md`) and what its tools do
+                          (`coach_tool`, called over HTTP with its stage's token)
+    series/tools.rs       those tools as a model is offered them, for the runner
+    series/store.rs       series, round robins and their contestants' ratings in the database
   src/rating.rs           Glicko-2 (pure)
   src/limits.rs           token-bucket rate limits (pure)
   src/model_control.rs    a seat a person and a model share (`ModelControl`): who holds it,
@@ -183,7 +197,11 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           `codex exec` or T3 Code conversation playing each job's seat
   src/runner/provider.rs  player and analyst adapters
   src/runner/direct.rs    direct providers' shared tools, prompt delivery, nudges and debriefs.
-                          The seat's advertised game tools also govern dispatch
+                          The seat's advertised game tools also govern dispatch. A
+                          provider talks to any `Conversation`: a seat's (`Direct`) or a
+                          coach's
+  src/runner/coach.rs     a series' coaches: one conversation for each stage, told or started
+                          over when its time runs out
   src/runner/strategy.rs  opening and timing policy
   src/runner/analyst.rs   analyst advice and delivery
   src/archive.rs          local record of a runner attempt and its tool calls
@@ -304,6 +322,12 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/gallery.rs          /gallery: every card through the renderer, with filters
   src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
                           and the Stats pane tab on players' profile pages
+  src/lobby/series.rs     Coach’s Pick format tabs, setup and contestant names (`Shown`)
+  src/lobby/series/round_robin.rs
+                          events, live standings and the round-by-round schedule
+  src/lobby/series/page.rs
+                          a series' page: the lead by round, both coaches' briefs on each
+                          kingdom, and how agents' Markdown is laid out (`Prose`)
   src/lobby/stats/actions.rs
                           Action, coin and gain curves by progress or turn, examples and
                           comparisons against the field

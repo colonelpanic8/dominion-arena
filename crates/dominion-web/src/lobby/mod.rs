@@ -19,6 +19,7 @@ mod online_board;
 pub mod rules;
 pub mod seat_link;
 mod selector;
+pub mod series;
 mod stats;
 pub mod store;
 pub mod tables;
@@ -47,6 +48,7 @@ pub use history::HistoryTab;
 pub use home::AutomatchTab;
 pub use leaderboard::{LeaderboardTab, OfficialPlayerPage, UserPage};
 pub use my_table::MyTableTab;
+pub use series::SeriesTab;
 pub use stats::StatsTab;
 pub use tables::TablesTab;
 
@@ -58,6 +60,7 @@ pub enum Tab {
     Cardlists,
     Leaderboard,
     Stats,
+    Series,
     History,
     Account,
     About,
@@ -74,6 +77,7 @@ impl Tab {
                 "M7 4h10v5a5 5 0 0 1-10 0z M7 6H3q0 6 5 6 M17 6h4q0 6-5 6 M12 14v6 M8 20h8"
             }
             Self::Stats => "M4 4v16h17 M9 16v-5 M14 16V5 M19 16V9",
+            Self::Series => "M4 4h6v7H4z M14 13h6v7h-6z M14 7h6 M17 4v6 M4 17h6",
             Self::History => "M3 5v5h5 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2",
             Self::Account => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z M4 21a8 6 0 0 1 16 0",
             Self::About => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M12 11v6 M12 7.5v.5",
@@ -98,7 +102,7 @@ pub struct LobbyCtx {
     synced: Signal<Option<(String, TableSpec)>>,
     pushing: Signal<bool>,
     /// Every expansion, once the cards have loaded.
-    sets: Memo<Vec<String>>,
+    pub sets: Memo<Vec<String>>,
     account: Account,
 }
 
@@ -776,7 +780,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
         Tab::Cardlists => "lb-window lb-cardlists",
         Tab::Leaderboard => "lb-window lb-leaderboard",
         Tab::Stats => "lb-window lb-stats-window",
-        Tab::History => "lb-window lb-history-window",
+        Tab::Series | Tab::History => "lb-window lb-history-window",
         Tab::Account => "lb-window lb-account",
         Tab::About => "lb-window lb-about-window",
     };
@@ -811,6 +815,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
                 vs_model: None,
             },
         ),
+        (Tab::Series, "series", "Coach’s Pick", Route::SeriesList {}),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
         (Tab::About, "about", "About", Route::About {}),

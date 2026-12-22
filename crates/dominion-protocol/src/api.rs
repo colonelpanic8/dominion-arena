@@ -64,6 +64,11 @@ pub struct NewGame {
     /// the kingdom must have, as at a table, and the rest is dealt from `sets`.
     #[serde(default)]
     pub featured: Option<crate::lobby::FeaturedPool>,
+    /// Every player's starting deck by card name, in the order they draw it (first hand,
+    /// then second), instead of shuffled ones. It must be exactly the cards a player starts
+    /// with: 7 Coppers and 3 Estates unless Shelters, Heirlooms or the like change them.
+    #[serde(default)]
+    pub opening: Option<Vec<String>>,
 }
 
 /// `POST /api/deal`: a kingdom dealt by a table's rules without creating a game. Giving

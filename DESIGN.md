@@ -67,6 +67,10 @@ the list as in History, or move filters above the grid as in Cardlists. Keep
 wide data rows and their headings in one horizontal scroll area. Preserve card
 proportions and the game table's computed layout when tightening its controls.
 
+On a series' page each side keeps its seat colour and its half of the page. A coach's
+brief is a letter on `--parchment`, sealed in that colour until it can be read. Keep
+paper for briefs, and set everything said about them on the dark surface.
+
 | Intent | Lobby | Other Arena pages |
 | --- | --- | --- |
 | One main action per panel | `.lb-button.lb-gold` | `button.primary` |

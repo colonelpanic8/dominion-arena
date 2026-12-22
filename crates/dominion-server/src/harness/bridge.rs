@@ -1,5 +1,7 @@
 use crate::runner::analyst::Advice;
-use crate::{archive::Archive, client::Client, house::Job};
+use crate::runner::coach::CoachClient;
+use crate::{archive::Archive, arena::coach_tools, client::Client, house::Job};
+use dominion_protocol::series::SeriesStage;
 use rmcp::model::*;
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::{
@@ -35,6 +37,11 @@ pub fn offered(job: &Job) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether the bridge serves a tool called `name`, to a seat or a coach.
+pub(super) fn served(name: &str) -> bool {
+    TOOLS.contains(&name) || coach_tools::TOOLS.contains(&name)
+}
+
 pub struct Record {
     kind: &'static str,
     data: Value,
@@ -57,20 +64,24 @@ impl Record {
     }
 }
 
+/// Where a bridge's calls are recorded, each before it goes on.
+#[derive(Clone)]
+struct Journal(mpsc::Sender<Record>);
+
 #[derive(Clone)]
 struct SeatBridge {
     client: Arc<Client>,
     token: String,
-    journal: mpsc::Sender<Record>,
+    journal: Journal,
     official: bool,
     tools: Vec<&'static str>,
     advice: Advice,
 }
 
-impl SeatBridge {
+impl Journal {
     async fn record(&self, kind: &'static str, data: Value) -> Result<(), ErrorData> {
         let (saved, received) = oneshot::channel();
-        self.journal
+        self.0
             .send(Record { kind, data, saved })
             .await
             .map_err(|_| ErrorData::internal_error("archive closed", None))?;
@@ -137,11 +148,12 @@ impl ServerHandler for SeatBridge {
         if !self.official && !matches!(tool, "card" | "cards" | "log" | "turns") {
             args.insert("token".into(), json!(self.token));
         }
-        self.record(
-            "request",
-            json!({"source":"dominion", "tool":tool, "arguments":args}),
-        )
-        .await?;
+        self.journal
+            .record(
+                "request",
+                json!({"source":"dominion", "tool":tool, "arguments":args}),
+            )
+            .await?;
         let mut reply = match tokio::time::timeout(
             crate::mcp::MAX_WAIT + std::time::Duration::from_secs(30),
             self.client.call(tool, Value::Object(args)),
@@ -154,20 +166,22 @@ impl ServerHandler for SeatBridge {
                     Ok(Err(e)) => e.to_string(),
                     _ => "game tool timed out".into(),
                 };
-                self.record(
-                    "transport_error",
-                    json!({"source":"dominion", "tool":tool,"error":error}),
-                )
-                .await?;
+                self.journal
+                    .record(
+                        "transport_error",
+                        json!({"source":"dominion", "tool":tool,"error":error}),
+                    )
+                    .await?;
                 return Err(ErrorData::internal_error(error, None));
             }
         };
         self.advice.deliver(&mut reply);
-        self.record(
-            "response",
-            json!({"source":"dominion", "tool":tool, "reply":reply}),
-        )
-        .await?;
+        self.journal
+            .record(
+                "response",
+                json!({"source":"dominion", "tool":tool, "reply":reply}),
+            )
+            .await?;
         // Only the text reaches the model: the structured view repeats the whole game at
         // every step, about ten times the text's size. The archive above keeps both.
         let mut result = CallToolResult::success(vec![ContentBlock::text(reply.text)]);
@@ -176,8 +190,76 @@ impl ServerHandler for SeatBridge {
     }
 }
 
+/// A coach's tools, for a CLI.
+#[derive(Clone)]
+struct CoachBridge {
+    client: Arc<CoachClient>,
+    stage: SeriesStage,
+    journal: Journal,
+}
+
+impl ServerHandler for CoachBridge {
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
+        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.instructions = Some(
+            "Coach your player in a Dominion series: series shows where it stands, and your \
+             work ends when you submit it."
+                .into(),
+        );
+        info
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let tools = coach_tools::tools(self.stage, self.client.round_robin)
+            .into_iter()
+            .map(|t| {
+                let text = |key: &str| t[key].as_str().unwrap_or_default().to_string();
+                let schema = t["parameters"].as_object().cloned().unwrap_or_default();
+                Tool::new(text("name"), text("description"), Arc::new(schema))
+            });
+        Ok(ListToolsResult {
+            tools: tools.collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tool = request.name.as_ref();
+        if !coach_tools::TOOLS.contains(&tool) {
+            return Err(ErrorData::invalid_params("no such tool", None));
+        }
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        let call = json!({"source": "series", "tool": tool, "arguments": args});
+        self.journal.record("request", call).await?;
+        let answer = match self.client.call(tool, &args).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                let failed = json!({"source": "series", "tool": tool, "error": error});
+                self.journal.record("transport_error", failed).await?;
+                return Err(ErrorData::internal_error(error, None));
+            }
+        };
+        let reply = json!({"source": "series", "tool": tool, "reply": answer});
+        self.journal.record("response", reply).await?;
+        let mut result = CallToolResult::success(vec![ContentBlock::text(answer.text)]);
+        result.is_error = Some(!answer.ok);
+        Ok(result.into())
+    }
+}
+
 pub struct Bridge {
     pub url: String,
+    /// The names of the tools it serves.
+    pub tools: Vec<&'static str>,
     pub records: Option<mpsc::Receiver<Record>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -191,14 +273,39 @@ impl Bridge {
         advice: Advice,
     ) -> Result<Self, String> {
         let (journal, records) = mpsc::channel(32);
+        let tools = offered(job);
         let bridge = SeatBridge {
             client: client.clone(),
             advice,
             token: job.token.clone(),
-            journal,
+            journal: Journal(journal),
             official: job.official,
-            tools: offered(job),
+            tools: tools.clone(),
         };
+        Self::serve(bridge, tools, records, socket).await
+    }
+
+    /// Serves a coach its tools for `stage`.
+    pub(crate) async fn coach(
+        client: Arc<CoachClient>,
+        stage: SeriesStage,
+        socket: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let (journal, records) = mpsc::channel(32);
+        let bridge = CoachBridge {
+            client,
+            stage,
+            journal: Journal(journal),
+        };
+        Self::serve(bridge, coach_tools::TOOLS.to_vec(), records, socket).await
+    }
+
+    async fn serve(
+        bridge: impl ServerHandler + Clone,
+        tools: Vec<&'static str>,
+        records: mpsc::Receiver<Record>,
+        socket: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         let path = format!("/seat/{:032x}/mcp", rand::random::<u128>());
         let service = StreamableHttpService::new(
             move || Ok(bridge.clone()),
@@ -236,6 +343,7 @@ impl Bridge {
         };
         Ok(Self {
             url,
+            tools,
             records: Some(records),
             task,
         })

@@ -83,7 +83,8 @@ impl Drop for Live {
 }
 
 impl Live {
-    pub fn new(dir: &Path, server: &str, job: &Job) -> Result<Self, String> {
+    /// Publishes `job`'s game to its transcript.
+    pub fn game(dir: &Path, server: &str, job: &Job) -> Result<Self, String> {
         let base = server
             .trim_end_matches('/')
             .strip_suffix("/mcp")
@@ -96,13 +97,17 @@ impl Live {
                 format!("{base}/api/online/{id}/transcript")
             }
         };
+        Self::new(dir, url, job.token.clone())
+    }
+
+    /// Publishes to the transcript at `url` with `token`.
+    pub fn new(dir: &Path, url: String, token: String) -> Result<Self, String> {
         let client: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
             .max_redirects(0)
             .build()
             .into();
-        let token = job.token.clone();
         let (send, mut receive) = mpsc::unbounded_channel::<TranscriptInput>();
         let writer = TranscriptWriter::open(dir, send)?;
         let task = tokio::spawn(async move {

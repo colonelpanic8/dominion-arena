@@ -6,6 +6,11 @@ use dominion_protocol::view::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+/// A cost as cards print it: "$5", "$2P".
+pub fn cost(cost: &Cost) -> String {
+    cost_text(cost)
+}
+
 fn write_entry(out: &mut String, entry: &GlossaryEntry, indent: &str) {
     let _ = write!(
         out,
