@@ -11,7 +11,7 @@ use dominion_protocol::lobby::{
     MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer,
     Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
-use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery, terms};
+use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery, terms};
 use std::fmt;
 
 /// A failed call: the HTTP status (0 when the server couldn't be reached or answered
@@ -498,15 +498,16 @@ fn stats_query_string(q: &StatsQuery) -> String {
     parts.join("&")
 }
 
-/// Global advanced statistics, card meta, and player/agent comparisons.
-pub async fn global_stats(q: &StatsQuery) -> Result<GlobalStats> {
-    let qs = stats_query_string(q);
-    let url = if qs.is_empty() {
-        "/api/stats".to_string()
-    } else {
-        format!("/api/stats?{qs}")
-    };
-    imp::get(&url, None).await
+/// Global advanced statistics and player/agent comparisons, without the card meta.
+pub async fn stats_summary(q: &StatsQuery) -> Result<GlobalStats> {
+    let url = format!("/api/stats/summary?{}", stats_query_string(q));
+    imp::get(url.trim_end_matches('?'), None).await
+}
+
+/// The card meta that goes with [`stats_summary`].
+pub async fn card_stats(q: &StatsQuery) -> Result<Vec<CardStat>> {
+    let url = format!("/api/stats/cards?{}", stats_query_string(q));
+    imp::get(url.trim_end_matches('?'), None).await
 }
 
 /// Advanced statistics for an Arena account.

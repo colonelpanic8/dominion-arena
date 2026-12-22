@@ -2,6 +2,7 @@
 //! win rates, and player/agent playstyle comparisons.
 
 use super::history::PaneTabs;
+use super::store;
 use super::who::{Face, leaderboard_lines};
 use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
 use crate::api;
@@ -17,6 +18,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 mod actions;
+mod kept;
 mod profiles;
 
 const VENUES: [(Option<Venue>, &str); 3] = [
@@ -202,18 +204,30 @@ fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
     }
 }
 
+/// The filters the page opens with, which index.html and `Arena::warm_stats` ask for ahead
+/// of it.
+fn opening_query() -> StatsQuery {
+    StatsQuery {
+        players: Some(2),
+        ..StatsQuery::default()
+    }
+}
+
 #[component]
 pub fn StatsTab(player: Option<String>) -> Element {
     let nav = use_navigator();
     let mut sub = use_signal(|| StatsSubTab::Overview);
     let mut venue = use_signal(|| None::<Venue>);
-    let mut players = use_signal(|| Some(2u8));
+    let mut players = use_signal(|| opening_query().players);
     let mut rated = use_signal(|| false);
     let tags = use_signal(Vec::<BoardTerm>::new);
     let mut cards = use_signal(Vec::<BoardTerm>::new);
     let mut last_stats = use_signal(|| None::<Rc<GlobalStats>>);
     let mut last_error = use_signal(|| None::<String>);
     let mut last_player = use_signal(|| None::<Rc<PlayerStats>>);
+    let mut last_cards = use_signal(|| None::<Result<Rc<Vec<CardStat>>, String>>);
+    // The filters whose summary has arrived.
+    let mut summary_of = use_signal(|| None::<StatsQuery>);
 
     let query = use_memo(move || StatsQuery {
         venue: venue(),
@@ -234,19 +248,55 @@ pub fn StatsTab(player: Option<String>) -> Element {
             {
                 last_player.set(None);
             }
-            api::player_stats(&name, &q)
+            let key = (name.to_lowercase(), q);
+            if let Some(kept) = kept::PLAYERS.with(|k| k.get(&key)) {
+                last_player.set(Some(kept));
+            }
+            api::player_stats(&name, &key.1)
                 .await
-                .map(|s| last_player.set(Some(Rc::new(s))))
+                .map(|s| last_player.set(Some(kept::PLAYERS.with(|k| k.put(key, s)))))
         } else {
             last_player.set(None);
-            api::global_stats(&q)
-                .await
-                .map(|s| last_stats.set(Some(Rc::new(s))))
+            let opening = q == opening_query();
+            let kept = (kept::SUMMARIES.with(|k| k.get(&q)))
+                .or_else(|| opening.then(store::opening_stats).flatten().map(Rc::new));
+            if let Some(kept) = kept {
+                last_stats.set(Some(kept));
+            }
+            api::stats_summary(&q).await.map(|s| {
+                if opening {
+                    store::set_opening_stats(&s);
+                }
+                last_stats.set(Some(kept::SUMMARIES.with(|k| k.put(q.clone(), s))));
+                summary_of.set(Some(q));
+            })
         };
         last_error.set(result.err().map(|e| e.message));
     }));
 
+    // Most of the page's data, for one pane: asked for once that pane is open or the rest
+    // has arrived.
+    let cards_query = use_memo(move || {
+        let q = query();
+        (sub() == StatsSubTab::Cards || summary_of.read().as_ref() == Some(&q)).then_some(q)
+    });
+    let cards_data = use_resource(move || async move {
+        let Some(q) = cards_query() else {
+            return;
+        };
+        if let Some(kept) = kept::CARDS.with(|k| k.get(&q)) {
+            last_cards.set(Some(Ok(kept)));
+        }
+        last_cards.set(Some(match api::card_stats(&q).await {
+            Ok(rows) => Ok(kept::CARDS.with(|k| k.put(q, rows))),
+            Err(e) => Err(e.message),
+        }));
+    });
+
     let loading = *data.state().read() == UseResourceState::Pending;
+    let cards_loading = !viewing
+        && sub() == StatsSubTab::Cards
+        && *cards_data.state().read() == UseResourceState::Pending;
     let shown = if viewing {
         None
     } else {
@@ -337,7 +387,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
                             WinRate { record: rated_rate }
                         }
                         CardFilters { cards }
-                        if loading && (shown.is_some() || picked.is_some()) {
+                        if (loading || cards_loading) && (shown.is_some() || picked.is_some()) {
                             span { class: "lb-caption", role: "status", "Updating…" }
                         }
                     }
@@ -368,11 +418,18 @@ pub fn StatsTab(player: Option<String>) -> Element {
                                         GlobalOverview { stats }
                                     },
                                     StatsSubTab::Cards => rsx! {
-                                        CardMetaExplorer {
-                                            stats,
-                                            on_filter_with: move |card: String| {
-                                                put_term(&mut cards.write(), BoardTerm::has(card));
+                                        match last_cards() {
+                                            Some(Ok(rows)) => rsx! {
+                                                CardMetaExplorer {
+                                                    stats,
+                                                    card_stats: rows,
+                                                    on_filter_with: move |card: String| {
+                                                        put_term(&mut cards.write(), BoardTerm::has(card));
+                                                    },
+                                                }
                                             },
+                                            Some(Err(e)) => rsx! { p { class: "lb-error", "{e}" } },
+                                            None => rsx! { p { class: "lb-note", "Loading cards…" } },
                                         }
                                     },
                                     StatsSubTab::Playstyles => rsx! { profiles::Playstyles { stats, query:query() } },
@@ -957,7 +1014,11 @@ fn TypeSharesChart(
 }
 
 #[component]
-fn CardMetaExplorer(stats: Rc<GlobalStats>, on_filter_with: EventHandler<String>) -> Element {
+fn CardMetaExplorer(
+    stats: Rc<GlobalStats>,
+    card_stats: Rc<Vec<CardStat>>,
+    on_filter_with: EventHandler<String>,
+) -> Element {
     let mut category = use_signal(|| CardCategory::Kingdom);
     let mut search = use_signal(String::new);
     let mut min_games = use_signal(|| 1u32);
@@ -979,8 +1040,7 @@ fn CardMetaExplorer(stats: Rc<GlobalStats>, on_filter_with: EventHandler<String>
             | CardSort::MoreCopies
     );
 
-    let mut rows: Vec<&CardStat> = stats
-        .cards
+    let mut rows: Vec<&CardStat> = card_stats
         .iter()
         .filter(|c| category().matches(&c.kind, c.basic))
         .filter(|c| {

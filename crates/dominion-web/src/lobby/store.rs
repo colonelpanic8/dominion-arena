@@ -5,6 +5,7 @@ use super::rules::TableRules;
 use super::tables::TablesOrder;
 use crate::platform;
 use dominion_protocol::lobby::MatchRequest;
+use dominion_protocol::stats::GlobalStats;
 use serde::{Deserialize, Serialize};
 
 const RULES: &str = "dominion.rules";
@@ -13,6 +14,7 @@ const HERE: &str = "dominion.here";
 const SEARCH: &str = "dominion.search";
 const TABLES_SORT: &str = "dominion.tablesSort";
 const ENTERED: &str = "dominion.entered";
+const STATS: &str = "dominion.stats";
 
 /// The rules of the table hosted here last, to start the next one from.
 pub fn rules() -> Option<TableRules> {
@@ -83,6 +85,17 @@ pub fn tables_sort() -> TablesOrder {
 pub fn set_tables_sort(order: TablesOrder) {
     if let Ok(text) = serde_json::to_string(&order) {
         platform::storage_set(TABLES_SORT, &text);
+    }
+}
+
+/// What the Stats page opened with last, to show until the server answers.
+pub fn opening_stats() -> Option<GlobalStats> {
+    platform::storage_get(STATS).and_then(|s| serde_json::from_str(&s).ok())
+}
+
+pub fn set_opening_stats(stats: &GlobalStats) {
+    if let Ok(text) = serde_json::to_string(stats) {
+        platform::storage_set(STATS, &text);
     }
 }
 
