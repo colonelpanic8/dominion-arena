@@ -4,7 +4,7 @@
 use super::rules::TableRules;
 use super::tables::TablesOrder;
 use crate::platform;
-use dominion_protocol::lobby::MatchRequest;
+use dominion_protocol::lobby::{Leaderboard, MatchRequest};
 use dominion_protocol::stats::GlobalStats;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,7 @@ const SEARCH: &str = "dominion.search";
 const TABLES_SORT: &str = "dominion.tablesSort";
 const ENTERED: &str = "dominion.entered";
 const STATS: &str = "dominion.stats";
+const LEADERBOARD: &str = "dominion.leaderboard";
 
 /// The rules of the table hosted here last, to start the next one from.
 pub fn rules() -> Option<TableRules> {
@@ -96,6 +97,17 @@ pub fn opening_stats() -> Option<GlobalStats> {
 pub fn set_opening_stats(stats: &GlobalStats) {
     if let Ok(text) = serde_json::to_string(stats) {
         platform::storage_set(STATS, &text);
+    }
+}
+
+/// What the Leaderboard tab opened with last, to show until the server answers.
+pub fn opening_board() -> Option<Leaderboard> {
+    platform::storage_get(LEADERBOARD).and_then(|s| serde_json::from_str(&s).ok())
+}
+
+pub fn set_opening_board(board: &Leaderboard) {
+    if let Ok(text) = serde_json::to_string(board) {
+        platform::storage_set(LEADERBOARD, &text);
     }
 }
 
