@@ -363,6 +363,8 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-oval.disabled { color: var(--text-faint); cursor: default; }
 
 .lb-multibutton { display: flex; justify-content: center; }
+.lb-removed-sets { display: flex; flex-wrap: wrap; justify-content: center; gap: .6vh 0; margin: .4vh 0 1vh; }
+.lb-multi:disabled { cursor: default; }
 
 .lb-switch {
   position: relative;

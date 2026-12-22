@@ -395,7 +395,7 @@ waiting for snapshot recovery) or 500.
 | `PUT /api/settings/allowed-cards` | `["Base", "Moat", ...]` | the settings, after replacing the asker's Allowed cards list (signed in; a set's name stands for its Kingdom piles and landscapes; `[]` allows every card) |
 | `GET /api/games[?id=G][&running=true]` | | the games (only game `G`, only those still running), as `list_games` gives them, with `joined` (per seat, whether its token has been used since the server started), `source` (`direct`, `table`, `automatch`), `rated`, `watchable`, `users` (per seat, the account playing it), `agents` (per seat, the server's agent playing it) and, while it runs, `progress`: `{player, turn, phase, seats}`, the seat whose turn it is, its turn number and phase, and in a watchable game per seat its `vp` if the game ended now and the cards it `owned` by name |
 | `POST /api/games` | `create_game`'s arguments, including optional `agents` (profile name or `null` per seat) | 201, the game id and tokens for seats without agents |
-| `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, landscapes?, slots?, banned?, featured?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
+| `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, removedFrom?, landscapes?, slots?, banned?, featured?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
 | `GET /api/seat` | | `{gameId, seat, name}` of the token |
 | `GET /api/games/{id}/view[?logFrom=N]` | | `{view, version, deciding, table, undos, canUndo, undo, meta}`; with `logFrom`, the log from entry N. `table` holds what the graphical table draws beside the view: each player's cards in play in the order played and the top of their discard pile, as far as the seat may see them. `undos` counts the undos done: when it changes, the log may differ from what was held at any entry. `canUndo`: the seat may ask to take back its last answer now. `undo`: `{rule, request?, refusedBy?}`, the game's rule (`off`, `ask`, `free`), the undo waiting to be allowed (`{by, answers, waiting}`: the seat asking, how many answers it takes back, the seats yet to allow it), and the seat that refused the viewer's last request. `meta`: `{source, rated, voided?, watchable, timed, users, connected, forfeitAt?, clock?, watchers, ended?, now}` (`now`: the server's clock, to read `forfeitAt` and `clock` against; `clock`: see "Chess clocks") |
 | `POST /api/games/{id}/answer` | `{decision, indices}` or `{decision, name}` | the same, after it |
@@ -450,7 +450,9 @@ piles, a landscape going to a free slot that takes its kind (`slots`: `{kinds: [
 kind, then any but Way, both optional; a slot that isn't optional is always filled). Cards
 in `banned` are never dealt. Creating a game with the result's `kingdom`, `landscapes` and
 `seed` sets up exactly that kingdom, and `sets` alone with a seed deals what
-`POST /api/games` deals from those sets with that seed.
+`POST /api/games` deals from those sets with that seed. Cards removed in second editions
+are dealt at random only from the sets named in `removedFrom`, of those in `sets` and
+`fromSets`.
 
 **Featured pools.** `featured: {preset?, cards?, kingdom?, landscapes?}` deals some of the kingdom
 from a pool of cards chosen for it, to play games built around a few cards (a new
@@ -1579,7 +1581,9 @@ bots, whose API key is shown once with the line to give an agent).
 **My Table** is the server's table you sit at. Its host sets the rules: the ten Kingdom
 slots (cards you require, a random card from one set, or left to chance) with the
 kingdom written out under them, the landscape slots (each set to the kinds it may be
-dealt, or emptied), the expansions random cards come from, Colonies and Shelters
+dealt, or emptied), the expansions random cards come from, whether those also deal the cards
+their second editions removed (Removed Cards: "Current only" to start, "Include all", or
+expansion by expansion), Colonies and Shelters
 (Random, Yes, No), whether the players' Banned cards lists apply, a turn limit, and
 whether the game is rated, may be watched and is timed. Featured cards, in Game
 Options, is the table's featured pool (see "Featured pools"): cards added by name (Enter

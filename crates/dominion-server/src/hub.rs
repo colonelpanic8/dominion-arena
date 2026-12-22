@@ -1228,6 +1228,7 @@ pub fn deal_config(req: &DealRequest) -> Result<(GameConfig, u64), HubError> {
         sets: sets(&req.sets)?,
         kingdom: cards(&req.kingdom, "Kingdom pile", |c| c.def().kingdom)?,
         from_sets: sets(&req.from_sets)?,
+        removed_from: sets(&req.removed_from)?,
         landscapes: cards(&req.landscapes, "landscape", |c| c.kind().is_landscape())?,
         slots,
         banned: cards(&req.banned, "card", |_| true)?,

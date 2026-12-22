@@ -172,6 +172,7 @@ fn deal_request(spec: &TableSpec, players: usize, banned: Vec<String>) -> DealRe
         sets: spec.sets.clone(),
         kingdom: spec.kingdom.clone(),
         from_sets: spec.from_sets.clone(),
+        removed_from: spec.removed_from.clone(),
         landscapes: spec.landscapes.clone(),
         slots: spec.slots.clone(),
         banned,
