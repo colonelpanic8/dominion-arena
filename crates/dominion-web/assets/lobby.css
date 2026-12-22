@@ -2835,3 +2835,75 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
 .lb-table-content .lb-featured-note { margin: 0; }
 .lb-sheet-featured { margin: 0; color: var(--text-soft); font: .9rem var(--ui); }
 .lb-sheet-featured .lb-setup-label { margin-right: .3rem; }
+
+/* The Series tab: the coached series beside the one picked, or beside the form that
+   starts one. It lays out as History does. */
+.lb-series-new { margin: 0 0 var(--gap); text-decoration: none; }
+.lb-page .lb-series-line { box-sizing: border-box; }
+.lb-series-line {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  padding: .7rem .8rem;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text);
+  text-decoration: none;
+}
+.lb-series-line:hover { background: rgba(255, 255, 255, .06); }
+.lb-series-line.on { background: color-mix(in srgb, var(--brand-orange) 15%, transparent); border-left-color: var(--ember); }
+.lb-series .lb-caption { font-size: .82rem; }
+.lb-series-side { display: flex; align-items: center; gap: .5rem; min-width: 0; font: 500 .98rem var(--ui); }
+.lb-series .lb-seat-mark { width: 1.15rem; height: 1.15rem; flex-shrink: 0; }
+.lb-series-name { flex-shrink: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-series-side.won { font-weight: 700; color: var(--parchment); }
+.lb-series-points { margin-left: auto; font: 700 1.05rem var(--num); }
+.lb-series-side.won .lb-series-points { color: var(--gold); }
+.lb-series-dot { display: inline-block; width: .55em; height: .55em; margin-right: .45em; border-radius: 50%; background: var(--good); }
+
+.lb-series-score { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+.lb-series-contestant { display: flex; align-items: center; gap: .7rem; min-width: 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); }
+.lb-series-contestant.won { border-color: var(--gold); }
+.lb-series-contestant .lb-seat-mark { width: 1.7rem; height: 1.7rem; }
+.lb-series-who { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.lb-series-who a { color: var(--parchment); font: 700 1.1rem var(--ui); text-decoration: none; overflow-wrap: anywhere; }
+.lb-series-who a:hover { text-decoration: underline; }
+.lb-series-coach { font: 600 .82rem var(--ui); color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.lb-series-coach.warned { color: var(--bad); }
+.lb-series-total { margin-left: auto; font: 700 2.1rem var(--num); color: var(--gold-pale); }
+
+.lb-series-round { display: flex; flex-direction: column; gap: .6rem; padding-top: var(--gap); border-top: 1px solid var(--line-soft); }
+.lb-series-round h3 { margin: 0; font: 700 1.15rem var(--title); color: var(--parchment); }
+.lb-series-boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--gap); align-items: start; }
+.lb-series-board { container-type: inline-size; display: flex; flex-direction: column; gap: .55rem; min-width: 0; padding: .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); }
+.lb-series-board > *, .lb-series-notes p { margin: 0; }
+.lb-series-board h4, .lb-series-entry h4 { margin: 0; font: 700 1rem var(--ui); color: var(--text); }
+/* Five piles across, whatever the board's width. */
+.lb-series-board .lb-setup-cards { --lu: min(1vh, 1.85cqw); max-width: 100%; }
+.lb-series-board :is(.lb-sheet-piles, .lb-sheet-landscapes, .lb-setup-others) { gap: .5cqw; }
+.lb-series-board .lb-setup-others { flex-wrap: wrap; }
+.lb-series-fact { font: .9rem/1.4 var(--ui); color: var(--text-soft); }
+.lb-series .lb-setup-label { font-size: .78rem; }
+.lb-series-result { font: 600 .98rem var(--ui); color: var(--text); }
+.lb-series-links { display: flex; gap: var(--gap); }
+.lb-series-links a { margin: 0; padding: .45rem .9rem; font-size: .92rem; text-decoration: none; }
+.lb-series-notes summary { cursor: pointer; font: 600 .92rem var(--ui); color: var(--gold); }
+.lb-series-said { display: flex; flex-direction: column; gap: .2rem; margin-top: .6rem; }
+.lb-series-said p { margin: 0; max-width: 65ch; font: .92rem/1.5 var(--ui); color: var(--text-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.lb-series-form { overflow-y: auto; }
+.lb-series-form .lb-note { margin: 0 0 var(--gap); max-width: 65ch; font-size: .95rem; line-height: 1.45; }
+.lb-series-form .lb-row { height: auto; min-height: 2.6rem; padding: 0; }
+.lb-series-form .lb-row-label { margin-left: 0; font-size: .95rem; white-space: normal; }
+.lb-series-form :is(.lb-input, .lb-rule-input) { height: auto; font-size: .95rem; padding: .4rem .6rem; }
+.lb-series-form .lb-rule-input { width: 6rem; }
+.lb-series-form .lb-series-notes { margin: var(--gap) 0; }
+.lb-series-form .lb-series-notes .lb-history-filters { margin-top: .6rem; }
+.lb-series-entries { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--gap); margin-bottom: var(--gap); }
+.lb-series-entry { display: flex; flex-direction: column; gap: .6rem; min-width: 0; padding: .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); }
+.lb-series-entry .lb-history-filters { margin: 0; }
+.lb-series-agent { display: flex; flex-wrap: wrap; gap: .4rem; }
+.lb-series-agent select { min-width: 0; max-width: 100%; }
+@media (max-width: 42rem) {
+  .lb-series-score { grid-template-columns: 1fr; }
+}

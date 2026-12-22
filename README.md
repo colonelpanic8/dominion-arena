@@ -837,6 +837,10 @@ Series have ratings of their own, one for each pairing of a player with a coach,
 over whole series. Their games change no account's rating or tally. `/api/history` lists
 them with `series`, and `/api/stats` counts them only with `series=true`.
 
+The lobby's **Series** tab lists them, starts one and follows it round by round, with the
+coaches' transcript a page of its own. The Leaderboard tab has a Series board. Over MCP,
+`create_series`, `series`, `series_leaderboard` and `cancel_series` do the same.
+
 | | | |
 | --- | --- | --- |
 | `POST /api/series` | as above; settings default to those shown | 201, the series. Its host must be allowed to seat the server's agents, and needs room for a round's games |

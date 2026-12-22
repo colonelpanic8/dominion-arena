@@ -1,6 +1,6 @@
 //! Browsing, analytics, catalog, lobby, and chat MCP tools:
 //! `game_history`, `leaderboard`, `player_profile`, `head_to_head`,
-//! `global_stats`, `player_stats`, `official_leaderboard`, `official_rating`,
+//! `global_stats`, `player_stats`, `series`, `series_leaderboard`, `official_leaderboard`, `official_rating`,
 //! `list_cards`, `deal_kingdom`,
 //! `lobby_state`, `my_games`, `table_info`, `chat_log`, and `send_chat`.
 
@@ -9,6 +9,9 @@ use dominion_protocol::api::{Dealt, OnlineLeaderboard, OnlineRating, OnlineRatin
 use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
     Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue, house_display_name,
+};
+use dominion_protocol::series::{
+    SeriesLeaderboard, SeriesList, SeriesStage, SeriesSummary, SeriesView,
 };
 use dominion_protocol::stats::{
     AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats,
@@ -393,6 +396,124 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
         );
     }
     let value = serde_json::to_value(board).expect("Leaderboard serializes");
+    (value, text)
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SeriesParams {
+    /// The series to read. Omit to list the series being played and the latest that ended.
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelSeriesParams {
+    /// The series to end, unrated, with the games it is playing.
+    pub id: String,
+}
+
+fn series_line(s: &SeriesSummary) -> String {
+    let [a, b] = [0, 1].map(|i| s.contestants.get(i).map(|c| c.label()).unwrap_or_default());
+    let score = |i: usize| s.score.get(i).copied().unwrap_or_default();
+    let stage = match (s.stage, s.winner) {
+        (SeriesStage::Pick, _) => format!("round {}, choosing kingdoms", s.round),
+        (SeriesStage::Respond, _) => format!("round {}, briefing", s.round),
+        (SeriesStage::Play, _) => format!("round {}, playing", s.round),
+        (SeriesStage::Cancelled, _) => "cancelled".into(),
+        (SeriesStage::Finished, None) => "drawn".into(),
+        (SeriesStage::Finished, Some(0)) => format!("won by {a}"),
+        (SeriesStage::Finished, Some(_)) => format!("won by {b}"),
+    };
+    format!(
+        "{}: {a} {} - {} {b} ({}; {stage})",
+        s.id,
+        score(0),
+        score(1),
+        s.settings.label()
+    )
+}
+
+pub fn render_series_list(list: &SeriesList) -> (Value, String) {
+    let mut text = format!("SERIES ({})\n", list.series.len());
+    for s in &list.series {
+        let _ = writeln!(text, "  {}", series_line(s));
+    }
+    let value = serde_json::to_value(list).expect("SeriesList serializes");
+    (value, text)
+}
+
+pub fn render_series(view: &SeriesView) -> (Value, String) {
+    let mut text = format!("SERIES {}\n", series_line(&view.summary));
+    if let Some(waiting) = &view.waiting {
+        let _ = writeln!(text, "WAITING: {waiting}");
+    }
+    let player = |side: usize| {
+        let contestant = view.summary.contestants.get(side);
+        contestant.map_or("?", |c| c.player.as_str())
+    };
+    for (n, round) in view.rounds.iter().enumerate() {
+        let _ = writeln!(text, "ROUND {}", n + 1);
+        for b in &round.boards {
+            let picker = usize::from(b.picker);
+            let cards: Vec<&str> = (b.kingdom.iter().chain(&b.landscapes))
+                .map(String::as_str)
+                .collect();
+            let _ = writeln!(
+                text,
+                "  side {picker} ({}, second){}: {}",
+                player(picker),
+                if b.dealt { ", dealt at random" } else { "" },
+                cards.join(", ")
+            );
+            if !b.opening.is_empty() {
+                let _ = writeln!(text, "    opening: {}", b.opening.join(", "));
+            }
+            match &b.game {
+                Some(g) if g.running => {
+                    let _ = writeln!(text, "    game {}: running", g.id);
+                }
+                Some(g) => {
+                    let _ = writeln!(
+                        text,
+                        "    game {}: points {:?}, VP {:?}, turns {:?}, {}",
+                        g.id, g.points, g.vp, g.turns, g.reason
+                    );
+                }
+                None => {}
+            }
+            for (side, reason) in b.reasons.iter().enumerate() {
+                if let Some(reason) = reason {
+                    let _ = writeln!(text, "    {}'s coach: {reason}", player(side));
+                }
+            }
+        }
+    }
+    let value = serde_json::to_value(view).expect("SeriesView serializes");
+    (value, text)
+}
+
+pub fn render_series_leaderboard(board: &SeriesLeaderboard) -> (Value, String) {
+    let mut text = format!(
+        "SERIES LEADERBOARD ({} contestants)\n",
+        board.contestants.len()
+    );
+    for (i, c) in board.contestants.iter().enumerate() {
+        let Some(r) = &c.rating else { continue };
+        let _ = writeln!(
+            text,
+            "  #{:<3} {} {:.0} (±{:.0})  {} series ({}W-{}L-{}D)",
+            i + 1,
+            c.label(),
+            r.rating,
+            r.deviation,
+            r.games,
+            r.wins,
+            r.games.saturating_sub(r.wins + r.ties),
+            r.ties,
+        );
+    }
+    let value = serde_json::to_value(board).expect("SeriesLeaderboard serializes");
     (value, text)
 }
 

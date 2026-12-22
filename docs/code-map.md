@@ -317,6 +317,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/gallery.rs          /gallery: every card through the renderer, with filters
   src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
                           and the Stats pane tab on players' profile pages
+  src/lobby/series.rs     the Series tab: the list, a series round by round, the form that
+                          starts one, and how a contestant is named (`Shown`)
   src/lobby/stats/actions.rs
                           Action, coin and gain curves by progress or turn, examples and
                           comparisons against the field
