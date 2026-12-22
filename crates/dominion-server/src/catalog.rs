@@ -132,8 +132,10 @@ impl CatalogSpec {
                     .into(),
             );
         }
-        if self.program != Program::Antigravity && self.conversations_dir.is_some() {
-            return Err("conversations_dir requires program = \"antigravity\"".into());
+        if !self.program.keeps_conversations() && self.conversations_dir.is_some() {
+            return Err(
+                "conversations_dir requires program = \"claude\" or \"antigravity\"".into(),
+            );
         }
         Ok(())
     }
