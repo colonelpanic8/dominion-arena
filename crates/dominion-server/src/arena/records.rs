@@ -258,15 +258,10 @@ impl Arena {
             ..Ask::default()
         };
         let mut recent = self.history.find(&ask, u64::MAX, 20)?.games;
-        let (setups, about) = {
-            let state = lock(&self.state);
-            (
-                state.house.setups(),
-                matches!(user.login, Login::House)
-                    .then(|| state.house.about_of(&user.name))
-                    .flatten(),
-            )
-        };
+        let about = matches!(user.login, Login::House)
+            .then(|| lock(&self.state).house.about_of(&user.name))
+            .flatten();
+        let setups = self.agent_setups();
         complete_agents(&mut recent, &setups);
         let agent = matches!(user.login, Login::House).then(|| agent_of(&user, &setups, &recent));
         Ok(Profile {
@@ -319,7 +314,7 @@ impl Arena {
             ..Ask::default()
         };
         let mut games = self.history.all(&ask)?;
-        complete_agents(&mut games, &lock(&self.state).house.setups());
+        complete_agents(&mut games, &self.agent_setups());
         let kept = (lock(&self.state).official.values())
             .find(|o| o.info.account.eq_ignore_ascii_case(name))
             .map(|o| KeptAccount {
@@ -395,7 +390,7 @@ impl Arena {
     /// Finished games, newest first, as `q` asks.
     pub fn history(&self, q: &HistoryQuery) -> Result<History> {
         let user = q.user.as_deref().map(|name| self.named(name)).transpose()?;
-        let setups = lock(&self.state).house.setups();
+        let setups = self.agent_setups();
         let complete = |g: &mut PastGame| complete_agents(std::slice::from_mut(g), &setups);
         let boards = q
             .boards
@@ -449,7 +444,7 @@ impl Arena {
     /// picks.
     pub fn head_to_head(&self, name: &str, q: &HeadToHeadQuery) -> Result<HeadToHead> {
         let user = self.named(name)?;
-        let setups = lock(&self.state).house.setups();
+        let setups = self.agent_setups();
         let complete = |g: &mut PastGame| complete_agents(std::slice::from_mut(g), &setups);
         let ask = Ask {
             user: Some(&user.id),
@@ -479,7 +474,7 @@ impl Arena {
         };
         let leaders = self.db.leaders(q.only, limit, q.offset, excluded)?;
         let scale = self.skill_scale();
-        let setups = lock(&self.state).house.setups();
+        let setups = self.agent_setups();
         let mut players = vec![];
         for (i, u) in leaders.iter().enumerate() {
             let agent = match u.login {
@@ -533,7 +528,7 @@ impl Arena {
             return Ok((cached.games.clone(), cached.activities.clone()));
         }
         let mut games = self.history.all(&Ask::default())?;
-        let setups = lock(&self.state).house.setups();
+        let setups = self.agent_setups();
         complete_agents(&mut games, &setups);
         self.add_usage(&mut games)?;
         let activities = self.db.game_stats_map(crate::stats::STATS_VERSION)?;
@@ -595,7 +590,7 @@ impl Arena {
     pub fn global_stats(&self, q: &StatsQuery) -> Result<GlobalStats> {
         let (games, activities) = self.stats_snapshot()?;
         let users = self.db.all_users()?;
-        let setups = lock(&self.state).house.setups();
+        let setups = self.agent_setups();
         let mut by_key: HashMap<
             String,
             (
@@ -645,6 +640,87 @@ impl Arena {
         }
         Ok(stats)
     }
+    /// Every known agent setup: pinned models from SQLite overlaid with the live setups
+    /// last offered by the runner, so retired agents and offline runners still resolve to
+    /// their versioned models.
+    pub(super) fn agent_setups(&self) -> Setups {
+        let mut setups = Setups::new();
+        if let Ok(pins) = self.db.all_house_models() {
+            for (name, pin) in pins {
+                setups.insert(
+                    name.trim().to_lowercase(),
+                    AgentSetup {
+                        agent: name,
+                        program: pin.program,
+                        model: Some(pin.model),
+                        effort: pin.effort,
+                        ..AgentSetup::default()
+                    },
+                );
+            }
+        }
+        for (key, setup) in lock(&self.state).house.setups() {
+            setups.insert(key, setup);
+        }
+        setups
+    }
+
+    /// Fills in missing model metadata on a game's seat agents from known setups.
+    pub(super) fn complete_seat_agents(&self, agents: &mut [Option<SeatAgent>]) {
+        if !agents.iter().any(Option::is_some) {
+            return;
+        }
+        let setups = self.agent_setups();
+        for slot in agents.iter_mut().flatten() {
+            complete_seat_agent(slot, &setups);
+        }
+    }
+}
+
+/// Finds a display name for `agent`'s model from any known setup playing the same model.
+fn model_name_from(agent: &SeatAgent, setups: &Setups) -> Option<String> {
+    let key = agent.model_key();
+    setups.values().find_map(|s| {
+        let same = match (&key, SeatAgent::from(s).model_key()) {
+            (Some(a), Some(b)) => a == &b,
+            _ => s.model.is_some() && s.model == agent.model,
+        };
+        (same && s.model_name != s.model)
+            .then(|| s.model_name.clone())
+            .flatten()
+    })
+}
+
+/// Fills in missing model, program, effort and display name on `a` from `setups`.
+pub(super) fn complete_seat_agent(a: &mut SeatAgent, setups: &Setups) {
+    if a.model.is_none()
+        && let Some(setup) = setups.get(&a.agent.trim().to_lowercase())
+    {
+        *a = SeatAgent {
+            agent: std::mem::take(&mut a.agent),
+            runner_strategy: a.runner_strategy,
+            speed: a.speed,
+            ..SeatAgent::from(setup)
+        };
+    } else {
+        if let Some(setup) = setups.get(&a.agent.trim().to_lowercase()) {
+            let same_model = match (a.model_key(), SeatAgent::from(setup).model_key()) {
+                (Some(x), Some(y)) => x == y,
+                _ => a.model == setup.model,
+            };
+            if same_model {
+                if a.program.is_none() && !setup.program.is_empty() {
+                    a.program = Some(setup.program.clone());
+                }
+                if a.effort.is_none() {
+                    a.effort = setup.effort.clone();
+                }
+            }
+        }
+        if a.name.is_none() || a.name == a.model {
+            a.name = model_name_from(a, setups).or_else(|| a.name.clone());
+        }
+    }
 }
 
 type ActivityMap = HashMap<String, crate::stats::GameActivity>;
@@ -679,12 +755,7 @@ fn agent_of(user: &User, setups: &Setups, recent: &[PastGame]) -> SeatAgent {
         agent.supplements = played.unwrap_or_default();
     }
     if agent.name.is_none() || agent.name == agent.model {
-        let named = setups.values().find_map(|s| {
-            (s.model.is_some() && s.model == agent.model && s.model_name != s.model)
-                .then(|| s.model_name.clone())
-                .flatten()
-        });
-        agent.name = named.or(agent.name);
+        agent.name = model_name_from(&agent, setups).or(agent.name);
     }
     agent
 }
@@ -726,20 +797,12 @@ pub(super) fn who_played(
     })
 }
 
-/// Fills in an agent seat kept with only its name (an official account's, or one recorded
-/// before its runner offered it) from the agent of that name as it is offered now.
+/// Fills in agent seats with missing metadata (an official account's, one recorded before
+/// its runner offered it, or one recorded without a display name) from known setups.
 fn complete_agents(games: &mut [PastGame], setups: &Setups) {
     for p in games.iter_mut().flat_map(|g| &mut g.players) {
-        if let PlayedBy::Agent(a) = &mut p.played_by
-            && a.model.is_none()
-            && let Some(setup) = setups.get(&a.agent.trim().to_lowercase())
-        {
-            *a = SeatAgent {
-                agent: std::mem::take(&mut a.agent),
-                runner_strategy: a.runner_strategy,
-                speed: a.speed,
-                ..SeatAgent::from(setup)
-            };
+        if let PlayedBy::Agent(a) = &mut p.played_by {
+            complete_seat_agent(a, setups);
         }
     }
 }

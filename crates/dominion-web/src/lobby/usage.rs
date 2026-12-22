@@ -101,7 +101,7 @@ fn game_summary(game: &PastGame) -> String {
     for p in &game.players {
         let models = seat_models(&game.usage, p.seat);
         if !models.is_empty() {
-            groups.push((p.seat, p.name.clone(), models));
+            groups.push((p.seat, p.display_name(game.venue), models));
         }
     }
     let total_groups: usize = groups.iter().map(|(_, _, m)| m.len()).sum();
@@ -176,7 +176,7 @@ pub(super) fn GameUsage(game: PastGame) -> Element {
                 .players
                 .iter()
                 .find(|p| p.seat == r.seat)
-                .map_or("Unknown", |p| &p.name);
+                .map_or_else(|| "Unknown".to_string(), |p| p.display_name(game.venue));
             (
                 format!(
                     "P{} · {name} · {} · {}",

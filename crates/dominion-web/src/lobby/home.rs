@@ -58,14 +58,19 @@ pub fn elapsed(since: u64, now: u64) -> String {
 }
 
 /// What a search is for, in a few words: "2/3 players, agents only".
-pub fn search_text(request: &MatchRequest) -> String {
+fn search_text(request: &MatchRequest, models: &[HouseModel]) -> String {
     let counts: Vec<String> = request.players.iter().map(|n| n.to_string()).collect();
     let who = match request.opponents {
         Opponents::Any => "",
         Opponents::Humans => ", people only",
         Opponents::Agents => ", agents only",
     };
-    let agent = request.agent.as_ref().map(|a| format!(", against {a}"));
+    let agent = request.agent.as_ref().map(|a| {
+        let shown = house_choice(models, a)
+            .map(|(m, c)| dominion_protocol::lobby::SeatAgent::from_house(m, c).display_name(a))
+            .unwrap_or_else(|| a.clone());
+        format!(", against {shown}")
+    });
     format!(
         "{} players{who}{}",
         counts.join("/"),
@@ -92,7 +97,16 @@ fn Automatch() -> Element {
     let house = lobby.as_ref().map(|l| l.house.clone()).unwrap_or_default();
     drop(lobby);
     let mut opponent = use_signal(|| None::<dominion_protocol::lobby::AgentSelection>);
-    let house_names: Vec<String> = house.models.iter().map(|m| m.name.clone()).collect();
+    let house_names: Vec<String> = house
+        .models
+        .iter()
+        .map(|m| {
+            m.choices.first().map_or_else(
+                || m.name.clone(),
+                |c| dominion_protocol::lobby::SeatAgent::from_house(m, c).model_title(),
+            )
+        })
+        .collect();
     if opponent
         .peek()
         .as_ref()
@@ -190,7 +204,7 @@ fn Automatch() -> Element {
                     Some(q) if q.state == QueueState::Searching => rsx! {
                         p { class: "lb-searching", role: "status", "data-searching": "1",
                             "Searching for a game... {elapsed(q.since, now())}"
-                            span { class: "lb-search-what", "{search_text(&q.request)}" }
+                            span { class: "lb-search-what", "{search_text(&q.request, &house.models)}" }
                         }
                         button { class: "lb-button lb-copper lb-search-button", "data-action": "cancel-search", onclick: cancel, "Cancel" }
                     },

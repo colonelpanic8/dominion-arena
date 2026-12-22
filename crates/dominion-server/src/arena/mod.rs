@@ -432,7 +432,8 @@ impl Arena {
             stats_cache: Mutex::new(None),
             prices: Default::default(),
         });
-        let (on_end, users, ratings, announce) = (
+        let (on_end, users, ratings, announce, complete) = (
+            Arc::downgrade(&arena),
             Arc::downgrade(&arena),
             Arc::downgrade(&arena),
             Arc::downgrade(&arena),
@@ -458,6 +459,11 @@ impl Arena {
                 }
             },
         );
+        hub.set_agent_completer(move |agents| {
+            if let Some(arena) = complete.upgrade() {
+                arena.complete_seat_agents(agents);
+            }
+        });
         arena.restore_model_hosts().map_err(failed)?;
         arena.refresh_agent_limits().map_err(failed)?;
         for ended in hub.unrecorded() {

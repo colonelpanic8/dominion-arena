@@ -2584,7 +2584,7 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: min(13rem, 44cqi);
+  max-width: min(16rem, 52cqi);
   font: 600 .86rem var(--ui);
   pointer-events: none;
 }

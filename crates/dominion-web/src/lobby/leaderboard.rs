@@ -465,15 +465,21 @@ pub fn UserPage(name: String) -> Element {
                         Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
                     }
                 },
-                Some(Ok(p)) => rsx! {
-                    GameBrowser {
-                        key: "{p.user.name}",
-                        title: "Games",
-                        user: Some(p.user.name.clone()),
-                        profile: Some(p.user.name.clone()),
-                        top: rsx! { ProfileCard { profile: p.clone() } },
+                Some(Ok(p)) => {
+                    let tab_name = p
+                        .agent
+                        .as_ref()
+                        .map_or_else(|| p.user.name.clone(), |a| a.display_name(&p.user.name));
+                    rsx! {
+                        GameBrowser {
+                            key: "{p.user.name}",
+                            title: "Games",
+                            user: Some(p.user.name.clone()),
+                            profile: Some(tab_name),
+                            top: rsx! { ProfileCard { profile: p.clone() } },
+                        }
                     }
-                },
+                }
             }
         }
     }
@@ -617,15 +623,18 @@ fn SitterRow(sitter: Sitter) -> Element {
         wins,
     } = sitter;
     let account = seat.account.clone().unwrap_or_default();
-    let label = match &seat.played_by {
-        PlayedBy::Agent(a) => agent_title(a),
-        _ => caption(&seat),
+    let (title, label) = match &seat.played_by {
+        PlayedBy::Agent(a) => (
+            a.display_name(&account),
+            leaderboard_lines(&account, a).caption,
+        ),
+        _ => (account.clone(), caption(&seat)),
     };
     rsx! {
         div { class: "lb-dg-row",
             SeatIcon { played_by: seat.played_by.clone() }
             span { class: "lb-dg-who",
-                Link { class: "lb-seat-link lb-dg-name", to: Route::User { name: account.clone() }, "{account}" }
+                Link { class: "lb-seat-link lb-dg-name", to: Route::User { name: account.clone() }, "{title}" }
                 span { class: "lb-caption", "{label}" }
             }
             span { class: "lb-dg-num", "{games(n)} · {wins} won" }

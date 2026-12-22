@@ -851,6 +851,54 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
 }
 
 #[test]
+fn running_game_views_and_summaries_carry_versioned_agent_metadata_even_after_disconnect() {
+    let arena = arena(5);
+    let (send, _told) = unbounded_channel();
+    let runner_id = arena.runner_connected(
+        vec![Offer {
+            name: "Astra High".into(),
+            about: "OpenAI, gpt-6.2-astra, high effort".into(),
+            model: Some(OfferedModel {
+                speeds: vec![],
+                supports_clock_aware: false,
+                fast_mode: false,
+                program: "OpenAI".into(),
+                id: "gpt-6.2-astra".into(),
+                name: "GPT-6.2-Astra".into(),
+                effort: Some("high".into()),
+                supplements: vec![],
+            }),
+            on_demand: false,
+        }],
+        send,
+    );
+    let ada = register(&arena, "Ada");
+    let created = arena
+        .create_game(Some(&ada), &agent_game(false, &[None, Some("Astra High")]))
+        .unwrap();
+    let summaries = arena.hub.list_of(Some(&created.game_id), true);
+    let summary_agent = summaries[0].agents[1].as_ref().expect("seat 1 agent");
+    assert_eq!(
+        summary_agent.display_name("Astra High"),
+        "GPT-6.2-Astra High"
+    );
+
+    let view = arena.hub.watch_view(&created.game_id, 0, None).unwrap();
+    assert_eq!(
+        view.meta.seat_display_name(1, "Astra High"),
+        "GPT-6.2-Astra High"
+    );
+
+    // Even after the runner disconnects, pinned models from SQLite preserve the version.
+    arena.runner_gone(runner_id);
+    let after = arena.hub.watch_view(&created.game_id, 0, None).unwrap();
+    assert_eq!(
+        after.meta.seat_display_name(1, "Astra High"),
+        "GPT-6.2-Astra High"
+    );
+}
+
+#[test]
 fn a_search_for_any_agent_gets_one_when_none_has_an_account_yet() {
     let arena = arena(5);
     let offer = |name: &str, effort: &str| Offer {

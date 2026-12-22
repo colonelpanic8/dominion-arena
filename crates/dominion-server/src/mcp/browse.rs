@@ -324,7 +324,7 @@ pub fn render_history(history: &History) -> (Value, String) {
             .players
             .iter()
             .map(|p| {
-                let mut s = format!("{} {}VP ({}t", p.name, p.vp, p.turns);
+                let mut s = format!("{} {}VP ({}t", p.display_name(g.venue), p.vp, p.turns);
                 if p.resigned {
                     s.push_str(", res");
                 }
@@ -362,9 +362,17 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
     let mut text = String::new();
     let _ = writeln!(text, "LEADERBOARD ({} players)", board.players.len());
     for l in &board.players {
+        let model = l
+            .agent
+            .as_ref()
+            .filter(|a| a.model.is_some())
+            .map(|a| a.display_name(&l.user.name))
+            .filter(|m| !m.eq_ignore_ascii_case(&l.user.name))
+            .map(|m| format!(" [{m}]"))
+            .unwrap_or_default();
         let _ = writeln!(
             text,
-            "  #{:<3} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T){}",
+            "  #{:<3} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T){}{model}",
             l.rank,
             l.user.name,
             l.rating.rating,
@@ -538,7 +546,7 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
             let scores: Vec<String> = g
                 .players
                 .iter()
-                .map(|pl| format!("{} {}VP", pl.name, pl.vp))
+                .map(|pl| format!("{} {}VP", pl.display_name(g.venue), pl.vp))
                 .collect();
             let _ = writeln!(text, "    {} ({}): {}", g.id, g.reason, scores.join(" vs "));
         }
@@ -568,21 +576,32 @@ pub fn render_official_player(p: &OfficialPlayer) -> (Value, String) {
     if !p.played_by.is_empty() {
         text.push_str("  played by:\n");
         for s in &p.played_by {
-            let _ = writeln!(
-                text,
-                "    {} ({}/{} wins)",
-                s.seat.account.as_deref().unwrap_or(&s.seat.name),
-                s.wins,
-                s.games
-            );
+            let account = s.seat.account.as_deref().unwrap_or(&s.seat.name);
+            let label = match &s.seat.played_by {
+                dominion_protocol::lobby::PlayedBy::Agent(a) if a.model.is_some() => {
+                    let display = a.display_name(account);
+                    if display.eq_ignore_ascii_case(account) {
+                        display
+                    } else {
+                        format!("{account} [{display}]")
+                    }
+                }
+                _ => account.to_string(),
+            };
+            let _ = writeln!(text, "    {label} ({}/{} wins)", s.wins, s.games);
         }
     }
     if !p.opponents.is_empty() {
         text.push_str("  top opponents:\n");
         for m in p.opponents.iter().take(15) {
+            let model = m
+                .model
+                .as_deref()
+                .map(|s| format!(" [{s}]"))
+                .unwrap_or_default();
             let _ = writeln!(
                 text,
-                "    {} — {}g ({}W-{}L-{}T)",
+                "    {}{model} — {}g ({}W-{}L-{}T)",
                 m.key, m.games, m.wins, m.losses, m.ties
             );
         }
@@ -717,9 +736,17 @@ pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Va
                 .rating
                 .map(|r| format!("{r:.0}"))
                 .unwrap_or_else(|| "-".into());
+            let model = p
+                .agent
+                .as_ref()
+                .filter(|a| a.model.is_some())
+                .map(|a| a.display_name(&p.user.name))
+                .filter(|m| !m.eq_ignore_ascii_case(&p.user.name))
+                .map(|m| format!(" [{m}]"))
+                .unwrap_or_default();
             let _ = writeln!(
                 text,
-                "    {:<24} r={:<4} {}g ({:.1}% W) turns={} vpDiff={}",
+                "    {:<24} r={:<4} {}g ({:.1}% W) turns={} vpDiff={}{model}",
                 p.user.name,
                 rating,
                 p.games,

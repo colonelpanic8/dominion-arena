@@ -534,6 +534,21 @@ pub fn offers(
         }
         model.fast_mode = spec.speed() != InferenceSpeed::Standard;
         model.supplements = spec.playbook_supplements.clone();
+        let canonical = dominion_protocol::lobby::SeatAgent {
+            agent: spec.name.clone(),
+            program: Some(model.program.clone()),
+            model: Some(model.id.clone()),
+            name: Some(model.name.clone()),
+            effort: model.effort.clone(),
+            ..Default::default()
+        }
+        .model_title();
+        if !canonical.is_empty() {
+            model.name = canonical;
+        }
+        if spec.model_name.is_none() && !model.name.is_empty() {
+            spec.model_name = Some(model.name.clone());
+        }
         let offer = Offer {
             name: spec.name.clone(),
             about: spec.about(),

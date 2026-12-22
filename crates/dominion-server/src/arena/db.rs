@@ -719,6 +719,28 @@ impl Db {
         )?)
     }
 
+    /// Every pinned house agent's account name and model.
+    pub fn all_house_models(&self) -> Result<Vec<(String, HouseModelPin)>> {
+        let conn = lock(&self.conn);
+        let mut stmt = conn.prepare(
+            "SELECT u.name, h.program, h.model, h.effort \
+             FROM house_models h JOIN users u ON u.id = h.user",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    HouseModelPin {
+                        program: r.get(1)?,
+                        model: r.get(2)?,
+                        effort: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// A new account. `now` in seconds since the Unix epoch.
     pub fn add_user(&self, name: &str, login: &Login, now: u64) -> Result<User> {
         self.add_user_invited(name, login, now, None)

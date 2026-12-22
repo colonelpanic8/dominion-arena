@@ -1007,6 +1007,13 @@ pub fn Players() -> Element {
                                             let models = models_but(Some(&user_name));
                                             let pickable = mine_to_change && house_choice(&models, &user_name).is_some();
                                             let by = seat.by.clone().filter(|b| Some(b) != me.as_ref());
+                                            let shown_user = user.clone().map(|mut u| {
+                                                if let Some((m, c)) = house_choice(&house.models, &u.name) {
+                                                    u.name = dominion_protocol::lobby::SeatAgent::from_house(m, c)
+                                                        .display_name(&u.name);
+                                                }
+                                                u
+                                            });
                                             rsx! {
                                                 if pickable {
                                                     AgentPicker {
@@ -1021,7 +1028,7 @@ pub fn Players() -> Element {
                                                             }
                                                         },
                                                     }
-                                                } else if let Some(u) = user.clone() {
+                                                } else if let Some(u) = shown_user {
                                                     UserName { user: u }
                                                 }
                                                 span { class: "lb-person-away",
@@ -1359,7 +1366,15 @@ fn LockedPlayers(game: GameSummary) -> Element {
                 for (i, name) in game.names.iter().cloned().enumerate() {
                     {
                         let here = held.iter().any(|h| usize::from(h.seat) == i);
-                        let user = game.users.get(i).cloned().flatten();
+                        let mut user = game.users.get(i).cloned().flatten();
+                        let display = game
+                            .agents
+                            .get(i)
+                            .and_then(Option::as_ref)
+                            .map_or_else(|| name.clone(), |a| a.display_name(&name));
+                        if let (Some(u), Some(Some(a))) = (&mut user, game.agents.get(i)) {
+                            u.name = a.display_name(&u.name);
+                        }
                         let joined = here || user.is_some() || game.joined.get(i).copied().unwrap_or(false);
                         let (icon, path, glyph, what) = match &user {
                             Some(u) if u.name == host => ("lb-icon lb-icon-crown c3", "elements/crown", "♛", "Host"),
@@ -1377,7 +1392,7 @@ fn LockedPlayers(game: GameSummary) -> Element {
                                     if let Some(u) = user.clone() {
                                         UserName { user: u }
                                     } else {
-                                        span { class: "lb-person-fixed", "{name}" }
+                                        span { class: "lb-person-fixed", "{display}" }
                                     }
                                     if deciding { span { class: "lb-person-turn", "to play" } }
                                 }

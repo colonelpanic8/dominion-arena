@@ -1789,10 +1789,27 @@ pub fn compute_global(
             }
             let entry = by_player.entry((key, player.model_key())).or_default();
             entry.0.add_player(game, player);
-            if entry.2.is_none()
-                && let PlayedBy::Agent(a) = &player.played_by
-            {
-                entry.2 = Some(a.clone());
+            if let PlayedBy::Agent(a) = &player.played_by {
+                match &mut entry.2 {
+                    None => entry.2 = Some(a.clone()),
+                    Some(existing) => {
+                        if (existing.name.is_none() || existing.name == existing.model)
+                            && a.name.is_some()
+                            && a.name != a.model
+                        {
+                            existing.name.clone_from(&a.name);
+                        }
+                        if existing.program.is_none() && a.program.is_some() {
+                            existing.program.clone_from(&a.program);
+                        }
+                        if existing.effort.is_none() && a.effort.is_some() {
+                            existing.effort.clone_from(&a.effort);
+                        }
+                        if existing.supplements.is_empty() && !a.supplements.is_empty() {
+                            existing.supplements.clone_from(&a.supplements);
+                        }
+                    }
+                }
             }
             if let Some(act) = activity
                 && let Some(seat) = act.seats.iter().find(|s| s.seat == player.seat)

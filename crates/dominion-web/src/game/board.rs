@@ -139,10 +139,41 @@ impl Board {
     /// connected, what kind of game it is and how it ended.
     pub fn with_meta(mut self, m: &GameMeta) -> Board {
         for p in self.you.iter_mut().chain(&mut self.opponents) {
+            p.name = m.seat_display_name(p.seat, &p.name);
             p.account = meta::account(m, p.seat);
             p.model = m.models.get(usize::from(p.seat)).cloned().flatten();
             p.level = meta::level(m, p.seat);
             p.rating = meta::rating(m, p.seat);
+        }
+        if let Some(who) = &mut self.status.player {
+            who.name = m.seat_display_name(who.seat, &who.name);
+        }
+        if let Some(who) = &mut self.status.deciding {
+            who.name = m.seat_display_name(who.seat, &who.name);
+        }
+        if let Some(who) = &mut self.play_area.player {
+            who.name = m.seat_display_name(who.seat, &who.name);
+        }
+        for h in &mut self.artifacts {
+            if let Some(holder) = &mut h.holder {
+                holder.name = m.seat_display_name(holder.seat, &holder.name);
+            }
+        }
+        for l in &mut self.lasting {
+            l.owner.name = m.seat_display_name(l.owner.seat, &l.owner.name);
+        }
+        for e in &mut self.extra_turns {
+            e.player.name = m.seat_display_name(e.player.seat, &e.player.name);
+        }
+        for n in &mut self.notes {
+            if let Some(who) = &mut n.player {
+                who.name = m.seat_display_name(who.seat, &who.name);
+            }
+        }
+        if let Some(players) = &mut self.result {
+            for p in players.iter_mut() {
+                p.name = m.seat_display_name(p.index, &p.name);
+            }
         }
         self.rated = m.rated;
         self.voided = m.voided;
