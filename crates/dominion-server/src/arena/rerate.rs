@@ -89,6 +89,10 @@ impl Arena {
                     (None, false, false) => Some("is not rated"),
                     (None, true, true) => Some("is rated: void it without --record-only"),
                 };
+                let refused = match &r.series {
+                    Some(_) => Some("is a game of a series, which is rated as a whole"),
+                    None => refused,
+                };
                 if let Some(why) = refused {
                     return Err(Error::Conflict(format!("{id} {why}")));
                 }
@@ -131,6 +135,7 @@ impl Arena {
             for id in games {
                 self.hub.void(id, at);
             }
+            self.invalidate_stats();
             self.bump();
         }
         Ok(voided)
@@ -174,6 +179,11 @@ impl Arena {
                 };
                 if r.rated {
                     return Err(Error::Conflict(format!("{id} is rated already")));
+                }
+                if r.series.is_some() {
+                    return Err(Error::Conflict(format!(
+                        "{id} is a game of a series, which is rated as a whole"
+                    )));
                 }
                 // An unrated game counted for its accounts when it ended; a voided one no
                 // longer does.
@@ -289,6 +299,7 @@ impl Arena {
                 self.hub
                     .rate(id, owners.get(id).map(Vec::as_slice).unwrap_or_default());
             }
+            self.invalidate_stats();
             self.bump();
         }
         Ok(rerated)
@@ -569,12 +580,14 @@ mod tests {
                         started: 0,
                         ended,
                         source: Source::Direct,
+                        series: None,
                         rated: true,
                         voided: None,
                         reason: String::new(),
                         kingdom: vec![],
                         landscapes: vec![],
                         others: vec![],
+                        featured: None,
                         emptied: vec![],
                         players: vec![seat(&accounts[0].name, 1), seat(&accounts[1].name, 2)],
                         seed: None,
@@ -617,7 +630,10 @@ mod tests {
     };
 
     fn record(arena: &Arena, id: &str) -> GameRecord {
-        let games = arena.db.games(Venue::Arena, None, u64::MAX, 10).unwrap();
+        let games = arena
+            .db
+            .games(Venue::Arena, None, &u64::MAX.into(), 10)
+            .unwrap();
         games.into_iter().find(|g| g.game_id == id).unwrap()
     }
 
@@ -698,6 +714,7 @@ mod tests {
         assert_eq!((ada.rating.games, ada.rating.wins), (1, 1));
         assert_eq!((ada.stats.games, ada.stats.wins), (1, 1));
         assert!(ada.recent.iter().all(|g| g.id != "g1"));
+        assert_eq!(ada.rating_history.len(), 1);
         let q = HistoryQuery {
             voided: true,
             ..HistoryQuery::default()
@@ -862,6 +879,10 @@ mod tests {
         );
         let shown = arena.profile("Ada").unwrap();
         assert!(shown.recent.iter().any(|g| g.id == "g4"));
+        let history = &shown.rating_history;
+        assert_eq!(history.len(), 3);
+        assert!(history.windows(2).all(|w| w[0].after == w[1].before));
+        assert_eq!(history[2].after, shown.rating.rating);
         assert!(matches!(rate(&[], false), Err(Error::Conflict(_))));
         // The seat was Cy's: voided, it is given to Cy instead, and Ada is as before.
         arena.void_ratings(&["g4".into()], VOID).unwrap();

@@ -11,7 +11,7 @@ use crate::{
 };
 use background::Position;
 pub(super) use board::opening_facts;
-use dominion_protocol::transcript::{Evaluation, EvaluationStatus};
+use dominion_protocol::transcript::{Evaluation, EvaluationStatus, Usage};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -35,7 +35,11 @@ struct Review<'a> {
 
 impl<'a> Review<'a> {
     fn start(advice: &'a Advice, position: Option<&'a Position>) -> Self {
-        advice.report(position, EvaluationStatus::Writing, Some(""));
+        advice.report(
+            position,
+            EvaluationStatus::Writing,
+            Some(("", Usage::default())),
+        );
         Self {
             advice,
             position,
@@ -43,8 +47,12 @@ impl<'a> Review<'a> {
         }
     }
 
-    fn finish(mut self, delivery: EvaluationStatus, full: &str) {
-        self.advice.report(self.position, delivery, Some(full));
+    fn finish(mut self, delivery: EvaluationStatus, full: &str, mut usage: Usage) {
+        for sample in &mut usage.samples {
+            sample.turn = self.position.map_or(Some(0), |p| p.turn.try_into().ok());
+        }
+        self.advice
+            .report(self.position, delivery, Some((full, usage)));
         self.finished = true;
     }
 }
@@ -52,8 +60,11 @@ impl<'a> Review<'a> {
 impl Drop for Review<'_> {
     fn drop(&mut self) {
         if !self.finished {
-            self.advice
-                .report(self.position, EvaluationStatus::NoReply, Some(""));
+            self.advice.report(
+                self.position,
+                EvaluationStatus::NoReply,
+                Some(("", Usage::default())),
+            );
         }
     }
 }
@@ -100,7 +111,12 @@ impl Advice {
         self
     }
 
-    fn report(&self, position: Option<&Position>, delivery: EvaluationStatus, text: Option<&str>) {
+    fn report(
+        &self,
+        position: Option<&Position>,
+        delivery: EvaluationStatus,
+        reply: Option<(&str, Usage)>,
+    ) {
         if let Some((writer, analyst)) = &self.reporter {
             let evaluation = Evaluation {
                 analyst: analyst.clone(),
@@ -108,7 +124,7 @@ impl Advice {
                 delivery,
                 log_end: None,
             };
-            if let Err(error) = writer.evaluation(evaluation, text) {
+            if let Err(error) = writer.evaluation(evaluation, reply) {
                 eprintln!("dominion agents: recording an analyst evaluation: {error}");
             }
         }
@@ -308,7 +324,7 @@ pub(super) fn start(
         let review = Review::start(&advice, None);
         match analyze(&analyst, &dir, board, brief).await {
             Ok(answer) => {
-                review.finish(EvaluationStatus::NotSent, &answer.full);
+                review.finish(EvaluationStatus::NotSent, &answer.full, answer.usage);
                 if let Some(text) = answer.note {
                     advice.publish(Note { game, text, position: None });
                 }
@@ -361,6 +377,7 @@ fn analysis_timeout(spec: &crate::runner::AgentSpec) -> Duration {
 }
 
 struct Analysis {
+    usage: Usage,
     full: String,
     note: Option<String>,
 }
@@ -372,14 +389,18 @@ async fn analyze(
     brief: &str,
 ) -> Result<Analysis, String> {
     let deadline = tokio::time::Instant::now() + analysis_timeout(model.spec());
-    let answer = model
+    let (answer, usage) = model
         .analyze(dir, brief, &board.to_string(), deadline)
         .await?;
     if answer.trim().is_empty() {
         return Err("empty analyst reply".into());
     }
     let note = strategy_note(&answer).ok();
-    Ok(Analysis { full: answer, note })
+    Ok(Analysis {
+        full: answer,
+        note,
+        usage,
+    })
 }
 
 fn strategy_note(answer: &str) -> Result<String, String> {
@@ -468,7 +489,14 @@ mod tests {
             writing.evaluation.unwrap().delivery,
             EvaluationStatus::Writing
         );
-        review.finish(EvaluationStatus::NotSent, &full);
+        review.finish(
+            EvaluationStatus::NotSent,
+            &full,
+            Usage {
+                reported_micros: Some(100),
+                ..Default::default()
+            },
+        );
         advice.publish(Note {
             game: "g".into(),
             text: strategy_note(&full).unwrap(),
@@ -477,6 +505,8 @@ mod tests {
         let first = rx.try_recv().unwrap();
         let more = rx.try_recv().unwrap();
         assert!(!first.append && more.append);
+        assert_eq!(first.usage.reported_micros, Some(100));
+        assert!(more.usage.is_empty());
         assert_eq!(first.text + &more.text, full);
         assert_eq!(
             first.evaluation.unwrap().delivery,

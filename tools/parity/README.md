@@ -15,6 +15,12 @@ and each scenario's directory holds both screenshots, what was read off each pag
 (`theirs.json`, `ours.json`), a heatmap of where the pixels differ (`diff.png`), the
 scored comparison (`result.json`), the server's log and their client's console.
 
+To check card motion in live games and replays, run
+`nix develop .#parity -c node --test tools/parity/motion.test.mjs` after building
+the server and web client. These tests use local games with animations enabled
+and need no official catalog. They check stack positions, cards that immediately
+leave play, autoplay timing, hidden hands, resizing and reduced motion.
+
 ## How it works
 
 For each scenario (`scenarios.mjs`), `run.mjs`:

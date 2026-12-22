@@ -29,34 +29,43 @@ mod imp {
     use web_sys::CanvasRenderingContext2d;
 
     /// Widths by font and text, for one font generation.
-    type Widths = (u32, HashMap<(Font, String), f32>);
+    type Widths = (u32, [HashMap<String, f32>; 5]);
 
     thread_local! {
-        static CTX: RefCell<Option<CanvasRenderingContext2d>> = const { RefCell::new(None) };
-        static CACHE: RefCell<Widths> = RefCell::new((0, HashMap::new()));
+        static CTX: RefCell<Option<(CanvasRenderingContext2d, Option<Font>)>> =
+            const { RefCell::new(None) };
+        static CACHE: RefCell<Widths> = RefCell::new((0, std::array::from_fn(|_| HashMap::new())));
     }
 
-    fn context() -> Option<CanvasRenderingContext2d> {
+    fn font_index(font: Font) -> usize {
+        match font {
+            Font::Body => 0,
+            Font::BodyBold => 1,
+            Font::BodyItalic => 2,
+            Font::Number => 3,
+            Font::Title => 4,
+        }
+    }
+
+    fn ensure_context() -> bool {
         CTX.with(|c| {
             if c.borrow().is_none() {
-                let ctx = web_sys::window()?
-                    .document()?
-                    .create_element("canvas")
-                    .ok()?
-                    .dyn_into::<web_sys::HtmlCanvasElement>()
-                    .ok()?
-                    .get_context("2d")
-                    .ok()??
-                    .dyn_into::<CanvasRenderingContext2d>()
-                    .ok()?;
-                *c.borrow_mut() = Some(ctx);
+                let Some(ctx) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.create_element("canvas").ok())
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+                    .and_then(|c| c.get_context("2d").ok().flatten())
+                    .and_then(|ctx| ctx.dyn_into::<CanvasRenderingContext2d>().ok())
+                else {
+                    return false;
+                };
+                *c.borrow_mut() = Some((ctx, None));
             }
-            c.borrow().clone()
+            true
         })
     }
 
     struct Canvas {
-        ctx: CanvasRenderingContext2d,
         generation: u32,
     }
 
@@ -65,27 +74,36 @@ mod imp {
             CACHE.with(|cache| {
                 let mut cache = cache.borrow_mut();
                 if cache.0 != self.generation {
-                    *cache = (self.generation, HashMap::new());
+                    *cache = (self.generation, std::array::from_fn(|_| HashMap::new()));
                 }
-                if let Some(w) = cache.1.get(&(font, text.to_string())) {
-                    return *w;
+                let bucket = &mut cache.1[font_index(font)];
+                if let Some(&w) = bucket.get(text) {
+                    return w;
                 }
-                self.ctx.set_font(canvas_font(font));
-                let w = self
-                    .ctx
-                    .measure_text(text)
-                    .map(|m| m.width() as f32 / 100.0)
-                    .unwrap_or_else(|_| Approx.width(text, font));
-                cache.1.insert((font, text.to_string()), w);
+                let w = CTX.with(|c| {
+                    let mut borrow = c.borrow_mut();
+                    let Some((ctx, current)) = borrow.as_mut() else {
+                        return Approx.width(text, font);
+                    };
+                    if *current != Some(font) {
+                        ctx.set_font(canvas_font(font));
+                        *current = Some(font);
+                    }
+                    ctx.measure_text(text)
+                        .map(|m| m.width() as f32 / 100.0)
+                        .unwrap_or_else(|_| Approx.width(text, font))
+                });
+                bucket.insert(text.to_string(), w);
                 w
             })
         }
     }
 
     pub fn measurer(generation: u32) -> Box<dyn Measure> {
-        match context() {
-            Some(ctx) => Box::new(Canvas { ctx, generation }),
-            None => Box::new(Approx),
+        if ensure_context() {
+            Box::new(Canvas { generation })
+        } else {
+            Box::new(Approx)
         }
     }
 }

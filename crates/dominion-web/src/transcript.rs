@@ -2,18 +2,22 @@
 //! (`AgentsPane`), over it in full, or on a page of its own.
 
 mod analyst;
+mod opening;
+pub(crate) mod usage;
 
 use crate::api;
 use crate::app::Route;
-use crate::notes::{Note, NoteKind, Standing, Turns};
+use crate::notes::{Note, NoteKind, Notes, Standing, Turns};
 use dioxus::prelude::*;
 use dominion_protocol::card_words::expand_card_name_forms;
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
+use dominion_protocol::series::COACHES_PREFIX;
 use dominion_protocol::transcript::{
     Evaluation, TranscriptEntry, TranscriptKind as Kind, TranscriptPage as Page,
 };
 use futures_util::StreamExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 const CSS: &str = include_str!("../assets/transcript.css");
 
@@ -33,13 +37,15 @@ pub struct Block {
 
 #[derive(Clone, Default)]
 pub struct Timeline {
-    pub blocks: Vec<Block>,
+    pub blocks: Vec<Rc<Block>>,
     pub next: u64,
     index: HashMap<String, usize>,
+    usage: dominion_protocol::transcript::UsageLedger,
 }
 
 impl Timeline {
     pub fn merge(&mut self, page: Page) {
+        let mut needs_sort = false;
         for entry in page.entries {
             if entry.sequence <= self.next {
                 continue;
@@ -50,6 +56,7 @@ impl Timeline {
                 agent,
                 activity: a,
             } = entry;
+            self.usage.add(seat, &a.attempt, a.kind, a.offset, a.usage);
             let key = if a.kind == Kind::Game {
                 a.block.clone()
             } else {
@@ -63,20 +70,29 @@ impl Timeline {
                 if a.kind == Kind::Game {
                     continue;
                 }
+                let block = Rc::make_mut(&mut self.blocks[i]);
                 if a.evaluation.is_some() {
-                    self.blocks[i].evaluation = a.evaluation;
+                    block.evaluation = a.evaluation;
                     if !a.append {
-                        self.blocks[i].time = a.time;
+                        needs_sort |= block.time != a.time;
+                        block.time = a.time;
                     }
                 }
                 if a.append {
-                    self.blocks[i].text.push_str(&a.text);
+                    block.text.push_str(&a.text);
                 } else {
-                    self.blocks[i].text = a.text;
+                    block.text = a.text;
                 }
             } else {
+                if self
+                    .blocks
+                    .last()
+                    .is_some_and(|prev| (prev.time, prev.sequence) > (a.time, sequence))
+                {
+                    needs_sort = true;
+                }
                 self.index.insert(key.clone(), self.blocks.len());
-                self.blocks.push(Block {
+                self.blocks.push(Rc::new(Block {
                     key,
                     sequence,
                     time: a.time,
@@ -86,16 +102,18 @@ impl Timeline {
                     text: a.text,
                     evaluation: a.evaluation,
                     result,
-                });
+                }));
             }
         }
-        self.blocks.sort_by_key(|b| (b.time, b.sequence));
-        self.index = self
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.key.clone(), i))
-            .collect();
+        if needs_sort {
+            self.blocks.sort_by_key(|b| (b.time, b.sequence));
+            self.index = self
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.key.clone(), i))
+                .collect();
+        }
         self.next = self.next.max(page.next);
     }
 }
@@ -111,15 +129,15 @@ fn result_block(call: &str) -> Option<String> {
 
 /// Each shown block, a tool call with its result: a result whose call is shown is shown
 /// with it instead of in its own place.
-fn paired(blocks: Vec<Block>) -> Vec<(Block, Option<Block>)> {
+fn paired(blocks: Vec<Rc<Block>>) -> Vec<(Rc<Block>, Option<Rc<Block>>)> {
     let calls: HashSet<&str> = blocks.iter().filter_map(|b| b.result.as_deref()).collect();
-    let mut results: HashMap<String, Block> = blocks
+    let mut results: HashMap<String, Rc<Block>> = blocks
         .iter()
         .filter(|b| b.kind == Kind::Result && calls.contains(b.key.as_str()))
-        .map(|b| (b.key.clone(), b.clone()))
+        .map(|b| (b.key.clone(), Rc::clone(b)))
         .collect();
     let with_call: HashSet<String> = results.keys().cloned().collect();
-    let mut shown = vec![];
+    let mut shown = Vec::with_capacity(blocks.len());
     for b in blocks {
         if b.kind == Kind::Result && with_call.contains(&b.key) {
             continue;
@@ -140,6 +158,7 @@ fn took(ms: u64) -> String {
 
 async fn refresh(
     mut timeline: Signal<Timeline>,
+    mut collect: Option<Signal<Notes>>,
     game: &str,
     token: Option<&str>,
 ) -> api::Result<()> {
@@ -147,7 +166,12 @@ async fn refresh(
         let after = timeline.peek().next;
         let page = api::transcript(game, token, after).await?;
         let more = page.more;
-        timeline.write().merge(page);
+        if page.next > after || !page.entries.is_empty() {
+            if let Some(notes) = &mut collect {
+                notes.write().merge_transcript(&page);
+            }
+            timeline.write().merge(page);
+        }
         if !more {
             return Ok(());
         }
@@ -210,11 +234,15 @@ fn clock(time: u64) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Feed {
     pub timeline: Signal<Timeline>,
+    notes: Signal<Notes>,
     pub error: Signal<Option<String>>,
     pub ready: Signal<bool>,
 }
 
-pub fn use_feed(game: Memo<Option<String>>) -> Feed {
+pub fn use_feed(game: Memo<Option<String>>, game_notes: Option<Signal<Notes>>) -> Feed {
+    // On the standalone transcript page the table isn't already following the notes.
+    let notes = use_signal(Notes::default);
+    let mut collect = game_notes.is_none().then_some(notes);
     let mut timeline = use_signal(Timeline::default);
     let mut error = use_signal(|| None::<String>);
     let mut ready = use_signal(|| false);
@@ -227,6 +255,9 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
             let Some(game) = game else { return };
             if loaded.peek().as_ref() != Some(&game) {
                 timeline.set(Timeline::default());
+                if let Some(notes) = &mut collect {
+                    notes.set(Notes::default());
+                }
                 ready.set(false);
                 error.set(None);
                 loaded.set(Some(game.clone()));
@@ -234,7 +265,7 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
             let token = crate::session::seats(&game)
                 .first()
                 .map(|s| s.token.clone());
-            match refresh(timeline, &game, token.as_deref()).await {
+            match refresh(timeline, collect, &game, token.as_deref()).await {
                 Ok(()) => {
                     error.set(None);
                     ready.set(true);
@@ -247,7 +278,10 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
             let (send, mut receive) = futures_channel::mpsc::unbounded();
             let changed = async {
                 while receive.next().await.is_some() {
-                    match refresh(timeline, &game, token.as_deref()).await {
+                    // Coalesce streaming token bursts into one page fetch and render.
+                    crate::platform::sleep(150).await;
+                    while receive.try_recv().is_ok() {}
+                    match refresh(timeline, collect, &game, token.as_deref()).await {
                         Ok(()) => error.set(None),
                         Err(e) => error.set(Some(e.to_string())),
                     }
@@ -261,6 +295,7 @@ pub fn use_feed(game: Memo<Option<String>>) -> Feed {
     });
     Feed {
         timeline,
+        notes: game_notes.unwrap_or(notes),
         error,
         ready,
     }
@@ -289,7 +324,7 @@ pub fn use_show() -> Show {
 }
 
 impl Show {
-    fn blocks(&self, timeline: &Timeline) -> Vec<(Block, Option<Block>)> {
+    fn blocks(&self, timeline: &Timeline) -> Vec<(Rc<Block>, Option<Rc<Block>>)> {
         let (seat, reasoning, inputs, tools) = (
             (self.seat)(),
             (self.reasoning)(),
@@ -332,20 +367,20 @@ fn use_follow(feed: Feed, show: Show, script: &'static str) {
 }
 
 /// Scrolls every transcript that scrolls by itself (`data-trace-scroll`) to its end.
-const SCROLL_OWN: &str = "for (const e of document.querySelectorAll('[data-trace-scroll]')) e.scrollTop = e.scrollHeight";
+const SCROLL_OWN: &str = "requestAnimationFrame(() => { for (const e of document.querySelectorAll('[data-trace-scroll]')) e.scrollTop = e.scrollHeight; })";
+
+/// Scrolls the page to its transcript's end.
+const SCROLL_PAGE: &str =
+    "document.querySelector('[data-trace-end]')?.scrollIntoView({block:'end'})";
 
 const DESCRIPTION: &str = "Everything each model was given and everything it returned, in order: its system prompt, prompts, reasoning, replies, tool calls and what they returned, with the game's events. Long inputs and results are folded; open them, or expand everything. Transcripts may reveal hidden cards. Reasoning appears when the model provides it. Times are UTC.";
 
 #[component]
 pub fn TranscriptPage(id: String) -> Element {
     let game = use_signal(move || id);
-    let feed = use_feed(use_memo(move || Some(game())));
+    let feed = use_feed(use_memo(move || Some(game())), None);
     let show = use_show();
-    use_follow(
-        feed,
-        show,
-        "document.querySelector('[data-trace-end]')?.scrollIntoView({block:'end'})",
-    );
+    use_follow(feed, show, SCROLL_PAGE);
     // An official account's game is shown on that account's page.
     let lobby = crate::lobby::use_lobby().lobby;
     let back = match game().strip_prefix(OFFICIAL_GAME_PREFIX) {
@@ -359,28 +394,55 @@ pub fn TranscriptPage(id: String) -> Element {
     rsx! {
         document::Title { "Agent transcript · Dominion" }
         document::Style { "{CSS}" }
-        Full { feed, show, game: game(),
+        Full { feed, show, eyebrow: "Game {game}",
             Link { class:"button copper",to:back,"Back to game" }
         }
     }
 }
 
-/// The whole transcript: the seats and what is shown beside the timeline. `children` is
-/// the way back to the game.
+/// What a series' coaches were given and said, each round's once it is over.
 #[component]
-fn Full(feed: Feed, show: Show, game: String, children: Element) -> Element {
+pub fn CoachesPage(id: String) -> Element {
+    let series = use_signal(move || id);
+    let feed = use_feed(
+        use_memo(move || Some(format!("{COACHES_PREFIX}{series}"))),
+        None,
+    );
+    let show = use_show();
+    use_follow(feed, show, SCROLL_PAGE);
+    rsx! {
+        document::Title { "Coaches' transcript · Dominion" }
+        document::Style { "{CSS}" }
+        Full { feed, show, eyebrow: "Series {series}", title: "Coaches' Transcript",
+            Link { class: "button copper", to: Route::Series { id: series() }, "Back to series" }
+        }
+    }
+}
+
+/// The whole transcript: the seats and what is shown beside the timeline. `children` is
+/// the way back to what it is of.
+#[component]
+fn Full(
+    feed: Feed,
+    show: Show,
+    eyebrow: String,
+    #[props(default = "Agent Transcript".into())] title: String,
+    children: Element,
+) -> Element {
     rsx! {
         section { class:"agent-transcript",
             header { class:"transcript-heading",
                 div {
-                    p { class:"transcript-eyebrow", "Game {game}" }
-                    h1 { "Agent Transcript" }
+                    p { class:"transcript-eyebrow", "{eyebrow}" }
+                    h1 { "{title}" }
                     p { class:"transcript-description", "{DESCRIPTION}" }
                 }
                 {children}
             }
+            usage::Panel { feed, show }
             div { class:"transcript-body",
                 aside { class:"transcript-side",
+                    opening::KingdomAnalysis { feed, show }
                     section { class:"panel", role:"group", "aria-label":"Seats",
                         h3 { "Seats" }
                         Seats { feed, show }
@@ -420,47 +482,61 @@ fn Seats(feed: Feed, show: Show) -> Element {
     }
 }
 
+#[component]
+fn TraceRow(block: Rc<Block>, result: Option<Rc<Block>>, expand: bool) -> Element {
+    rsx! {
+        li {
+            class: format!("trace-block trace-{:?}", block.kind).to_lowercase(),
+            style: "--seat: var(--seat-{block.seat % 6})",
+            time { "{clock(block.time)}" }
+            div { class: "trace-content",
+                if block.kind == Kind::Game {
+                    p { class: "trace-game-line", span { class: "trace-kind", "Game" } "{block.text}" }
+                } else {
+                    header {
+                        span { class: "trace-kind", if result.is_some() { "Tool call and result" } else { "{label(block.kind)}" } }
+                        span { class:"trace-agent", span { class:"seat-dot" }
+                            if let Some(e) = &block.evaluation { "P{block.seat+1} · {e.analyst} · {analyst::title(e.turn)}" } else { "P{block.seat+1} · {block.agent}" }}
+                    }
+                    if let Some(e) = &block.evaluation {
+                        span { class: "trace-lines", "{analyst::status(e.delivery, block.seat)}" }
+                    }
+                    if block.kind == Kind::Call {
+                        div { class: "trace-call-body",
+                            BlockBody { block: block.clone(), expand }
+                        }
+                    } else {
+                        BlockBody { block: block.clone(), expand }
+                    }
+                    if let Some(result) = result {
+                        div { class: "trace-result trace-paired",
+                            span { class: "trace-kind", "Result" }
+                            span { class: "trace-lines", " · {took(result.time.saturating_sub(block.time))}" }
+                            BlockBody { block: result, expand }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The timeline, with what is wrong or why it is empty.
 #[component]
 fn Entries(feed: Feed, show: Show) -> Element {
     let (error, ready, expand) = ((feed.error)(), (feed.ready)(), (show.expand)());
-    let blocks = show.blocks(&feed.timeline.read());
+    let blocks = use_memo(move || Rc::new(show.blocks(&feed.timeline.read())))();
     rsx! {
         if let Some(message)=error.clone() { p {class:"transcript-error",role:"alert","{message}"} }
         if !ready && error.is_none() {p {class:"transcript-empty",role:"status","Loading transcript…"}}
         if ready && blocks.is_empty() {p {class:"transcript-empty",role:"status","Waiting for agent activity. New output will appear here automatically."}}
         ol {class:"transcript-timeline", "aria-label":"Agent activity",
-            for (block, result) in blocks {
-                li {key:"{block.sequence}",class:format!("trace-block trace-{:?}",block.kind).to_lowercase(), style:"--seat: var(--seat-{block.seat % 6})",
-                    time {"{clock(block.time)}"}
-                    div { class:"trace-content",
-                        if block.kind==Kind::Game {
-                            p { class:"trace-game-line", span {class:"trace-kind","Game"} "{block.text}" }
-                        } else {
-                            header {
-                                span {class:"trace-kind", if result.is_some() { "Tool call and result" } else { "{label(block.kind)}" }}
-                                span {class:"trace-agent", span { class:"seat-dot" }
-                                    if let Some(e) = &block.evaluation { "P{block.seat+1} · {e.analyst} · {analyst::title(e.turn)}" } else { "P{block.seat+1} · {block.agent}" }}
-                            }
-                            if let Some(e) = &block.evaluation {
-                                span { class: "trace-lines", "{analyst::status(e.delivery, block.seat)}" }
-                            }
-                            if block.kind == Kind::Call {
-                                div { class:"trace-call-body",
-                                    Body { kind: block.kind, text: block.text.clone(), expand }
-                                }
-                            } else {
-                                Body { kind: block.kind, text: block.text.clone(), expand }
-                            }
-                            if let Some(result) = result {
-                                div { class:"trace-result trace-paired",
-                                    span { class:"trace-kind", "Result" }
-                                    span { class:"trace-lines", " · {took(result.time.saturating_sub(block.time))}" }
-                                    Body { kind: result.kind, text: result.text.clone(), expand }
-                                }
-                            }
-                        }
-                    }
+            for (block, result) in blocks.iter() {
+                TraceRow {
+                    key: "{block.sequence}",
+                    block: block.clone(),
+                    result: result.clone(),
+                    expand,
                 }
             }
         }
@@ -507,7 +583,7 @@ pub fn AgentsPane(feed: Feed, show: Show, game: String) -> Element {
                 },
                 onkeydown: move |e| { if e.key() == Key::Escape { e.prevent_default(); full.set(false); } },
                 onclick: move |e| e.stop_propagation(),
-                Full { feed, show, game,
+                Full { feed, show, eyebrow: "Game {game}",
                     button { class: "copper", "data-action": "transcript-close", autofocus: true,
                         onclick: move |_| full.set(false), "Close" }
                 }
@@ -710,23 +786,28 @@ fn Said(
 /// the turn it is from and the earlier ones under it. A game looked back at has them as
 /// they stood at the point shown. Nothing for a game whose agents said none of it.
 #[component]
-pub fn AgentNotes() -> Element {
+pub fn AgentNotes(feed: Feed, show: Show) -> Element {
     let ctx = crate::game::use_game();
     let picked: Picked = use_signal(|| None);
+    let log_key = use_memo(move || {
+        let st = ctx.state.read();
+        (st.log_gen, st.log.len())
+    });
+    let turns = use_memo(move || {
+        let _ = log_key();
+        Rc::new(Turns::of(&ctx.state.peek().log))
+    })();
+    let end = use_memo(move || {
+        let _ = log_key();
+        ctx.offers
+            .read()
+            .looking_back()
+            .then(|| ctx.state.peek().log_from())
+    })();
     let whole = ctx.notes.read();
-    let state = ctx.state.read();
-    let past = (ctx.offers.read().looking_back()).then(|| whole.before(state.log_from()));
+    let past = end.map(|end| whole.before(end));
     let notes = past.as_ref().unwrap_or(&whole);
-    let turns = Turns::of(&state.log);
     let seats = notes.agents();
-    if seats.is_empty() {
-        return rsx! {
-            if !whole.agents().is_empty() {
-                style { {CSS} }
-                p { class: "agent-notes agent-notes-none", "The agents have said nothing yet." }
-            }
-        };
-    }
     let when = |n: &Note| turns.name(n.seq, n.seat).unwrap_or_default();
     let ago = |n: &Note| match turns.since(n.seq, n.seat) {
         0 => String::new(),
@@ -773,29 +854,37 @@ pub fn AgentNotes() -> Element {
     let rounds = turns.rounds();
     rsx! {
         style { {CSS} }
-        div { class: "agent-notes",
-            for (seat, agent) in seats.iter().map(|(seat, agent)| (*seat, agent.clone())) {
-                section { key: "{seat}", class: "agent-note-seat {now(seat)}", "data-seat": "{seat}",
-                    span { class: "trace-agent", style: "--seat: var(--seat-{seat % 6})",
-                        span { class: "seat-dot" } "P{seat + 1} · {agent}"
+        if end.is_none() || !seats.is_empty() {
+            opening::KingdomAnalysis { feed, show, end }
+        }
+        if seats.is_empty() {
+            if !whole.agents().is_empty() {
+                p { class: "agent-notes agent-notes-none", "The agents have said nothing yet." }
+            }
+        } else {
+            div { class: "agent-notes",
+                for (seat, agent) in seats.iter().map(|(seat, agent)| (*seat, agent.clone())) {
+                    section { key: "{seat}", class: "agent-note-seat {now(seat)}", "data-seat": "{seat}",
+                        span { class: "trace-agent", style: "--seat: var(--seat-{seat % 6})",
+                            span { class: "seat-dot" } "P{seat + 1} · {agent}"
+                        }
+                        Said { kind: NoteKind::Read, seat, entries: entries(seat, NoteKind::Read), picked,
+                            StandingChart { seat, points: charted.remove(&seat).unwrap_or_default(), rounds: rounds.clone(), picked }
+                        }
+                        for kind in [NoteKind::Plan, NoteKind::Why] {
+                            Said { key: "{kind.label()}", kind, seat, entries: entries(seat, kind), picked }
+                        }
+                        {analyst::evaluations(&notes.evaluations, seat)}
                     }
-                    Said { kind: NoteKind::Read, seat, entries: entries(seat, NoteKind::Read), picked,
-                        StandingChart { seat, points: charted.remove(&seat).unwrap_or_default(), rounds: rounds.clone(), picked }
-                    }
-                    for kind in [NoteKind::Plan, NoteKind::Why] {
-                        Said { key: "{kind.label()}", kind, seat, entries: entries(seat, kind), picked }
-                    }
-                    {analyst::evaluations(&notes.evaluations, seat)}
                 }
             }
         }
     }
 }
 
-#[component]
-fn Body(kind: Kind, text: String, expand: bool) -> Element {
-    let (first, lines) = summary(&text);
-    let open = expand || short(&text);
+fn render_body(kind: Kind, text: &str, expand: bool) -> Element {
+    let (first, lines) = summary(text);
+    let open = expand || short(text);
     match kind {
         Kind::System => rsx! {
             details { open: expand, summary { "{lines} lines" } pre { "{text}" } }
@@ -803,30 +892,32 @@ fn Body(kind: Kind, text: String, expand: bool) -> Element {
         Kind::Observation => rsx! {
             details { open: expand, summary { "{first}" span { class:"trace-lines", " · {lines} lines" } } pre { "{text}" } }
         },
-        Kind::Result | Kind::Call if !short(&text) => rsx! {
+        Kind::Result | Kind::Call if !short(text) => rsx! {
             details { open, summary { "{first}" span { class:"trace-lines", " · {lines} lines" } } pre { "{text}" } }
         },
-        Kind::Action => rsx! { pre { {expand_card_name_forms(&text).into_owned()} } },
+        Kind::Action => rsx! { pre { {expand_card_name_forms(text).into_owned()} } },
         _ => rsx! { pre { "{text}" } },
     }
 }
 
-/// A labelled on/off switch, the lobby's, over a rule.
+#[component]
+fn BlockBody(block: Rc<Block>, expand: bool) -> Element {
+    render_body(block.kind, &block.text, expand)
+}
+
+#[cfg(test)]
+#[component]
+fn Body(kind: Kind, text: String, expand: bool) -> Element {
+    render_body(kind, &text, expand)
+}
+
 #[component]
 fn Switch(label: String, on: Signal<bool>) -> Element {
     let mut on = on;
     rsx! {
-        div { class:"transcript-switch-row",
-            span { "{label}" }
-            span { class:"transcript-rule" }
-            button {
-                class: if on() { "transcript-switch active" } else { "transcript-switch" },
-                role: "switch",
-                "aria-checked": "{on()}",
-                "aria-label": "{label}",
-                onclick: move |_| on.toggle(),
-                span { class:"transcript-knob" }
-            }
+        label { class: "transcript-switch-row",
+            "{label}"
+            crate::lobby::Switch { on: on(), onclick: move |_| on.toggle() }
         }
     }
 }
@@ -856,7 +947,7 @@ mod tests {
         }
     }
 
-    fn entry(
+    pub(super) fn entry(
         sequence: u64,
         time: u64,
         seat: u8,
@@ -870,7 +961,9 @@ mod tests {
             seat,
             agent: format!("Agent {seat}"),
             activity: TranscriptInput {
+                usage: Default::default(),
                 evaluation: None,
+                batch: None,
                 attempt: "attempt".into(),
                 offset: sequence,
                 time,
@@ -879,6 +972,92 @@ mod tests {
                 text: text.into(),
                 append,
             },
+        }
+    }
+
+    #[test]
+    fn kingdom_analysis_shows_the_selected_players_opening_after_updates() {
+        use dioxus::dioxus_core::Mutation;
+        let mut dom = VirtualDom::new(|| {
+            let page = Page {
+                entries: vec![
+                    entry(1, 1, 0, Kind::Reasoning, "r", "Other seat", false),
+                    entry(2, 2, 1, Kind::Action, "a", "Look up Village", false),
+                    entry(3, 3, 1, Kind::Reasoning, "r", "Compare openings", false),
+                    entry(4, 4, 1, Kind::Message, "m", "Build for draw", false),
+                    entry(5, 5, 1, Kind::Plan, "p", "Village engine", false),
+                    entry(6, 6, 1, Kind::Action, "buy", "Buy Village", false),
+                    entry(7, 7, 1, Kind::Game, "game/3", "Bought", false),
+                    entry(8, 8, 1, Kind::Reasoning, "r2", "Later reasoning", false),
+                    entry(9, 9, 1, Kind::Plan, "p2", "New plan", false),
+                    entry(10, 10, 1, Kind::Action, "buy2", "Buy Gold", false),
+                    entry(
+                        11,
+                        11,
+                        1,
+                        Kind::Result,
+                        "advice",
+                        "Opening analyst (initial kingdom): Prioritize trashing.\n\nDECISION",
+                        false,
+                    ),
+                    entry(
+                        12,
+                        12,
+                        1,
+                        Kind::Result,
+                        "update",
+                        "Strategy analyst (turn 5): Start greening.\n\nDECISION",
+                        false,
+                    ),
+                ],
+                next: 12,
+                more: false,
+            };
+            let notes = use_signal(|| {
+                let mut notes = Notes::default();
+                notes.merge_transcript(&page);
+                notes
+            });
+            let timeline = use_signal(|| {
+                let mut timeline = Timeline::default();
+                timeline.merge(page);
+                timeline
+            });
+            let feed = Feed {
+                timeline,
+                notes,
+                error: use_signal(|| None),
+                ready: use_signal(|| true),
+            };
+            let show = Show {
+                seat: use_signal(|| Some(1)),
+                ..use_show()
+            };
+            rsx! { opening::Openings { feed, show } }
+        });
+        let edits = dom.rebuild_to_vec().edits;
+        let text: Vec<_> = edits
+            .iter()
+            .filter_map(|e| match e {
+                Mutation::CreateTextNode { value, .. } => Some(value.as_str()),
+                _ => None,
+            })
+            .collect();
+        for shown in [
+            "Village engine",
+            "Build for draw",
+            "Compare openings",
+            "Prioritize trashing.",
+        ] {
+            assert!(text.contains(&shown), "{text:?}");
+        }
+        for hidden in [
+            "Other seat",
+            "Later reasoning",
+            "New plan",
+            "Start greening.",
+        ] {
+            assert!(!text.contains(&hidden), "{text:?}");
         }
     }
 
@@ -921,7 +1100,7 @@ mod tests {
         });
         let shown: Vec<_> = paired(model.blocks)
             .into_iter()
-            .map(|(b, r)| (b.text, r.map(|r| r.text)))
+            .map(|(b, r)| (b.text.clone(), r.map(|r| r.text.clone())))
             .collect();
         assert_eq!(
             shown,

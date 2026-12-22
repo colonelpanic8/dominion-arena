@@ -319,6 +319,16 @@ fn unreadable_and_misnamed_snapshots_are_refused() {
     ));
 }
 
+fn after_startup(dir: &Path, mut files: BTreeMap<PathBuf, Vec<u8>>) -> BTreeMap<PathBuf, Vec<u8>> {
+    let epoch = dir.join(".game-epoch.json");
+    let before: u64 = files
+        .get(&epoch)
+        .map(|bytes| serde_json::from_slice(bytes).unwrap())
+        .unwrap_or_default();
+    files.insert(epoch, serde_json::to_vec(&(before + 1)).unwrap());
+    files
+}
+
 /// Every file under `dir`, with its bytes, but the state directory's lock.
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
@@ -521,6 +531,7 @@ fn a_state_directory_is_backfilled_once_with_a_dry_run_first() {
     // The server serves a backfilled stream once the game can't change, and goes on with
     // a game in progress unrecorded; once that has ended, a run converts it too.
     let (hub, loaded) = Hub::open(dir, KEEP).unwrap();
+    let after = after_startup(dir, after);
     assert_eq!((loaded.unrecorded.len(), loaded.stale.len()), (0, 0));
     assert_eq!(
         (loaded.reconstructed, loaded.reconstructed_unserved),
@@ -672,6 +683,7 @@ fn a_stopped_or_lost_recording_gets_a_whole_stream_beside_what_is_left_of_it() {
 
     // The server takes them as they are: neither unrecorded nor repaired, and served.
     let (hub, loaded) = Hub::open(dir, KEEP).unwrap();
+    let after = after_startup(dir, after);
     assert_eq!(loaded.unrecorded, vec![]);
     assert_eq!((loaded.reconstructed, loaded.never_recorded), (3, 0));
     for id in ["g1", "g2", "g3"] {
@@ -697,6 +709,7 @@ fn a_stopped_or_lost_recording_gets_a_whole_stream_beside_what_is_left_of_it() {
     fs::write(&path, &bytes).unwrap();
     let damaged = files(dir);
     let (hub, loaded) = Hub::open(dir, KEEP).unwrap();
+    let damaged = after_startup(dir, damaged);
     assert_eq!(loaded.unrecorded.len(), 1);
     assert!(loaded.unrecorded[0].1.contains("reconstructed"));
     assert!(hub.recording("g2").is_err());
@@ -733,6 +746,7 @@ fn a_reconstructed_stream_is_never_served_while_the_game_can_change() {
     );
     let before = files(dir);
     let (hub, loaded) = Hub::open(dir, KEEP).unwrap();
+    let before = after_startup(dir, before);
     assert_eq!((loaded.unrecorded.len(), loaded.stale.len()), (0, 0));
     assert_eq!(
         (loaded.reconstructed, loaded.reconstructed_unserved),
@@ -979,6 +993,7 @@ fn a_finished_game_that_can_be_undone_converts_and_is_served_once_it_cannot_chan
     // The server hosts it as before, the stream kept as it is and not served.
     let before = files(dir);
     let (hub, loaded) = Hub::open(dir, KEEP).unwrap();
+    let before = after_startup(dir, before);
     assert_eq!((loaded.unrecorded.len(), loaded.stale.len()), (0, 0));
     assert_eq!(
         (loaded.reconstructed, loaded.reconstructed_unserved),
@@ -989,8 +1004,16 @@ fn a_finished_game_that_can_be_undone_converts_and_is_served_once_it_cannot_chan
 
     // Undone, and played on differently: the old stream is set aside, never served.
     let seats = seats(&hub, dir, "g4");
+    assert!(hub.list_of(Some("g4"), true).is_empty());
     let middle = before_undo.game().log().len() / 2;
     assert!(hub.undo(&seats[0], Some(middle)).unwrap());
+    assert_eq!(
+        hub.list_of(None, true)
+            .iter()
+            .filter(|g| g.game_id == "g4")
+            .count(),
+        1
+    );
     assert!(!path.exists());
     assert_eq!(
         fs::read(dir.join("g4.stale.events.cbor")).unwrap(),

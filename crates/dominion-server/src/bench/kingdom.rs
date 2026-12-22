@@ -287,8 +287,8 @@ fn card_md(card: Card) -> String {
 }
 
 /// What a card brings into a game besides itself, by the engine's relations: the piles
-/// it uses (a mixed pile with its cards), its Heirloom, Artifacts, setup trash and
-/// States, and the Boons or Hexes of a Fate or Doom card.
+/// it uses (a mixed pile with its cards), its Heirloom, Study, Artifacts, setup
+/// trash and States, and the Boons or Hexes of a Fate or Doom card.
 fn companions(card: Card) -> BTreeSet<Card> {
     let mut out = BTreeSet::new();
     for &pile in Card::ALL {
@@ -298,11 +298,13 @@ fn companions(card: Card) -> BTreeSet<Card> {
     }
     let related = card.related();
     out.extend(related.heirloom);
+    out.extend(related.study);
     out.extend(
         related
             .artifacts
             .iter()
             .chain(related.trash)
+            .chain(related.starting)
             .chain(related.states),
     );
     if card.kind() == Kind::Randomizer {
@@ -453,7 +455,13 @@ pub(crate) mod tests {
     #[test]
     fn a_brief_gives_the_setup_and_every_card_brought_in() {
         let mut k = kingdom(
-            &["Marauder", "Tournament", "Pixie", "Cursed Village"],
+            &[
+                "Marauder",
+                "Tournament",
+                "Pixie",
+                "Cursed Village",
+                "Footman",
+            ],
             &["Hasty"],
         );
         k.traits.insert("Hasty".into(), Value::from("Pixie"));
@@ -462,7 +470,7 @@ pub(crate) mod tests {
         k.colonies = Some(true);
         let brief = render(&k);
         assert!(brief.starts_with(
-            "# Kingdom\n\nKingdom piles: Marauder, Tournament, Pixie, Cursed Village\n"
+            "# Kingdom\n\nKingdom piles: Marauder, Tournament, Pixie, Cursed Village, Footman\n"
         ));
         assert!(brief.contains("Trait: Hasty on the Pixie pile"));
         assert!(brief.contains("Colonies/Platinum: yes. Shelters: unknown.\nPlayers: 2."));
@@ -477,6 +485,7 @@ pub(crate) mod tests {
             "## Abandoned Mine",
             "## Trusty Steed",
             "## Goat",
+            "## Hunting",
             "## The Sea's Gift",
             "## Misery",
             "## Twice Miserable",
@@ -486,7 +495,14 @@ pub(crate) mod tests {
         assert!(!related.contains("## Copper"));
         assert_eq!(
             brief_names(&brief),
-            ["Marauder", "Tournament", "Pixie", "Cursed Village", "Hasty"]
+            [
+                "Marauder",
+                "Tournament",
+                "Pixie",
+                "Cursed Village",
+                "Footman",
+                "Hasty"
+            ]
         );
     }
 

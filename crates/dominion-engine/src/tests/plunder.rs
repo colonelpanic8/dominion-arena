@@ -3371,6 +3371,31 @@ fn a_reckless_card_played_as_way_of_the_chameleon_follows_its_instructions_twice
     assert_eq!((g.turn().coins, g.hand(P0).len()), (6, 0));
 }
 
+#[test]
+fn reckless_resumes_the_same_play_across_both_moneylender_choices() {
+    for exchange in [false, true] {
+        let mut g = setup_l(&[Card::Moneylender], &[Card::WayOfTheChameleon]);
+        set_trait(&mut g, Card::Reckless, Card::Moneylender);
+        hand(&mut g, P0, &[Card::Moneylender, Card::Copper, Card::Copper]);
+        deck(&mut g, P0, &[Card::Estate; 6]);
+        g.start();
+        play(&mut g, Card::Moneylender);
+        if exchange {
+            pick(&mut g, Card::WayOfTheChameleon);
+        } else {
+            no(&mut g);
+        }
+        for _ in 0..2 {
+            assert_eq!(purpose(&g), Purpose::Trash);
+            g = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+            choose_kinds(&mut g, &[Card::Copper]);
+        }
+        assert_eq!(g.turn().actions, 0);
+        let result = (g.turn().coins, g.hand(P0).len());
+        assert_eq!(result, if exchange { (0, 6) } else { (6, 0) });
+    }
+}
+
 /// An Omen's +1 Sun is part of its instructions: a Reckless one removes two Sun tokens,
 /// also as Way of the Chameleon.
 #[test]

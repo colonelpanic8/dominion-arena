@@ -35,6 +35,7 @@ pub struct Decision {
 
 /// Something a player can do in one of their turn's phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "SavedMove")]
 pub enum Move {
     /// Play a card from hand (an Action in the Action phase, a Treasure in the Buy phase,
     /// a Night card in the Night phase).
@@ -43,13 +44,56 @@ pub enum Move {
     Buy(PileId),
     /// Buy an Event or Project.
     BuyLandscape(Card),
-    /// Spend a Coffers token for +$1.
-    Coffers,
+    /// Spend this many Coffers for +$1 each. A turn offers every amount it may.
+    Coffers(u32),
     /// Spend a Villager for +1 Action.
     Villager,
-    /// Pay off one Debt with $1.
-    PayDebt,
+    /// Pay off this much Debt with as many $. A turn offers every amount it may.
+    PayDebt(u32),
     EndPhase,
+}
+
+/// A `Move` as saved, including the bare `PayDebt` and `Coffers` (one each) of games saved
+/// before they were spent in amounts.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedMove {
+    Move(MoveRepr),
+    Bare(BareMove),
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "Move")]
+enum MoveRepr {
+    Play(CardId),
+    Buy(PileId),
+    BuyLandscape(Card),
+    Coffers(u32),
+    Villager,
+    PayDebt(u32),
+    EndPhase,
+}
+
+#[derive(Deserialize)]
+enum BareMove {
+    Coffers,
+    PayDebt,
+}
+
+impl From<SavedMove> for Move {
+    fn from(m: SavedMove) -> Move {
+        match m {
+            SavedMove::Move(MoveRepr::Play(c)) => Move::Play(c),
+            SavedMove::Move(MoveRepr::Buy(p)) => Move::Buy(p),
+            SavedMove::Move(MoveRepr::BuyLandscape(c)) => Move::BuyLandscape(c),
+            SavedMove::Move(MoveRepr::Coffers(n)) => Move::Coffers(n),
+            SavedMove::Move(MoveRepr::Villager) => Move::Villager,
+            SavedMove::Move(MoveRepr::PayDebt(n)) => Move::PayDebt(n),
+            SavedMove::Move(MoveRepr::EndPhase) => Move::EndPhase,
+            SavedMove::Bare(BareMove::Coffers) => Move::Coffers(1),
+            SavedMove::Bare(BareMove::PayDebt) => Move::PayDebt(1),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

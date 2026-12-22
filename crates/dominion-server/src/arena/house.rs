@@ -4,11 +4,13 @@
 //! Each is an account of its own (`Login::House`), so it has a rating and records: made
 //! when the runner offers it, or for an agent offered `on_demand` (one for each model and
 //! effort the runner finds), when it is first seated. Registered players fill seats with
-//! them, a few a day each, as many at once as the runner allows.
+//! them, a few a day each.
 
+use super::db::HouseModelPin;
 use super::{Arena, Error, Login, Result, State, User, conflict};
-use crate::house::{Job, Offer, ToRunner};
+use crate::house::{CoachJob, Job, Offer, ToRunner};
 use crate::hub::{lock, now_ms};
+use crate::runner::Program;
 use dominion_protocol::lobby::{self, AgentSetup, HouseAgent, HouseChoice, HouseModel, UserKind};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -31,17 +33,19 @@ ADVISING again. Stop at GAME OVER.";
 pub(super) struct House {
     runner: Option<Runner>,
     next_runner: RunnerId,
-    /// Agent seats of games being set up, not yet among the jobs.
-    reserved: u32,
     /// The official-server job of each official account, by its id.
     official: BTreeMap<String, Job>,
-    /// Games with agents being set up for an account `agent_limits` names, by its id.
-    starting: HashMap<String, u32>,
-    /// When each account filled its agent seats, over the last day (ms).
-    filled: HashMap<String, VecDeque<u64>>,
+    /// Each account's seats over the last day, including games still being set up.
+    seats: HashMap<String, Seats>,
     /// What each agent was when last offered, by its name in lower case: kept after it
     /// stops being offered, for the games it plays out.
     setups: HashMap<String, AgentSetup>,
+}
+
+#[derive(Default)]
+struct Seats {
+    reserved: u32,
+    filled: VecDeque<u64>,
 }
 
 /// What the runner offers as an agent, by its name in lower case.
@@ -49,7 +53,6 @@ pub(super) type Setups = HashMap<String, AgentSetup>;
 
 struct Runner {
     id: RunnerId,
-    capacity: u32,
     /// What it offers.
     offers: Vec<Offer>,
     /// The offers with an account.
@@ -57,8 +60,8 @@ struct Runner {
     /// Agents no longer offered, still playing the games they had when they were.
     retired: Vec<Agent>,
     send: UnboundedSender<ToRunner>,
-    /// The jobs it was told of last.
-    told: Option<Vec<Job>>,
+    /// The jobs it was told of last, and its coaches'.
+    told: Option<(Vec<Job>, Vec<CoachJob>)>,
 }
 
 #[derive(Clone)]
@@ -112,22 +115,39 @@ impl House {
         }
     }
 
+    /// A runner is there to play and coach.
+    pub(super) fn connected(&self) -> bool {
+        self.runner.is_some()
+    }
+
     pub(super) fn offers(&self, user: &str) -> bool {
         self.agents().iter().any(|a| a.user == user)
     }
 
     /// What the runner offers as `name`, account or not.
-    fn offer_named(&self, name: &str) -> Option<&Offer> {
+    pub(super) fn offer_named(&self, name: &str) -> Option<&Offer> {
         let key = name.trim().to_lowercase();
         (self.runner.as_ref()?.offers.iter()).find(|o| o.name.to_lowercase() == key)
+    }
+
+    /// The description an agent is currently offered with, if it is offered.
+    pub(super) fn about_of(&self, name: &str) -> Option<String> {
+        self.offer_named(name)
+            .map(|o| o.about.clone())
+            .filter(|a| !a.trim().is_empty())
     }
 
     pub(super) fn check_options(&self, agent: &str, options: lobby::LaunchOptions) -> Result<()> {
         let model = self
             .offer_named(agent)
             .and_then(|offer| offer.model.as_ref());
-        if options.speed.is_some() && !model.is_some_and(|m| m.supports_speed) {
-            return super::bad(format!("{agent} does not offer selectable inference speed"));
+        if let Some(speed) = options.speed
+            && !speed.offered(model.map_or(&[], |m| &m.speeds))
+        {
+            return super::bad(format!(
+                "{agent} does not offer {} inference",
+                speed.label()
+            ));
         }
         if options.strategy.is_classic() || model.is_some_and(|m| m.supports_clock_aware) {
             Ok(())
@@ -148,9 +168,16 @@ impl House {
         for offer in self.runner.iter().flat_map(|r| &r.offers) {
             let choice = HouseChoice {
                 supports_clock_aware: offer.model.as_ref().is_some_and(|m| m.supports_clock_aware),
-                supports_speed: offer.model.as_ref().is_some_and(|m| m.supports_speed),
+                speeds: offer
+                    .model
+                    .as_ref()
+                    .map(|m| m.speeds.clone())
+                    .unwrap_or_default(),
                 fast_mode: offer.model.as_ref().is_some_and(|m| m.fast_mode),
                 effort: offer.model.as_ref().and_then(|m| m.effort.clone()),
+                supplements: (offer.model.as_ref())
+                    .map(|m| m.supplements.clone())
+                    .unwrap_or_default(),
                 agent: offer.name.clone(),
             };
             let Some(m) = &offer.model else {
@@ -175,15 +202,15 @@ impl House {
         models
     }
 
-    fn filled_today(&mut self, user: &str) -> u32 {
+    pub(super) fn used_today(&mut self, user: &str) -> u32 {
         let since = now_ms().saturating_sub(DAY_MS);
-        let Some(times) = self.filled.get_mut(user) else {
+        let Some(seats) = self.seats.get_mut(user) else {
             return 0;
         };
-        while times.front().is_some_and(|&t| t < since) {
-            times.pop_front();
+        while seats.filled.front().is_some_and(|&t| t < since) {
+            seats.filled.pop_front();
         }
-        times.len() as u32
+        seats.filled.len() as u32 + seats.reserved
     }
 }
 
@@ -196,8 +223,6 @@ pub(crate) struct Reservation<'a> {
     arena: &'a Arena,
     host: String,
     seats: u32,
-    /// The limited account the game counts for while it is set up.
-    limited: Option<String>,
     kept: bool,
 }
 
@@ -216,18 +241,12 @@ impl Drop for Reservation<'_> {
         {
             let mut state = lock(&self.arena.state);
             let house = &mut state.house;
-            house.reserved = house.reserved.saturating_sub(self.seats);
-            if let Some(account) = &self.limited
-                && let Some(n) = house.starting.get_mut(account)
-            {
-                *n = n.saturating_sub(1);
-                if *n == 0 {
-                    house.starting.remove(account);
-                }
-            }
+            let seats = house.seats.get_mut(&self.host).expect("seats reserved");
+            seats.reserved -= self.seats;
             if self.kept {
-                let times = house.filled.entry(self.host.clone()).or_default();
-                times.extend(std::iter::repeat_n(now_ms(), self.seats as usize));
+                seats
+                    .filled
+                    .extend(std::iter::repeat_n(now_ms(), self.seats as usize));
             }
         }
         if self.kept {
@@ -422,7 +441,7 @@ impl Arena {
                 Error::BadRequest(format!("the server's agent {agent:?} is unavailable"))
             })?
         };
-        let reservation = self.reserve(&who.user, 1)?;
+        let reservation = self.reserve_for(&who.user, 1, Some(id))?;
         (self.hub).attach_model(id, seat, &who.user, (found.user, found.name), options)?;
         reservation.keep();
         Ok(())
@@ -517,28 +536,32 @@ impl Arena {
             .into_iter()
             .filter(|j| {
                 j.options == lobby::LaunchOptions::default()
-                    || runner.told.as_ref().is_some_and(|jobs| jobs.contains(j))
+                    || runner
+                        .told
+                        .as_ref()
+                        .is_some_and(|(jobs, _)| jobs.contains(j))
                     || runner.offers.iter().any(|o| {
                         o.name.eq_ignore_ascii_case(&j.agent)
                             && o.model.as_ref().is_some_and(|m| {
                                 (j.options.strategy.is_classic() || m.supports_clock_aware)
-                                    && (j.options.speed.is_none() || m.supports_speed)
+                                    && j.options.speed.is_none_or(|s| s.offered(&m.speeds))
                             })
                     })
             })
             .filter(|j| !j.official || !j.game_id.is_empty())
             .collect();
-        if runner.told.as_ref() != Some(&jobs) {
-            let _ = runner.send.send(ToRunner::Jobs { jobs: jobs.clone() });
-            runner.told = Some(jobs);
+        let now = (jobs, lock(&self.coaching).clone());
+        if runner.told.as_ref() != Some(&now) {
+            let (jobs, coaching) = now.clone();
+            let _ = runner.send.send(ToRunner::Jobs { jobs, coaching });
+            runner.told = Some(now);
         }
     }
 
-    /// A runner connected, offering `offers`, `capacity` at once; it replaces any other.
+    /// A runner connected, offering `offers`; it replaces any other.
     pub fn runner_connected(
         &self,
         offers: Vec<Offer>,
-        capacity: u32,
         send: UnboundedSender<ToRunner>,
     ) -> RunnerId {
         let (offers, agents) = self.admit(offers, &send);
@@ -549,7 +572,6 @@ impl Arena {
             house.next_runner += 1;
             house.runner = Some(Runner {
                 id: house.next_runner,
-                capacity,
                 offers,
                 agents,
                 retired: vec![],
@@ -621,7 +643,11 @@ impl Arena {
             let account = match offer.on_demand {
                 false => self.house_account(&offer.name).map(Some),
                 true => self.existing_house_account(&offer.name),
-            };
+            }
+            .and_then(|account| match &account {
+                Some(user) => self.pin_model(user, &offer).map(|()| account),
+                None => Ok(account),
+            });
             match account {
                 Ok(account) => {
                     if let Some(user) = account {
@@ -657,6 +683,7 @@ impl Arena {
             return Ok(());
         };
         let user = self.house_account(&offer.name)?;
+        self.pin_model(&user, &offer)?;
         if let Some(runner) = state.house.runner.as_mut() {
             runner.retired.retain(|a| a.user != user.id);
             runner.agents.push(Agent {
@@ -679,6 +706,37 @@ impl Arena {
         }
     }
 
+    /// Holds agent `user` to the model and effort it was first offered with, so that a
+    /// new model is a new agent: a profile pointed at another model is refused.
+    fn pin_model(&self, user: &User, offer: &Offer) -> Result<()> {
+        let Some(m) = &offer.model else {
+            return Ok(());
+        };
+        // An external program says what it plays itself, and that changes as it learns.
+        if m.program == Program::External.label() {
+            return Ok(());
+        }
+        let offered = HouseModelPin {
+            program: m.program.clone(),
+            model: m.id.clone(),
+            effort: m.effort.clone(),
+        };
+        let pinned = self.db.pin_house_model(&user.id, &offered)?;
+        if pinned == offered {
+            return Ok(());
+        }
+        let plays = |p: &HouseModelPin| match &p.effort {
+            Some(effort) => format!("{} {} at {effort} effort", p.program, p.model),
+            None => format!("{} {}", p.program, p.model),
+        };
+        conflict(format!(
+            "{} plays {}, not {}: give another model an agent of its own name",
+            user.name,
+            plays(&pinned),
+            plays(&offered)
+        ))
+    }
+
     fn house_account(&self, name: &str) -> Result<User> {
         if let Some(user) = self.existing_house_account(name)? {
             return Ok(user);
@@ -699,76 +757,88 @@ impl Arena {
         }
     }
 
+    /// Resolve names and bot ownership on startup and before admitting games
+    /// with agents. A rewind in the hub can then check capacity without a callback.
+    pub(super) fn refresh_agent_limits(&self) -> Result<()> {
+        if self.settings.agent_limits.is_empty() {
+            return Ok(());
+        }
+        let mut groups = Vec::new();
+        for limit in &self.settings.agent_limits {
+            let Some(account) = self.db.user_by_name(&limit.player)? else {
+                continue;
+            };
+            let mut users: HashSet<_> = self
+                .db
+                .bots_of(&account.id)?
+                .into_iter()
+                .map(|b| b.id)
+                .collect();
+            users.insert(account.id);
+            groups.push(crate::hub::AgentGroup {
+                users,
+                limit: limit.games_at_once,
+            });
+        }
+        self.hub.set_agent_limits(groups);
+        Ok(())
+    }
+
     /// Keeps `seats` agent seats for a game `host` is setting up, if they may fill that
-    /// many today and the runner has room for them.
+    /// many today and the runner is connected.
     pub(super) fn reserve(&self, host: &str, seats: u32) -> Result<Reservation<'_>> {
-        let reservation = |seats, limited| Reservation {
+        self.reserve_for(host, seats, None)
+    }
+
+    fn reserve_for(
+        &self,
+        host: &str,
+        seats: u32,
+        existing: Option<&str>,
+    ) -> Result<Reservation<'_>> {
+        let reservation = |seats| Reservation {
             arena: self,
             host: host.to_string(),
             seats,
-            limited,
             kept: false,
         };
         if seats == 0 {
-            return Ok(reservation(0, None));
+            return Ok(reservation(0));
         }
         let user = self.user(host)?;
         if !self.may_seat_agents(&user) {
             return Err(no_agents());
         }
-        let limit = match self.agent_limit(&user)? {
-            Some((account, at_once)) => {
-                let mut group: HashSet<String> = (self.db.bots_of(&account)?.into_iter())
-                    .map(|b| b.id)
-                    .collect();
-                group.insert(account.clone());
-                Some((account, at_once, group))
-            }
-            None => None,
-        };
         let per_day = self.settings.agent_seats_per_day;
         let mut state = lock(&self.state);
-        let Some(runner) = &state.house.runner else {
+        if state.house.runner.is_none() {
             return conflict("the server's agents aren't available now");
-        };
-        let busy =
-            self.jobs(&runner.playing(), &state.house.official).len() as u32 + state.house.reserved;
-        let capacity = runner.capacity;
-        if busy + seats > capacity {
-            return conflict(format!(
-                "the server's agents are busy ({busy} of {capacity} playing); try again when a game ends"
-            ));
         }
-        let filled = state.house.filled_today(host);
-        if per_day != 0 && filled + seats > per_day {
+        let used = state.house.used_today(host);
+        if per_day != 0 && seats > per_day.saturating_sub(used) {
             return Err(Error::TooMany(
-                format!("you have filled {filled} of your {per_day} agent seats for today"),
+                format!("you have used {used} of your {per_day} agent seats for today"),
                 Duration::from_secs(3600),
             ));
         }
-        let limited = match limit {
-            Some((account, at_once, group)) => {
-                let running = self.hub.agent_games_of(&group) as u32
-                    + state.house.starting.get(&account).copied().unwrap_or(0);
-                if running >= at_once {
-                    return conflict(format!(
-                        "this account may have {} with the server's agents at once; \
-                         finish the one running first",
-                        dominion_engine::amount(at_once, "game", "games"),
-                    ));
-                }
-                *state.house.starting.entry(account.clone()).or_default() += 1;
-                Some(account)
-            }
-            None => None,
-        };
-        state.house.reserved += seats;
-        Ok(reservation(seats, limited))
+        self.refresh_agent_limits()?;
+        if !self.settings.agent_limits.is_empty() {
+            self.hub
+                .check_agent_limit(host, existing)
+                .map_err(Error::Conflict)?;
+        }
+        state
+            .house
+            .seats
+            .entry(host.to_string())
+            .or_default()
+            .reserved += seats;
+        Ok(reservation(seats))
     }
 
     /// The limit `agent_limits` sets on `user`'s games with the server's agents, with the
     /// account it counts against: theirs, or a bot's owner's.
-    fn agent_limit(&self, user: &User) -> Result<Option<(String, u32)>> {
+    pub(super) fn agent_limit(&self, user: &User) -> Result<Option<(String, u32)>> {
         if self.settings.agent_limits.is_empty() {
             return Ok(None);
         }
@@ -804,7 +874,7 @@ impl Arena {
             .filter(|u| self.may_seat_agents(u))
             .map(|u| match per_day {
                 0 => lobby::House::UNLIMITED,
-                _ => per_day.saturating_sub(state.house.filled_today(&u.id)),
+                _ => per_day.saturating_sub(state.house.used_today(&u.id)),
             });
         let Some(runner) = &state.house.runner else {
             return lobby::House {
@@ -813,7 +883,6 @@ impl Arena {
             };
         };
         let jobs = self.jobs(&runner.playing(), &state.house.official);
-        let busy = jobs.len() as u32 + state.house.reserved;
         lobby::House {
             models: state.house.models(),
             agents: (runner.agents.iter())
@@ -825,7 +894,6 @@ impl Arena {
                     })
                 })
                 .collect(),
-            free: runner.capacity.saturating_sub(busy),
             left,
         }
     }
@@ -842,19 +910,18 @@ impl Arena {
             .collect();
         (names, state.house.models())
     }
-    /// Keeps a runner slot for official account `account`'s next game.
+    /// Checks that official account `account` may be assigned `agent` with `options`.
     pub(crate) fn reserve_official(
         &self,
-        owner: &str,
         account: &str,
         agent: &str,
         options: lobby::LaunchOptions,
-    ) -> Result<Reservation<'_>> {
+    ) -> Result<()> {
         self.summon(agent)?;
-        let mut state = lock(&self.state);
-        let Some(runner) = &state.house.runner else {
+        let state = lock(&self.state);
+        if state.house.runner.is_none() {
             return conflict("the agent runner is disconnected");
-        };
+        }
         if state.house.agent_named(agent).is_none() {
             return conflict("selected agent is unavailable");
         }
@@ -862,19 +929,7 @@ impl Arena {
         if state.house.official.contains_key(account) {
             return conflict("an agent is already assigned to this official account");
         }
-        let busy =
-            self.jobs(&runner.playing(), &state.house.official).len() as u32 + state.house.reserved;
-        if busy >= runner.capacity {
-            return conflict("the agent runner is at capacity");
-        }
-        state.house.reserved += 1;
-        Ok(Reservation {
-            arena: self,
-            host: owner.into(),
-            seats: 1,
-            limited: None,
-            kept: false,
-        })
+        Ok(())
     }
     pub(crate) fn official_job(&self, account: &str) -> Option<Job> {
         lock(&self.state).house.official.get(account).cloned()

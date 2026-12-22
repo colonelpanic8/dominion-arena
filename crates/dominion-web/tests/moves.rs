@@ -11,7 +11,7 @@ use dominion_protocol::{AgentView, LogEntry};
 use dominion_web::cards::CardDb;
 use dominion_web::game::board::{Board, PileAt, board};
 use dominion_web::game::interaction::interaction;
-use dominion_web::game::moves::{Inference, Loc, Move, infer};
+use dominion_web::game::moves::{Inference, Loc, Move, infer, infer_after};
 use dominion_web::game::state::Selection;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
@@ -275,11 +275,12 @@ fn moves_take_each_board_to_the_next() {
 // Hand-checked steps.
 
 fn config(kingdom: &[&str], players: u8, seed: u64) -> GameConfig {
-    let kingdom = kingdom
+    let (kingdom, landscapes) = kingdom
         .iter()
         .map(|n| Card::from_name(n).unwrap_or_else(|| panic!("{n}")))
-        .collect();
+        .partition(|c| c.def().kingdom);
     let mut c = GameConfig::new(players, kingdom, seed);
+    c.landscapes = landscapes;
     c.turn_limit = Some(40);
     c
 }
@@ -298,6 +299,7 @@ fn mv(card: Option<&str>, from: Loc, to: Loc) -> Move {
 struct Seen {
     old: Board,
     new: Board,
+    previous: Option<LogEntry>,
     log: Vec<LogEntry>,
 }
 
@@ -310,7 +312,7 @@ impl Seen {
     }
 
     fn moves(&self) -> Vec<Move> {
-        let inf = infer(&self.old, &self.new, &self.log);
+        let inf = infer_after(&self.old, &self.new, self.previous.as_ref(), &self.log);
         assert!(inf.complete, "incomplete: {:#?}", self.log);
         inf.moves
             .into_iter()
@@ -371,10 +373,12 @@ fn find(
             table.answer(who, &a).unwrap();
             let (new, _) = seat_board(&table, seat, &cards);
             for (old, len) in recent.iter().rev() {
+                let mut entries = log_from(&table, seat, len.saturating_sub(1)).into_iter();
                 let seen = Seen {
                     old: old.clone(),
                     new: new.clone(),
-                    log: log_from(&table, seat, *len),
+                    previous: if *len == 0 { None } else { entries.next() },
+                    log: entries.collect(),
                 };
                 if want(&seen) {
                     return seen;
@@ -533,6 +537,394 @@ fn cellar_discards_then_draws_as_many() {
 }
 
 #[test]
+fn a_reaction_played_on_another_turn_leaves_play_at_cleanup() {
+    let card = "Black Cat";
+    let s = find(
+        &[card],
+        0,
+        |v| {
+            let buy = if v.you.as_ref()?.index == 0 {
+                card
+            } else {
+                "Estate"
+            };
+            choose(v, "trigger", Some(card))
+                .or_else(|| choose(v, "play", Some("Copper")))
+                .or_else(|| choose(v, "buy", Some(buy)))
+        },
+        |s| {
+            let k = s.kinds();
+            k.contains(&("played", Some(0), Some(card)))
+                && k.contains(&("turn-start", Some(0), None))
+                && !k.iter().any(|e| e.0 == "played" && e.2 != Some(card))
+        },
+    );
+    let moved: Vec<_> = s
+        .moves()
+        .into_iter()
+        .filter(|m| m.card.as_deref() == Some(card))
+        .collect();
+    assert_eq!(
+        moved,
+        [
+            mv(Some(card), Loc::Hand(0), Loc::InPlay(0)),
+            mv(Some(card), Loc::InPlay(0), Loc::Discard(0)),
+        ]
+    );
+}
+
+#[test]
+fn continue_plays_the_gain_from_where_it_landed() {
+    for (card, from) in [("Village", Loc::Discard(0)), ("Nomad Camp", Loc::Deck(0))] {
+        let s = find(
+            &[card, "Continue"],
+            0,
+            |v| {
+                choose(v, "buy-landscape", Some("Continue"))
+                    .or_else(|| choose(v, "end-phase", None))
+            },
+            |s| {
+                let k = s.kinds();
+                k.contains(&("gained", Some(0), Some(card)))
+                    && k.contains(&("played", Some(0), Some(card)))
+            },
+        );
+        let moves = s.moves();
+        assert_eq!(moves[0], mv(Some(card), s.pile(card), from.clone()));
+        assert_eq!(moves[1], mv(Some(card), from, Loc::InPlay(0)));
+    }
+}
+
+#[test]
+fn overlord_leaves_the_chosen_action_in_the_supply_through_cleanup() {
+    let s = find(
+        &["Overlord", "Festival"],
+        0,
+        |v| {
+            choose(v, "play", Some("Overlord"))
+                .or_else(|| choose(v, "buy", Some("Overlord")))
+                .or_else(|| choose(v, "end-phase", None))
+        },
+        |s| {
+            let k = s.kinds();
+            k.starts_with(&[
+                ("played", Some(1), Some("Overlord")),
+                ("played", Some(1), Some("Festival")),
+            ]) && k.contains(&("turn-start", Some(0), None))
+        },
+    );
+    let moves = s.moves();
+    assert!(moves.contains(&mv(Some("Overlord"), Loc::InPlay(1), Loc::Discard(1))));
+    assert!(!moves.iter().any(|m| m.card.as_deref() == Some("Festival")));
+}
+
+#[test]
+fn a_command_with_no_eligible_card_does_not_hide_the_next_play() {
+    let s = find(
+        &["Overlord"],
+        0,
+        |v| {
+            choose(v, "play", Some("Overlord"))
+                .or_else(|| choose(v, "play", Some("Copper")))
+                .or_else(|| choose(v, "buy", Some("Overlord")))
+        },
+        |s| {
+            s.kinds()
+                == [
+                    ("played", Some(1), Some("Overlord")),
+                    ("played", Some(1), Some("Copper")),
+                ]
+        },
+    );
+    assert_eq!(
+        s.moves(),
+        [
+            mv(Some("Overlord"), Loc::Hand(1), Loc::InPlay(1)),
+            mv(Some("Copper"), Loc::Hand(1), Loc::InPlay(1))
+        ]
+    );
+}
+
+#[test]
+fn necromancer_does_not_move_a_zombie_from_the_opponents_hand() {
+    let s = find(
+        &["Necromancer"],
+        0,
+        |v| {
+            if v.you.as_ref()?.in_play.known.contains_key("Necromancer") {
+                return choose(v, "play", Some("Zombie Spy"))
+                    .or_else(|| choose(v, "end-phase", None));
+            }
+            choose(v, "play", Some("Necromancer"))
+                .or_else(|| choose(v, "play", Some("Copper")))
+                .or_else(|| choose(v, "buy", Some("Necromancer")))
+        },
+        |s| {
+            let k = s.kinds();
+            s.previous.as_ref().and_then(|e| e.card.as_deref()) == Some("Necromancer")
+                && k.first() == Some(&("played", Some(1), Some("Zombie Spy")))
+                && k.contains(&("turn-start", Some(0), None))
+        },
+    );
+    let moves = s.moves();
+    assert!(moves.contains(&mv(Some("Necromancer"), Loc::InPlay(1), Loc::Discard(1))));
+    assert!(
+        moves
+            .iter()
+            .filter(|m| m.to == Loc::Hand(1))
+            .all(|m| m.card.is_none())
+    );
+    assert!(
+        !moves
+            .iter()
+            .any(|m| m.card.as_deref() == Some("Zombie Spy"))
+    );
+}
+
+#[test]
+fn playing_a_copper_after_discarding_one_depends_on_the_effect() {
+    for (effect, from) in [("Gamble", Loc::Discard(1)), ("Vassal", Loc::Hand(1))] {
+        let s = find(
+            &["Vassal", "Gamble"],
+            0,
+            |v| {
+                let played = &v.you.as_ref()?.in_play.known;
+                if played.get("Copper").copied().unwrap_or(0) >= 3
+                    || (played.contains_key("Vassal") && played.contains_key("Copper"))
+                {
+                    return choose(v, "buy", Some(effect)).or_else(|| choose(v, "end-phase", None));
+                }
+                choose(v, "yes", None)
+                    .or_else(|| choose(v, "play", Some(effect)))
+                    .or_else(|| choose(v, "buy-landscape", Some(effect)))
+                    .or_else(|| choose(v, "play", Some("Copper")))
+                    .or_else(|| choose(v, "buy", Some(effect)))
+            },
+            |s| {
+                let k = s.kinds();
+                k.first().is_some_and(|e| e.2 == Some(effect))
+                    && k.windows(2).any(|w| {
+                        w == [
+                            ("discarded", Some(1), Some("Copper")),
+                            ("played", Some(1), Some("Copper")),
+                        ]
+                    })
+                    && k.contains(&("turn-start", Some(0), None))
+            },
+        );
+        let moves = s.moves();
+        assert!(
+            moves.contains(&mv(
+                Some("Copper"),
+                Loc::Mat(1, "looking".into()),
+                Loc::Discard(1)
+            )),
+            "{effect}: {moves:?}"
+        );
+        assert!(
+            moves.contains(&mv(Some("Copper"), from, Loc::InPlay(1))),
+            "{effect}: {moves:?}"
+        );
+    }
+}
+
+#[test]
+fn rush_plays_the_gain_from_discard_even_when_cleanup_is_in_the_same_update() {
+    let s = find(
+        &["Rush", "Daimyo"],
+        0,
+        |v| {
+            choose(v, "buy-landscape", Some("Rush"))
+                .or_else(|| choose(v, "play", Some("Copper")))
+                .or_else(|| choose(v, "buy", Some("Daimyo")))
+                .or_else(|| choose(v, "end-phase", None))
+        },
+        |s| {
+            let k = s.kinds();
+            k.contains(&("resolved", Some(1), Some("Rush")))
+                && k.contains(&("played", Some(1), Some("Daimyo")))
+                && k.contains(&("turn-start", Some(0), None))
+        },
+    );
+    assert!(
+        s.moves()
+            .contains(&mv(Some("Daimyo"), Loc::Discard(1), Loc::InPlay(1)))
+    );
+}
+
+#[test]
+fn progress_topdecks_the_gained_guardian_before_drawing_the_next_hand() {
+    let s = find(
+        &["Guardian", "Mountain Shrine", "Progress"],
+        0,
+        |v| {
+            let active = v
+                .landscapes
+                .iter()
+                .any(|l| l.card == "Progress" && l.active == Some(true));
+            choose(v, "play", Some("Mountain Shrine"))
+                .or_else(|| choose(v, "play", Some("Copper")))
+                .or_else(|| {
+                    choose(
+                        v,
+                        "buy",
+                        Some(if active {
+                            "Guardian"
+                        } else {
+                            "Mountain Shrine"
+                        }),
+                    )
+                })
+        },
+        |s| {
+            let k = s.kinds();
+            k.first() == Some(&("bought", Some(0), Some("Guardian")))
+                && k.contains(&("resolved", Some(0), Some("Progress")))
+                && k.contains(&("turn-start", Some(1), None))
+                && !k.iter().any(|e| e.0 == "shuffled")
+        },
+    );
+    let moves = s.moves();
+    assert_eq!(
+        moves[0],
+        mv(Some("Guardian"), s.pile("Guardian"), Loc::Hand(0))
+    );
+    assert_eq!(moves[1], mv(Some("Guardian"), Loc::Hand(0), Loc::Deck(0)));
+    assert!(moves.contains(&mv(Some("Guardian"), Loc::Deck(0), Loc::Hand(0))));
+}
+
+#[test]
+fn herald_can_reveal_and_play_a_second_herald() {
+    let c = "Herald";
+    let s = find(
+        &[c],
+        0,
+        |v| {
+            choose(v, "play", Some(c))
+                .or_else(|| choose(v, "play", Some("Copper")))
+                .or_else(|| choose(v, "buy", Some(c)))
+        },
+        |s| {
+            s.kinds().starts_with(&[
+                ("played", Some(0), Some(c)),
+                ("drew", Some(0), None),
+                ("revealed", Some(0), Some(c)),
+                ("played", Some(0), Some(c)),
+            ])
+        },
+    );
+    let moves = s.moves();
+    assert_eq!(moves[0], mv(Some(c), Loc::Hand(0), Loc::InPlay(0)));
+    assert_eq!(
+        moves[3],
+        mv(Some(c), Loc::Mat(0, "looking".into()), Loc::InPlay(0))
+    );
+}
+
+#[test]
+fn a_card_that_trashes_itself_passes_through_play() {
+    let card = "Acting Troupe";
+    let s = find(
+        &[card],
+        0,
+        |v| choose(v, "play", Some(card)).or_else(|| choose(v, "buy", Some(card))),
+        |s| {
+            s.kinds().first() == Some(&("played", Some(0), Some(card)))
+                && s.kinds().contains(&("trashed", Some(0), Some(card)))
+        },
+    );
+    assert_eq!(
+        s.moves(),
+        [
+            mv(Some(card), Loc::Hand(0), Loc::InPlay(0)),
+            mv(Some(card), Loc::InPlay(0), Loc::Trash),
+        ]
+    );
+}
+
+#[test]
+fn a_card_set_aside_after_drawing_still_passes_through_play() {
+    let card = "Encampment";
+    let s = find(
+        &[card],
+        0,
+        |v| choose(v, "play", Some(card)).or_else(|| choose(v, "buy", Some(card))),
+        |s| {
+            let k = s.kinds();
+            k.first() == Some(&("played", Some(0), Some(card)))
+                && k.last() == Some(&("set-aside", Some(0), Some(card)))
+        },
+    );
+    let moves = s.moves();
+    assert_eq!(moves[0], mv(Some(card), Loc::Hand(0), Loc::InPlay(0)));
+    assert!(
+        moves[1..]
+            .iter()
+            .any(|m| m.from == Loc::Deck(0) && m.to == Loc::Hand(0))
+    );
+    assert_eq!(
+        moves.last().unwrap(),
+        &mv(Some(card), Loc::InPlay(0), Loc::Mat(0, "setAside".into()))
+    );
+}
+
+#[test]
+fn bonfire_trashes_from_play_even_when_the_purchase_was_a_step_earlier() {
+    let s = find(
+        &["Village", "Bonfire"],
+        0,
+        |v| {
+            choose(v, "buy-landscape", Some("Bonfire"))
+                .or_else(|| choose(v, "play", Some("Copper")))
+        },
+        |s| {
+            s.previous.as_ref().and_then(|e| e.card.as_deref()) == Some("Bonfire")
+                && s.kinds()
+                    .starts_with(&[("trashed", Some(0), Some("Copper")); 2])
+                && s.kinds().iter().any(|e| e.0 == "turn-start")
+                && s.hand(&s.old).iter().any(|(c, _)| c == "Copper")
+        },
+    );
+    let trashed = mv(Some("Copper"), Loc::InPlay(0), Loc::Trash);
+    assert_eq!(s.moves()[..2], [trashed.clone(), trashed]);
+}
+
+#[test]
+fn trashing_a_copper_before_cleanup_uses_the_right_copy() {
+    for (effect, from) in [
+        ("Secluded Shrine", Loc::Hand(0)),
+        ("Watchtower", Loc::Discard(0)),
+    ] {
+        let s = find(
+            &[effect],
+            0,
+            |v| {
+                let you = v.you.as_ref()?;
+                if you.in_play.known.contains_key("Secluded Shrine")
+                    || you.hand.known.contains_key("Watchtower")
+                {
+                    choose(v, "buy", Some("Copper")).or_else(|| choose(v, "trash", Some("Copper")))
+                } else {
+                    choose(v, "play", Some(effect)).or_else(|| choose(v, "buy", Some(effect)))
+                }
+            },
+            |s| {
+                let k = s.kinds();
+                k.contains(&("trashed", Some(0), Some("Copper")))
+                    && k.iter().any(|e| e.0 == "turn-start")
+                    && !k.iter().any(|e| e.0 == "gained" || e.0 == "shuffled")
+                    && s.old.you.as_ref().unwrap().discard_top.as_deref() == Some("Copper")
+                    && s.hand(&s.old).iter().any(|(c, _)| c == "Copper")
+            },
+        );
+        assert!(
+            s.moves().contains(&mv(Some("Copper"), from, Loc::Trash)),
+            "{effect}"
+        );
+    }
+}
+
+#[test]
 fn chapel_trashes_from_the_hand() {
     let s = find(
         &["Chapel"],
@@ -578,6 +970,61 @@ fn a_shuffle_moves_the_discard_pile_into_the_deck_before_the_draw() {
     let first_shuffle = got.iter().position(|m| m.to == Loc::Deck(0)).unwrap();
     let last_cleanup = got.iter().rposition(|m| m.to == Loc::Discard(0)).unwrap();
     assert!(last_cleanup < first_shuffle);
+}
+
+#[test]
+fn an_official_shuffle_shows_the_last_discards_but_not_the_shuffle() {
+    let played = find(&BASE, 0, no_steer, |s| {
+        s.kinds() == [("played", Some(0), Some("Copper"))]
+    })
+    .new;
+    // An official replay can add the gain to the log before the pile changes.
+    let mut gained = played.clone();
+    let pile = gained
+        .supply
+        .basic
+        .iter_mut()
+        .find(|p| p.card == "Silver")
+        .unwrap();
+    pile.count -= 1;
+    let silver = Loc::Pile(pile.at);
+    let player = gained.you.as_mut().unwrap();
+    player.discard.count += 1;
+    player.discard.unknown += 1;
+    let gain = infer(&played, &gained, &[]);
+    assert!(gain.complete);
+    assert_eq!(gain.moves.len(), 1);
+    assert_eq!(gain.moves[0].from, silver);
+    assert_eq!(gain.moves[0].to, Loc::Discard(0));
+    assert_eq!(gain.moves[0].card.as_deref(), Some("Silver"));
+
+    let mut shuffled = gained.clone();
+    let player = shuffled.you.as_mut().unwrap();
+    let cleaned = player.hand.count + player.in_play.count;
+    let shuffled_count = cleaned + player.discard.count;
+    player.deck.count += shuffled_count;
+    player.deck.unknown += shuffled_count;
+    player.hand = Default::default();
+    player.in_play = Default::default();
+    player.discard = Default::default();
+    let shuffle = LogEntry {
+        seq: 1,
+        kind: "official-shuffles".into(),
+        player: Some(0),
+        card: None,
+        text: format!("{} shuffles their deck.", player.name),
+    };
+    let inf = infer(&gained, &shuffled, &[shuffle]);
+    assert!(inf.complete);
+    let (hidden, shown): (Vec<_>, Vec<_>) = inf.moves.iter().partition(|m| m.shuffle);
+    assert_eq!(hidden.len(), shuffled_count as usize);
+    assert!(
+        hidden
+            .iter()
+            .all(|m| m.from == Loc::Discard(0) && m.to == Loc::Deck(0))
+    );
+    assert_eq!(shown.len(), cleaned as usize);
+    assert!(shown.iter().all(|m| m.to == Loc::Discard(0)));
 }
 
 #[test]

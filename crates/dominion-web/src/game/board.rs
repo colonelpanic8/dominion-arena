@@ -80,6 +80,25 @@ impl Board {
             .collect()
     }
 
+    /// Only the cards whose current pile cost differs from their printed cost.
+    /// Empty in games without active cost modifiers, so table cards avoid unnecessary updates.
+    pub fn changed_costs(&self, cards: &CardDb) -> HashMap<String, Cost> {
+        self.supply
+            .basic
+            .iter()
+            .chain(self.supply.kingdom.iter().flatten())
+            .chain(&self.non_supply)
+            .filter(|p| !p.hidden)
+            .filter_map(|p| {
+                let now = p.cost.as_ref()?;
+                let printed = cards.get(&p.card).and_then(|c| c.cost)?;
+                ((printed.coins, printed.potions, printed.debt)
+                    != (now.coins, now.potions, now.debt))
+                    .then(|| (p.card.clone(), now.clone()))
+            })
+            .collect()
+    }
+
     /// The player drawn where the seat's own is: for someone watching, the first.
     pub fn front(&self) -> Option<&PlayerEntry> {
         self.you
@@ -88,10 +107,10 @@ impl Board {
     }
 
     /// The Project cubes `player`'s bar shows: dominion.games gives each player one per
-    /// Project in the game, at most two, and takes one off for each Project they bought.
+    /// Project or Study in the game, at most two, and takes one off for each they hold.
     pub fn project_cubes(&self, player: &PlayerEntry) -> usize {
         (self.landscapes.iter())
-            .filter(|l| l.kind == "project")
+            .filter(|l| matches!(l.kind.as_str(), "project" | "study"))
             .count()
             .min(2)
             .saturating_sub(player.projects.len())
@@ -120,10 +139,41 @@ impl Board {
     /// connected, what kind of game it is and how it ended.
     pub fn with_meta(mut self, m: &GameMeta) -> Board {
         for p in self.you.iter_mut().chain(&mut self.opponents) {
+            p.name = m.seat_display_name(p.seat, &p.name);
             p.account = meta::account(m, p.seat);
             p.model = m.models.get(usize::from(p.seat)).cloned().flatten();
             p.level = meta::level(m, p.seat);
             p.rating = meta::rating(m, p.seat);
+        }
+        if let Some(who) = &mut self.status.player {
+            who.name = m.seat_display_name(who.seat, &who.name);
+        }
+        if let Some(who) = &mut self.status.deciding {
+            who.name = m.seat_display_name(who.seat, &who.name);
+        }
+        if let Some(who) = &mut self.play_area.player {
+            who.name = m.seat_display_name(who.seat, &who.name);
+        }
+        for h in &mut self.artifacts {
+            if let Some(holder) = &mut h.holder {
+                holder.name = m.seat_display_name(holder.seat, &holder.name);
+            }
+        }
+        for l in &mut self.lasting {
+            l.owner.name = m.seat_display_name(l.owner.seat, &l.owner.name);
+        }
+        for e in &mut self.extra_turns {
+            e.player.name = m.seat_display_name(e.player.seat, &e.player.name);
+        }
+        for n in &mut self.notes {
+            if let Some(who) = &mut n.player {
+                who.name = m.seat_display_name(who.seat, &who.name);
+            }
+        }
+        if let Some(players) = &mut self.result {
+            for p in players.iter_mut() {
+                p.name = m.seat_display_name(p.index, &p.name);
+            }
         }
         self.rated = m.rated;
         self.voided = m.voided;
@@ -312,6 +362,8 @@ pub struct PlayerEntry {
     pub projects: Vec<String>,
     pub states: Vec<String>,
     pub boons: Vec<String>,
+    /// The Boons and Hexes they have turned over and not put back, while received.
+    pub fates: Vec<String>,
     pub artifacts: Vec<String>,
     /// What dominion.games reminds the player of beside their name, by card with how
     /// many each has, in card order: lasting effects, kept Boons, States and Artifacts.
@@ -985,6 +1037,7 @@ fn player_entry(
         projects: p.projects.clone(),
         states: p.states.clone(),
         boons: p.boons.clone(),
+        fates: extra.map(|t| t.fates.clone()).unwrap_or_default(),
         artifacts: p.artifacts.clone(),
         reminders: reminders(view, p, cards),
         owned: Zone {
@@ -1035,7 +1088,8 @@ fn kingdom_rows(mut piles: Vec<PileEntry>) -> Vec<Vec<PileEntry>> {
 
 /// Puts a note where it belongs: tokens it counts on the pile or landscape they sit on
 /// (Family of Inventors' Favors, Sinister Plot's), or the pile it names (the Bane,
-/// Obelisk's pile). Whether it found that place.
+/// Obelisk's pile): a face-down pile (the Loot pile) only when no pile shown has its
+/// name, so never the Black Market deck named after a pile. Whether it found that place.
 fn note_badge(
     n: &dominion_protocol::NoteView,
     names: &Names<'_>,
@@ -1047,12 +1101,16 @@ fn note_badge(
     let Some((on, b)) = note_tokens(n, names).or_else(|| note_card_badge(n, names)) else {
         return false;
     };
-    if let Some(p) = basic
-        .iter_mut()
+    let mut named: Vec<&mut PileEntry> = (basic.iter_mut())
         .chain(kingdom.iter_mut())
         .chain(non_supply.iter_mut())
-        .find(|p| p.name == on)
-    {
+        .filter(|p| p.name == on)
+        .collect();
+    let at = named
+        .iter()
+        .position(|p| !p.hidden)
+        .or(named.len().checked_sub(1));
+    if let Some(p) = at.map(|i| named.swap_remove(i)) {
         let marker = match (n.setup, n.source.as_str()) {
             (Some(SetupRole::Bane), _) => Some(PileMarker::Bane),
             (_, "Obelisk") if n.pile.is_some() => Some(PileMarker::Obelisk),

@@ -4,7 +4,7 @@
 //! acts for the seats it plays.
 
 use crate::Options;
-use crate::arena::{self, Arena, Ident, SESSION_COOKIE};
+use crate::arena::{self, Arena, CoachReply, Ident, SESSION_COOKIE};
 use crate::hub::{Hub, HubError, Seat};
 use axum::Router;
 use axum::body::Bytes;
@@ -18,26 +18,33 @@ use dominion_agent::{AnswerError, WayChoice};
 use dominion_engine::{Card, Kind, PlayerId};
 use dominion_protocol::api::{
     AnswerRequest, ApiError, CardCost, CardInfo, Change, DealRequest, Dealt, NewGame, SeatInfo,
-    SeatView, UndoAsk, ViewQuery, WebSettings,
+    SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
     BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
-    HistoryQuery, Invite, JoinTable, Leaderboard, Lobby, LobbyChange, MatchRequest, Me, MyGame,
-    NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready, Say,
-    SeatEdit, TableInfo, TableSpec,
+    HistoryQuery, Invite, JoinTable, Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby,
+    LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
+    OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
+use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
+use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+use tower_http::CompressionLevel;
+use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 /// A year: asset files never change under their path.
 const ASSETS_CACHE: &str = "public, max-age=31536000, immutable";
+/// Revalidate on every load: `dominion assets sync` rewrites `manifest.json` in place.
+const MANIFEST_CACHE: &str = "no-cache";
 /// No request body is longer.
 pub(crate) const MAX_BODY: usize = 64 * 1024;
 /// Sixty days, as long as a session lasts unused.
@@ -54,6 +61,25 @@ pub fn router(
         .public_url
         .as_deref()
         .map(|u| u.trim_end_matches('/'));
+    let cards_json: Bytes = serde_json::to_vec(
+        &Card::ALL
+            .iter()
+            .map(|&c| card_info(c, &options.online_cards))
+            .collect::<Vec<_>>(),
+    )
+    .expect("card catalog is serializable")
+    .into();
+    let cards_etag = {
+        let digest = Sha256::digest(&cards_json);
+        let mut hex = String::with_capacity(2 + 16);
+        hex.push('"');
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex.push('"');
+        HeaderValue::from_str(&hex).expect("hex etag is valid header value")
+    };
     let state = Api {
         hub: arena.hub.clone(),
         arena,
@@ -64,11 +90,15 @@ pub fn router(
         origin: public.map(|u| Arc::new(u.to_ascii_lowercase())),
         official_server: options.official_server.clone(),
         native_web_dir: options.web_dir.clone(),
-        online_cards: options.online_cards.clone(),
+        cards_json,
+        cards_etag,
+        started: crate::hub::now_ms(),
     };
     let api = Router::new()
         .route("/cards", get(cards))
+        .route("/presets", get(presets))
         .route("/settings", get(settings))
+        .route("/version", get(version))
         .route("/settings/banned-cards", put(set_banned_cards))
         .route("/settings/allowed-cards", put(set_allowed_cards))
         .route("/games", get(list).post(create))
@@ -120,8 +150,27 @@ pub fn router(
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
+        .route("/series", get(series_list).post(new_series))
+        .route("/series/leaderboard", get(series_leaderboard))
+        .route("/series/events", get(series_events))
+        .route("/series/coach/transcript", post(publish_coaching))
+        .route("/series/coach/{tool}", post(coach_tool))
+        .route("/series/{id}", get(series))
+        .route("/series/{id}/transcript", get(series_transcript))
+        .route("/series/{id}/cancel", post(cancel_series))
+        .route("/series/{id}/void", post(void_series))
+        .route("/leaderboard/visibility", put(set_leaderboard_visibility))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
+        .merge(
+            Router::new()
+                .route("/stats", get(global_stats))
+                .route("/stats/summary", get(stats_summary))
+                .route("/stats/cards", get(card_stats))
+                .route("/users/{name}/stats", get(player_stats))
+                .route("/dominion.games/{name}/stats", get(official_player_stats))
+                .layer(CompressionLayer::new().quality(CompressionLevel::Precise(5))),
+        )
         .fallback(|| async { Error::new(StatusCode::NOT_FOUND, "no such route") })
         .method_not_allowed_fallback(|| async {
             Error::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
@@ -140,7 +189,12 @@ pub fn router(
         .with_state(state.clone());
     // The web client's bundler puts its own (content-hashed) files under /assets too:
     // the cache answers first, then the client's.
-    let dir = |d: &std::path::Path| ServeDir::new(d).append_index_html_on_directories(false);
+    let dir = |d: &std::path::Path| {
+        ServeDir::new(d)
+            .append_index_html_on_directories(false)
+            .precompressed_br()
+            .precompressed_gzip()
+    };
     let client = options.web_dir.as_ref().map(|d| d.join("assets"));
     let assets = match (&options.assets_dir, &client) {
         (Some(cache), Some(client)) => {
@@ -149,8 +203,7 @@ pub fn router(
         (Some(only), None) | (None, Some(only)) => Router::new().fallback_service(dir(only)),
         (None, None) => Router::new(),
     }
-    .layer(middleware::map_response(cache_forever))
-    .layer(middleware::from_fn(no_manifest));
+    .layer(middleware::from_fn(asset_headers));
     let site = Router::new()
         .nest("/api", api)
         .nest_service("/assets", assets);
@@ -203,22 +256,27 @@ async fn no_client() -> &'static str {
 }
 
 /// Without an asset cache the manifest is 204 No Content rather than 404, so that a
-/// browser asking for it has no failed request to report.
-async fn no_manifest(req: Request, next: Next) -> Response {
+/// browser asking for it has no failed request to report. The manifest itself changes
+/// whenever `dominion assets sync` runs, so browsers must revalidate it instead of
+/// caching it as immutable like the asset files it points to.
+async fn asset_headers(req: Request, next: Next) -> Response {
     let manifest = req.uri().path() == "/manifest.json";
-    let res = next.run(req).await;
+    let mut res = next.run(req).await;
     if manifest && res.status() == StatusCode::NOT_FOUND {
-        return StatusCode::NO_CONTENT.into_response();
+        let mut empty = StatusCode::NO_CONTENT.into_response();
+        empty
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return empty;
     }
-    res
-}
-
-async fn cache_forever(mut res: Response) -> Response {
     if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
-        res.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(ASSETS_CACHE),
-        );
+        let cache = if manifest {
+            MANIFEST_CACHE
+        } else {
+            ASSETS_CACHE
+        };
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     }
     res
 }
@@ -547,7 +605,9 @@ struct Api {
     origin: Option<Arc<String>>,
     official_server: Option<Arc<crate::official_host::Host>>,
     native_web_dir: Option<std::path::PathBuf>,
-    online_cards: Arc<crate::online::OnlineCards>,
+    cards_json: Bytes,
+    cards_etag: HeaderValue,
+    started: u64,
 }
 
 pub(crate) struct Error {
@@ -589,7 +649,9 @@ impl From<HubError> for Error {
             HubError::BadToken(_) => StatusCode::UNAUTHORIZED,
             HubError::Forbidden(_) => StatusCode::FORBIDDEN,
             HubError::Conflict(_) => StatusCode::CONFLICT,
-            HubError::Busy(_) | HubError::Unsaved(_) => StatusCode::SERVICE_UNAVAILABLE,
+            HubError::Busy(_) | HubError::Unsaved(_) | HubError::Indeterminate(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             HubError::Answer(AnswerError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             HubError::Answer(_) => StatusCode::CONFLICT,
             HubError::Engine(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -680,6 +742,18 @@ pub(crate) fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Api {
+    /// Prices the usage in a page of a transcript, or leaves it out.
+    async fn price(&self, page: &mut dominion_protocol::transcript::TranscriptPage, usage: bool) {
+        if !usage {
+            for entry in &mut page.entries {
+                entry.activity.usage = Default::default();
+            }
+        } else if (page.entries.iter()).any(|e| !e.activity.usage.samples.is_empty()) {
+            self.arena.refresh_prices().await;
+            self.arena.prices.snapshot().price(page);
+        }
+    }
+
     /// The session token or API key a request carries.
     fn credential<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         bearer(headers).or_else(|| cookie(headers))
@@ -772,17 +846,17 @@ fn peer(Peer(addr): Peer) -> Option<SocketAddr> {
     addr
 }
 
-/// Runs password hashing off the async threads.
+/// Run a complete synchronous request, including admission and reads of the result.
+async fn game<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    crate::blocking::run(f)
+        .await
+        .map_err(|_| Error::new(StatusCode::INTERNAL_SERVER_ERROR, "the server failed"))?
+}
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> arena::Result<T> + Send + 'static,
 ) -> Result<T> {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(result) => Ok(result?),
-        Err(_) => Err(Error::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the server failed",
-        )),
-    }
+    game(move || Ok(f()?)).await
 }
 
 fn kind_name(kind: Kind) -> &'static str {
@@ -824,6 +898,7 @@ pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> Card
         kingdom: d.kingdom,
         basic: d.basic,
         removed: d.removed,
+        unimplemented: d.unimplemented,
         pile: d.pile.map(|p| p.name().into()),
         text: d.text.into(),
         online_text: online.texts.get(card.name()).cloned(),
@@ -831,13 +906,40 @@ pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> Card
     }
 }
 
-async fn cards(State(api): State<Api>) -> axum::Json<Vec<CardInfo>> {
-    axum::Json(
-        Card::ALL
-            .iter()
-            .map(|&c| card_info(c, &api.online_cards))
-            .collect(),
+async fn presets() -> axum::Json<Vec<dominion_protocol::lobby::FeaturedPreset>> {
+    axum::Json(crate::presets::presets())
+}
+
+async fn cards(State(api): State<Api>, headers: HeaderMap) -> Response {
+    let cache = (
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=60"),
+    );
+    let etag = (header::ETAG, api.cards_etag.clone());
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            let wanted = api.cards_etag.to_str().unwrap_or("");
+            v.trim() == "*"
+                || v.split(',')
+                    .any(|tag| tag.trim().trim_start_matches("W/") == wanted)
+        })
+    {
+        return (StatusCode::NOT_MODIFIED, [cache, etag]).into_response();
+    }
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            cache,
+            etag,
+        ],
+        api.cards_json.clone(),
     )
+        .into_response()
 }
 
 fn web_settings(api: &Api, ident: Option<&Ident>) -> WebSettings {
@@ -854,6 +956,14 @@ fn web_settings(api: &Api, ident: Option<&Ident>) -> WebSettings {
 
 async fn settings(State(api): State<Api>, headers: HeaderMap) -> axum::Json<WebSettings> {
     axum::Json(web_settings(&api, api.ident(&headers).as_ref()))
+}
+
+async fn version(State(api): State<Api>) -> axum::Json<ServerVersion> {
+    axum::Json(ServerVersion {
+        commit: env!("DOMINION_COMMIT").into(),
+        commit_time: env!("DOMINION_COMMIT_TIME").into(),
+        started: api.started,
+    })
 }
 
 /// Replaces the asker's Banned cards list.
@@ -894,7 +1004,9 @@ async fn list(
     q: Queried<GamesQuery>,
 ) -> Json<Vec<dominion_protocol::api::GameSummary>> {
     let q = query(q)?;
-    Ok(axum::Json(api.hub.list_of(q.id.as_deref(), q.running)))
+    Ok(axum::Json(
+        blocking(move || Ok(api.hub.list_of(q.id.as_deref(), q.running))).await?,
+    ))
 }
 
 async fn create(
@@ -903,10 +1015,13 @@ async fn create(
     headers: HeaderMap,
     req: Bytes,
 ) -> Result<impl IntoResponse> {
-    let req: NewGame = body(&req)?;
-    api.arena.may_create(api.ip(&headers, peer(info)))?;
-    let created = api.arena.create_game(api.ident(&headers).as_ref(), &req)?;
-    Ok((StatusCode::CREATED, axum::Json(created)))
+    game(move || {
+        let req: NewGame = body(&req)?;
+        api.arena.may_create(api.ip(&headers, peer(info)))?;
+        let created = api.arena.create_game(api.ident(&headers).as_ref(), &req)?;
+        Ok((StatusCode::CREATED, axum::Json(created)))
+    })
+    .await
 }
 
 async fn deal(State(api): State<Api>, info: Peer, headers: HeaderMap, req: Bytes) -> Json<Dealt> {
@@ -916,15 +1031,18 @@ async fn deal(State(api): State<Api>, info: Peer, headers: HeaderMap, req: Bytes
 }
 
 async fn seat(State(api): State<Api>, headers: HeaderMap) -> Json<SeatInfo> {
-    let unknown = || Error::new(StatusCode::UNAUTHORIZED, "unknown seat token");
-    let token = bearer(&headers)
-        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "missing seat token"))?;
-    let seat = api.hub.find(token).map_err(|_| unknown())?;
-    Ok(axum::Json(SeatInfo {
-        name: api.hub.seat_name(&seat)?,
-        game_id: seat.game,
-        seat: seat.seat.0,
-    }))
+    game(move || {
+        let unknown = || Error::new(StatusCode::UNAUTHORIZED, "unknown seat token");
+        let token = bearer(&headers)
+            .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "missing seat token"))?;
+        let seat = api.hub.find(token).map_err(|_| unknown())?;
+        Ok(axum::Json(SeatInfo {
+            name: api.hub.seat_name(&seat)?,
+            game_id: seat.game,
+            seat: seat.seat.0,
+        }))
+    })
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -978,8 +1096,11 @@ async fn model_seats(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Json<Vec<dominion_protocol::api::ModelSeat>> {
-    let (who, standing) = model_access(&api, &id, &headers)?;
-    shared_seats(&api, &id, &who, standing)
+    game(move || {
+        let (who, standing) = model_access(&api, &id, &headers)?;
+        shared_seats(&api, &id, &who, standing)
+    })
+    .await
 }
 
 async fn model_action(
@@ -988,20 +1109,21 @@ async fn model_action(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Json<Vec<dominion_protocol::api::ModelSeat>> {
-    use dominion_protocol::api::{ModelAction, ModelRequest};
-    let (who, standing) = model_access(&api, &id, &headers)?;
-    let req: ModelRequest = body(&bytes)?;
-    match &req.action {
-        ModelAction::Attach { agent, options } => {
-            let (arena, who, id, agent) =
-                (api.arena.clone(), who.clone(), id.clone(), agent.clone());
-            let (seat, options) = (req.seat, *options);
-            blocking(move || arena.attach_model(&who, &id, seat, &agent, options)).await?;
+    game(move || {
+        use dominion_protocol::api::{ModelAction, ModelRequest};
+        let (who, standing) = model_access(&api, &id, &headers)?;
+        let req: ModelRequest = body(&bytes)?;
+        match &req.action {
+            ModelAction::Attach { agent, options } => {
+                api.arena
+                    .attach_model(&who, &id, req.seat, agent, *options)?;
+            }
+            ModelAction::Detach => api.arena.detach_model(&who, &id, req.seat)?,
+            _ => api.hub.model_action(&id, &who.user, standing, &req)?,
         }
-        ModelAction::Detach => api.arena.detach_model(&who, &id, req.seat)?,
-        _ => api.hub.model_action(&id, &who.user, standing, &req)?,
-    }
-    shared_seats(&api, &id, &who, standing)
+        shared_seats(&api, &id, &who, standing)
+    })
+    .await
 }
 
 async fn view(
@@ -1011,9 +1133,12 @@ async fn view(
     view_query: Queried<ViewQuery>,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let (view_query, seat_query) = (query(view_query)?, query(seat_query)?);
-    let seat = api.seat(&id, &headers, None, seat_query.seat)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, view_query.log_from)?))
+    game(move || {
+        let (view_query, seat_query) = (query(view_query)?, query(seat_query)?);
+        let seat = api.seat(&id, &headers, None, seat_query.seat)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, view_query.log_from)?))
+    })
+    .await
 }
 
 /// The game as someone watching sees it.
@@ -1023,37 +1148,36 @@ async fn watch(
     headers: HeaderMap,
     view_query: Queried<ViewQuery>,
 ) -> Json<SeatView> {
-    let ident = api.ident(&headers);
-    if let Some(ident) = &ident {
-        api.arena.touch(ident);
-    }
-    let view_query = query(view_query)?;
-    let from = view_query.log_from.unwrap_or(0);
-    if let Some(step) = view_query.step {
-        return Ok(axum::Json(api.hub.replay_view(
-            &id,
-            step,
-            from,
-            view_query.as_seat,
-        )?));
-    }
-    // Whoever holds a seat for its model plays it from that seat's view.
-    let held = (ident.as_ref())
-        .filter(|_| view_query.as_seat.is_some())
-        .and_then(|ident| api.hub.held_seat(&id, &ident.user, view_query.as_seat));
-    if let Some(seat) = held {
-        return Ok(axum::Json(api.hub.held_view(&id, seat, from)?));
-    }
-    let watched = api.hub.watch_view(&id, from, view_query.as_seat)?;
-    if watched.view.game.running
-        && ident.is_some_and(|ident| !api.hub.owned_in(&id, &ident.user).is_empty())
-    {
-        return Err(Error::new(
-            StatusCode::FORBIDDEN,
-            "players must use their seat view while the game is running",
-        ));
-    }
-    Ok(axum::Json(watched))
+    game(move || {
+        let ident = api.ident(&headers);
+        if let Some(ident) = &ident {
+            api.arena.touch(ident);
+        }
+        let view_query = query(view_query)?;
+        let from = view_query.log_from.unwrap_or(0);
+        if let Some(step) = view_query.step {
+            let view = api.hub.replay_view(&id, step, from, view_query.as_seat)?;
+            return Ok(axum::Json(view));
+        }
+        // Whoever holds a seat for its model plays it from that seat's view.
+        let held = (ident.as_ref())
+            .filter(|_| view_query.as_seat.is_some())
+            .and_then(|ident| api.hub.held_seat(&id, &ident.user, view_query.as_seat));
+        if let Some(seat) = held {
+            return Ok(axum::Json(api.hub.held_view(&id, seat, from)?));
+        }
+        let watched = api.hub.watch_view(&id, from, view_query.as_seat)?;
+        if watched.view.game.running
+            && ident.is_some_and(|ident| !api.hub.owned_in(&id, &ident.user).is_empty())
+        {
+            return Err(Error::new(
+                StatusCode::FORBIDDEN,
+                "players must use their seat view while the game is running",
+            ));
+        }
+        Ok(axum::Json(watched))
+    })
+    .await
 }
 
 async fn answer(
@@ -1063,30 +1187,33 @@ async fn answer(
     seat_query: Queried<SeatQuery>,
     req: Bytes,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    let req: AnswerRequest = body(&req)?;
-    let way = req
-        .way
-        .as_deref()
-        .map(WayChoice::parse)
-        .transpose()
-        .map_err(|e| Error::new(StatusCode::BAD_REQUEST, e))?;
-    match req.torturer_discard {
-        Some(cards) if way.is_none() => {
-            api.hub
-                .answer_torturer_discard(&seat, &req.answer, &cards)?
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        let req: AnswerRequest = body(&req)?;
+        let way = req
+            .way
+            .as_deref()
+            .map(WayChoice::parse)
+            .transpose()
+            .map_err(|e| Error::new(StatusCode::BAD_REQUEST, e))?;
+        match req.torturer_discard {
+            Some(cards) if way.is_none() => {
+                api.hub
+                    .answer_torturer_discard(&seat, &req.answer, &cards)?
+            }
+            Some(_) => {
+                return Err(Error::new(
+                    StatusCode::BAD_REQUEST,
+                    "a Torturer discard cannot specify a Way",
+                ));
+            }
+            None => {
+                api.hub.answer_with(&seat, &req.answer, way)?;
+            }
         }
-        Some(_) => {
-            return Err(Error::new(
-                StatusCode::BAD_REQUEST,
-                "a Torturer discard cannot specify a Way",
-            ));
-        }
-        None => {
-            api.hub.answer_with(&seat, &req.answer, way)?;
-        }
-    }
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 async fn resign(
@@ -1095,9 +1222,12 @@ async fn resign(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.resign(&seat, "resigned")?;
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.resign(&seat, "resigned")?;
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 /// Asks to take back the seat's last answer (or, with `logSeq`, the answer that led to
@@ -1110,10 +1240,13 @@ async fn undo(
     seat_query: Queried<SeatQuery>,
     req: Bytes,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    let ask: UndoAsk = body_or_default(&req)?;
-    api.hub.undo(&seat, ask.log_seq)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        let ask: UndoAsk = body_or_default(&req)?;
+        api.hub.undo(&seat, ask.log_seq)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    })
+    .await
 }
 
 async fn allow_undo(
@@ -1122,9 +1255,12 @@ async fn allow_undo(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.answer_undo(&seat, true)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.answer_undo(&seat, true)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, Some(0))?))
+    })
+    .await
 }
 
 async fn refuse_undo(
@@ -1133,9 +1269,12 @@ async fn refuse_undo(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.answer_undo(&seat, false)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.answer_undo(&seat, false)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 async fn cancel_undo(
@@ -1144,9 +1283,12 @@ async fn cancel_undo(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Json<SeatView> {
-    let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
-    api.hub.cancel_undo(&seat)?;
-    Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    game(move || {
+        let seat = api.seat(&id, &headers, None, query(seat_query)?.seat)?;
+        api.hub.cancel_undo(&seat)?;
+        Ok(axum::Json(api.hub.seat_view(&seat, None)?))
+    })
+    .await
 }
 
 #[derive(Default, Deserialize)]
@@ -1157,6 +1299,9 @@ struct TranscriptQuery {
     /// Only the entries the game's notes are worked out from.
     #[serde(default)]
     notes: bool,
+    /// Older clients reject additional transcript fields.
+    #[serde(default)]
+    usage: bool,
 }
 
 fn transcript_access(api: &Api, id: &str, headers: &HeaderMap, q: &SeatQuery) -> Result<()> {
@@ -1179,10 +1324,20 @@ async fn transcript(
     cursor: Queried<TranscriptQuery>,
     seat: Queried<SeatQuery>,
 ) -> Json<dominion_protocol::transcript::TranscriptPage> {
-    transcript_access(&api, &id, &headers, &query(seat)?)?;
-    let TranscriptQuery { after, notes } = query(cursor)?;
-    let arena = api.arena.clone();
-    let page = blocking(move || arena.transcript(&id, after, notes)).await?;
+    let TranscriptQuery {
+        after,
+        notes,
+        usage,
+    } = query(cursor)?;
+    let mut page = {
+        let api = api.clone();
+        game(move || {
+            transcript_access(&api, &id, &headers, &query(seat)?)?;
+            Ok(api.arena.transcript(&id, after, notes)?)
+        })
+        .await?
+    };
+    api.price(&mut page, usage && !notes).await;
     Ok(axum::Json(page))
 }
 
@@ -1192,16 +1347,18 @@ async fn publish_transcript(
     headers: HeaderMap,
     req: Bytes,
 ) -> Result<StatusCode> {
-    let seat = api.seat(&id, &headers, None, None)?;
-    let inputs = crate::arena::uploaded(&req).map_err(|e| {
-        Error::new(
-            StatusCode::BAD_REQUEST,
-            format!("invalid request body: {e}"),
-        )
-    })?;
-    let arena = api.arena.clone();
-    blocking(move || arena.append_transcript(&seat, inputs)).await?;
-    Ok(StatusCode::NO_CONTENT)
+    game(move || {
+        let seat = api.seat(&id, &headers, None, None)?;
+        let inputs = crate::arena::uploaded(&req).map_err(|e| {
+            Error::new(
+                StatusCode::BAD_REQUEST,
+                format!("invalid request body: {e}"),
+            )
+        })?;
+        api.arena.append_transcript(&seat, inputs)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 async fn transcript_events(
@@ -1210,17 +1367,20 @@ async fn transcript_events(
     headers: HeaderMap,
     seat: Queried<SeatQuery>,
 ) -> Result<Events> {
-    transcript_access(&api, &id, &headers, &query(seat)?)?;
-    let changes = if crate::arena::is_official(&id) {
-        api.arena.official_transcript_changes()
-    } else {
-        api.hub.transcript_changes(&id)?
-    };
-    let (held, idle) = tokio::sync::watch::channel(0);
-    Ok(feed(&api, changes, idle, held, |version, _| Change {
-        version,
-        chat: 0,
-    }))
+    game(move || {
+        transcript_access(&api, &id, &headers, &query(seat)?)?;
+        let changes = if crate::arena::is_official(&id) {
+            api.arena.official_transcript_changes()
+        } else {
+            api.hub.transcript_changes(&id)?
+        };
+        let (held, idle) = tokio::sync::watch::channel(0);
+        Ok(feed(&api, changes, idle, held, |version, _| Change {
+            version,
+            chat: 0,
+        }))
+    })
+    .await
 }
 
 /// A finished game's recorded `dominion/events@1` stream, as written: for its seats, and
@@ -1231,23 +1391,25 @@ async fn recording(
     headers: HeaderMap,
     seat: Queried<SeatQuery>,
 ) -> Result<Response> {
-    let q = query(seat)?;
-    if api.seat(&id, &headers, q.token.as_deref(), q.seat).is_err() && !api.hub.meta(&id)?.watchable
-    {
-        return Err(Error::new(StatusCode::FORBIDDEN, "this game is private"));
-    }
-    let hub = api.hub.clone();
-    let name = id.clone();
-    let (encoding, bytes) = blocking(move || Ok(hub.recording(&name)?)).await?;
-    let file = format!("attachment; filename=\"{id}{}\"", encoding.suffix());
-    Ok((
-        [
-            (header::CONTENT_TYPE, encoding.media_type().to_string()),
-            (header::CONTENT_DISPOSITION, file),
-        ],
-        bytes,
-    )
-        .into_response())
+    game(move || {
+        let q = query(seat)?;
+        if api.seat(&id, &headers, q.token.as_deref(), q.seat).is_err()
+            && !api.hub.meta(&id)?.watchable
+        {
+            return Err(Error::new(StatusCode::FORBIDDEN, "this game is private"));
+        }
+        let (encoding, bytes) = api.hub.recording(&id)?;
+        let file = format!("attachment; filename=\"{id}{}\"", encoding.suffix());
+        Ok((
+            [
+                (header::CONTENT_TYPE, encoding.media_type().to_string()),
+                (header::CONTENT_DISPOSITION, file),
+            ],
+            bytes,
+        )
+            .into_response())
+    })
+    .await
 }
 
 /// Waits for either counter to change. Whether its sender is gone.
@@ -1303,34 +1465,37 @@ async fn events(
     headers: HeaderMap,
     seat_query: Queried<SeatQuery>,
 ) -> Result<Events> {
-    let q = query(seat_query)?;
-    let change = |version, chat| Change { version, chat };
-    let feed_of = |api: &Api| api.hub.subscribe(&id);
-    match api.seat(&id, &headers, q.token.as_deref(), q.seat) {
-        Ok(seat) => {
-            let held = api.hub.connect(&seat)?;
-            let f = feed_of(&api)?;
-            Ok(feed(&api, f.version, f.chat, held, change))
-        }
-        Err(refused) => {
-            let watchable = api.hub.meta(&id).is_ok_and(|m| m.watchable);
-            let holder = || {
-                let ident = api.ident(&headers)?;
-                api.hub.held_seat(&id, &ident.user, None)
-            };
-            if !watchable && holder().is_none() {
-                return Err(refused);
+    game(move || {
+        let q = query(seat_query)?;
+        let change = |version, chat| Change { version, chat };
+        let feed_of = |api: &Api| api.hub.subscribe(&id);
+        match api.seat(&id, &headers, q.token.as_deref(), q.seat) {
+            Ok(seat) => {
+                let held = api.hub.connect(&seat)?;
+                let f = feed_of(&api)?;
+                Ok(feed(&api, f.version, f.chat, held, change))
             }
-            let ident = api.ident(&headers);
-            let watching = api
-                .hub
-                .watching(&id, ident.as_ref().map(|i| i.user.as_str()))?;
-            let attendance = ident.map(|ident| api.arena.attend(&ident));
-            let held = (watching, attendance);
-            let f = feed_of(&api)?;
-            Ok(feed(&api, f.version, f.chat, held, change))
+            Err(refused) => {
+                let watchable = api.hub.meta(&id).is_ok_and(|m| m.watchable);
+                let holder = || {
+                    let ident = api.ident(&headers)?;
+                    api.hub.held_seat(&id, &ident.user, None)
+                };
+                if !watchable && holder().is_none() {
+                    return Err(refused);
+                }
+                let ident = api.ident(&headers);
+                let watching = api
+                    .hub
+                    .watching(&id, ident.as_ref().map(|i| i.user.as_str()))?;
+                let attendance = ident.map(|ident| api.arena.attend(&ident));
+                let held = (watching, attendance);
+                let f = feed_of(&api)?;
+                Ok(feed(&api, f.version, f.chat, held, change))
+            }
         }
-    }
+    })
+    .await
 }
 
 fn with_session(api: &Api, me: Me, token: Option<String>, status: StatusCode) -> Response {
@@ -1441,9 +1606,12 @@ async fn avatar(State(api): State<Api>, Path(name): Path<String>) -> Result<Resp
 }
 
 async fn my_games(State(api): State<Api>, headers: HeaderMap) -> Json<Vec<MyGame>> {
-    let ident = api.signed_in(&headers)?;
-    let games = api.hub.seats_of(&ident.user, Duration::from_secs(3600));
-    Ok(axum::Json(games))
+    game(move || {
+        let ident = api.signed_in(&headers)?;
+        let games = api.hub.seats_of(&ident.user, Duration::from_secs(3600));
+        Ok(axum::Json(games))
+    })
+    .await
 }
 
 async fn new_bot(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {
@@ -1494,8 +1662,8 @@ async fn revoke_invite(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn lobby(State(api): State<Api>, headers: HeaderMap) -> axum::Json<Lobby> {
-    axum::Json(api.arena.lobby(api.ident(&headers).as_ref()))
+async fn lobby(State(api): State<Api>, headers: HeaderMap) -> Json<Lobby> {
+    game(move || Ok(axum::Json(api.arena.lobby(api.ident(&headers).as_ref())))).await
 }
 
 /// The lobby's change feed. While it is open, its account is connected.
@@ -1644,13 +1812,16 @@ async fn chat_log(
     headers: HeaderMap,
     chat_query: Queried<ChatQuery>,
 ) -> Json<ChatLog> {
-    let q = query(chat_query)?;
-    if let Some(game) = channel.strip_prefix("game-")
-        && !api.hub.meta(game)?.watchable
-    {
-        speaker(&api, game, &headers, &q)?;
-    }
-    Ok(axum::Json(api.arena.chat_log(&channel, q.after)))
+    game(move || {
+        let q = query(chat_query)?;
+        if let Some(game) = channel.strip_prefix("game-")
+            && !api.hub.meta(game)?.watchable
+        {
+            speaker(&api, game, &headers, &q)?;
+        }
+        Ok(axum::Json(api.arena.chat_log(&channel, q.after)))
+    })
+    .await
 }
 
 async fn say(
@@ -1660,39 +1831,166 @@ async fn say(
     chat_query: Queried<ChatQuery>,
     req: Bytes,
 ) -> Result<StatusCode> {
-    let q = query(chat_query)?;
-    let said: Say = body(&req)?;
-    match channel.strip_prefix("game-") {
-        None => api
-            .arena
-            .say(&api.signed_in(&headers)?, &channel, &said.text)?,
-        Some(game) => match speaker(&api, game, &headers, &q)? {
-            Speaker::Seat(seat) => {
-                let who = format!("{game}/{}", seat.seat.0);
-                let name = api.hub.seat_name(&seat)?;
-                (api.arena).say_in_game(game, &who, &name, ChatKind::Player, &said.text)?
-            }
-            Speaker::Watcher(ident) => {
-                let name = api.arena.name_of(&ident)?;
-                (api.arena).say_in_game(game, &ident.user, &name, ChatKind::Watcher, &said.text)?
-            }
-        },
-    }
-    Ok(StatusCode::NO_CONTENT)
+    game(move || {
+        let q = query(chat_query)?;
+        let said: Say = body(&req)?;
+        match channel.strip_prefix("game-") {
+            None => api
+                .arena
+                .say(&api.signed_in(&headers)?, &channel, &said.text)?,
+            Some(game) => match speaker(&api, game, &headers, &q)? {
+                Speaker::Seat(seat) => {
+                    let who = format!("{game}/{}", seat.seat.0);
+                    let name = api.hub.seat_name(&seat)?;
+                    (api.arena).say_in_game(game, &who, &name, ChatKind::Player, &said.text)?
+                }
+                Speaker::Watcher(ident) => {
+                    let name = api.arena.name_of(&ident)?;
+                    (api.arena).say_in_game(
+                        game,
+                        &ident.user,
+                        &name,
+                        ChatKind::Watcher,
+                        &said.text,
+                    )?
+                }
+            },
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 async fn profile(State(api): State<Api>, Path(name): Path<String>) -> Json<Profile> {
-    Ok(axum::Json(api.arena.profile(&name)?))
+    let arena = api.arena.clone();
+    Ok(axum::Json(blocking(move || arena.profile(&name)).await?))
 }
 
-#[derive(Deserialize, Default)]
-struct ListQuery {
-    limit: Option<usize>,
+async fn leaderboard(State(api): State<Api>, q: Queried<LeaderboardQuery>) -> Json<Leaderboard> {
+    let q = query(q)?;
+    let arena = api.arena.clone();
+    Ok(axum::Json(blocking(move || arena.leaderboard(&q)).await?))
 }
 
-async fn leaderboard(State(api): State<Api>, list: Queried<ListQuery>) -> Json<Leaderboard> {
-    let limit = query(list)?.limit.unwrap_or(50);
-    Ok(axum::Json(api.arena.leaderboard(limit)?))
+async fn set_leaderboard_visibility(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<StatusCode> {
+    let ident = api.signed_in(&headers)?;
+    let change: LeaderboardVisibility = body(&req)?;
+    blocking(move || api.arena.set_leaderboard_visibility(&ident, &change)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn series_list(State(api): State<Api>) -> Json<SeriesList> {
+    Ok(axum::Json(blocking(move || api.arena.series_list()).await?))
+}
+
+async fn series_leaderboard(State(api): State<Api>) -> Json<SeriesLeaderboard> {
+    Ok(axum::Json(
+        blocking(move || api.arena.series_leaderboard()).await?,
+    ))
+}
+
+async fn new_series(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {
+    let ident = api.signed_in(&headers)?;
+    let new: NewSeries = body(&req)?;
+    let series = blocking(move || api.arena.create_series(&ident, &new)).await?;
+    Ok((StatusCode::CREATED, axum::Json(series)).into_response())
+}
+
+async fn series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    game(move || {
+        let ident = api.ident(&headers);
+        Ok(axum::Json(api.arena.series(ident.as_ref(), &id)?))
+    })
+    .await
+}
+
+async fn cancel_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_series(&ident, &id)).await?,
+    ))
+}
+
+async fn void_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.void_series(&ident, &id)).await?,
+    ))
+}
+
+/// A feed of `change` events, one whenever any series changes.
+async fn series_events(State(api): State<Api>) -> Events {
+    let changes = api.arena.subscribe_series();
+    let (held, idle) = tokio::sync::watch::channel(0);
+    feed(&api, changes, idle, held, |version, _| Change {
+        version,
+        chat: 0,
+    })
+}
+
+/// What the coaches of a series said, a page at a time.
+async fn series_transcript(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    cursor: Queried<TranscriptQuery>,
+) -> Json<dominion_protocol::transcript::TranscriptPage> {
+    let TranscriptQuery { after, usage, .. } = query(cursor)?;
+    let arena = api.arena.clone();
+    let mut page = blocking(move || arena.series_transcript(&id, after)).await?;
+    api.price(&mut page, usage).await;
+    Ok(axum::Json(page))
+}
+
+async fn publish_coaching(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<StatusCode> {
+    let token = coach_token(&headers)?;
+    let inputs = crate::arena::uploaded(&req).map_err(|e| {
+        Error::new(
+            StatusCode::BAD_REQUEST,
+            format!("invalid request body: {e}"),
+        )
+    })?;
+    blocking(move || api.arena.append_coaching(&token, &inputs)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn coach_token(headers: &HeaderMap) -> Result<String> {
+    bearer(headers)
+        .map(String::from)
+        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "a coach's token is needed"))
+}
+
+/// A coach's tool, called with the token of its stage of a series.
+async fn coach_tool(
+    State(api): State<Api>,
+    Path(tool): Path<String>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<CoachReply> {
+    let token = coach_token(&headers)?;
+    let args: serde_json::Value = body_or_default(&req)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.coach_tool(&token, &tool, args)).await?,
+    ))
 }
 
 async fn opponents(
@@ -1700,13 +1998,113 @@ async fn opponents(
     Path(name): Path<String>,
     q: Queried<HeadToHeadQuery>,
 ) -> Json<HeadToHead> {
-    Ok(axum::Json(api.arena.head_to_head(&name, &query(q)?)?))
+    let q = query(q)?;
+    let arena = api.arena.clone();
+    Ok(axum::Json(
+        blocking(move || arena.head_to_head(&name, &q)).await?,
+    ))
 }
 
 async fn official_player(State(api): State<Api>, Path(name): Path<String>) -> Json<OfficialPlayer> {
-    Ok(axum::Json(api.arena.official_player(&name)?))
+    let arena = api.arena.clone();
+    Ok(axum::Json(
+        blocking(move || arena.official_player(&name)).await?,
+    ))
 }
 
 async fn history(State(api): State<Api>, q: Queried<HistoryQuery>) -> Json<History> {
-    Ok(axum::Json(api.arena.history(&query(q)?)?))
+    let q = query(q)?;
+    api.arena.refresh_prices().await;
+    let arena = api.arena.clone();
+    Ok(axum::Json(blocking(move || arena.history(&q)).await?))
+}
+
+/// JSON with fractions rounded to five places: finer than any stat is shown, and much
+/// smaller to send.
+struct StatsJson<T>(T);
+
+struct RoundFractions;
+
+impl serde_json::ser::Formatter for RoundFractions {
+    fn write_f64<W: ?Sized + std::io::Write>(&mut self, w: &mut W, v: f64) -> std::io::Result<()> {
+        serde_json::ser::CompactFormatter.write_f64(w, (v * 1e5).round() / 1e5)
+    }
+}
+
+impl<T: serde::Serialize> IntoResponse for StatsJson<T> {
+    fn into_response(self) -> Response {
+        let mut body = vec![];
+        let mut out = serde_json::Serializer::with_formatter(&mut body, RoundFractions);
+        match self.0.serialize(&mut out) {
+            Ok(()) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+            Err(e) => Error::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    }
+}
+
+async fn stats<T: Send + 'static>(
+    api: Api,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+    read: impl FnOnce(&Arena, &StatsQuery) -> crate::arena::Result<T> + Send + 'static,
+) -> Result<StatsJson<T>> {
+    api.arena.may_stats(api.ip(&headers, peer(info)))?;
+    let q = query(q)?;
+    api.arena.refresh_prices().await;
+    let arena = api.arena.clone();
+    Ok(StatsJson(blocking(move || read(&arena, &q)).await?))
+}
+
+async fn global_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<GlobalStats>> {
+    stats(api, info, headers, q, Arena::global_stats).await
+}
+
+async fn stats_summary(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<GlobalStats>> {
+    stats(api, info, headers, q, Arena::stats_summary).await
+}
+
+async fn card_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<Vec<CardStat>>> {
+    stats(api, info, headers, q, Arena::card_stats).await
+}
+
+async fn player_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<PlayerStats>> {
+    stats(api, info, headers, q, move |arena, q| {
+        arena.player_stats(&name, q)
+    })
+    .await
+}
+
+async fn official_player_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<PlayerStats>> {
+    stats(api, info, headers, q, move |arena, q| {
+        arena.official_player_stats(&name, q)
+    })
+    .await
 }

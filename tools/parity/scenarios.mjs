@@ -541,6 +541,16 @@ export const SCENARIOS = [
     steps: ['turns 8 Baker, Silver', 'act', 'pick Spend a Coffers'],
   },
   {
+    name: 'coffers-several',
+    about: 'several Coffers in the Buy phase: the counter spends one, our slider more (theirs has none)',
+    spec: { kingdom: ['Baker', 'Candlestick Maker', 'Village', 'Smithy', 'Market', 'Moat', 'Militia', 'Cellar', 'Festival', 'Laboratory'] },
+    steps: [
+      'turns 6 Baker, Silver',
+      (d) => d.until((x) => x.name === 'Alice' && x.view.you.tokens?.coffers > 2, ['Baker', 'Silver']),
+      'act',
+    ],
+  },
+  {
     name: 'debt-owed',
     about: 'Debt owed in the Buy phase: buying blocked until it is paid',
     spec: { kingdom: ['Engineer', 'City Quarter', 'Village', 'Smithy', 'Market', 'Moat', 'Militia', 'Cellar', 'Festival', 'Laboratory'] },
@@ -550,7 +560,7 @@ export const SCENARIOS = [
     name: 'debt-paid',
     about: 'Debt being paid off with $',
     spec: { kingdom: ['Engineer', 'City Quarter', 'Village', 'Smithy', 'Market', 'Moat', 'Militia', 'Cellar', 'Festival', 'Laboratory'] },
-    steps: ['turns 2 Silver', 'turn Engineer', 'turn Silver', 'act', 'pick Pay off', 'pick Pay off'],
+    steps: ['turns 2 Silver', 'turn Engineer', 'turn Silver', 'act', 'pick Pay off 2 Debt'],
   },
   {
     name: 'provinces-end',
@@ -648,6 +658,18 @@ export const SCENARIOS = [
       'villages',
       'turns 8 Skulk, Tormentor, Werewolf, Silver',
       (d) => d.until((x) => x.name === 'Alice' && x.view.turn.phase === 'action' && x.view.you?.states?.some((s) => s === 'Deluded' || s === 'Envious'), ['Gold', 'Skulk', 'Silver']),
+    ],
+  },
+  {
+    name: 'hex-received',
+    about: 'a Hex being received: Alice answers it while it is turned over',
+    spec: {
+      kingdom: ['Skulk', 'Cursed Village', 'Leprechaun', 'Werewolf', 'Tormentor', 'Village', 'Smithy', 'Market', 'Festival', 'Cellar'],
+    },
+    steps: [
+      'villages',
+      'turns 8 Skulk, Tormentor, Werewolf, Silver',
+      (d) => d.until((x) => x.name === 'Alice' && ['Poverty', 'Fear', 'Haunting'].includes(x.decision.source), ['Gold', 'Skulk', 'Silver'], { any: true }),
     ],
   },
   {

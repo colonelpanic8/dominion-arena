@@ -1,0 +1,42 @@
+# A blind first round on the board from oc-2026-final-g3.
+pause_before_play = true
+verification_seeds = [1, 2, 3]
+critique_focus = "Look for a shared quantity assumption. For each source of gains, buys or points that both plans treat as minor, compare skipping it, taking one, and building around many copies. Count what a single turn could score, then work backwards to the leanest deck that can actually do it. Consider how a contested pile changes the target."
+
+[researchers.sol]
+native = "codex"
+model = "gpt-6.2-sol"
+planning_effort = "high"
+effort = "medium"
+
+[researchers.opus]
+native = "claude"
+model = "claude-opus-5-5"
+planning_effort = "high"
+effort = "medium"
+
+[kingdom]
+cards = [
+  "Council Room", "Horn of Plenty", "Inn", "Patrol", "Upgrade",
+  "Overlord", "Forager", "Walled Village", "Golem", "Bandit Camp",
+]
+landscapes = ["Scrounge"]
+colonies = false
+shelters = false
+
+[participants]
+propose = ["sol", "opus"]
+critique = ["sol"]
+play = ["GPT-6.3-Astra Medium"]
+validate = ["GPT-6.3-Astra Medium"]
+
+[decision]
+mode = "dictator"
+decider = "opus"
+
+[budget]
+rounds = 1
+pairs_per_player_per_round = 1
+validation_pairs_per_player = 1
+max_games = 4
+max_research_calls = 8

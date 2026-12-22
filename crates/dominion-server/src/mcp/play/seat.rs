@@ -3,10 +3,13 @@
 //! is observed, answered and waited for ([`PlaySeat`]); what the tools check, return and
 //! say is here ([`Play`]), once for all of them.
 
+mod batch;
+
 use super::{LogParams, Presentation, StepParams, TurnsParams};
 use crate::hub::{PlayObservation, Seat};
-use dominion_agent::{AgentDecision, Answer, GlossaryEntry};
-use dominion_protocol::api::Aside;
+use crate::model_control::BesideState;
+use batch::Batch;
+use dominion_agent::{AgentDecision, Answer, Answered, GlossaryEntry, WayChoice};
 use rmcp::model::{CallToolResult, ContentBlock};
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -16,8 +19,8 @@ use std::time::Duration;
 /// tool call (Claude Code, Codex), so a wait with no timeout of its own returns first.
 pub const DEFAULT_WAIT_S: u64 = 45;
 
-/// How often `aside` looks for a new question while it waits.
-const ASIDE_POLL: Duration = Duration::from_millis(500);
+/// How often `aside` looks for a new question or prompt while it waits.
+const ASIDE_POLL: Duration = Duration::from_millis(200);
 
 /// Its errors are whole messages: where the contract gives one a code (`NO_GAME`,
 /// `REJECTED`, `REFUSED`) the backend puts it first.
@@ -26,8 +29,25 @@ pub(crate) trait PlaySeat {
     /// game for it.
     fn observe(&self) -> Result<Option<(Seat, PlayObservation)>, String>;
 
-    /// Answers the open decision. A refused answer changes nothing.
-    async fn answer(&self, answer: &Answer, expect: Option<&[String]>) -> Result<(), String>;
+    /// Answers the open decision, and with `way` the Way questions of the card it plays.
+    /// A refused answer changes nothing. Returns a line for the agent when its `way` went
+    /// unused.
+    async fn answer(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String>;
+
+    /// Answer once. Return an id only when the very next decision belongs to this seat.
+    /// None ends the batch, including when a relay cannot confirm the next decision.
+    async fn answer_and_next(
+        &self,
+        answer: &Answer,
+        expect: Option<&[String]>,
+        way: Option<WayChoice>,
+        timeout: Duration,
+    ) -> Result<(Answered, Option<String>), String>;
 
     /// Waits until the seat must decide, its game ends or `timeout` passes.
     async fn wait(&self, timeout: Duration) -> Result<(), String>;
@@ -41,7 +61,7 @@ pub(crate) trait PlaySeat {
     }
 
     /// Keeps what the seat's model wrote for the person holding the seat.
-    fn advise(&self, _text: &str) -> Result<(), String> {
+    fn advise(&self, _text: &str, _seen_prompts: Option<usize>) -> Result<(), String> {
         Err("REFUSED: nobody holds this seat for you to advise".into())
     }
 
@@ -51,9 +71,9 @@ pub(crate) trait PlaySeat {
         Err("REFUSED: this seat keeps no notes".into())
     }
 
-    /// What the seat's model was asked on the side, answered or not, for whatever runs
-    /// it: asking says it answers them.
-    fn asides(&self) -> Result<Vec<Aside>, String> {
+    /// What the seat's model was asked on the side and told at the table, for whatever
+    /// runs it: asking says it answers side questions.
+    fn asides(&self) -> Result<BesideState, String> {
         Err("REFUSED: this seat takes no questions on the side".into())
     }
 
@@ -225,7 +245,7 @@ async fn treasures_one_by_one(
             indices: Some(vec![index]),
             name: None,
         };
-        seat.answer(&answer, Some(&[card])).await?;
+        seat.answer(&answer, Some(&[card]), None).await?;
         seat.wait(Duration::from_secs(30)).await?;
         played += 1;
     }
@@ -268,9 +288,48 @@ pub(crate) struct Play<'a, S> {
     pub shown: &'a Mutex<Presentation>,
     pub clock_cues: bool,
     pub note_cues: bool,
+    pub prompts_seen: Option<usize>,
+}
+
+fn attach_prompts(result: &mut CallToolResult, prompts: &[String]) {
+    if !prompts.is_empty() {
+        result
+            .meta
+            .get_or_insert_with(Default::default)
+            .insert("dominion/modelPrompts".into(), serde_json::json!(prompts));
+    }
 }
 
 impl<S: PlaySeat> Play<'_, S> {
+    fn take_unseen_prompts(&self, seat: &Seat, prompts: &[String]) -> Vec<String> {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.take_unseen_prompts(seat, prompts, self.prompts_seen)
+    }
+
+    fn seen_prompt_count(&self, seat: &Seat) -> Option<usize> {
+        let shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.seen_prompt_count(seat, self.prompts_seen)
+    }
+
+    fn append_unseen_prompts(
+        &self,
+        result: &mut CallToolResult,
+        seat: &Seat,
+        observation: &PlayObservation,
+    ) {
+        let fresh = self.take_unseen_prompts(seat, &observation.prompts);
+        if fresh.is_empty() {
+            return;
+        }
+        let block = super::format_prompts(&fresh, observation.advising.is_some());
+        if let Some(ContentBlock::Text(t)) = result.content.last_mut() {
+            t.text.push('\n');
+            t.text.push_str(&block);
+        } else {
+            result.content.push(ContentBlock::text(block));
+        }
+        attach_prompts(result, &observation.prompts);
+    }
     /// Adds to `d`'s prompt, for its text only, what each window-closing option gives up.
     fn annotate(&self, d: &mut AgentDecision) -> Option<DecisionConsequence> {
         let names: BTreeSet<String> = (d.options.iter())
@@ -294,11 +353,15 @@ impl<S: PlaySeat> Play<'_, S> {
 
     /// The seat's view as a result: in full, or what changed since the session's last.
     pub fn observation(&self, full: bool) -> CallToolResult {
-        let (seat, mut observation) = match self.seat.observe() {
+        let (seat, observation) = match self.seat.observe() {
             Ok(Some(observed)) => observed,
             Ok(None) => return no_game(&self.seat.no_game()),
             Err(e) => return self.failure(e),
         };
+        self.present(seat, observation, full)
+    }
+
+    fn present(&self, seat: Seat, mut observation: PlayObservation, full: bool) -> CallToolResult {
         let mut value = serde_json::json!({"view": observation.view});
         if let Some(note) = observation
             .view
@@ -311,7 +374,13 @@ impl<S: PlaySeat> Play<'_, S> {
         let (text, glossary) = {
             let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
             shown.note_cues = self.note_cues;
-            shown.render(&seat, &observation, full, self.clock_cues)
+            shown.render_with_seen(
+                &seat,
+                &observation,
+                full,
+                self.clock_cues,
+                self.prompts_seen,
+            )
         };
         if let Some(clock) = &observation.clock {
             value["clock"] = serde_json::json!(clock);
@@ -323,12 +392,7 @@ impl<S: PlaySeat> Play<'_, S> {
             value["glossary"] = serde_json::json!(glossary);
         }
         let mut result = structured(value, text);
-        if !observation.prompts.is_empty() {
-            result.meta.get_or_insert_with(Default::default).insert(
-                "dominion/modelPrompts".into(),
-                serde_json::json!(observation.prompts),
-            );
-        }
+        attach_prompts(&mut result, &observation.prompts);
         result
     }
 
@@ -383,8 +447,8 @@ impl<S: PlaySeat> Play<'_, S> {
     }
 
     pub async fn step(&self, p: StepParams) -> CallToolResult {
-        let observation = match self.observed() {
-            Ok((_, observation)) => observation,
+        let (seat, observation) = match self.observed() {
+            Ok(observed) => observed,
             Err(e) => return e,
         };
         let Some(d) = &observation.view.decision else {
@@ -399,6 +463,10 @@ impl<S: PlaySeat> Play<'_, S> {
         if let Err(e) = super::validate_expect(d, &p) {
             return self.rejected(e);
         }
+        let way = match p.way.as_deref().map(WayChoice::parse).transpose() {
+            Ok(way) => way,
+            Err(e) => return self.rejected(e),
+        };
         let indices: Result<Option<Vec<u32>>, _> = (p.indices.as_ref())
             .map(|indices| indices.iter().map(|i| u32::try_from(*i)).collect())
             .transpose();
@@ -412,14 +480,49 @@ impl<S: PlaySeat> Play<'_, S> {
                 d.options.len()
             ));
         }
+        if !super::is_low_time(
+            &observation.view,
+            observation.clock.as_ref(),
+            observation.clock_info.as_ref(),
+        ) {
+            let fresh = self.take_unseen_prompts(&seat, &observation.prompts);
+            if !fresh.is_empty() {
+                let mut result = self.failure(format!(
+                    "STEER: new instruction arrived before your move was applied; your move was NOT taken. Read it and choose again for the open decision.\n{}",
+                    super::format_prompts(&fresh, observation.advising.is_some()),
+                ));
+                attach_prompts(&mut result, &observation.prompts);
+                return result;
+            }
+        }
         let answer = Answer {
             decision: p.decision,
             indices,
             name: p.name,
         };
-        if let Err(e) = self.seat.answer(&answer, p.expect.as_deref()).await {
-            return self.failure(e);
-        }
+        let mut batch = match Batch::prepare(
+            &seat,
+            &observation,
+            &answer,
+            p.then_play,
+            p.then,
+            p.timeout_s,
+        ) {
+            Ok(batch) => batch,
+            Err(reason) => return self.rejected(reason),
+        };
+        let submitted = match &mut batch {
+            Some(batch) => {
+                batch
+                    .submit(self.seat, &answer, p.expect.as_deref(), way)
+                    .await
+            }
+            None => self.seat.answer(&answer, p.expect.as_deref(), way).await,
+        };
+        let note = match submitted {
+            Ok(note) => note,
+            Err(e) => return self.failure(e),
+        };
         // What the answer said of the plan and the position is kept by the seat's
         // harness, from its arguments; here it only settles what to ask for next.
         let turn = &observation.view.turn;
@@ -428,7 +531,14 @@ impl<S: PlaySeat> Play<'_, S> {
             p.read.is_some() || p.standing.is_some(),
             turn.number.filter(|_| turn.your_turn),
         );
-        self.wait(p.timeout_s).await
+        let mut result = match batch {
+            Some(batch) => batch.finish(self).await,
+            None => self.wait(p.timeout_s).await,
+        };
+        if let Some(note) = note {
+            result.content.insert(0, ContentBlock::text(note));
+        }
+        result
     }
 
     pub async fn wait(&self, timeout_s: Option<u64>) -> CallToolResult {
@@ -441,8 +551,24 @@ impl<S: PlaySeat> Play<'_, S> {
     }
 
     /// Keeps the model's note for the person holding its seat, then waits like `wait`.
+    /// If the person sent another message since the model last observed the seat, refuses
+    /// with `STEER` and delivers the new message so the model revises its note.
     pub async fn advise(&self, text: &str, timeout_s: Option<u64>) -> CallToolResult {
-        match self.seat.advise(text) {
+        let seen = if let Ok(Some((seat, observation))) = self.seat.observe() {
+            let fresh = self.take_unseen_prompts(&seat, &observation.prompts);
+            if !fresh.is_empty() {
+                let mut result = failure(format!(
+                    "STEER: the person sent another message before your note was posted; your note was NOT posted. Read it and call advise again addressing everything they said.\n{}",
+                    super::format_prompts(&fresh, true),
+                ));
+                attach_prompts(&mut result, &observation.prompts);
+                return result;
+            }
+            self.seen_prompt_count(&seat)
+        } else {
+            None
+        };
+        match self.seat.advise(text, seen) {
             Ok(()) => self.wait(timeout_s).await,
             Err(e) => self.failure(e),
         }
@@ -457,7 +583,8 @@ impl<S: PlaySeat> Play<'_, S> {
     }
 
     /// Keeps the answer `p` carries, if any, then waits for a question on the side that
-    /// has none, or for `timeout_s`. Shows the seat nothing.
+    /// has none (with `after`: one with `id > after`), or for a prompt past `after_prompt`,
+    /// or for `timeout_s`. Shows the seat nothing.
     pub async fn aside(&self, p: &super::AsideParams) -> CallToolResult {
         if let (Some(id), Some(text)) = (p.id, &p.text)
             && let Err(e) = self.seat.answer_aside(id, text, p.suggest.as_deref())
@@ -468,30 +595,49 @@ impl<S: PlaySeat> Play<'_, S> {
             Duration::from_secs(p.timeout_s.unwrap_or(DEFAULT_WAIT_S)).min(crate::mcp::MAX_WAIT);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let asides = match self.seat.asides() {
-                Ok(asides) => asides,
+            let state = match self.seat.asides() {
+                Ok(state) => state,
                 Err(e) => return failure(e),
             };
-            let open = asides.iter().filter(|a| a.answer.is_none()).count();
-            if open > 0 || tokio::time::Instant::now() >= deadline {
-                let text = format!("ASIDES {} asked, {open} to answer", asides.len());
-                return structured(serde_json::json!({"asides": asides}), text);
+            let open = state.asides.iter().filter(|a| a.is_open()).count();
+            let has_aside = match p.after {
+                Some(after) => state.asides.iter().any(|a| a.is_open() && a.id > after),
+                None => open > 0,
+            };
+            let has_prompt = p.after_prompt.is_some_and(|n| state.prompts.len() > n);
+            if has_aside || has_prompt || tokio::time::Instant::now() >= deadline {
+                let text = format!("ASIDES {} asked, {open} to answer", state.asides.len());
+                return structured(
+                    serde_json::json!({
+                        "asides": state.asides,
+                        "prompts": state.prompts,
+                        "advising": state.advising,
+                    }),
+                    text,
+                );
             }
             tokio::time::sleep(ASIDE_POLL).await;
         }
     }
 
     pub fn cards(&self, names: &[String]) -> CallToolResult {
-        glossary_result(self.seat.cards(names))
+        let mut result = glossary_result(self.seat.cards(names));
+        if result.is_error != Some(true)
+            && let Ok(Some((seat, observation))) = self.seat.observe()
+        {
+            self.append_unseen_prompts(&mut result, &seat, &observation);
+        }
+        result
     }
 
     pub fn log(&self, p: &LogParams) -> CallToolResult {
-        let observation = match self.observed() {
-            Ok((_, observation)) => observation,
+        let (seat, observation) = match self.observed() {
+            Ok(observed) => observed,
             Err(e) => return e,
         };
-        let mut entries: Vec<_> = (observation.log.into_iter())
+        let mut entries: Vec<_> = (observation.log.iter())
             .filter(|e| p.after.is_none_or(|seq| e.seq > seq))
+            .cloned()
             .collect();
         entries.drain(
             ..entries
@@ -501,15 +647,17 @@ impl<S: PlaySeat> Play<'_, S> {
         let lines: Vec<_> = (entries.iter())
             .map(|e| format!("  {}: {}", e.seq, e.text))
             .collect();
-        structured(
+        let mut result = structured(
             serde_json::json!({"log": entries}),
             format!("LOG\n{}", lines.join("\n")),
-        )
+        );
+        self.append_unseen_prompts(&mut result, &seat, &observation);
+        result
     }
 
     pub fn turns(&self, p: &TurnsParams) -> CallToolResult {
-        let observation = match self.observed() {
-            Ok((_, observation)) => observation,
+        let (seat, observation) = match self.observed() {
+            Ok(observed) => observed,
             Err(e) => return e,
         };
         let names = dominion_agent::turns::names(&observation.view);
@@ -525,13 +673,32 @@ impl<S: PlaySeat> Play<'_, S> {
                 v
             })
             .collect();
-        structured(
+        let mut result = structured(
             serde_json::json!({"turns": json}),
             super::turns_text(&turns, p.detail),
-        )
+        );
+        self.append_unseen_prompts(&mut result, &seat, &observation);
+        result
     }
 
     pub async fn play_treasures(&self, decision: &str) -> CallToolResult {
+        if let Ok(Some((seat, observation))) = self.seat.observe()
+            && !super::is_low_time(
+                &observation.view,
+                observation.clock.as_ref(),
+                observation.clock_info.as_ref(),
+            )
+        {
+            let fresh = self.take_unseen_prompts(&seat, &observation.prompts);
+            if !fresh.is_empty() {
+                let mut result = self.failure(format!(
+                    "STEER: new instruction arrived before your move was applied; your move was NOT taken. Read it and choose again for the open decision.\n{}",
+                    super::format_prompts(&fresh, observation.advising.is_some()),
+                ));
+                attach_prompts(&mut result, &observation.prompts);
+                return result;
+            }
+        }
         match self.seat.play_treasures(decision).await {
             Ok(played) => {
                 let mut result = self.observation(false);
@@ -579,6 +746,7 @@ mod tests {
             min: None,
             max: None,
             groups: vec![],
+            alternatives: vec![],
             options,
         }
     }

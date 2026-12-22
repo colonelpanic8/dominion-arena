@@ -32,9 +32,10 @@ pub(crate) trait SetRules {
     /// Adds this set's triggered abilities that respond to `occ`.
     fn triggers(g: &Game, occ: &Occasion, out: &mut Vec<Trigger>) {}
 
-    /// Applies this set's cost modifiers to `card` (the physical `id`, if any). Not asked
-    /// about landscapes: an Event or a Project costs what it says.
-    fn modify_cost(g: &Game, card: Card, id: Option<CardId>, cost: &mut Cost) {}
+    /// Coin discounts stack. The engine floors the sum against the printed cost once.
+    fn discount(g: &Game, card: Card, id: Option<CardId>) -> usize {
+        0
+    }
 
     /// A cost `card` has instead of its printed cost and every modifier (Wayfarer).
     fn fixed_cost(g: &Game, card: Card, id: Option<CardId>) -> Option<Cost> {
@@ -60,12 +61,20 @@ pub(crate) trait SetRules {
     /// [`CardFrame::hold`] defers the step's flow until after a frame it calls instead.
     fn after_step(g: &mut Game, f: &mut CardFrame, before: &Step, flow: &mut Flow) {}
 
-    /// Applies this set's type-changing effects to a card named `card`. Types depend on
-    /// what a card is, never on which copy it is or where.
-    fn modify_types(g: &Game, card: Card, types: &mut Types) {}
+    /// Grant types from the previous round's types. Grants must be monotone:
+    /// a type becoming present cannot invalidate another grant.
+    fn grant_types(g: &Game, card: Card, types: Types) -> Types {
+        Types::empty()
+    }
 
-    /// Changes the vanilla bonuses `p` gets from following `id`'s own instructions.
-    fn modify_bonus(g: &Game, p: PlayerId, id: CardId, bonus: &mut Bonus) {}
+    fn extra_coins(g: &Game, p: PlayerId, card: Card) -> u32 {
+        0
+    }
+
+    /// A replacement for the Treasure's value (Envious).
+    fn coin_value(g: &Game, p: PlayerId, card: Card) -> Option<u32> {
+        None
+    }
 
     /// How many more times a play of `id` by `p` follows its instructions (Reckless).
     fn extra_runs(g: &Game, p: PlayerId, id: CardId) -> u32 {
@@ -109,6 +118,29 @@ pub(crate) trait SetRules {
     /// The tokens on the card whose effect `l` (of this set's card) is, if it keeps any
     /// (Garrison's): the players see them, and the log tallies them.
     fn lasting_tokens(l: &Lasting) -> Option<u32> {
+        None
+    }
+
+    /// Reconstructs a lasting effect observed in an external view (`spec`), given an
+    /// unclaimed `source` copy of `spec.card` in `spec.owner`'s `in_play` and unclaimed
+    /// `set_aside` cards matching `spec.cards`. Returns `None` if unsupported.
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<ReconstructedLasting> {
+        None
+    }
+
+    /// Infers a simple `Until::EndOfTurn` lasting effect from an `in_play` copy of `card`
+    /// on the active player's turn when a view producer omits EndOfTurn lastings.
+    fn infer_turn_lasting(
+        g: &Game,
+        card: Card,
+        owner: PlayerId,
+        source: CardId,
+    ) -> Option<ReconstructedLasting> {
         None
     }
 
@@ -183,6 +215,81 @@ pub(crate) struct Bonus {
     pub potions: u32,
 }
 
+/// A lasting effect reconstructed from an external view by its set's [`SetRules`].
+#[derive(Clone, Debug)]
+pub(crate) struct ReconstructedLasting {
+    pub until: Until,
+    /// Keep the claimed `source` copy of `card` in `owner`'s `in_play` (Duration card).
+    pub keeps_source: bool,
+    /// Cards held in `owner`'s `set_aside` for this effect (`Lasting::holds`).
+    pub holds: Vec<CardId>,
+    /// Whether `holds` are face-up (publicly visible in `set_aside`, e.g. Blockade, Cargo Ship).
+    pub face_up_holds: bool,
+    pub data: Scratch,
+}
+
+impl ReconstructedLasting {
+    pub(crate) fn duration(data: Scratch) -> Self {
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: vec![],
+            face_up_holds: false,
+            data,
+        }
+    }
+
+    pub(crate) fn duration_pick(card: CardId, mut data: Scratch) -> Self {
+        data.pick = Some(card);
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: vec![card],
+            face_up_holds: false,
+            data,
+        }
+    }
+
+    pub(crate) fn duration_pick_face_up(card: CardId, mut data: Scratch) -> Self {
+        data.pick = Some(card);
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: vec![card],
+            face_up_holds: true,
+            data,
+        }
+    }
+
+    pub(crate) fn duration_cards(cards: Vec<CardId>, mut data: Scratch) -> Self {
+        data.cards = cards.clone();
+        Self {
+            until: Until::Removed,
+            keeps_source: true,
+            holds: cards,
+            face_up_holds: false,
+            data,
+        }
+    }
+
+    pub(crate) fn end_of_turn(data: Scratch) -> Self {
+        Self {
+            until: Until::EndOfTurn,
+            keeps_source: false,
+            holds: vec![],
+            face_up_holds: false,
+            data,
+        }
+    }
+}
+
+/// Bitmask of all seats other than `owner`, for attack Duration target masks.
+pub(crate) fn others_mask(g: &Game, owner: PlayerId) -> i32 {
+    (0..g.num_players())
+        .filter(|&i| i != owner.index())
+        .fold(0, |m, i| m | (1 << i))
+}
+
 macro_rules! sets {
     ($($set:ident => $module:ident,)*) => {
         $(pub(crate) mod $module;)*
@@ -223,8 +330,9 @@ macro_rules! sets {
             $(<$module::Rules as SetRules>::triggers(g, occ, out);)*
         }
 
-        pub(crate) fn modify_cost(g: &Game, card: Card, id: Option<CardId>, cost: &mut Cost) {
-            $(<$module::Rules as SetRules>::modify_cost(g, card, id, cost);)*
+        pub(crate) fn discount(g: &Game, card: Card, id: Option<CardId>) -> u8 {
+            let total = 0 $(+ <$module::Rules as SetRules>::discount(g, card, id))*;
+            total.min(u8::MAX as usize) as u8
         }
 
         pub(crate) fn fixed_cost(g: &Game, card: Card, id: Option<CardId>) -> Option<Cost> {
@@ -239,12 +347,23 @@ macro_rules! sets {
             true $(&& <$module::Rules as SetRules>::can_use_way(g, id, way))*
         }
 
-        pub(crate) fn modify_types(g: &Game, card: Card, types: &mut Types) {
-            $(<$module::Rules as SetRules>::modify_types(g, card, types);)*
+        pub(crate) fn card_types(g: &Game, card: Card) -> Types {
+            let mut types = card.types();
+            loop {
+                // All sets see the same input. Charlatan can make a Curse a Treasure,
+                // which then qualifies for Enlightenment regardless of set order.
+                let next = types $(| <$module::Rules as SetRules>::grant_types(g, card, types))*;
+                if next == types {
+                    return types;
+                }
+                types = next;
+            }
         }
 
         pub(crate) fn modify_bonus(g: &Game, p: PlayerId, id: CardId, bonus: &mut Bonus) {
-            $(<$module::Rules as SetRules>::modify_bonus(g, p, id, bonus);)*
+            let card = g.card(id);
+            bonus.coins = None$(.or_else(|| <$module::Rules as SetRules>::coin_value(g, p, card)))*
+                .unwrap_or_else(|| bonus.coins $(+ <$module::Rules as SetRules>::extra_coins(g, p, card))*);
         }
 
         pub(crate) fn extra_runs(g: &Game, p: PlayerId, id: CardId) -> u32 {
@@ -298,6 +417,28 @@ macro_rules! sets {
         pub(crate) fn lasting_tokens(l: &Lasting) -> Option<u32> {
             match l.card.set() {
                 $(Set::$set => <$module::Rules as SetRules>::lasting_tokens(l),)*
+            }
+        }
+
+        pub(crate) fn reconstruct_lasting(
+            g: &Game,
+            spec: &crate::position::LastingSpec,
+            source: Option<CardId>,
+            set_aside: &[CardId],
+        ) -> Option<ReconstructedLasting> {
+            match spec.card.set() {
+                $(Set::$set => <$module::Rules as SetRules>::reconstruct_lasting(g, spec, source, set_aside),)*
+            }
+        }
+
+        pub(crate) fn infer_turn_lasting(
+            g: &Game,
+            card: Card,
+            owner: PlayerId,
+            source: CardId,
+        ) -> Option<ReconstructedLasting> {
+            match card.set() {
+                $(Set::$set => <$module::Rules as SetRules>::infer_turn_lasting(g, card, owner, source),)*
             }
         }
 
@@ -368,6 +509,11 @@ sets! {
     RisingSun => rising_sun,
     Arcana => arcana,
     Promos => promos,
+}
+
+/// How many cards a hand is ([`Game::hand_size`]).
+pub(crate) fn hand_size(g: &Game) -> usize {
+    arcana::hand_size(g)
 }
 
 /// The turn player's Duration effects (from [`CardFrame::add_duration`]), if `occ` is a

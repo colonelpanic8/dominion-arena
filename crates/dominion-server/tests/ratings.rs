@@ -27,7 +27,7 @@ fn every_dealable_card_has_a_rating() {
         for card in set {
             let landscape = (card["types"].as_array().into_iter().flatten())
                 .any(|t| LANDSCAPES.contains(&t.as_str().unwrap_or("")));
-            // Arcana is unreleased and unrated; removed cards aren't dealt at random, and
+            // Arcana is unreleased and unrated; removed cards aren't dealt unless asked for, and
             // the sheet rates only some of them.
             let dealt = (card["kingdom"] == true || landscape)
                 && card["unimplemented"] != true

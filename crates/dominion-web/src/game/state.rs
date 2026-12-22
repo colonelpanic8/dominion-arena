@@ -21,6 +21,8 @@ pub struct GameState {
     pub table: dominion_protocol::api::TableExtras,
     /// Every log entry from seq 0, without gaps.
     pub log: Vec<LogEntry>,
+    /// Bumped whenever `log` changes (entries appended, cleared or rewritten).
+    pub log_gen: u64,
     /// The server's count of undone answers the log was read under.
     pub undos: u64,
     /// The seat may ask to take back its last answer, as of `version`.
@@ -119,18 +121,30 @@ impl GameState {
         self.log.last().map_or(0, |e| e.seq + 1)
     }
 
+    pub fn reset(&mut self) {
+        *self = Self {
+            log_gen: self.log_gen + 1,
+            ..Self::default()
+        };
+    }
+
     /// Appends entries in order, skipping those already held. Stops at a gap rather
     /// than leave one, returning false.
     pub fn merge_log(&mut self, entries: &[LogEntry]) -> bool {
-        for e in entries {
-            let next = self.log_from();
-            if e.seq < next {
+        let mut next = self.log_from();
+        let before = next;
+        for entry in entries {
+            if entry.seq < next {
                 continue;
             }
-            if e.seq > next {
+            if entry.seq > next {
                 return false;
             }
-            self.log.push(e.clone());
+            if next == before {
+                self.log_gen += 1;
+            }
+            self.log.push(entry.clone());
+            next += 1;
         }
         true
     }
@@ -146,6 +160,7 @@ impl GameState {
                 return Applied::Restart;
             }
             self.log.clear();
+            self.log_gen += 1;
             self.undos = sv.undos;
         } else if self.view.is_none() {
             self.undos = sv.undos;
@@ -155,7 +170,10 @@ impl GameState {
         // A log from seq 0 is the whole log, which a server relaying dominion.games' may
         // have rewritten since.
         let complete = if newer && entries.first().is_some_and(|e| e.seq == 0) {
-            self.log.clone_from(entries);
+            if self.log != *entries {
+                self.log.clone_from(entries);
+                self.log_gen += 1;
+            }
             true
         } else {
             self.merge_log(entries)
@@ -194,8 +212,10 @@ impl GameState {
             && sv.undos == self.undos
             && sv.version >= self.version;
         if !continues {
+            let log_gen = self.log_gen + 1;
             *self = GameState {
                 server_ahead: self.server_ahead,
+                log_gen,
                 ..GameState::default()
             };
         }
@@ -213,6 +233,11 @@ impl GameState {
 
     /// Takes in such a view, which [`GameState::follows`] the game held.
     pub fn apply_tail(&mut self, mut sv: SeatView, tail: LogTail) {
+        if !sv.view.since_last_decision.is_empty()
+            || self.log.last().is_some_and(|e| e.seq >= tail.from)
+        {
+            self.log_gen += 1;
+        }
         let mut log = std::mem::take(&mut self.log);
         tail.join(&mut log, std::mem::take(&mut sv.view.since_last_decision));
         self.apply(sv);

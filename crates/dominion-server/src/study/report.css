@@ -1,0 +1,22 @@
+body { background:var(--rail); color:var(--text); margin:0; font: 1rem/1.55 var(--ui) }
+main { max-width:58rem; margin:auto; padding:clamp(1rem,4vw,3rem); overflow-wrap:anywhere }
+header { border-top:3px solid var(--ember); padding-top:1rem }
+h1,h2 { font: 2rem var(--title); color:var(--gold-pale); margin:.6em 0 }
+h1 { font-size: clamp(2.2rem,6vw,3.6rem); margin:.2em 0 }
+h2 { border-bottom:1px solid var(--line); margin-top:1.6em; padding-bottom:.3em }
+h2::before { content:"◆ "; color: var(--ember); font-size:.65em }
+h3,h4,b { color:var(--gold-pale) }
+h3,h4,p { margin:.65em 0 }
+small,.muted { color:var(--text-soft) }
+small { text-transform:uppercase; font: bold .8rem var(--num); letter-spacing:.1em }
+article,section { margin:1em 0; border:1px solid var(--line-soft); padding:var(--inset); background:var(--panel-2); border-radius:var(--radius) }
+section { border-left:3px solid var(--ember) }
+details { border-top:1px solid var(--line-soft); margin-top:.5em }
+details details { margin-left:.9em }
+a { color:var(--gold); text-underline-offset:.2em }
+:target { outline:2px solid var(--gold); scroll-margin:1em }
+summary { cursor:pointer; padding:.5em 0; color:var(--gold) }
+summary:hover,summary:focus-visible { color:var(--text); text-decoration:underline }
+pre { background:var(--slate-deep); padding:1em; white-space:pre-wrap; font:.91rem/1.55 monospace; max-height:34rem; overflow:auto }
+.pass { color:var(--good) }
+.stop { color:var(--bad) }

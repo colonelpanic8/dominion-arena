@@ -3,61 +3,32 @@
 //! reading it and its ratings lookup, so it needs no sandbox: it runs nothing the model
 //! chooses. It signs in with Codex's ChatGPT login (`auth.json`) or an API key.
 
-use crate::archive::{Archive, call};
+use crate::archive::Archive;
 use crate::codex_usage::UsageLog;
-use crate::harness::Sandbox;
-use crate::house::Job;
 use crate::runner::AgentSpec;
+use crate::runner::direct::{
+    CANCELLED, Conversation, DEFAULT_KEEP_RESULTS, Direct, Next, Output, effort,
+    read_body_cancellable,
+};
 use crate::runner::provider::{PlayerOpening, Seat};
 use crate::usage::Tally;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
+const DEFAULT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const CHATGPT_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 const API_URL: &str = "https://api.openai.com/v1/responses";
 const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 /// Codex's OAuth client: refreshing its login keeps `auth.json` usable by Codex too.
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-/// Game results kept verbatim once the conversation has outgrown its limit; older ones
-/// are replaced by a note. Each replacing rewrites the provider's cached conversation,
-/// so it waits for the limit and then for a batch of results to replace.
-pub(crate) const DEFAULT_KEEP_RESULTS: usize = 60;
 const PRUNE_BATCH: usize = 20;
 /// The share of a model's context window a conversation may fill before then.
 const WINDOW_PERCENT: u64 = 60;
 /// The limit for a model whose window isn't known (an API key, or a model Codex's
 /// catalog doesn't list).
 const DEFAULT_CONTEXT_TOKENS: u64 = 160_000;
-/// Times the model may stop calling tools while the game still runs.
-pub(crate) const MAX_NUDGES: u32 = 3;
-
-pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never resign or ask a person for help.";
-pub(crate) const CLOCKED_BRIEF_NOTE: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears.";
-pub(crate) const PLAYBOOK: &str = "The Dominion playbook is open to you, read-only: its AGENTS.md follows. read_file reads its other files and card_ratings is its `python3 data/card-ratings.py` lookup. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan.";
-
-pub(crate) fn direct_instructions(
-    playbook: Option<&Path>,
-    clocked: bool,
-) -> Result<String, String> {
-    let mut instructions = BRIEF.to_string();
-    if let Some(dir) = playbook {
-        let agents = std::fs::read_to_string(dir.join("AGENTS.md"))
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
-        if clocked {
-            instructions.push_str("\n\nUse read_file for the Dominion playbook and card_ratings for its ratings lookup. ");
-            instructions.push_str(crate::harness::CLOCKED_OPENING);
-            crate::harness::append_live_guidance(&mut instructions, Some(dir))?;
-        } else {
-            instructions.push_str(&format!("\n\n{PLAYBOOK}"));
-        }
-        instructions.push_str(&format!("\n\n# AGENTS.md\n{agents}"));
-    } else if clocked {
-        instructions.push_str(&format!(" {CLOCKED_BRIEF_NOTE}"));
-    }
-    Ok(instructions)
-}
-
 enum Auth {
     ChatGpt { file: PathBuf },
     ApiKey(String),
@@ -113,11 +84,24 @@ impl Session {
 
     /// One model turn: its output items, and the usage it reports.
     async fn respond(&mut self, body: &Value) -> Result<(Vec<Value>, Value), String> {
+        self.respond_cancellable(body, &CancellationToken::new())
+            .await
+    }
+
+    /// One model turn, aborting promptly when `cancel` is triggered.
+    async fn respond_cancellable(
+        &mut self,
+        body: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<Value>, Value), String> {
         let mut refreshed = false;
         let mut delay = Duration::from_secs(2);
         let mut attempt = 0;
         let mut waited = Duration::ZERO;
         loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
             attempt += 1;
             let (url, headers) = match &self.auth {
                 Auth::ApiKey(key) => (API_URL, vec![("Authorization", format!("Bearer {key}"))]),
@@ -137,7 +121,11 @@ impl Session {
             };
             let agent = self.agent.clone();
             let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-            let reply = tokio::task::spawn_blocking(move || {
+            let blocking_cancel = cancel.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                if blocking_cancel.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
                 let mut request = agent
                     .post(url)
                     .header("Content-Type", "application/json")
@@ -149,19 +137,25 @@ impl Session {
                     .send(payload.as_slice())
                     .map_err(|e| e.to_string())?;
                 let status = reply.status().as_u16();
-                let text = reply
-                    .body_mut()
-                    .read_to_string()
-                    .map_err(|e| e.to_string())?;
+                let text =
+                    read_body_cancellable(reply.body_mut(), DEFAULT_BODY_LIMIT, &blocking_cancel)?;
                 Ok::<_, String>((status, text))
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+            });
+            let reply = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CANCELLED.into()),
+                res = handle => res.map_err(|e| e.to_string())?,
+            };
             let (status, text) = match reply {
                 Ok(reply) => reply,
+                Err(_) if cancel.is_cancelled() => return Err(CANCELLED.into()),
                 Err(e) if attempt < 5 => {
                     eprintln!("dominion agents: OpenAI request failed ({e}); retrying");
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(CANCELLED.into()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
                     delay *= 2;
                     continue;
                 }
@@ -181,7 +175,11 @@ impl Session {
                     "dominion agents: OpenAI is overloaded; retrying in {} seconds",
                     wait.as_secs()
                 );
-                tokio::time::sleep(wait).await;
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(CANCELLED.into()),
+                    () = tokio::time::sleep(wait) => {}
+                }
                 waited += wait;
                 continue;
             }
@@ -198,7 +196,11 @@ impl Session {
                     return Err(format!("OpenAI: HTTP 401: {}", snippet(&text)));
                 }
                 429 | 500..=599 if attempt < 6 => {
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(CANCELLED.into()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
                     delay *= 2;
                 }
                 _ => return Err(format!("OpenAI: HTTP {status}: {}", snippet(&text))),
@@ -433,157 +435,6 @@ fn parse_stream(
     ))
 }
 
-/// The function tools the model gets: the game's, and the playbook's when there is one.
-pub(crate) fn tools(playbook: bool) -> Vec<Value> {
-    let mut tools: Vec<Value> = crate::harness::GAME_TOOLS
-        .iter()
-        .map(|name| {
-            let definition = crate::mcp::tool_definition(name).expect("game tool");
-            let mut parameters = Value::Object((*definition.input_schema).clone());
-            if let Some(properties) = parameters["properties"].as_object_mut() {
-                properties.remove("token");
-            }
-            if let Some(required) = parameters["required"].as_array_mut() {
-                required.retain(|v| v != "token");
-            }
-            json!({"type": "function", "name": name, "parameters": parameters,
-                "description": description(name)})
-        })
-        .collect();
-    if playbook {
-        tools.push(json!({"type": "function", "name": "read_file",
-            "description": "Read a file of the Dominion playbook (a path relative to it, such as skills/play-game/SKILL.md), optionally from line `offset` (1-based) for `limit` lines.",
-            "parameters": {"type": "object", "properties": {
-                "path": {"type": "string"},
-                "offset": {"type": "integer"},
-                "limit": {"type": "integer"}},
-                "required": ["path"], "additionalProperties": false}}));
-        tools.push(json!({"type": "function", "name": "list_files",
-            "description": "List the files under a directory of the playbook (default: all of it).",
-            "parameters": {"type": "object", "properties": {"dir": {"type": "string"}},
-                "additionalProperties": false}}));
-        tools.push(json!({"type": "function", "name": "card_ratings",
-            "description": "The playbook's ratings lookup (`python3 data/card-ratings.py NAME ...`): the community rating of each named card or landscape, matched exactly, ignoring case.",
-            "parameters": {"type": "object", "properties": {
-                "names": {"type": "array", "items": {"type": "string"}}},
-                "required": ["names"], "additionalProperties": false}}));
-    }
-    tools
-}
-
-fn description(tool: &str) -> &'static str {
-    match tool {
-        "state" => "The whole game as your seat sees it, and your decision.",
-        "step" => {
-            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 600). Returns what changed and the next decision. why, plan, standing and read are optional notes for whoever follows your game: why with an answer that changes your deck, the others when a NOTES line asks."
-        }
-        "wait" => {
-            "Wait without answering until your next decision, an undo request (answer_undo) or the game's end. WAITING means call it again."
-        }
-        "advise" => {
-            "While results say ADVISING (a person holds your seat): write them a short note, then wait."
-        }
-        "cards" => "Card text and current costs, by name.",
-        "log" => "Reread log entries after a sequence number.",
-        "turns" => {
-            "What each turn did (played, bought, gained, trashed, ...), by player and turn number; detail adds its log entries."
-        }
-        "play_treasures" => {
-            "In a Buy phase, play every Treasure the decision offers, one after another."
-        }
-        _ => "",
-    }
-}
-
-/// A path inside the playbook, never outside it.
-fn inside(playbook: &Path, path: &str) -> Result<PathBuf, String> {
-    let root = playbook.canonicalize().map_err(|e| e.to_string())?;
-    let full = root
-        .join(path.trim_start_matches('/').trim_start_matches("playbook/"))
-        .canonicalize()
-        .map_err(|_| format!("{path}: no such file in the playbook"))?;
-    if full.starts_with(&root) {
-        Ok(full)
-    } else {
-        Err(format!("{path}: outside the playbook"))
-    }
-}
-
-pub(crate) fn read_file(playbook: &Path, args: &Value) -> Result<String, String> {
-    let path = inside(playbook, args["path"].as_str().unwrap_or(""))?;
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let offset = args["offset"].as_u64().unwrap_or(1).max(1) as usize - 1;
-    let limit = args["limit"]
-        .as_u64()
-        .map(|l| l as usize)
-        .unwrap_or(usize::MAX);
-    Ok(text
-        .lines()
-        .skip(offset)
-        .take(limit)
-        .collect::<Vec<_>>()
-        .join("\n"))
-}
-
-pub(crate) fn list_files(playbook: &Path, args: &Value) -> Result<String, String> {
-    let root = playbook.canonicalize().map_err(|e| e.to_string())?;
-    let start = inside(playbook, args["dir"].as_str().unwrap_or("."))?;
-    let mut found = vec![];
-    let mut stack = vec![start];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir)
-            .map_err(|e| e.to_string())?
-            .flatten()
-        {
-            let path = entry.path();
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if path.is_dir() {
-                stack.push(path);
-            } else if let Ok(relative) = path.strip_prefix(&root) {
-                found.push(relative.display().to_string());
-            }
-        }
-    }
-    found.sort();
-    Ok(found.join("\n"))
-}
-
-pub(crate) async fn card_ratings(
-    sandbox: &Sandbox,
-    playbook: &Path,
-    args: &Value,
-) -> Result<String, String> {
-    let names: Vec<String> = (args["names"].as_array().into_iter().flatten())
-        .filter_map(|n| n.as_str().map(String::from))
-        .collect();
-    let mut path: Vec<PathBuf> = sandbox.path.clone();
-    path.extend(
-        std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-            .unwrap_or_default(),
-    );
-    let run = tokio::process::Command::new("python3")
-        .arg("data/card-ratings.py")
-        .args(&names)
-        .current_dir(playbook)
-        .env(
-            "PATH",
-            std::env::join_paths(path).map_err(|e| e.to_string())?,
-        )
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(Duration::from_secs(30), run)
-        .await
-        .map_err(|_| "the ratings lookup timed out".to_string())?
-        .map_err(|e| format!("running the ratings lookup: {e}"))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    Ok(text)
-}
-
 /// One response to `body`, a Responses API request without its sign-in, stream and
 /// storage settings: its output items. Its usage is recorded in `archive`.
 pub(crate) async fn respond(
@@ -595,8 +446,8 @@ pub(crate) async fn respond(
     body["store"] = json!(false);
     body["stream"] = json!(true);
     body["prompt_cache_key"] = json!(session.id);
-    if spec.fast_mode {
-        body["service_tier"] = json!("priority");
+    if let Some(tier) = crate::catalog::openai_service_tier(spec.speed()) {
+        body["service_tier"] = json!(tier);
     }
     let (items, usage) = session.respond(&body).await?;
     archive.record("direct_usage", usage)?;
@@ -617,8 +468,8 @@ pub(crate) async fn analyze(
     if let Some(effort) = &spec.effort {
         body["reasoning"] = json!({"effort":effort});
     }
-    if spec.fast_mode {
-        body["service_tier"] = json!("priority");
+    if let Some(tier) = crate::catalog::openai_service_tier(spec.speed()) {
+        body["service_tier"] = json!(tier);
     }
     let (items, usage) = session.respond(&body).await?;
     archive.record("direct_usage", usage)?;
@@ -644,13 +495,14 @@ pub(crate) async fn aside(
     body: &Value,
     prompt: &str,
     archive: &mut Archive,
+    cancel: &CancellationToken,
 ) -> Result<String, String> {
     let mut session = Session::new(spec)?;
     let mut body = body.clone();
     let no_conversation = "the player has no conversation yet";
     (body["input"].as_array_mut().ok_or(no_conversation)?).push(user_message(prompt));
     for _ in 0..3 {
-        let (items, usage) = session.respond(&body).await?;
+        let (items, usage) = session.respond_cancellable(&body, cancel).await?;
         archive.record("direct_usage", usage)?;
         let refused: Vec<Value> = (items.iter())
             .filter(|i| i["type"] == "function_call")
@@ -681,42 +533,50 @@ pub(crate) async fn play_player(
     archive: &mut Archive,
     opening: PlayerOpening,
 ) -> Result<Result<String, String>, String> {
+    let (instructions, first, direct) = Direct::open(seat, opening)?;
+    converse(seat.spec, instructions, &first, direct, archive).await
+}
+
+/// Has `spec`'s model work at `at`, from its `first` message until it is done: its last
+/// words.
+pub(crate) async fn converse(
+    spec: &AgentSpec,
+    instructions: String,
+    first: &str,
+    at: impl Conversation,
+    archive: &mut Archive,
+) -> Result<Result<String, String>, String> {
     let mut tally = Tally::default();
-    let played = converse(seat, archive, opening, &mut tally).await;
+    let played = exchange(spec, instructions, first, at, archive, &mut tally).await;
     tally.finish(archive, played)
 }
 
-async fn converse(
-    seat: &Seat<'_>,
+pub(crate) fn tool_call(item: &Value) -> (&str, Value) {
+    (
+        item["name"].as_str().unwrap_or(""),
+        serde_json::from_str(item["arguments"].as_str().unwrap_or("{}")).unwrap_or(Value::Null),
+    )
+}
+
+async fn exchange(
+    spec: &AgentSpec,
+    instructions: String,
+    first: &str,
+    mut at: impl Conversation,
     archive: &mut Archive,
-    opening: PlayerOpening,
     tally: &mut Tally,
 ) -> Result<Result<String, String>, String> {
-    let (client, spec, sandbox, job) = (seat.client.as_ref(), seat.spec, seat.sandbox, seat.job);
-    let PlayerOpening {
-        message: first,
-        guidance,
-        clocked,
-        advice,
-    } = opening;
-    let playbook = sandbox.playbook.as_deref();
-    let mut instructions = direct_instructions(playbook, clocked)?;
-    instructions.push_str(&guidance);
     let mut session = Session::new(spec)?;
     archive.record("direct_instructions", json!({"instructions": instructions}))?;
     let mut input = vec![];
-    give(archive, &mut input, user_message(&first))?;
-    let tools = tools(playbook.is_some());
+    give(archive, &mut input, user_message(first))?;
+    let tools = at.tools();
     let keep = spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS);
     let limit = context_limit(spec, &session.auth);
     let mut game_results: Vec<usize> = vec![];
-    let mut nudges = 0;
-    let mut over = false;
-    let mut debrief = crate::harness::debrief_request(job).filter(|_| !job.official);
-    let mut asked = false;
     loop {
         let mut reasoning = json!({"summary": "detailed"});
-        if let Some(effort) = &spec.effort {
+        if let Some(effort) = effort(spec, &at) {
             reasoning["effort"] = json!(effort);
         }
         let mut body = json!({
@@ -732,17 +592,27 @@ async fn converse(
             "include": ["reasoning.encrypted_content"],
             "prompt_cache_key": session.id,
         });
-        if spec.fast_mode {
-            body["service_tier"] = json!("priority");
+        if let Some(tier) = crate::catalog::openai_service_tier(spec.speed()) {
+            body["service_tier"] = json!(tier);
         }
         archive.record(
             "direct_request",
             json!({"model": spec.model, "items": input.len(), "service_tier": body.get("service_tier")}),
         )?;
         let body = std::sync::Arc::new(body);
-        seat.asides
-            .keep(crate::runner::aside::Fork::OpenAi(body.clone()));
-        let (items, usage) = session.respond(&body).await?;
+        at.keep(crate::runner::aside::Fork::OpenAi(body.clone()));
+        let cancel = CancellationToken::new();
+        let (items, usage) = tokio::select! {
+            biased;
+            () = at.interrupted() => {
+                cancel.cancel();
+                if let Some(text) = at.news(archive)? {
+                    give(archive, &mut input, user_message(&text))?;
+                }
+                continue;
+            }
+            reply = session.respond_cancellable(&body, &cancel) => reply?,
+        };
         let size = usage["input_tokens"].as_u64().unwrap_or(0);
         let cached = (usage["input_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0);
         tally.request(
@@ -790,86 +660,32 @@ async fn converse(
             input.push(item);
         }
         if calls.is_empty() {
-            let ended = over
-                || archive.has_result()
-                || call(client, archive, "dominion", "state", token(job, json!({})))
-                    .await?
-                    .game_over();
-            if ended {
-                archive.record("native_response", json!({"response": said}))?;
-                if let Some(request) = debrief.take() {
-                    over = true;
-                    asked = true;
-                    give(archive, &mut input, user_message(&request))?;
-                    continue;
+            match at.no_calls(archive, said).await? {
+                Next::Message(text) => {
+                    give(archive, &mut input, user_message(&text))?;
                 }
-                return Ok(if asked { Ok(said) } else { Ok(String::new()) });
+                Next::Done(review) => return Ok(Ok(review)),
             }
-            nudges += 1;
-            if nudges > MAX_NUDGES {
-                return Err("the model stopped playing before the game finished".into());
-            }
-            give(
-                archive,
-                &mut input,
-                user_message(
-                    "The game isn't over: keep playing (step to answer your decision, wait when there is none).",
-                ),
-            )?;
             continue;
         }
         for item in calls {
-            let name = item["name"].as_str().unwrap_or("");
-            let args: Value = serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
-                .unwrap_or(json!({}));
-            let output = match (name, playbook) {
-                ("read_file", Some(dir)) => {
-                    playbook_call(archive, name, &args, read_file(dir, &args))?
+            let (name, args) = tool_call(&item);
+            let output = match at.dispatch(archive, name, args).await? {
+                Output::Closed => return Ok(Ok(String::new())),
+                Output::Game(text) => {
+                    game_results.push(input.len());
+                    text
                 }
-                ("list_files", Some(dir)) => {
-                    playbook_call(archive, name, &args, list_files(dir, &args))?
-                }
-                ("card_ratings", Some(dir)) => {
-                    let result = card_ratings(sandbox, dir, &args).await;
-                    playbook_call(archive, name, &args, result)?
-                }
-                _ => match crate::harness::GAME_TOOLS.iter().find(|t| **t == name) {
-                    Some(tool) => {
-                        let args = if matches!(*tool, "cards" | "log" | "turns") {
-                            args
-                        } else {
-                            token(job, args)
-                        };
-                        let mut args = args;
-                        // The archive's call gives up after 90 seconds.
-                        if args["timeout_s"].as_u64().is_some_and(|t| t > 60) {
-                            args["timeout_s"] = json!(60);
-                        }
-                        let mut reply = match call(client, archive, "dominion", tool, args).await {
-                            Ok(reply) => reply,
-                            // An official seat's access ends with its game.
-                            Err(_) if archive.has_result() => return Ok(Ok(String::new())),
-                            Err(error) => return Err(error),
-                        };
-                        advice.deliver(&mut reply);
-                        if reply.game_over() {
-                            over = true;
-                        }
-                        game_results.push(input.len());
-                        if reply.ok {
-                            reply.text
-                        } else {
-                            format!("ERROR: {}", reply.text)
-                        }
-                    }
-                    None => format!("ERROR: no tool named {name:?}"),
-                },
+                Output::Other(text) => text,
             };
             give(
                 archive,
                 &mut input,
                 json!({"type": "function_call_output", "call_id": item["call_id"], "output": output}),
             )?;
+        }
+        if let Some(text) = at.news(archive)? {
+            give(archive, &mut input, user_message(&text))?;
         }
         let pruned = prune(&mut input, &mut game_results, keep, size, limit);
         if !pruned.is_empty() {
@@ -893,37 +709,6 @@ fn give(archive: &mut Archive, input: &mut Vec<Value>, item: Value) -> Result<()
     archive.record("direct_input", item.clone())?;
     input.push(item);
     Ok(())
-}
-
-/// Adds the seat's token to a game tool's arguments, except in an official game, where
-/// the connection is the seat.
-pub(crate) fn token(job: &Job, mut args: Value) -> Value {
-    if !job.official {
-        args["token"] = json!(job.token);
-    }
-    args
-}
-
-pub(crate) fn playbook_call(
-    archive: &mut Archive,
-    tool: &str,
-    args: &Value,
-    result: Result<String, String>,
-) -> Result<String, String> {
-    archive.record(
-        "request",
-        json!({"source": "playbook", "tool": tool, "arguments": args}),
-    )?;
-    let (ok, text) = match result {
-        Ok(text) => (true, text),
-        Err(e) => (false, format!("ERROR: {e}")),
-    };
-    archive.record(
-        "response",
-        json!({"source": "playbook", "tool": tool,
-        "reply": {"ok": ok, "text": text}}),
-    )?;
-    Ok(text)
 }
 
 #[cfg(test)]
@@ -975,29 +760,6 @@ mod tests {
         );
         spec.context_tokens = Some(90_000);
         assert_eq!(super::context_limit(&spec, &auth), 90_000);
-    }
-
-    #[test]
-    fn timed_instructions_load_the_configured_playbook_reference_when_available() {
-        let dir = tempfile::tempdir().unwrap();
-        let playbook = Some(dir.path());
-        std::fs::write(dir.path().join("AGENTS.md"), "General instructions").unwrap();
-        let older = super::direct_instructions(playbook, true).unwrap();
-        let references = dir.path().join("skills/play-game/references");
-        std::fs::create_dir_all(&references).unwrap();
-        std::fs::write(
-            references.join("live-decisions.md"),
-            "Custom table guidance",
-        )
-        .unwrap();
-        let timed = super::direct_instructions(playbook, true).unwrap();
-        assert!(timed.contains("Custom table guidance"));
-        assert!(!older.contains("Custom table guidance"));
-        assert!(
-            !super::direct_instructions(playbook, false)
-                .unwrap()
-                .contains("Custom table guidance")
-        );
     }
 
     #[test]
@@ -1059,26 +821,6 @@ data: {"error":{"code":"server_is_overloaded","headers":{"retry-after":"323","re
                 [json!({"input_tokens": 18, "output_tokens": 4, "service_tier": "priority"})]
             );
         }
-    }
-
-    #[test]
-    fn playbook_reads_stay_inside_it() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("skills/a")).unwrap();
-        std::fs::write(dir.path().join("skills/a/SKILL.md"), "one\ntwo\nthree").unwrap();
-        std::fs::write(dir.path().join("AGENTS.md"), "x").unwrap();
-        let read = |args: Value| read_file(dir.path(), &args);
-        assert_eq!(
-            read(json!({"path":"skills/a/SKILL.md","offset":2,"limit":1})).unwrap(),
-            "two"
-        );
-        assert_eq!(read(json!({"path":"/playbook/AGENTS.md"})).unwrap(), "x");
-        assert!(read(json!({"path":"../../etc/passwd"})).is_err());
-        assert!(read(json!({"path":"/etc/passwd"})).is_err());
-        assert_eq!(
-            list_files(dir.path(), &json!({})).unwrap(),
-            "AGENTS.md\nskills/a/SKILL.md"
-        );
     }
 
     #[test]

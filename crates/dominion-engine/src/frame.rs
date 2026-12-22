@@ -10,8 +10,8 @@ use crate::cards::{self, CardFrame, Hook};
 use crate::decision::{Decision, DecisionKind, Move, Opt, Purpose, Response};
 use crate::event::{Dest, Event, TrashedFrom};
 use crate::game::{
-    EndReason, ExtraLimit, ExtraTurn, GainState, Mark, Phase, PlayState, Pos, TrashState, Turn,
-    Until, Zone,
+    EndReason, ExtraLimit, ExtraTurn, GainState, Instructions, Mark, Phase, PlayState, Pos,
+    TrashState, Until, Zone,
 };
 use crate::journal::{EffectEnd, TurnKind};
 use crate::trigger::{Occasion, Window};
@@ -984,7 +984,7 @@ fn resume_game(g: &mut Game, next: &mut PlayerId, pc: &mut u8, input: Input) -> 
                     continue;
                 }
                 g.sync_journal();
-                g.turn = Turn::new(p);
+                g.turn = g.new_turn(p);
                 g.turn.previous = last;
                 g.turn.extra = Some(source);
                 g.journal_taking(e.id);
@@ -1010,7 +1010,7 @@ fn resume_game(g: &mut Game, next: &mut PlayerId, pc: &mut u8, input: Input) -> 
                     return Flow::done();
                 };
                 g.sync_journal();
-                g.turn = Turn::new(p);
+                g.turn = g.new_turn(p);
                 g.turn.previous = last;
                 // Like extra turns, these don't count for the tiebreaker.
                 g.players[p.index()].extra_turns_taken += 1;
@@ -1024,7 +1024,7 @@ fn resume_game(g: &mut Game, next: &mut PlayerId, pc: &mut u8, input: Input) -> 
                     *next = g.left_of(*next);
                 }
                 g.sync_journal();
-                g.turn = Turn::new(*next);
+                g.turn = g.new_turn(*next);
                 g.turn.previous = last;
                 *next = g.left_of(*next);
             }
@@ -1095,22 +1095,23 @@ fn push_token_moves(g: &Game, p: PlayerId, moves: &mut Vec<Move>) {
         Phase::Night => !g.playable(p, Types::NIGHT).is_empty(),
         _ => true,
     };
-    if pl.coffers > 0 && playable {
-        moves.push(Move::Coffers);
+    if playable {
+        moves.extend((1..=pl.coffers).map(Move::Coffers));
     }
-    if pl.debt > 0 && g.turn.coins > 0 && (playable || g.turn.phase == Phase::Night) {
-        moves.push(Move::PayDebt);
+    if playable || g.turn.phase == Phase::Night {
+        let most = pl.debt.min(g.turn.coins);
+        moves.extend((1..=most).map(Move::PayDebt));
     }
 }
 
-fn spend_coffers(g: &mut Game, p: PlayerId) {
-    g.players[p.index()].coffers -= 1;
-    g.add_coins(p, 1);
+fn spend_coffers(g: &mut Game, p: PlayerId, n: u32) {
+    g.players[p.index()].coffers -= n;
+    g.add_coins(p, n);
 }
 
-fn pay_debt(g: &mut Game, p: PlayerId) {
-    g.players[p.index()].debt -= 1;
-    g.turn.coins -= 1;
+fn pay_debt(g: &mut Game, p: PlayerId, n: u32) {
+    g.players[p.index()].debt -= n;
+    g.turn.coins -= n;
 }
 
 fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flow {
@@ -1124,7 +1125,8 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
             if g.turn.extra.is_some() {
                 pl.extra_turns_taken += 1;
             }
-            let turn = pl.turns_taken;
+            let (turn, number) = (pl.turns_taken, pl.turns_taken - pl.extra_turns_taken);
+            let extra = g.turn_given_by();
             // "Until your next turn" ends the instant it starts, before anything at its start.
             g.sync_journal();
             for l in std::mem::take(&mut g.lasting) {
@@ -1134,7 +1136,12 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                     g.lasting.push(l);
                 }
             }
-            g.emit(Event::TurnStart { player: p, turn });
+            g.emit(Event::TurnStart {
+                player: p,
+                turn,
+                number,
+                extra,
+            });
             *pc = 1;
             Flow::Call(Frame::window(Occasion::StartTurn { player: p }))
         }
@@ -1158,8 +1165,8 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                         g.turn.actions += 1;
                     }
                 }
-                Input::Response(Response::Move(Move::Coffers)) => spend_coffers(g, p),
-                Input::Response(Response::Move(Move::PayDebt)) => pay_debt(g, p),
+                Input::Response(Response::Move(Move::Coffers(n))) => spend_coffers(g, p, n),
+                Input::Response(Response::Move(Move::PayDebt(n))) => pay_debt(g, p, n),
                 Input::Response(Response::Move(Move::EndPhase)) => {
                     g.set_phase(Phase::Buy);
                     *pc = 3;
@@ -1211,8 +1218,8 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                             pc: 0,
                         });
                     }
-                    Move::Coffers => spend_coffers(g, p),
-                    Move::PayDebt => pay_debt(g, p),
+                    Move::Coffers(n) => spend_coffers(g, p, n),
+                    Move::PayDebt(n) => pay_debt(g, p, n),
                     Move::EndPhase => {
                         *pc = 4;
                         return Flow::Call(Frame::window(Occasion::EndBuyPhase { player: p }));
@@ -1251,8 +1258,8 @@ fn resume_turn(g: &mut Game, player: PlayerId, pc: &mut u8, input: Input) -> Flo
                 Input::Response(Response::Move(Move::Play(c))) => {
                     return Flow::Call(Frame::play(p, c, true, vec![]));
                 }
-                Input::Response(Response::Move(Move::Coffers)) => spend_coffers(g, p),
-                Input::Response(Response::Move(Move::PayDebt)) => pay_debt(g, p),
+                Input::Response(Response::Move(Move::Coffers(n))) => spend_coffers(g, p, n),
+                Input::Response(Response::Move(Move::PayDebt(n))) => pay_debt(g, p, n),
                 Input::Response(Response::Move(Move::EndPhase)) => {
                     g.set_phase(Phase::Cleanup);
                     *pc = 6;
@@ -1516,6 +1523,7 @@ fn resume_buy(
                 card: kind,
             });
             *index = g.log.len();
+            g.turn.bought_cards.push(kind);
             g.journal_opens(Some(top));
             spend_buy(g);
             // Paying some other way is part of buying it.
@@ -1539,7 +1547,6 @@ fn resume_buy(
             };
             let kind = g.card(top);
             pay_cost(g, p, cost);
-            g.turn.bought_cards.push(kind);
             *pc = 2;
             if kind.def().overpay {
                 return Flow::Call(Frame::overpay(p, top, *index));
@@ -1731,9 +1738,7 @@ impl PlayFrame {
                     card: id,
                     behavior,
                     way: None,
-                    replaced: None,
-                    replaced_by: None,
-                    blocked: false,
+                    instructions: Instructions::Original,
                     since,
                     gave_coins: false,
                     run_since: since,
@@ -1820,92 +1825,33 @@ impl PlayFrame {
                         way,
                     });
                 }
-                let st = g.plays.last().expect("play in progress");
-                if st.way.is_none() && st.replaced.is_none() && !st.blocked {
-                    self.again = cards::extra_runs(g, p, id);
-                }
+                self.again = InstructionMode::Play.extra_runs(g);
                 self.pc = 4;
                 Flow::Continue
             }
-            4 => {
-                let st = g.plays.last_mut().expect("play in progress");
-                st.run_since = g.log.len();
-                let st = st.clone();
-                self.pc = 7;
-                if st.blocked && st.way.is_none() {
-                    return Flow::Continue;
-                }
-                let mine = p == g.turn.player;
-                if let Some(plus) = st.replaced
-                    && st.way.is_none()
-                {
-                    if let Some(by) = st.replaced_by {
-                        g.turn.replaced.push((st.index, by));
-                    }
-                    if mine {
-                        if !g.turn.ignore_plus_actions {
-                            g.turn.actions += plus.actions as u32;
-                        }
-                        g.turn.buys += plus.buys as u32;
-                    }
-                    g.add_coins(p, plus.coins as u32);
-                    return Flow::Call(Frame::draw(p, plus.cards as usize));
-                }
-                self.pc = 10;
-                if st.way.is_none()
-                    && let Some(first) = cards::prelude(st.behavior, p, id)
-                {
-                    return Flow::Call(first);
-                }
-                Flow::Continue
-            }
-            10 => {
-                let st = g.plays.last().expect("play in progress");
-                let mine = p == g.turn.player;
-                // A Way's own +Cards, +Actions, ... replace the card's.
-                let def = st.way.unwrap_or(st.behavior).def();
-                let mut bonus = cards::Bonus {
-                    plus: def.plus,
-                    coins: def.coins as u32,
-                    potions: def.potions as u32,
+            4 | 10 | 5 | 9 => {
+                use InstructionStep::*;
+                let step = match self.pc {
+                    4 => Prelude,
+                    10 => Bonuses,
+                    5 => Main,
+                    _ => Repeat,
                 };
-                if st.way.is_none() {
-                    cards::modify_bonus(g, p, id, &mut bonus);
-                }
-                let pl = &mut g.players[p.index()];
-                pl.villagers += bonus.plus.villagers as u32;
-                pl.coffers += bonus.plus.coffers as u32;
-                pl.favors += bonus.plus.favors as u32;
-                if mine {
-                    if !g.turn.ignore_plus_actions {
-                        g.turn.actions += bonus.plus.actions as u32;
-                    }
-                    g.turn.buys += bonus.plus.buys as u32;
-                    g.turn.potions += bonus.potions;
-                }
-                let had = g.player(p).coins_got;
-                g.add_coins(p, bonus.plus.coins as u32 + bonus.coins);
-                g.plays.last_mut().expect("play in progress").gave_coins |=
-                    g.player(p).coins_got > had;
-                self.pc = 5;
-                Flow::Call(Frame::draw(p, bonus.plus.cards as usize))
-            }
-            5 => {
-                let st = g.plays.last().expect("play in progress");
-                let source = st.way.unwrap_or(st.behavior);
-                let mut f = CardFrame::new(source, Hook::Main, p, Some(id));
-                f.targets = self.targets.clone();
-                f.chain = self.chain.clone();
-                self.pc = 9;
-                Flow::Call(Frame::Card(Box::new(f)))
-            }
-            9 => {
-                self.pc = 7;
-                if self.again > 0 {
-                    self.again -= 1;
-                    self.pc = 4;
-                }
-                Flow::Continue
+                let (next, flow) = InstructionMode::Play.resume(
+                    g,
+                    step,
+                    &mut self.again,
+                    &self.targets,
+                    &self.chain,
+                );
+                self.pc = match next {
+                    Prelude => 4,
+                    Bonuses => 10,
+                    Main => 5,
+                    Repeat => 9,
+                    Done => 7,
+                };
+                flow
             }
             7 => {
                 self.pc = 8;
@@ -1919,6 +1865,125 @@ impl PlayFrame {
                 g.last_put = (vec![id], self.at);
                 Flow::done()
             }
+        }
+    }
+}
+
+/// Only PlayFrame moves cards, opens reaction windows and records a play.
+/// An effect can follow the instructions again within the same play.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstructionMode {
+    Play,
+    Exchange,
+}
+
+pub(crate) enum InstructionStep {
+    Prelude,
+    Bonuses,
+    Main,
+    Repeat,
+    Done,
+}
+
+impl InstructionMode {
+    fn way(self, play: &PlayState) -> Option<Card> {
+        match self {
+            Self::Play => play.way,
+            Self::Exchange => None,
+        }
+    }
+
+    pub(crate) fn extra_runs(self, g: &Game) -> u32 {
+        let play = g.plays.last().expect("play in progress");
+        if self.way(play).is_none() && play.instructions == Instructions::Original {
+            cards::extra_runs(g, play.player, play.card)
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn resume(
+        self,
+        g: &mut Game,
+        step: InstructionStep,
+        again: &mut u32,
+        targets: &[PlayerId],
+        chain: &[CardId],
+    ) -> (InstructionStep, Flow) {
+        use InstructionStep::*;
+        let play = g.plays.last_mut().expect("play in progress");
+        let (p, id) = (play.player, play.card);
+        let way = self.way(play);
+        let source = way.unwrap_or(play.behavior);
+        match step {
+            Prelude => {
+                play.run_since = g.log.len();
+                if way.is_none() {
+                    match play.instructions {
+                        Instructions::Suppressed => return (Done, Flow::Continue),
+                        Instructions::Replacement { source, plus } => {
+                            if self == Self::Play
+                                && let Some(by) = source
+                            {
+                                g.turn.replaced.push((play.index, by));
+                            }
+                            g.add_actions(p, plus.actions as u32);
+                            g.add_buys(p, plus.buys as u32);
+                            g.add_coins(p, plus.coins as u32);
+                            return (Done, Flow::Call(Frame::draw(p, plus.cards as usize)));
+                        }
+                        Instructions::Original => {}
+                    }
+                    if let Some(first) = cards::prelude(source, p, id) {
+                        return (Bonuses, Flow::Call(first));
+                    }
+                }
+                (Bonuses, Flow::Continue)
+            }
+            Bonuses => {
+                let def = source.def();
+                let mut bonus = cards::Bonus {
+                    plus: def.plus,
+                    coins: def.coins as u32,
+                    potions: def.potions as u32,
+                };
+                if way.is_none() {
+                    cards::modify_bonus(g, p, id, &mut bonus);
+                }
+                let plus = bonus.plus;
+                let pl = &mut g.players[p.index()];
+                pl.villagers += plus.villagers as u32;
+                pl.coffers += plus.coffers as u32;
+                pl.favors += plus.favors as u32;
+                g.add_actions(p, plus.actions as u32);
+                g.add_buys(p, plus.buys as u32);
+                if p == g.turn.player {
+                    g.turn.potions += bonus.potions;
+                }
+                let mut coins = plus.coins as u32 + bonus.coins;
+                let mut draws = plus.cards as u32;
+                if self == Self::Exchange {
+                    std::mem::swap(&mut coins, &mut draws);
+                }
+                let had = g.player(p).coins_got;
+                g.add_coins(p, coins);
+                g.plays.last_mut().expect("play in progress").gave_coins |=
+                    g.player(p).coins_got > had;
+                (Main, Flow::Call(Frame::draw(p, draws as usize)))
+            }
+            Main => {
+                let mut child = CardFrame::new(source, Hook::Main, p, Some(id));
+                child.targets = targets.to_vec();
+                child.chain = chain.to_vec();
+                child.exchange = self == Self::Exchange;
+                (Repeat, Flow::Call(Frame::Card(Box::new(child))))
+            }
+            Repeat if *again > 0 => {
+                *again -= 1;
+                (Prelude, Flow::Continue)
+            }
+            Repeat => (Done, Flow::Continue),
+            Done => (Done, Flow::done()),
         }
     }
 }

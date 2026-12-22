@@ -7,7 +7,7 @@ use common::card_db;
 use dominion_agent::{Table, WayChoice};
 use dominion_engine::{Card, GameConfig, PlayerId, Set};
 use dominion_protocol::api::SeatView;
-use dominion_protocol::lobby::{GameMeta, UserKind, UserRef};
+use dominion_protocol::lobby::{GameMeta, SeatAgent, UserKind, UserRef};
 use dominion_protocol::{AgentDecision, AgentView, PileMarker, PlayerView, SetupRole, Tokens};
 use dominion_web::card::LiveTypes;
 use dominion_web::cards::CardDb;
@@ -15,7 +15,7 @@ use dominion_web::game::board::{
     Board, LandscapeEntry, PileAt, PileEntry, PlayerEntry, Zone, board,
 };
 use dominion_web::game::interaction::{Interaction, Place, Target, TreasureRun, interaction};
-use dominion_web::game::logfmt::{Span, log_lines, log_turns};
+use dominion_web::game::logfmt::{Span, initials, log_lines, log_turns, shown_names};
 use dominion_web::game::state::{GameState, Selection};
 use dominion_web::game::table::model::{Spot, spots};
 use dominion_web::game::{entry, score, wording};
@@ -337,17 +337,22 @@ fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
             + usize::from(t.debt != 0)
             + t.players.len();
         assert_eq!(e.attached.as_ref(), p.traits.first());
-        // The Bane and Obelisk's pile are told by their pile's marker.
+        // The Bane and Obelisk's pile are told by their pile's marker. A note naming a
+        // pile is on that pile, a face-down one only when no pile shown has its name.
+        let namesake = p.hidden && PileAt::all(view).any(|(_, q)| q.card == p.card && !q.hidden);
         let notes = view
             .notes
             .iter()
             .filter(|n| n.player.is_none() && n.pile.as_ref() != Some(&n.source))
             .filter(|n| n.setup != Some(SetupRole::SetAside))
             .filter(|n| n.setup != Some(SetupRole::Bane) && n.source != "Obelisk")
-            .filter(|n| match (&n.pile, &n.card) {
-                (Some(pile), None) => *pile == e.name,
-                (None, Some(_)) => n.source == e.name,
-                _ => false,
+            .filter(|n| {
+                !namesake
+                    && match (&n.pile, &n.card) {
+                        (Some(pile), None) => *pile == e.name,
+                        (None, Some(_)) => n.source == e.name,
+                        _ => false,
+                    }
             })
             .count();
         assert_eq!(e.badges.len(), tokens + notes);
@@ -1290,6 +1295,41 @@ fn a_noted_split_pile_prints_its_marker() {
     assert!(noted.notes.is_empty(), "{:?}", noted.notes);
 }
 
+/// A note naming a face-down pile is on it, unless a pile shown has its name.
+#[test]
+fn a_noted_face_down_pile_prints_its_marker() {
+    let cards = card_db();
+    let table = Table::new("g", config(&["Sack of Loot", "Black Market"], 2, 7), vec![]).unwrap();
+    let mut view = table.view(PlayerId(0));
+    for p in view.supply.iter_mut().chain(view.non_supply.iter_mut()) {
+        p.structure = None;
+    }
+    for pile in ["Loot", "Black Market"] {
+        view.notes.push(dominion_protocol::NoteView {
+            setup: None,
+            source: "Mixed pile".into(),
+            player: None,
+            pile: Some(pile.into()),
+            card: None,
+            count: 1,
+        });
+    }
+    let b = board(&view, None, &Default::default(), &cards);
+    let piles: Vec<_> = (b.supply.kingdom.iter().flatten())
+        .chain(&b.non_supply)
+        .filter(|p| p.name == "Loot" || p.name == "Black Market")
+        .map(|p| (p.name.as_str(), p.hidden, p.markers.clone()))
+        .collect();
+    assert_eq!(
+        piles,
+        [
+            ("Black Market", false, vec![PileMarker::Mixed]),
+            ("Loot", true, vec![PileMarker::Mixed]),
+            ("Black Market", true, vec![]),
+        ],
+    );
+}
+
 /// A back shows under each pile whose cards differ and can be looked through.
 #[test]
 fn piles_of_different_cards_are_shadowed() {
@@ -1304,6 +1344,23 @@ fn piles_of_different_cards_are_shadowed() {
         .map(|p| p.name.as_str())
         .collect();
     assert_eq!(shadowed, BTreeSet::from(["Augurs", "Castles", "Gladiator"]));
+}
+
+#[test]
+fn studies_and_projects_share_the_two_cubes_on_the_player_bar() {
+    let cards = card_db();
+    let mut c = config(&["Footman", "Archivist"], 2, 1);
+    c.landscapes = vec![Card::Coinage];
+    let table = Table::new("g", c, vec![]).unwrap();
+    let seat = PlayerId(0);
+    let view = table.view(seat);
+    let mut b = board(&view, None, &table.extras(seat), &cards);
+    assert_eq!(b.landscapes.iter().filter(|l| l.kind == "study").count(), 2);
+    assert_eq!(b.project_cubes(b.front().unwrap()), 2);
+    b.you.as_mut().unwrap().projects.push("Hunting".into());
+    assert_eq!(b.project_cubes(b.front().unwrap()), 1);
+    b.you.as_mut().unwrap().projects.push("Coinage".into());
+    assert_eq!(b.project_cubes(b.front().unwrap()), 0);
 }
 
 #[test]
@@ -1561,6 +1618,51 @@ fn a_game_ended_early_says_who_ended_it_to_every_viewer() {
         );
         assert!(b.players().find(|p| p.seat == 0).unwrap().account.is_some());
     }
+}
+
+#[test]
+fn a_server_agent_goes_by_its_model_in_the_board_and_the_log() {
+    let cards = card_db();
+    let names = vec!["Ada".to_string(), "Astra High".to_string()];
+    let mut table = Table::new("g", config(&["Village", "Smithy"], 2, 1), names.clone()).unwrap();
+    let mut rng = StdRng::seed_from_u64(1);
+    for _ in 0..12 {
+        let seat = table.deciding().unwrap();
+        let view = table.view(seat);
+        let sel = steer(&view, &cards, &[], &mut rng);
+        let answer = sel.answer(view.decision.as_ref().unwrap()).unwrap();
+        table.answer(seat, &answer).unwrap();
+    }
+    let meta = GameMeta {
+        agents: vec![
+            None,
+            Some(SeatAgent {
+                agent: "Astra High".into(),
+                program: Some("OpenAI".into()),
+                model: Some("gpt-6.2-astra".into()),
+                effort: Some("high".into()),
+                ..SeatAgent::default()
+            }),
+        ],
+        ..GameMeta::default()
+    };
+    let view = table.view_from(PlayerId(0), 0);
+    let b = board(&view, None, &table.extras(PlayerId(0)), &cards).with_meta(&meta);
+    assert_eq!(b.opponents[0].name, "GPT-6.2-Astra High");
+
+    let shown = shown_names(&view, &meta);
+    assert_eq!(shown, ["Ada", "GPT-6.2-Astra High"]);
+    let heads: Vec<String> = log_turns(&view.since_last_decision, &names, &cards)
+        .into_iter()
+        .filter_map(|t| t.with_names(&shown).head)
+        .map(|h| h.text(&initials(&shown)))
+        .collect();
+    let agents = heads.iter().filter(|h| h.contains("GPT-6.2-Astra High"));
+    assert!(agents.count() > 0, "{heads:?}");
+    assert!(
+        !heads.iter().any(|h| h.ends_with("- Astra High")),
+        "{heads:?}"
+    );
 }
 
 #[test]

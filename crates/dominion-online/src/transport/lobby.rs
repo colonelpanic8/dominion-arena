@@ -16,7 +16,8 @@ fn array<T>(r: &mut Reader<'_>, parse: impl Fn(&mut Reader<'_>) -> Result<T>) ->
     (0..r.count()?).map(|_| parse(r)).collect()
 }
 fn card_name(r: &mut Reader<'_>) -> Result<i32> {
-    ordinal(r, 881, "card name")
+    let n = r.limits().card_names;
+    ordinal(r, n, "card name")
 }
 fn card_names(r: &mut Reader<'_>) -> Result<Vec<i32>> {
     array(r, card_name)
@@ -101,7 +102,10 @@ pub struct TimerSettings {
 impl TimerSettings {
     pub fn parse(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
-            parameters: array(r, |r| Ok((ordinal(r, 29, "timer parameter")?, r.long()?)))?,
+            parameters: array(r, |r| {
+                let n = r.limits().time_settings_parameters;
+                Ok((ordinal(r, n, "timer parameter")?, r.long()?))
+            })?,
             force_resign: r.boolean()?,
             preset: ordinal(r, 8, "timer preset")?,
         })

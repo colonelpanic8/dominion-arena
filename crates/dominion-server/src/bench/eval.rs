@@ -111,7 +111,8 @@ pub async fn inline_prompt(
     let mut parts = vec![format!("=== KINGDOM BRIEF ({kingdom_id}) ===\n\n{brief}")];
     let names = kingdom::brief_names(brief);
     if sandbox.join("data/card-ratings.py").exists() && !names.is_empty() {
-        let ratings = crate::openai::card_ratings(tools, sandbox, &json!({"names": names})).await?;
+        let ratings =
+            crate::runner::direct::card_ratings(tools, sandbox, &json!({"names": names})).await?;
         if !ratings.trim().is_empty() {
             parts.push(format!(
                 "=== CARD RATINGS LOOKUP (for step 5, after forming your own view) ===\n\n{}",

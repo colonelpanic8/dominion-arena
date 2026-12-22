@@ -2,7 +2,7 @@
 //! Landmarks.
 //!
 //! Debt is generic (`Player::debt`, taken when a card or Event with Debt in its cost is
-//! bought, paid with `Move::PayDebt`). VP and Debt tokens on piles are `Pile::vp_tokens`
+//! bought, paid with `Move::PayDebt`, any amount the $ covers at once). VP and Debt tokens on piles are `Pile::vp_tokens`
 //! and `Pile::debt_tokens`; VP tokens on Landmarks are this set's [`State`]. Durations
 //! (Archive, Enchantress) and Donate resolve from a lasting effect at the start of their
 //! owner's next turn. Overlord plays a card where it sits in the Supply, so every "this"
@@ -27,7 +27,7 @@ pub(crate) struct State {
     /// Obelisk's chosen pile.
     obelisk: Option<PileId>,
     /// Someone has gained a Province (Mountain Pass).
-    province_gained: bool,
+    pub(crate) province_gained: bool,
 }
 
 pub(crate) struct Rules;
@@ -94,6 +94,32 @@ impl Game {
 impl SetRules for Rules {
     fn lasting_ends(_g: &Game, l: &Lasting) -> Option<Until> {
         (l.card == Card::Archive).then_some(Until::Removed)
+    }
+
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Enchantress if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::duration(Scratch {
+                    n: super::others_mask(g, spec.owner),
+                    ..Scratch::default()
+                }))
+            }
+            Card::Archive if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), Scratch::default()),
+            ),
+            Card::Groundskeeper if set_aside.is_empty() && spec.until == Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::end_of_turn(Scratch::default()))
+            }
+            _ => None,
+        }
     }
 
     fn notes(g: &Game, out: &mut Vec<Note>) {
@@ -805,10 +831,13 @@ fn enchant_triggers(g: &Game, player: PlayerId, card: CardId, out: &mut Vec<Trig
         && !g
             .plays_before(player, card)
             .any(|(_, t)| t.contains(Types::ACTION));
-    let open = g
-        .plays
-        .last()
-        .is_some_and(|st| st.card == card && st.replaced.is_none());
+    let open = g.plays.last().is_some_and(|st| {
+        st.card == card
+            && !matches!(
+                st.instructions,
+                crate::game::Instructions::Replacement { .. }
+            )
+    });
     let enchanted = g.lasting().iter().find(|l| {
         l.card == Card::Enchantress
             && l.until == Until::Removed
@@ -833,14 +862,14 @@ fn enchant(g: &mut Game, f: &mut CardFrame) -> Flow {
         && let Some(st) = g.plays.last_mut()
         && st.card == card
     {
-        // Overrides a Highwayman resolved before it.
-        st.blocked = false;
-        st.replaced_by = Some(Card::Enchantress);
-        st.replaced = Some(Plus {
-            cards: 1,
-            actions: 1,
-            ..Plus::default()
-        });
+        st.replace(
+            Card::Enchantress,
+            Plus {
+                cards: 1,
+                actions: 1,
+                ..Plus::default()
+            },
+        );
     }
     Flow::done()
 }
@@ -1026,8 +1055,9 @@ fn take_from_discard(g: &mut Game, f: &mut CardFrame, input: Input, card: Card) 
             if let Some(c) = input.card()
                 && g.zone(c) == Zone::Discard(p)
             {
-                emit_revealed(g, p, &[c]);
+                // Only its owner follows which copy leaves the searched pile.
                 g.put_in_hand(c, p);
+                emit_revealed(g, p, &[c]);
             }
             Flow::done()
         }

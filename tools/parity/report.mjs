@@ -28,6 +28,7 @@ function worst(list, label) {
 }
 
 export function writeReport(out, summary, results) {
+  fs.copyFileSync(new URL('../../crates/dominion-web/public/favicon.svg', import.meta.url), path.join(out, 'favicon.svg'));
   const sections = results
     .map((r) => {
       if (r.error) {
@@ -69,6 +70,7 @@ ${worst(texts.worst, 'paired but placed or sized differently')}
     .join('');
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <title>Table parity</title>
 <style>
 :root { color-scheme: light dark; --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --line: #ddd; --bad: #b3261e; }

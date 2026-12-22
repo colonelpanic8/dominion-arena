@@ -49,6 +49,34 @@ impl SetRules for Rules {
         (l.card == Card::Joust).then_some(Until::EndOfTurn)
     }
 
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if matches!(
+            spec.card,
+            Card::MerchantGuild | Card::Princess | Card::Renown
+        ) && spec.until == Some(Until::EndOfTurn)
+            && set_aside.is_empty()
+            && spec.count.is_none()
+        {
+            return Some(super::ReconstructedLasting::end_of_turn(Scratch::default()));
+        }
+        None
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        (card == Card::Princess)
+            .then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         let s = &g.ext.cornucopia_guilds;
         if let Some(pile) = s.bane {
@@ -345,17 +373,15 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
-        let n: u8 = g
-            .lasting()
+        g.lasting()
             .iter()
             .filter(|l| matches!(l.card, Card::Renown | Card::Princess))
-            .map(|_| 2)
-            .sum();
-        *cost = cost.minus_coins(n);
+            .count()
+            * 2
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {

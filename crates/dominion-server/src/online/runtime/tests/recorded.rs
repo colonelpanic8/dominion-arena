@@ -77,6 +77,7 @@ fn observation(r: &Reducer) -> rmcp::model::CallToolResult {
         shown: &Mutex::new(Presentation::default()),
         clock_cues: false,
         note_cues: false,
+        prompts_seen: None,
     }
     .observation(true)
 }

@@ -1,6 +1,11 @@
 use super::process::Launch;
 use crate::runner::AgentSpec;
+use dominion_protocol::lobby::InferenceSpeed;
 use serde_json::{Value, json};
+
+/// Where Claude Code keeps its sessions under its home, a transcript each: what counts
+/// Claude's usage (T3 Code) reads them there.
+pub const CONVERSATIONS: &str = "projects";
 
 /// The built-in tools a seat started in the playbook may use: reading it, and running its
 /// lookup commands (the sandbox confines what they can reach).
@@ -26,7 +31,6 @@ pub fn launch(spec: &AgentSpec, playbook: bool) -> Launch {
     launch.args.extend(
         [
             "--no-chrome",
-            "--no-session-persistence",
             "--strict-mcp-config",
             "--mcp-config",
             "{\"mcpServers\":{}}",
@@ -51,6 +55,12 @@ pub fn launch(spec: &AgentSpec, playbook: bool) -> Launch {
     }
     if let Some(effort) = &spec.effort {
         launch.args.extend(["--effort".into(), effort.clone()]);
+    }
+    // `claude -p` serves fast mode only to a session whose flag settings opt in.
+    if spec.speed() == InferenceSpeed::Fast {
+        launch
+            .args
+            .extend(["--settings".into(), r#"{"fastMode":true}"#.into()]);
     }
     launch
         .env
@@ -87,4 +97,21 @@ pub fn response(events: &[Value]) -> Result<String, String> {
         .as_str()
         .map(String::from)
         .ok_or_else(|| format!("Claude returned no answer: {}", json!(result)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fast_seat_opts_claude_code_into_fast_mode() {
+        let mut spec = crate::runner::default_agents().remove(0);
+        let opted = |spec: &AgentSpec| {
+            let args = launch(spec, false).args;
+            (args.windows(2)).any(|w| w[0] == "--settings" && w[1] == r#"{"fastMode":true}"#)
+        };
+        assert!(!opted(&spec));
+        spec.speed = Some(InferenceSpeed::Fast);
+        assert!(opted(&spec));
+    }
 }

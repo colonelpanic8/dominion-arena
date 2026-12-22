@@ -6,15 +6,16 @@
 [
   {
     program = "claude";
-    models = ["claude-opus-*" "claude-sonnet-*" "claude-fable-*"];
-    exclude = ["claude-*-4-*"];
+    models = ["claude-*"];
+    exclude = ["claude-*-4-*" "claude-haiku-*"];
   }
   {
     program = "openai";
-    models = ["gpt-6*"];
+    exclude = ["gpt-5*" "gpt-4*" "gpt-3*" "o1*" "o3*" "o4*" "codex-*"];
   }
   {
     program = "antigravity";
-    models = ["gemini-4-*"];
+    models = ["gemini-*"];
+    exclude = ["gemini-2*" "gemini-3*" "gemini-pro-*"];
   }
 ]

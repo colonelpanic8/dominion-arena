@@ -1,5 +1,6 @@
 mod feed;
 mod model;
+mod program;
 use super::recordings::{Refused, Replays};
 use super::{
     Client, mcp,
@@ -29,7 +30,7 @@ use dominion_protocol::api::{
 };
 use dominion_protocol::lobby::{GameMeta, OfficialAccount, OfficialGame, SeatLevel, UserKind};
 pub(crate) use model::Shared;
-use model::{OfficialModel, cancel_undo, model_action, model_seats, undo};
+use model::{OfficialModel, allow_undo, cancel_undo, model_action, model_seats, refuse_undo, undo};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -71,10 +72,12 @@ pub struct Hosted {
     model_file: Option<PathBuf>,
 }
 
-/// A finished seat may still be uploading the tail of its own transcript.
+/// A finished seat may still be uploading the tail of its own transcript or reading its
+/// final game-over view.
 struct ClosingTranscript {
     job: crate::house::Job,
     log_end: Option<usize>,
+    final_view: Option<SeatView>,
     expires: std::time::Instant,
 }
 
@@ -114,6 +117,9 @@ pub fn router(
         .unwrap_or(0);
     let list: Vec<Hosted> = hosted.to_vec();
     let board = Board::new(hosted, primary);
+    arena.set_official_ratings(Ratings {
+        board: board.clone(),
+    });
     let peers: Arc<[Hosted]> = hosted.into();
     let mut dirs: Vec<PathBuf> = hosted.iter().filter_map(|h| h.recordings.clone()).collect();
     for dir in recordings {
@@ -280,7 +286,8 @@ impl Hosted {
     }
 
     /// Logs in every account `dominion serve` keeps. An account that fails to log in is
-    /// reported and left out, unless none succeeds; a settings error stops them all.
+    /// reported and left out, even if none succeeds: dominion.games refusing this client
+    /// must not take Arena down. A settings error stops them all.
     pub async fn start_all(config: &Config) -> Result<Vec<Self>, String> {
         let accounts: Vec<_> = config
             .online_accounts()?
@@ -308,7 +315,6 @@ impl Hosted {
             owners.push(owner);
         }
         let mut hosted = Vec::new();
-        let mut errors = Vec::new();
         for (account, owner) in accounts.into_iter().zip(owners) {
             match super::start(config, &account).await {
                 Ok(client) => hosted.push(
@@ -320,14 +326,8 @@ impl Hosted {
                         .min_opponent_level(account.min_opponent_level)
                         .keep_job(account.state_dir.join("agent-job.json")),
                 ),
-                Err(e) => {
-                    eprintln!("dominion: official account {}: {e}", account.id);
-                    errors.push(format!("{}: {e}", account.id));
-                }
+                Err(e) => eprintln!("dominion: official account {}: not served: {e}", account.id),
             }
-        }
-        if hosted.is_empty() && !errors.is_empty() {
-            return Err(errors.join("; "));
         }
         Ok(hosted)
     }
@@ -383,17 +383,30 @@ impl Hosted {
             // The seat that played the game in progress when the server stopped.
             let mut resume = web.hosted.kept_job();
             loop {
-                {
+                let grant_undo = {
                     let _guard = web.hosted.control.lock().await;
                     let update = updates.borrow_and_update().clone();
                     web.ask_levels(&update);
                     web.publish(&update);
                     follow(&web, &update, &mut resume);
+                    should_auto_grant_undo(&web, &update)
+                };
+                if grant_undo && let Err(e) = web.hosted.client.answer_undo(true).await {
+                    eprintln!(
+                        "dominion: official account {}: allowing opponent undo: {e}",
+                        web.hosted.id
+                    );
                 }
                 tokio::select! {_=lifecycle_stop.cancelled()=>break,changed=updates.changed()=>if changed.is_err(){break;}}
             }
             // A game still running keeps its job on disk for the next start.
             web.access.arena.set_official_job(&web.hosted.id, None);
+        });
+        let program = program::routes(Web {
+            hosted: self.clone(),
+            access: auth.clone(),
+            peers: peers.clone(),
+            stop: stop.clone(),
         });
         let api = Router::new()
             .route("/view", get(snapshot))
@@ -407,6 +420,8 @@ impl Hosted {
             .route("/reconnect", post(reconnect))
             .route("/resign", post(resign))
             .route("/undo", post(undo).delete(cancel_undo))
+            .route("/undo/allow", post(allow_undo))
+            .route("/undo/refuse", post(refuse_undo))
             .route("/chat", post(say))
             .route("/transcript", post(publish_transcript))
             .with_state(Web {
@@ -416,6 +431,7 @@ impl Hosted {
                 stop,
             });
         let mut router = Router::new()
+            .nest(&format!("/online/{}", self.id), program)
             .nest(&format!("/api/online/{}", self.id), api.clone())
             .route_service(&format!("/mcp/online/{}", self.id), service.clone());
         if primary {
@@ -479,8 +495,14 @@ async fn authorize(State(access): State<Access>, request: Request, next: Next) -
                 .official_job(&access.id)
                 .is_some_and(|job| !job.token.is_empty() && job.token == token)
         });
-    let model = path.starts_with("/api/online/") && path.ends_with("/model");
+    let model = path.starts_with("/api/online/")
+        && (path.ends_with("/model")
+            || path.ends_with("/undo")
+            || path.ends_with("/undo/allow")
+            || path.ends_with("/undo/refuse"));
+    let program = program::is_program_path(path, &access.id);
     if !model
+        && !program
         && !transcript
         && !watching
         && !runner
@@ -550,8 +572,23 @@ async fn no_cache(request: Request, next: Next) -> Response {
     );
     r
 }
-/// The table's undo setting, the account's request waiting on the others and whether its
-/// last was refused, for `view`.
+/// Maps an official `Metagame.player` value to a 0-based seat index.
+fn incoming_seat(reducer: &dominion_online::reducer::Reducer, player: i32) -> u8 {
+    if let Ok(state) = reducer.state() {
+        if let Ok(index) = usize::try_from(player)
+            && index < state.players.len()
+        {
+            return index as u8;
+        }
+        if let Some(index) = state.players.iter().position(|p| p.player_id == player) {
+            return index as u8;
+        }
+    }
+    u8::try_from(player).unwrap_or(0)
+}
+
+/// The table's undo setting, any request waiting (an opponent's or the account's own)
+/// and whether the account's last was refused, for `view`.
 fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState {
     use dominion_protocol::lobby::UndoRule;
     let rule = match update.undo.setting {
@@ -560,14 +597,22 @@ fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState
         _ => UndoRule::Free,
     };
     let others = || view.opponents.iter().map(|p| p.index).collect::<Vec<_>>();
-    let request = (update.undo.asked)
-        .filter(|_| rule == UndoRule::Ask)
-        .zip(view.seat)
-        .map(|(decision, by)| UndoRequest {
-            by,
-            answers: update.reducer.decisions_from(decision),
-            waiting: others(),
-        });
+    let request = if let Some(inc) = update.undo.incoming {
+        Some(UndoRequest {
+            by: incoming_seat(&update.reducer, inc.player),
+            answers: update.reducer.decisions_from(inc.decision).max(1),
+            waiting: view.seat.into_iter().collect(),
+        })
+    } else {
+        (update.undo.asked)
+            .filter(|_| rule == UndoRule::Ask)
+            .zip(view.seat)
+            .map(|(decision, by)| UndoRequest {
+                by,
+                answers: update.reducer.decisions_from(decision),
+                waiting: others(),
+            })
+    };
     // dominion.games doesn't say who refused: in a game of two, the other player.
     let refused_by = match others().as_slice() {
         [other] if update.undo.refused => Some(*other),
@@ -579,14 +624,41 @@ fn undo_state(update: &Update, view: &dominion_protocol::AgentView) -> UndoState
         refused_by,
     }
 }
+
+/// Whether an incoming opponent undo request should be allowed automatically: an agent
+/// holds the account's seat (no person has taken it over), matching Arena's server agents.
+fn should_auto_grant_undo(web: &Web, update: &Update) -> bool {
+    if update.undo.incoming.is_none() || !update.reducer.running {
+        return false;
+    }
+    let Some(game) = update.view().ok().flatten().and_then(|v| v.game.id) else {
+        return false;
+    };
+    let agent_present = web.job().is_some_and(|j| j.game_id == game);
+    agent_present && !web.hosted.held_by_person(&game)
+}
 /// What anyone may watch: the account's view without its decision.
 fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObservation {
+    let game = seat_view(&update, ratings).map(|mut seat| {
+        seat.view.decision = None;
+        seat.view.spectating = true;
+        seat
+    });
+    OnlineObservation {
+        connected: update.connected,
+        error: update.error,
+        game,
+        chat: update.chat.lines,
+        log_tail: None,
+    }
+}
+/// The account's game as its seat sees it, its decision included.
+fn seat_view(update: &Update, ratings: Vec<Option<SeatLevel>>) -> Option<SeatView> {
     let now = crate::hub::now_ms();
     let (clock, _) = update.clock_observation_at(now, Some(std::time::Instant::now()));
-    let game = update.reducer.view().ok().map(|mut view| {
-        let deciding = view.decision.take().and(view.seat);
-        view.spectating = true;
-        let undo = undo_state(&update, &view);
+    update.reducer.view().ok().map(|view| {
+        let deciding = view.decision.as_ref().and(view.seat);
+        let undo = undo_state(update, &view);
         SeatView {
             view,
             version: update.reducer.revision,
@@ -607,14 +679,7 @@ fn observation(update: Update, ratings: Vec<Option<SeatLevel>>) -> OnlineObserva
             },
             replay: None,
         }
-    });
-    OnlineObservation {
-        connected: update.connected,
-        error: update.error,
-        game,
-        chat: update.chat.lines,
-        log_tail: None,
-    }
+    })
 }
 #[derive(Clone)]
 struct Web {
@@ -738,6 +803,18 @@ impl Web {
     fn job(&self) -> Option<crate::house::Job> {
         self.access.arena.official_job(&self.hosted.id)
     }
+    fn closing_job(&self, token: &str) -> Option<(crate::house::Job, Option<SeatView>)> {
+        if token.is_empty() {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        let closing = crate::hub::lock(&self.hosted.closing_transcripts);
+        closing
+            .iter()
+            .rev()
+            .find(|c| c.job.token == token && c.expires > now)
+            .map(|c| (c.job.clone(), c.final_view.clone()))
+    }
     fn set_job(&self, job: Option<crate::house::Job>) {
         self.hosted.save_job(job.as_ref());
         self.access.arena.set_official_job(&self.hosted.id, job);
@@ -761,6 +838,7 @@ impl Web {
                     .collect(),
                 others: crate::setup_cards::setup_cards(v),
                 emptied: crate::setup_cards::emptied(v),
+                started: None,
             })
         });
         let info = OfficialAccount {
@@ -1079,6 +1157,50 @@ impl Board {
     }
 }
 
+/// dominion.games' leaderboards and the hosted accounts' ratings, as `/api/online/leaderboard`
+/// and `/api/online/<id>/rating` serve them, for the MCP tools: they share those routes'
+/// caches.
+#[derive(Clone)]
+pub struct Ratings {
+    board: Board,
+}
+
+impl Ratings {
+    pub async fn leaderboard(&self, kind: OnlineRatingType) -> Result<OnlineLeaderboard, String> {
+        Ok(self.board.of(kind, self.board.read().await?))
+    }
+
+    /// The hosted accounts as (id, official name), the primary first.
+    pub fn accounts(&self) -> Vec<(String, String)> {
+        (self.board.accounts.iter())
+            .map(|a| (a.id.clone(), a.account.clone()))
+            .collect()
+    }
+
+    /// The rating of the hosted account `account` names (its id or its official name), or
+    /// of the primary account.
+    pub async fn rating(
+        &self,
+        account: Option<&str>,
+        kind: OnlineRatingType,
+    ) -> Result<OnlineRating, String> {
+        let hosted = match account.map(str::trim).filter(|a| !a.is_empty()) {
+            None => self.board.accounts.first(),
+            Some(a) => (self.board.accounts.iter())
+                .find(|h| h.id.eq_ignore_ascii_case(a) || h.account.eq_ignore_ascii_case(a)),
+        };
+        let Some(hosted) = hosted else {
+            let known: Vec<_> = self.accounts().into_iter().map(|(id, _)| id).collect();
+            return Err(format!(
+                "no hosted official account {}; this server has: {}",
+                account.unwrap_or_default(),
+                known.join(", ")
+            ));
+        };
+        hosted.rating(kind).await
+    }
+}
+
 async fn leaderboard(State(board): State<Board>, Query(query): Query<RatingQuery>) -> Response {
     match board.read().await {
         Ok(read) => axum::Json(board.of(query.kind, read)).into_response(),
@@ -1106,10 +1228,19 @@ fn follow(web: &Web, update: &Update, resume: &mut Option<crate::house::Job>) {
             && let Some(job) = web.job().filter(|j| !j.game_id.is_empty())
         {
             let now = std::time::Instant::now();
+            let final_view = seat_view(update, web.hosted.levels(update))
+                .filter(|s| s.view.game.id.as_deref() == Some(job.game_id.as_str()))
+                .map(|mut s| {
+                    s.view.game.running = false;
+                    s.view.decision = None;
+                    s.deciding = None;
+                    s
+                });
             let mut closing = crate::hub::lock(&web.hosted.closing_transcripts);
             closing.retain(|c| c.expires > now);
             closing.push(ClosingTranscript {
                 log_end: transcript_log_end(update, &job.game_id),
+                final_view,
                 job,
                 expires: now + Duration::from_secs(300),
             });
@@ -1252,15 +1383,13 @@ async fn start_game(
     if start.mode == OnlineMode::Bots && !(1..=5).contains(&start.bots) {
         return refused("choose 1–5 server bots");
     }
-    let reservation = match web.access.arena.reserve_official(
-        &web.hosted.owner,
-        &web.hosted.id,
-        &start.agent,
-        start.options,
-    ) {
-        Ok(r) => r,
-        Err(e) => return refused(e),
-    };
+    if let Err(e) = web
+        .access
+        .arena
+        .reserve_official(&web.hosted.id, &start.agent, start.options)
+    {
+        return refused(e);
+    }
     if start.mode != OnlineMode::Bots {
         if !start.kingdom.is_empty() || !start.landscapes.is_empty() {
             return refused("public matchmaking does not accept required cards");
@@ -1307,7 +1436,6 @@ async fn start_game(
                 attached: start.hold,
             }));
         }
-        drop(reservation);
         return axum::Json(management(&web)).into_response();
     }
     let options = super::NewGame {
@@ -1322,7 +1450,6 @@ async fn start_game(
     if let Err(e) = assign(&web, start.agent, start.options, start.hold) {
         return refused(e);
     }
-    drop(reservation);
     axum::Json(management(&web)).into_response()
 }
 /// How long a game against another hosted account waits for that account's control.
@@ -1362,24 +1489,12 @@ async fn start_paired(
         return refused(format!("{} is busy", peer.hosted.account));
     };
     let arena = &web.access.arena;
-    let reservations = (
-        arena.reserve_official(
-            &web.hosted.owner,
-            &web.hosted.id,
-            &start.agent,
-            start.options,
-        ),
-        arena.reserve_official(
-            &peer.hosted.owner,
-            &peer.hosted.id,
-            &against.agent,
-            against.options,
-        ),
-    );
-    let (Ok(_host_seat), Ok(_peer_seat)) = reservations else {
-        let (a, b) = reservations;
-        return refused(a.err().or(b.err()).expect("a reservation failed"));
-    };
+    if let Err(e) = arena.reserve_official(&web.hosted.id, &start.agent, start.options) {
+        return refused(e);
+    }
+    if let Err(e) = arena.reserve_official(&peer.hosted.id, &against.agent, against.options) {
+        return refused(e);
+    }
     let (host, guest) = (web.hosted.client.current(), peer.hosted.client.current());
     // `pair` checks these too; here they name the account.
     for (update, account) in [(&host, &web.hosted.account), (&guest, &peer.hosted.account)] {
@@ -1417,19 +1532,16 @@ async fn attach_agent(
         strategy: body.strategy.unwrap_or(previous.strategy),
         speed: body.speed.or(previous.speed),
     };
-    let reservation = match web.access.arena.reserve_official(
-        &web.hosted.owner,
-        &web.hosted.id,
-        &body.agent,
-        options,
-    ) {
-        Ok(r) => r,
-        Err(e) => return refused(e),
-    };
+    if let Err(e) = web
+        .access
+        .arena
+        .reserve_official(&web.hosted.id, &body.agent, options)
+    {
+        return refused(e);
+    }
     if let Err(e) = assign(&web, body.agent, options, false) {
         return refused(e);
     }
-    drop(reservation);
     axum::Json(management(&web)).into_response()
 }
 async fn pause_agent(State(web): State<Web>) -> Response {

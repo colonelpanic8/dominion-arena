@@ -42,6 +42,15 @@ pub struct GameConfig {
     /// Prophecy are chosen by listing them in `landscapes`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setup_choices: BTreeMap<Card, Vec<Card>>,
+    /// The pool the kingdom was dealt around ([`DealRules::featured`]), kept with the game.
+    /// Setup only checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<FeaturedPool>,
+    /// Every player's starting deck in the order they draw it, instead of a shuffled one:
+    /// their first hand, then their second. It is all the cards they start with, whatever
+    /// Shelters, Heirlooms and the like make those. Later shuffles stay random.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<Vec<Card>>,
 }
 
 impl GameConfig {
@@ -55,6 +64,8 @@ impl GameConfig {
             colonies: None,
             shelters: None,
             setup_choices: BTreeMap::new(),
+            featured: None,
+            opening: None,
         }
     }
 
@@ -71,9 +82,10 @@ impl GameConfig {
         )
     }
 
-    /// Deals a kingdom by `rules`: the piles and landscapes they require, then one
-    /// shuffled stack of randomizers from `rules.sets` fills the rest up to 10 Kingdom
-    /// piles, a landscape going to a free slot that takes its kind as it comes up.
+    /// Deals a kingdom by `rules`: the piles and landscapes they require, then those of the
+    /// featured pool, then one shuffled stack of randomizers from `rules.sets` fills the
+    /// rest up to 10 Kingdom piles, a landscape going to a free slot that takes its kind as
+    /// it comes up.
     pub fn deal(players: u8, rules: &DealRules, seed: u64) -> GameConfig {
         let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x9e37_79b9_7f4a_7c15);
         let mut stack: Vec<Card> = Card::ALL
@@ -81,7 +93,8 @@ impl GameConfig {
             .copied()
             .filter(|c| {
                 (rules.sets.contains(&c.set()) || rules.from_sets.contains(&c.set()))
-                    && !c.def().removed
+                    && (!c.def().removed || rules.removed_from.contains(&c.set()))
+                    && !c.def().unimplemented
             })
             .filter(|c| c.def().kingdom || SLOT_KINDS.contains(&c.kind()))
             .collect();
@@ -103,6 +116,31 @@ impl GameConfig {
         }
         let slots = rules.slots.as_deref().unwrap_or(&DEFAULT_SLOTS);
         let mut dealt: Vec<Card> = vec![];
+        if let Some(featured) = &rules.featured {
+            config.featured = Some(featured.clone());
+            let mut pool = featured.cards.clone();
+            pool.shuffle(&mut rng);
+            let mut piles = usize::from(featured.kingdom);
+            let mut landscapes = featured.landscapes;
+            for card in pool {
+                if !free(&card, &config) || dealt.contains(&card) {
+                    continue;
+                }
+                if card.def().kingdom {
+                    if piles > 0 && config.kingdom.len() < KINGDOM_PILES {
+                        config.kingdom.push(card);
+                        piles -= 1;
+                    }
+                } else if landscapes > 0 {
+                    dealt.push(card);
+                    if assign(&dealt, slots, false) {
+                        landscapes -= 1;
+                    } else {
+                        dealt.pop();
+                    }
+                }
+            }
+        }
         for card in stack {
             let full = config.kingdom.len() >= KINGDOM_PILES;
             if full && assign(&dealt, slots, true) {
@@ -155,6 +193,69 @@ pub const DEFAULT_SLOTS: [LandscapeSlot; 2] = [
     },
 ];
 
+/// Cards a dealt kingdom features: up to `kingdom` of its Kingdom piles and `landscapes`
+/// of its landscapes (in slots that take them) are dealt from the pool, besides the
+/// required ones, before the rest is dealt as usual.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeaturedPool {
+    /// Kingdom piles (by card, top card or randomizer) and landscapes a slot can take.
+    pub cards: Vec<Card>,
+    pub kingdom: u8,
+    pub landscapes: u8,
+    /// The preset it was made from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+}
+
+impl FeaturedPool {
+    pub const KINGDOM: u8 = 3;
+    pub const LANDSCAPES: u8 = 1;
+
+    /// A pool of `cards` dealing the default counts.
+    pub fn new(cards: Vec<Card>) -> FeaturedPool {
+        FeaturedPool {
+            cards,
+            kingdom: Self::KINGDOM,
+            landscapes: Self::LANDSCAPES,
+            preset: None,
+        }
+    }
+
+    /// The cards of `set` a pool can hold, but for those removed in second editions.
+    pub fn of_set(set: Set) -> impl Iterator<Item = Card> {
+        Card::in_set(set).filter(|&c| FeaturedPool::takes(c) && !c.def().removed)
+    }
+
+    /// Whether a pool can hold `card`: an implemented Kingdom pile, or a landscape a slot
+    /// can be dealt.
+    pub fn takes(card: Card) -> bool {
+        !card.def().unimplemented && (card.def().kingdom || SLOT_KINDS.contains(&card.kind()))
+    }
+
+    /// Refuses a pool no kingdom can be dealt around. The deal checks the landscapes
+    /// against its slots.
+    pub fn check(&self) -> Result<(), SetupError> {
+        if self.cards.is_empty() {
+            return Err(SetupError::EmptyPool);
+        }
+        if usize::from(self.kingdom) > KINGDOM_PILES {
+            return Err(SetupError::FeaturedPiles(self.kingdom));
+        }
+        for (i, &card) in self.cards.iter().enumerate() {
+            if card.def().unimplemented {
+                return Err(SetupError::Unimplemented(card));
+            }
+            if !FeaturedPool::takes(card) {
+                return Err(SetupError::NotFeaturable(card));
+            }
+            if self.cards[..i].contains(&card) {
+                return Err(SetupError::Duplicate(card));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What a kingdom is dealt from and must contain.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DealRules {
@@ -164,12 +265,18 @@ pub struct DealRules {
     pub kingdom: Vec<Card>,
     /// One random Kingdom pile from each of these sets, whether or not it is in `sets`.
     pub from_sets: Vec<Set>,
+    /// Those of `sets` and `from_sets` whose cards removed in second editions are dealt too.
+    #[serde(default)]
+    pub removed_from: Vec<Set>,
     /// Landscapes the game must have, besides the slots.
     pub landscapes: Vec<Card>,
     /// Slots for random landscapes; `None` is [`DEFAULT_SLOTS`].
     pub slots: Option<Vec<LandscapeSlot>>,
     /// Never dealt at random.
     pub banned: Vec<Card>,
+    /// Cards some of the kingdom is dealt from first.
+    #[serde(default)]
+    pub featured: Option<FeaturedPool>,
 }
 
 /// A place for one random landscape.
@@ -233,6 +340,24 @@ pub enum SetupError {
     UnusedChoice(Card),
     #[error("a game has at most {MAX_PILES} piles, Supply and non-Supply")]
     TooManyPiles,
+    #[error("the opening must be the {} cards each player starts with: {}", .0.len(), names(.0))]
+    Opening(Vec<Card>),
+    #[error("a featured pool names at least one card")]
+    EmptyPool,
+    #[error(
+        "{0} can't be featured: a pool holds Kingdom piles, Events, Landmarks, Projects, Ways \
+         and Traits"
+    )]
+    NotFeaturable(Card),
+    #[error(
+        "a kingdom has {KINGDOM_PILES} Kingdom piles, too few to deal {0} from a featured pool"
+    )]
+    FeaturedPiles(u8),
+}
+
+fn names(cards: &[Card]) -> String {
+    let names: Vec<&str> = cards.iter().map(|c| c.name()).collect();
+    names.join(", ")
 }
 
 /// The most piles setup makes: what joins mid-game (Divine Wind's new Kingdom piles and
@@ -242,6 +367,16 @@ pub(crate) const MAX_PILES: usize = 128;
 /// Number of copies a Victory pile starts with.
 pub(crate) fn victory_pile_size(players: usize) -> usize {
     if players == 2 { 8 } else { 12 }
+}
+
+/// Number of copies the Province pile starts with.
+pub(crate) fn province_pile_size(players: usize) -> usize {
+    match players {
+        2 => 8,
+        3 | 4 => 12,
+        5 => 15,
+        _ => 18,
+    }
 }
 
 /// Builds the starting position without running anything.
@@ -258,6 +393,9 @@ pub(crate) fn build_with(
     if !(2..=6).contains(&n) {
         return Err(SetupError::PlayerCount(n));
     }
+    if let Some(featured) = &config.featured {
+        featured.check()?;
+    }
     for (i, card) in config.kingdom.iter().enumerate() {
         if card.def().unimplemented {
             return Err(SetupError::Unimplemented(*card));
@@ -272,6 +410,9 @@ pub(crate) fn build_with(
     for (i, card) in config.landscapes.iter().enumerate() {
         if !card.kind().is_landscape() {
             return Err(SetupError::NotLandscape(*card));
+        }
+        if card.def().unimplemented {
+            return Err(SetupError::Unimplemented(*card));
         }
         if config.landscapes[..i].contains(card) {
             return Err(SetupError::Duplicate(*card));
@@ -359,12 +500,7 @@ pub(crate) fn build_with(
 
     let n = n as usize;
     let victory = victory_pile_size(n);
-    let provinces = match n {
-        2 => 8,
-        3 | 4 => 12,
-        5 => 15,
-        _ => 18,
-    };
+    let provinces = province_pile_size(n);
     // Five and six players use two sets of base Treasures.
     let sets = if n > 4 { 2 } else { 1 };
     let mut basics = vec![
@@ -427,9 +563,12 @@ pub(crate) fn build_with(
         }
         let mut cards = std::mem::take(&mut g.players[p.index()].deck);
         g.shuffle_for(Site::Deck(p), &mut cards);
+        if let Some(opening) = g.config.opening.as_deref().filter(|_| !g.given_chance()) {
+            cards = in_order(&g, &cards, opening)?;
+        }
         g.players[p.index()].deck = cards;
-        for _ in 0..5 {
-            let top = g.players[p.index()].deck.pop().expect("10 starting cards");
+        for _ in 0..g.hand_size() {
+            let top = g.players[p.index()].deck.pop().expect("a starting hand");
             g.zones[top.index()] = Zone::Hand(p);
             g.players[p.index()].hand.push(top);
         }
@@ -445,6 +584,30 @@ pub(crate) fn build_with(
         ));
     }
     Ok(g)
+}
+
+/// The starting deck `cards` (listed bottom first, as decks are kept) so that it is drawn
+/// in `opening`'s order.
+fn in_order(g: &Game, cards: &[CardId], opening: &[Card]) -> Result<Vec<CardId>, SetupError> {
+    let mut left = cards.to_vec();
+    let mut deck = Vec::with_capacity(left.len());
+    for &card in opening.iter().rev() {
+        match left.iter().position(|&c| g.printed(c) == card) {
+            Some(i) => deck.push(left.remove(i)),
+            None => return Err(SetupError::Opening(sorted(g, cards))),
+        }
+    }
+    if left.is_empty() {
+        Ok(deck)
+    } else {
+        Err(SetupError::Opening(sorted(g, cards)))
+    }
+}
+
+fn sorted(g: &Game, cards: &[CardId]) -> Vec<Card> {
+    let mut cards: Vec<Card> = cards.iter().map(|&c| g.printed(c)).collect();
+    cards.sort_by_key(|c| c.name());
+    cards
 }
 
 /// Where the cards, piles, landscapes and Artifacts in the game ended at some point, so

@@ -199,10 +199,22 @@ fn zones(b: &Board) -> Zones {
 /// What the log says happened, for the cards it moved.
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
-    Play(u8, String),
+    Play {
+        player: u8,
+        card: String,
+        from: Option<Loc>,
+    },
     Call(u8, String),
-    Gain(u8, String, Loc),
-    Trash(u8, String),
+    Gain {
+        card: String,
+        to: Loc,
+        bought: bool,
+    },
+    Trash {
+        player: u8,
+        card: String,
+        from: Option<Loc>,
+    },
     TrashFromPile(String),
     Discard(u8, String),
     /// A card back to its pile, and another from its pile to the discard pile.
@@ -210,7 +222,8 @@ enum Step {
     TopDeck(u8, Option<String>),
     SetAside(u8, String),
     Draw(u8, u32),
-    Shuffle(u8),
+    /// All discards, or just the selected number (Annex).
+    Shuffle(u8, Option<u32>),
     /// Cards taken off the deck to look at.
     Look(u8, u32),
     /// A card revealed: from the hand, or taken off the deck.
@@ -219,35 +232,200 @@ enum Step {
     RevealHand(u8, Vec<String>),
     Moved(u8, Moved),
     /// Clean-up: what isn't kept in play and the hand go to the discard pile. When
-    /// tentative (the new board is in the middle of Clean-up), only if cards in play
-    /// still have to go.
+    /// tentative (the new board is in the middle of Clean-up), only when the
+    /// hand or play area still has a surplus.
     Cleanup(u8, bool),
     /// A turn begins: whose.
     TurnStart(Option<u8>),
 }
 
-fn step(e: &LogEntry, names: &[String]) -> Option<Step> {
+/// Some plays leave the chosen card where it is. Check eligibility since
+/// a play after a Command with no target can just be a play from hand.
+fn played_in_place(old: &Board, effect: &str, card: &str) -> bool {
+    let action = |p: &PileEntry| {
+        p.types.iter().any(|t| t == "Action") && !p.types.iter().any(|t| t == "Duration")
+    };
+    let limit = match effect {
+        "Necromancer" => {
+            return old.trash.known.iter().any(|s| s.card == card)
+                && piles(old).find(|p| p.card == card).is_none_or(action);
+        }
+        "Overlord" => 5,
+        "Captain" => 4,
+        "Band of Misfits" => {
+            let Some(cost) = piles(old)
+                .find(|p| p.card == effect)
+                .and_then(|p| p.cost.as_ref())
+            else {
+                return false;
+            };
+            let Some(limit) = cost.coins.checked_sub(1) else {
+                return false;
+            };
+            limit
+        }
+        _ => return false,
+    };
+    piles(old).any(|p| {
+        matches!(p.at, PileAt::Supply(_))
+            && !p.empty
+            && p.card == card
+            && action(p)
+            && !p.types.iter().any(|t| t == "Command")
+            && p.cost
+                .as_ref()
+                .is_some_and(|c| c.coins <= limit && c.potions == 0 && c.debt == 0)
+    })
+}
+
+/// After looking at and discarding the top card, Vassal can play an
+/// Action from there. Gamble can also play a Treasure.
+fn plays_discard(old: &Board, prior: &[LogEntry], p: u8, card: &str) -> bool {
+    let [before @ .., look, _] = prior else {
+        return false;
+    };
+    if look.kind != "looked" || look.player != Some(p) {
+        return false;
+    }
+    let effect = before.iter().rev().find(|e| {
+        matches!(
+            e.kind.as_str(),
+            "played" | "bought-landscape" | "turn-start"
+        )
+    });
+    match effect
+        .filter(|e| e.player == Some(p))
+        .and_then(|e| e.card.as_deref())
+    {
+        Some("Gamble") => true,
+        Some("Vassal") => {
+            piles(old).any(|pile| pile.card == card && pile.types.iter().any(|t| t == "Action"))
+        }
+        _ => false,
+    }
+}
+
+fn gain_location(p: u8, to: GainTo) -> Loc {
+    match to {
+        GainTo::Hand => Loc::Hand(p),
+        GainTo::Deck => Loc::Deck(p),
+        GainTo::SetAside => Loc::Mat(p, "setAside".into()),
+        GainTo::Discard => Loc::Discard(p),
+    }
+}
+
+fn step(
+    e: &LogEntry,
+    names: &[String],
+    previous: Option<&LogEntry>,
+    prior: &[LogEntry],
+    earlier: &[Step],
+    old: &Board,
+) -> Option<Step> {
     let p = e.player?;
+    // A single choice can trash several cards in succession.
+    let cause = prior
+        .iter()
+        .rev()
+        .find(|last| e.kind != "trashed" || last.kind != "trashed")
+        .or(previous)
+        .filter(|e| e.player == Some(p))
+        .map(|e| (e.kind.as_str(), e.card.as_deref()));
     Some(match entry::parse(e, names)? {
-        Entry::Played(c) => Step::Play(p, c),
+        Entry::Played(c) => {
+            let from = match cause {
+                // A set-aside card played in place, or one played again.
+                Some(
+                    ("used-way", Some("Way of the Mouse"))
+                    | ("resolved", Some("Daimyo" | "Flagship")),
+                ) => return None,
+                Some(("played", Some(effect)) | ("resolved", Some(effect @ "Captain")))
+                    if played_in_place(old, effect, &c) =>
+                {
+                    return None;
+                }
+                // A gain can trigger reactions and further gains before it is played.
+                Some(("returned-to-action", _) | ("resolved", Some("Rush"))) => earlier
+                    .iter()
+                    .rev()
+                    .take_while(|s| !matches!(s, Step::TurnStart(_)))
+                    .find_map(|s| match s {
+                        Step::Gain { card, to, .. } if to.owner() == Some(p) && *card == c => {
+                            Some(to.clone())
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        let e = previous.filter(|e| e.player == Some(p))?;
+                        let Entry::Gained(name, to) = entry::parse(e, names)? else {
+                            return None;
+                        };
+                        (name == c).then(|| gain_location(p, to))
+                    }),
+                Some(("looked", _)) => Some(looking(p)),
+                Some(("discarded", Some(name)))
+                    if name == c && plays_discard(old, prior, p, &c) =>
+                {
+                    Some(Loc::Discard(p))
+                }
+                Some(("bought-landscape", Some("March"))) => Some(Loc::Discard(p)),
+                _ => None,
+            };
+            Step::Play {
+                player: p,
+                card: c,
+                from,
+            }
+        }
         Entry::Called(c) => Step::Call(p, c),
         Entry::Gained(c, to) => {
-            let to = match to {
-                GainTo::Hand => Loc::Hand(p),
-                GainTo::Deck => Loc::Deck(p),
-                GainTo::SetAside => Loc::Mat(p, "setAside".into()),
-                GainTo::Discard => Loc::Discard(p),
-            };
-            Step::Gain(p, c, to)
+            let to = gain_location(p, to);
+            let bought = cause == Some(("bought", e.card.as_deref()));
+            Step::Gain {
+                card: c,
+                to,
+                bought,
+            }
         }
-        Entry::Trashed(c) => Step::Trash(p, c),
+        Entry::Trashed(card) => Step::Trash {
+            player: p,
+            // During Clean-up even the final discard pile can't distinguish
+            // between identical cards in hand and in play.
+            from: match cause {
+                Some(("chosen", Some("Watchtower"))) => Some(Loc::Discard(p)),
+                Some(("resolved", Some("Improve")) | ("bought-landscape", Some("Bonfire"))) => {
+                    Some(Loc::InPlay(p))
+                }
+                Some(
+                    ("resolved", Some("Ducat" | "Secluded Shrine"))
+                    | ("bought", Some("Animal Fair"))
+                    | ("bought-landscape", Some("Kintsugi"))
+                    | ("played", Some("Sacrifice")),
+                ) => Some(Loc::Hand(p)),
+                Some(("played", Some("Monastery"))) if card != "Copper" => Some(Loc::Hand(p)),
+                _ => None,
+            },
+            card,
+        },
         Entry::TrashedFromSupply(c) | Entry::TrashedFromPile(c) => Step::TrashFromPile(c),
         Entry::Discarded(c) => Step::Discard(p, c),
         Entry::Exchanged { card, into } => Step::Exchange(p, card, into),
-        Entry::TopDecked(c) => Step::TopDeck(p, c),
+        Entry::TopDecked(c) => {
+            // Progress puts the just-gained card onto the deck, even if
+            // the gain was to hand and the topdeck line omits its name.
+            let card = c.or_else(|| match (cause, earlier.last()) {
+                (Some(("resolved", Some("Progress"))), Some(Step::Gain { card, to, .. }))
+                    if *to == Loc::Hand(p) =>
+                {
+                    Some(card.clone())
+                }
+                _ => None,
+            });
+            Step::TopDeck(p, card)
+        }
         Entry::SetAside(c) => Step::SetAside(p, c),
         Entry::Drew(n) => Step::Draw(p, n),
-        Entry::Shuffled => Step::Shuffle(p),
+        Entry::Shuffled => Step::Shuffle(p, None),
         Entry::Looked(n) => Step::Look(p, n),
         Entry::Revealed(c) => Step::Reveal(p, c),
         Entry::RevealedHand(cards) => Step::RevealHand(p, cards),
@@ -256,39 +434,81 @@ fn step(e: &LogEntry, names: &[String]) -> Option<Step> {
     })
 }
 
-/// The log as steps, with Clean-up put where each turn's ended: before its last draws
-/// and shuffles, ahead of the next turn (or of the end of the game, or of the end of the
-/// log when the new board is in the middle of Clean-up).
+/// Clean-up precedes the draw of the next hand. A bonus draw can
+/// follow the normal one, as can the return of set-aside cards.
+fn insert_cleanup(out: &mut Vec<Step>, p: u8, tentative: bool, goal: &Zones) {
+    let mut at = out.len();
+    while at > 0 {
+        let returned = match &out[at - 1] {
+            Step::Moved(q, m) => {
+                *q == p && m.from == Some(Place::Zone(p, "setAside")) && m.to == Place::Hand(p)
+            }
+            Step::TopDeck(q, Some(c)) if *q == p => out[..at - 1]
+                .iter()
+                .rev()
+                .take_while(|s| !matches!(s, Step::TurnStart(_)))
+                .any(|s| matches!(s, Step::SetAside(w, name) if *w == p && name == c)),
+            _ => false,
+        };
+        if !returned {
+            break;
+        }
+        at -= 1;
+    }
+    let hand = goal.get(&Loc::Hand(p)).map_or(0, Held::count);
+    let mut drawn = 0;
+    while at > 0 {
+        match out[at - 1] {
+            Step::Shuffle(q, None) if q == p => {}
+            Step::Draw(q, n) if q == p && (drawn == 0 || drawn < hand) => drawn += n,
+            _ => break,
+        }
+        at -= 1;
+    }
+    out.insert(at, Step::Cleanup(p, tentative));
+}
+
+/// Read the log, inserting the implicit Clean-up at each turn boundary.
 fn steps(
+    previous: Option<&LogEntry>,
     log: &[LogEntry],
     names: &[String],
-    turn_player: Option<u8>,
+    old: &Board,
     end: Option<bool>,
+    goal: &Zones,
 ) -> Vec<Step> {
     let mut out: Vec<Step> = vec![];
-    let mut cur = turn_player;
-    let cleanup = |out: &mut Vec<Step>, p: u8, tentative: bool| {
-        let mut at = out.len();
-        while at > 0 && matches!(out[at - 1], Step::Draw(q, _) | Step::Shuffle(q) if q == p) {
-            at -= 1;
-        }
-        out.insert(at, Step::Cleanup(p, tentative));
-    };
-    for e in log {
+    let mut cur = old.status.player.as_ref().map(|w| w.seat);
+    for (i, e) in log.iter().enumerate() {
         if e.kind == "turn-start" {
             if let Some(p) = cur {
-                cleanup(&mut out, p, false);
+                insert_cleanup(&mut out, p, false, goal);
             }
             cur = e.player;
             out.push(Step::TurnStart(cur));
             continue;
         }
-        if let Some(s) = step(e, names) {
+        if let Some(s) = step(e, names, previous, &log[..i], &out, old) {
+            // When the log already moved a selection onto the deck, the
+            // shuffle rearranges that deck and leaves the other discards.
+            if let Step::Shuffle(p, _) = s
+                && let Some(Step::Moved(q, m)) = out.last()
+                && p == *q
+                && m.from == Some(Place::Discard(p))
+                && m.to == Place::Deck(p)
+            {
+                if m.cards.is_empty() {
+                    let n = m.hidden;
+                    out.pop();
+                    out.push(Step::Shuffle(p, Some(n)));
+                }
+                continue;
+            }
             out.push(s);
         }
     }
     if let (Some(tentative), Some(p)) = (end, cur) {
-        cleanup(&mut out, p, tentative);
+        insert_cleanup(&mut out, p, tentative, goal);
     }
     out
 }
@@ -299,7 +519,8 @@ struct Sim<'a> {
     /// What the steps still to come will add to (or take from) each zone's count.
     pending: BTreeMap<Loc, i64>,
     /// Cards drawn and discarded again within the log can't be named from the new
-    /// board: then only counts must agree, and only cards the log names are shown.
+    /// board. Then only counts must agree. Cards named by the log or
+    /// already face up in play can still be shown.
     loose: bool,
     /// The step being run names its card.
     naming: bool,
@@ -318,6 +539,8 @@ struct Sim<'a> {
     revealed_hand: Option<Held>,
     /// How many cards of each player's and name the steps still to come reveal.
     revealed_ahead: BTreeMap<(u8, String), u32>,
+    /// What a draw, look or selective shuffle must supply, accounting for later moves.
+    arrival_goal: Option<Held>,
     old: &'a Board,
     new: &'a Board,
     moves: Vec<Done>,
@@ -353,7 +576,7 @@ impl Sim<'_> {
 
     /// Counts what the steps after the current one will move for certain: draws, plays,
     /// gains, Clean-up and shuffles.
-    fn look_ahead(&mut self, rest: &[Step]) {
+    fn look_ahead(&mut self, current: &Step, rest: &[Step]) {
         let mut pending: BTreeMap<Loc, i64> = BTreeMap::new();
         let mut leaving: BTreeMap<(u8, String), u32> = BTreeMap::new();
         let mut revealed: BTreeMap<(u8, String), u32> = BTreeMap::new();
@@ -394,13 +617,23 @@ impl Sim<'_> {
                     add(Loc::Deck(*p), -i64::from(*n));
                     add(Loc::Hand(*p), i64::from(*n));
                 }
-                Step::Play(p, _) => {
-                    add(Loc::Hand(*p), -1);
+                Step::Play {
+                    player: p, from, ..
+                } => {
+                    add(from.clone().unwrap_or(Loc::Hand(*p)), -1);
                     add(Loc::InPlay(*p), 1);
                 }
-                Step::Gain(_, _, to) => add(to.clone(), 1),
-                Step::Shuffle(p) => {
-                    let n = i64::from(self.held(&Loc::Discard(*p)).count());
+                Step::Gain { card: c, to, .. } => {
+                    add(to.clone(), 1);
+                    // Reserve a later named gain when an intervening card
+                    // came from a split pile whose top has already changed.
+                    if let [pile] = self.piles_of(c).as_slice() {
+                        add(pile.clone(), -1);
+                    }
+                }
+                Step::Shuffle(p, count) => {
+                    let n =
+                        i64::from(count.unwrap_or_else(|| self.held(&Loc::Discard(*p)).count()));
                     add(Loc::Discard(*p), -n);
                     add(Loc::Deck(*p), n);
                 }
@@ -416,9 +649,118 @@ impl Sim<'_> {
                 _ => {}
             }
         }
+        // Leaving play may follow other effects, such as Engineer's gain
+        // or Encampment's draw.
+        if let Step::Play {
+            player: p, card: c, ..
+        } = current
+            && !self.knows(&Loc::InPlay(*p), Some(c))
+            && self.goal(&Loc::InPlay(*p)).of(c) == 0
+            && rest
+                .iter()
+                .take_while(|s| !matches!(s, Step::Play { .. } | Step::Cleanup(..)))
+                .any(|s| match s {
+                    Step::Trash {
+                        player,
+                        card,
+                        from: None | Some(Loc::InPlay(_)),
+                    }
+                    | Step::SetAside(player, card) => p == player && c == card,
+                    _ => false,
+                })
+        {
+            leaving.insert((*p, c.clone()), 1);
+        }
         self.pending = pending;
         self.leaving_play = leaving;
         self.revealed_ahead = revealed;
+        self.arrival_goal = match current {
+            // When all the cards just looked at are discarded, the log
+            // identifies exactly which ones came off the deck.
+            Step::Look(p, n) => {
+                let mut shown = Held::default();
+                for s in rest.iter().take(*n as usize) {
+                    match s {
+                        Step::Discard(q, c) if p == q => shown.add(Some(c)),
+                        _ => break,
+                    }
+                }
+                (shown.count() == *n).then_some(shown)
+            }
+            Step::Moved(
+                _,
+                Moved {
+                    to: Place::Discard(p),
+                    hidden,
+                    ..
+                },
+            ) if *hidden > 0 && !self.cleanup_ahead.contains(p) => {
+                // Leave room for named discards that follow a hidden one.
+                let mut goal = self.goal(&Loc::Discard(*p));
+                for s in rest {
+                    if let Step::Discard(q, c) = s
+                        && p == q
+                    {
+                        goal.take(Some(c));
+                    }
+                }
+                Some(goal)
+            }
+            Step::Draw(p, n) if !self.cleanup_ahead.contains(p) => {
+                Some(self.draw_goal(*p, *n, rest))
+            }
+            Step::Shuffle(p, Some(_)) if self.cleanup_ahead.contains(p) => {
+                // The new hand and what remains on deck came from the same shuffle.
+                let mut deck = self.goal(&Loc::Deck(*p));
+                for (card, n) in self.goal(&Loc::Hand(*p)).known {
+                    *deck.known.entry(card).or_default() += n;
+                }
+                Some(deck)
+            }
+            _ => None,
+        };
+    }
+
+    /// Undo later named hand changes in reverse order. A card gained or
+    /// revealed into the hand after the draw wasn't part of the draw.
+    fn draw_goal(&self, p: u8, n: u32, rest: &[Step]) -> Held {
+        let hand = Loc::Hand(p);
+        let mut goal = self.goal(&hand);
+        let mut spare = i64::from(self.held(&hand).count())
+            + i64::from(n)
+            + self.pending.get(&hand).copied().unwrap_or(0)
+            - i64::from(goal.count());
+        for (i, step) in rest.iter().enumerate().rev() {
+            match step {
+                Step::Moved(_, m) if m.to == Place::Hand(p) => {
+                    for c in &m.cards {
+                        goal.take(Some(c));
+                    }
+                }
+                Step::Gain { card, to, .. } if *to == hand => {
+                    goal.take(Some(card));
+                }
+                Step::Play {
+                    player: q,
+                    card: c,
+                    from,
+                } if *q == p && from.as_ref().is_none_or(|l| *l == hand) => {
+                    // Herald plays a card directly from the reveal.
+                    if matches!(rest[..i].last(), Some(Step::Reveal(r, name)) if r == q && name == c)
+                    {
+                        continue;
+                    }
+                    // A Shadow can be played directly from the deck.
+                    if spare < 0 && self.shadow(c) {
+                        spare += 1;
+                    } else {
+                        goal.add(Some(c));
+                    }
+                }
+                _ => {}
+            }
+        }
+        goal
     }
 
     /// What a player's Clean-up keeps in play: what the new board has there, less what
@@ -426,7 +768,10 @@ impl Sim<'_> {
     fn kept(&self, p: u8, after: &[Step]) -> Held {
         let mut keep = self.goal(&Loc::InPlay(p));
         for s in after {
-            if let Step::Play(q, c) | Step::Call(q, c) = s
+            if let Step::Play {
+                player: q, card: c, ..
+            }
+            | Step::Call(q, c) = s
                 && *q == p
             {
                 keep.take(Some(c));
@@ -466,7 +811,9 @@ impl Sim<'_> {
         let put = c.filter(|c| goal.of(c) > dest.of(c) || goal.unknown == 0);
         dest.add(put);
         let face = c
-            .filter(|_| !self.loose || self.naming)
+            .filter(|_| {
+                !self.loose || self.naming || (matches!(from, Loc::InPlay(_)) && taken.is_some())
+            })
             .filter(|_| taken.is_some() || put.is_some() || self.public(to) || self.public(from))
             .map(str::to_string);
         self.moves.push(Done {
@@ -486,9 +833,40 @@ impl Sim<'_> {
     fn apply_unnamed(&mut self, from: &Loc, to: &Loc) -> bool {
         let src = self.held(from);
         let (dest, goal) = (self.held(to), self.goal(to));
+        let goal_src = self.goal(from);
+        // Cards set aside through Clean-up return alongside the draw. In
+        // a fully known deck, its losses account for only the drawn cards.
+        if let (Loc::Hand(p), Loc::Mat(_, k)) = (from, to)
+            && k == "setAside"
+            && self.cleanup_ahead.contains(p)
+            && goal.count() == 0
+        {
+            let deck = Loc::Deck(*p);
+            let (before, after) = (self.held(&deck), self.goal(&deck));
+            if before.unknown == 0
+                && after.unknown == 0
+                && let Some(c) = src.known.keys().find(|c| {
+                    goal_src.of(c) > before.of(c).saturating_sub(after.of(c)) + dest.of(c)
+                })
+            {
+                return self.apply(Some(c), from, to);
+            }
+        }
         // A hand a Clean-up will empty before the new board isn't the new board's.
         let passing = matches!(to, Loc::Hand(p) if self.cleanup_ahead.contains(p));
-        let needed = goal
+        if let Some(wanted) = &self.arrival_goal
+            && let Some((c, _)) = wanted
+                .known
+                .iter()
+                .find(|&(c, &n)| n > goal.of(c) + dest.of(c) && src.of(c) > goal_src.of(c))
+        {
+            let c = c.clone();
+            return self.apply(Some(&c), from, to);
+        }
+        let needed = self
+            .arrival_goal
+            .as_ref()
+            .unwrap_or(&goal)
             .known
             .iter()
             .filter(|&(c, &n)| n > dest.of(c) && !passing)
@@ -496,6 +874,10 @@ impl Sim<'_> {
         let mut needed_here = None;
         let mut needed_any = None;
         for c in needed {
+            // Prefer a card the source must lose when several are wanted.
+            if src.of(&c) > goal_src.of(&c) {
+                return self.apply(Some(&c), from, to);
+            }
             if src.of(&c) > 0 && needed_here.is_none() {
                 needed_here = Some(c.clone());
             }
@@ -511,7 +893,6 @@ impl Sim<'_> {
         }
         // A card of a known mix leaving it unseen: take one the source must lose, and
         // let it arrive unknown.
-        let goal_src = self.goal(from);
         let leaving = src
             .known
             .iter()
@@ -693,40 +1074,89 @@ impl Sim<'_> {
         };
     }
 
+    fn just_gained(&self, p: u8, c: &str) -> bool {
+        self.moves.last().is_some_and(|m| {
+            m.to == Loc::Discard(p)
+                && m.face.as_deref() == Some(c)
+                && matches!(m.from, Loc::Pile(_))
+        })
+    }
+
+    fn shadow(&self, c: &str) -> bool {
+        piles(self.old).any(|s| s.card == c && s.types.iter().any(|t| t == "Shadow"))
+    }
+
+    fn play_source(&self, p: u8, c: &str) -> Option<Loc> {
+        let hand = Loc::Hand(p);
+        let discard = Loc::Discard(p);
+        let can_play = self.has(&hand, Some(c));
+        let cleanup = self.cleanup_ahead.contains(&p);
+        let leaves_discard = self.held(&discard).of(c) > self.goal(&discard).of(c);
+        // A gain can be played straight from the discard pile.
+        if !cleanup
+            && ((self.just_gained(p, c) && (leaves_discard || self.surplus(&discard)))
+                || (leaves_discard
+                    && (!can_play || (self.surplus(&discard) && !self.surplus(&hand)))))
+        {
+            return Some(discard);
+        }
+        let mut from = self.player_locs(p);
+        from.retain(|l| *l != Loc::InPlay(p) && *l != hand);
+        // A known card leaving a reveal window or a mat is stronger evidence
+        // than a gap in a hidden hand, especially across Clean-up.
+        if let Some(mat) = from
+            .iter()
+            .find(|l| matches!(l, Loc::Mat(..)) && self.surplus(l) && self.knows(l, Some(c)))
+        {
+            return Some(mat.clone());
+        }
+        if can_play
+            && !self.shadow(c)
+            && (cleanup || self.surplus(&hand) || self.revealed_ahead.keys().any(|(q, _)| *q == p))
+        {
+            return Some(hand);
+        }
+        from.insert(0, hand);
+        self.source(Some(c), &from)
+    }
+
     fn run(&mut self, s: &Step) {
         match s {
-            Step::Play(p, c) => {
+            Step::Play {
+                player: p,
+                card: c,
+                from,
+            } => {
                 let to = Loc::InPlay(*p);
-                // A card played again (Throne Room) is already in play. Before a Clean-up
-                // the new board can't tell, so then it is one the hand is known not to
-                // hold.
-                let replay = if self.cleanup_ahead.contains(p) {
+                if let Some(f) = from
+                    && self.apply(Some(c), f, &to)
+                {
+                    return;
+                }
+                // A replay (Throne Room) is already in play. Clean-up can
+                // also discard reactions played by the other players.
+                let replay = if !self.cleanup_ahead.is_empty() {
                     let hand = self.held(&Loc::Hand(*p));
-                    self.held(&to).of(c) > 0 && hand.of(c) == 0 && hand.unknown == 0
+                    let in_play = self.held(&to).of(c);
+                    in_play > 0
+                        && in_play >= self.goal(&to).of(c)
+                        && hand.of(c) == 0
+                        && hand.unknown == 0
                 } else {
                     let leaving = self.leaving_play.get(&(*p, c.clone())).copied();
                     self.held(&to).of(c) >= self.goal(&to).of(c) + leaving.unwrap_or(0)
                 };
-                if replay {
-                    return;
-                }
-                let hand = Loc::Hand(*p);
-                // What a Clean-up still to come will do leaves no place short or over, so
-                // then the hand is where a card is played from.
-                let f = if self.cleanup_ahead.contains(p) && self.has(&hand, Some(c)) {
-                    Some(hand)
-                } else {
-                    let mut from = vec![hand];
-                    from.extend(self.player_locs(*p).into_iter().filter(|l| *l != to));
-                    self.source(Some(c), &from)
-                };
-                if let Some(f) = f {
+                if !replay && let Some(f) = self.play_source(*p, c) {
                     self.apply(Some(c), &f, &to);
                 }
             }
-            Step::Gain(_, c, to) => {
+            Step::Gain {
+                card: c,
+                to,
+                bought,
+            } => {
                 let trash = Loc::Trash;
-                let from = if self.held(&trash).of(c) > self.goal(&trash).of(c) {
+                let from = if !bought && self.held(&trash).of(c) > self.goal(&trash).of(c) {
                     Some(trash)
                 } else {
                     let piles = self.piles_of(c);
@@ -746,17 +1176,32 @@ impl Sim<'_> {
                     self.apply(Some(c), &f, to);
                 }
             }
-            Step::Trash(p, c) => {
-                let mut from = self.player_locs(*p);
-                from.extend(self.piles_of(c));
-                let others: Vec<Loc> = self
-                    .zones
-                    .keys()
-                    .filter(|l| l.owner().is_some_and(|o| o != *p))
-                    .cloned()
-                    .collect();
-                from.extend(others);
-                if let Some(f) = self.source(Some(c), &from) {
+            Step::Trash {
+                player: p,
+                card: c,
+                from,
+            } => {
+                if let Some(f) = from
+                    && self.apply(Some(c), f, &Loc::Trash)
+                {
+                    return;
+                }
+                // Clean-up will empty the hand and play row. A card trashed
+                // first would otherwise appear to be an extra discard.
+                let owner = self.player_locs(*p);
+                let discard = Loc::Discard(*p);
+                let source = if self.just_gained(*p, c)
+                    && self.has(&discard, Some(c))
+                    && self.surplus(&discard)
+                {
+                    Some(discard)
+                } else if self.cleanup_ahead.contains(p) {
+                    self.source(Some(c), &[looking(*p), Loc::Hand(*p), Loc::InPlay(*p)])
+                } else {
+                    None
+                }
+                .or_else(|| self.source(Some(c), &owner));
+                if let Some(f) = source.or_else(|| self.source(Some(c), &self.piles_of(c))) {
                     self.apply(Some(c), &f, &Loc::Trash);
                 }
             }
@@ -794,10 +1239,14 @@ impl Sim<'_> {
                 }
             }
             Step::Exchange(p, card, into) => {
-                // From wherever it was: a place holding more of it than it will.
+                // Travellers exchange on leaving play, even with another
+                // copy in the hand about to be discarded.
                 let from = self
-                    .player_locs(*p)
+                    .cleanup_ahead
+                    .contains(p)
+                    .then_some(Loc::InPlay(*p))
                     .into_iter()
+                    .chain(self.player_locs(*p))
                     .find(|l| self.held(l).of(card) > self.goal(l).of(card));
                 if let Some(pile) = self.dest_loc(&Place::Pile(card.clone()), Some(card)) {
                     self.move_one(*p, Some(card), from.as_ref(), &pile);
@@ -821,8 +1270,13 @@ impl Sim<'_> {
                 let ahead = i64::from(self.held(&look).count())
                     + self.pending.get(&look).copied().unwrap_or(0);
                 let deck = Loc::Deck(*p);
+                // A subsequent shuffle can hide the loss of the revealed
+                // cards from the deck before we see the next board.
+                let sequence = self.cleanup_ahead.contains(p)
+                    && (self.held(&look).count() > 0
+                        || self.revealed_ahead.keys().any(|(q, _)| q == p));
                 if ahead < i64::from(self.goal(&look).count())
-                    || (self.surplus(&deck) && self.has(&deck, Some(c)))
+                    || ((sequence || self.surplus(&deck)) && self.has(&deck, Some(c)))
                 {
                     self.apply(Some(c), &deck, &look);
                 }
@@ -839,7 +1293,14 @@ impl Sim<'_> {
                     }
                 }
             }
-            Step::Shuffle(p) => {
+            Step::Shuffle(p, Some(n)) => {
+                for _ in 0..*n {
+                    if !self.apply_unnamed(&Loc::Discard(*p), &Loc::Deck(*p)) {
+                        break;
+                    }
+                }
+            }
+            Step::Shuffle(p, None) => {
                 let from = Loc::Discard(*p);
                 let to = Loc::Deck(*p);
                 let h = self.held(&from);
@@ -884,7 +1345,7 @@ impl Sim<'_> {
                 let discard = Loc::Discard(*p);
                 let h = self.held(&play);
                 let keep = self.keep.clone().unwrap_or_default();
-                if *tentative && h.count() <= keep.count() {
+                if *tentative && h.count() <= keep.count() && !self.surplus(&Loc::Hand(*p)) {
                     return;
                 }
                 for (c, n) in h.known {
@@ -915,9 +1376,19 @@ impl Sim<'_> {
         while i > 0 {
             i -= 1;
             let m = self.moves[i].clone();
-            let over = self.held(&m.to).count() > self.goal(&m.to).count();
-            let short = self.held(&m.from).count() < self.goal(&m.from).count();
-            if !(over && short) {
+            let mut held = self.held(&m.to).count();
+            if held <= self.goal(&m.to).count()
+                || self.held(&m.from).count() >= self.goal(&m.from).count()
+            {
+                continue;
+            }
+            // Don't undo an arrival if the destination emptied again.
+            // A later departure would take a card that wasn't there.
+            if self.moves[i + 1..].iter().rev().any(|later| {
+                held += u32::from(later.from == m.to);
+                held -= u32::from(later.to == m.to);
+                held == 0
+            }) {
                 continue;
             }
             let Some(dest) = self.zones.get_mut(&m.to) else {
@@ -931,6 +1402,56 @@ impl Sim<'_> {
                 .or_default()
                 .add(m.taken.as_deref());
             self.moves.remove(i);
+        }
+    }
+
+    /// An official shuffle can arrive in the same view as the last discards
+    /// of Clean-up. Only the discards should move on screen.
+    fn finish_shuffle(&mut self, p: u8) {
+        let (deck, discard) = (Loc::Deck(p), Loc::Discard(p));
+        if self.goal(&deck).count() <= self.held(&deck).count() || self.goal(&discard).count() != 0
+        {
+            return;
+        }
+        if self.goal(&Loc::Hand(p)).count() == 0 {
+            self.keep = Some(self.goal(&Loc::InPlay(p)));
+            self.run(&Step::Cleanup(p, false));
+        }
+        self.shuffling = true;
+        self.run(&Step::Shuffle(p, None));
+        self.shuffling = false;
+    }
+
+    /// A single transfer needs no log entry. In particular, official log
+    /// messages and the corresponding zone changes can arrive separately.
+    fn fill_transfer(&mut self) {
+        let mut from = self.zones.keys().filter(|l| self.surplus(l));
+        let mut to = self
+            .goal
+            .iter()
+            .filter(|(l, h)| self.held(l).count() < h.count());
+        let (Some(a), Some((b, _))) = (from.next(), to.next()) else {
+            return;
+        };
+        if from.next().is_some()
+            || to.next().is_some()
+            || matches!((a.owner(), b.owner()), (Some(s), Some(t)) if s != t)
+            || matches!((a, b), (Loc::Pile(_), Loc::Pile(_)))
+        {
+            return;
+        }
+        let (a, b) = (a.clone(), b.clone());
+        if let Loc::Pile(at) = a {
+            // Only the top face of a split pile is known.
+            let Some(pile) = piles(self.old).find(|p| p.at == at && !p.hidden) else {
+                return;
+            };
+            self.apply(Some(&pile.card), &a, &b);
+        }
+        while self.surplus(&a) && self.held(&b).count() < self.goal(&b).count() {
+            if !self.fill_one(&a, &b) {
+                break;
+            }
         }
     }
 
@@ -1016,6 +1537,17 @@ impl Sim<'_> {
 
 /// The moves taking `old` to `new`, given the log entries between them.
 pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
+    infer_after(old, new, None, log)
+}
+
+/// The previous decision can name the effect that is moving cards now.
+/// Use it as context without replaying its own moves.
+pub fn infer_after(
+    old: &Board,
+    new: &Board,
+    previous: Option<&LogEntry>,
+    log: &[LogEntry],
+) -> Inference {
     let start = zones(old);
     let goal = zones(new);
     let mut names: Vec<String> = vec![];
@@ -1046,24 +1578,25 @@ pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
         turn: first_turn,
         revealed_hand: None,
         revealed_ahead: BTreeMap::new(),
+        arrival_goal: None,
         loose: false,
         naming: false,
     };
-    let end = if old.result.is_none() && new.result.is_some() {
+    let end = if old.result.is_none() && new.result.is_some() && new.ended.is_none() {
         Some(false)
     } else if new.status.phase.as_deref() == Some("cleanup") {
         Some(true)
     } else {
         None
     };
-    let steps = steps(log, &names, first_turn, end);
+    let steps = steps(previous, log, &names, old, end, &goal);
     sim.loose = steps.iter().enumerate().any(|(i, s)| {
         matches!(s, Step::Draw(p, _)
             if steps[i + 1..].iter().any(|t| matches!(t, Step::Cleanup(q, _) if q == p)))
     });
     for (i, s) in steps.iter().enumerate() {
-        sim.look_ahead(&steps[i + 1..]);
-        sim.shuffling = matches!(s, Step::Shuffle(_));
+        sim.look_ahead(s, &steps[i + 1..]);
+        sim.shuffling = matches!(s, Step::Shuffle(..));
         sim.keep = match s {
             Step::Cleanup(p, _) => Some(sim.kept(*p, &steps[i + 1..])),
             _ => None,
@@ -1079,9 +1612,9 @@ pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
         };
         sim.naming = matches!(
             s,
-            Step::Play(..)
-                | Step::Gain(..)
-                | Step::Trash(..)
+            Step::Play { .. }
+                | Step::Gain { .. }
+                | Step::Trash { .. }
                 | Step::TrashFromPile(..)
                 | Step::Discard(..)
                 | Step::SetAside(..)
@@ -1098,7 +1631,23 @@ pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
     sim.pending.clear();
     sim.cleanup_ahead.clear();
     sim.undo_overshoot();
+    let mut setup_shuffle = false;
+    for e in log {
+        if e.kind == "official-shuffles"
+            && let Some(p) = e.player
+        {
+            sim.finish_shuffle(p);
+            // The official setup gathers the starting hands before dealing.
+            setup_shuffle = new.status.turn == Some(0);
+        }
+    }
     sim.fill_gaps();
+    if steps
+        .iter()
+        .all(|s| matches!(s, Step::TurnStart(..) | Step::Cleanup(..)))
+    {
+        sim.fill_transfer();
+    }
     if !sim.agrees() {
         return Inference::default();
     }
@@ -1110,7 +1659,7 @@ pub fn infer(old: &Board, new: &Board, log: &[LogEntry]) -> Inference {
                 card: d.face,
                 from: d.from,
                 to: d.to,
-                shuffle: d.shuffle,
+                shuffle: d.shuffle || setup_shuffle,
                 turn: d.turn,
             })
             .collect(),

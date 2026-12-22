@@ -132,17 +132,6 @@ fn top(g: &Game, name: Card) -> Option<Card> {
     g.pile_top(g.pile_of(name).unwrap()).map(|c| g.card(c))
 }
 
-fn choose_one_pile(g: &mut Game, top_card: Card) {
-    let DecisionKind::Pile { piles, .. } = &g.pending().unwrap().kind else {
-        panic!("expected a pile decision, got {:?}", g.pending());
-    };
-    let pile = *piles
-        .iter()
-        .find(|&&p| g.pile_top(p).is_some_and(|t| g.card(t) == top_card))
-        .unwrap_or_else(|| panic!("no pile topped by {top_card} offered"));
-    respond(g, Response::Pile(Some(pile)));
-}
-
 // ---- Setup, Favors, split piles ----
 
 #[test]
@@ -3070,6 +3059,37 @@ fn crown_under_highwayman_with_a_way() -> Game {
     respond(&mut g, Response::option(Opt::No));
     next_turn(&mut g);
     g
+}
+
+#[test]
+fn a_saved_way_choice_preserves_suppression_and_legacy_replacements() {
+    let mut g = crown_under_highwayman_with_a_way();
+    play(&mut g, Card::Crown);
+    assert_eq!(purpose(&g), Purpose::Way);
+    let mut saved = serde_json::to_value(&g).unwrap();
+    let play = &mut saved["plays"][0];
+    assert_eq!(play["blocked"], true);
+    // A block could leave the previous replacement's source in old snapshots.
+    play["replaced_by"] = serde_json::json!(Card::Enchantress);
+    let mut blocked: Game = serde_json::from_value(saved.clone()).unwrap();
+    respond(&mut blocked, Response::option(Opt::No));
+    assert_eq!(blocked.turn().actions, 0);
+
+    let play = saved["plays"][0].as_object_mut().unwrap();
+    play.remove("replaced_by");
+    play.insert("blocked".into(), false.into());
+    play.insert(
+        "replaced".into(),
+        serde_json::json!(Plus {
+            actions: 1,
+            cards: 1,
+            ..Plus::default()
+        }),
+    );
+    let mut replaced: Game = serde_json::from_value(saved).unwrap();
+    respond(&mut replaced, Response::option(Opt::No));
+    assert_eq!(replaced.turn().actions, 1);
+    assert_eq!(replaced.hand(P1).len(), 3);
 }
 
 #[test]

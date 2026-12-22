@@ -64,6 +64,8 @@ const STACKED_WINDOWS: [&str; 25] = [
 
 /// Number decisions with more values than this get a slider instead of a button each.
 const MAX_NUMBER_BUTTONS: usize = 6;
+/// dominion.games' number picker is 35vh wide, as tall as a button.
+const SLIDER_WIDTH: f64 = 35.0;
 
 fn discard_reaction_preview(t: &Target) -> bool {
     if t.action != "trigger" {
@@ -83,6 +85,22 @@ fn plural(n: u32, one: &str, many: &str) -> String {
 }
 
 #[component]
+fn ForfeitNotice(running: bool, starting: bool) -> Element {
+    let forfeit = crate::game::use_forfeit().filter(|_| running && !starting);
+    let Some((f, text)) = forfeit else {
+        return rsx! {};
+    };
+    rsx! {
+        span {
+            class: "dt-forfeit",
+            "data-forfeit": "{f.seat}",
+            "data-seconds": "{f.seconds}",
+            " {text}"
+        }
+    }
+}
+
+#[component]
 pub fn StatusBar(
     board: Rc<Board>,
     g: Rc<Geometry>,
@@ -94,7 +112,6 @@ pub fn StatusBar(
 ) -> Element {
     let ctx = use_table();
     let cards = use_cards();
-    let forfeit = crate::game::use_forfeit();
     let s = &board.status;
     let turn_player = s
         .player
@@ -170,13 +187,11 @@ pub fn StatusBar(
             }
         }
     } else {
-        // dominion.games says nothing while another player decides.
         match &s.deciding {
-            Some(_) => rsx! {},
+            Some(who) => rsx! { "Waiting for {who.name}" },
             None => rsx! { "Waiting…" },
         }
     };
-    let forfeit = forfeit.filter(|_| s.running && !starting);
     // The phase's end, inside the bar's right end.
     let end = ui.as_ref().and_then(|u| {
         u.spots
@@ -186,15 +201,18 @@ pub fn StatusBar(
             .map(|(i, _)| i)
     });
     let (end_label, end_look) = wording::end_phase(s.phase.as_deref());
-    // Spending Coffers or a Villager, or paying off Debt: a click on its counter.
+    // Spending one Coffers or a Villager: a click on its counter. Debt is paid off, and
+    // more Coffers spent, with a slider among the buttons.
     let spend = |kind: &str| {
         let action = counter_action(kind)?;
         let u = ui.as_ref()?;
-        (0..u.spots.len())
-            .find(|&i| u.spots[i] == Spot::Button && u.inter.targets[i].action == action)
+        (0..u.spots.len()).find(|&i| {
+            u.spots[i] == Spot::Button
+                && u.inter.targets[i].action == action
+                && target_value(u, i).unwrap_or(1) == 1
+        })
     };
-    let (spend_villager, spend_debt, spend_coffers) =
-        (spend("villagers"), spend("debt"), spend("coffers"));
+    let (spend_villager, spend_coffers) = (spend("villagers"), spend("coffers"));
     let local = Rect::new(
         g.end_button.x - g.status.x,
         g.end_button.y - g.status.y,
@@ -216,7 +234,7 @@ pub fn StatusBar(
                     span { class: "dt-counter dt-icon dt-potion", title: "Potions", if potions > 1 { "{potions}" } }
                 }
                 if debt > 0 {
-                    SpendCounter { kind: "debt", title: "Debt", n: debt, target: spend_debt }
+                    SpendCounter { kind: "debt", title: "Debt", n: debt, target: None }
                 }
                 if coffers > 0 {
                     SpendCounter { kind: "coffers", title: "Coffers", n: coffers, target: spend_coffers }
@@ -225,8 +243,8 @@ pub fn StatusBar(
                     span { class: "dt-sep" }
                     span { class: "dt-counter dt-icon dt-favors", title: "Favors", "{favors}" }
                 }
-                span { class: "dt-sep" }
                 if held {
+                    span { class: "dt-sep" }
                     span { class: "dt-status-held", "data-held": "1",
                         Badges { badges }
                         for (c, n) in reminders.iter() {
@@ -237,14 +255,7 @@ pub fn StatusBar(
             }
             div { class: "dt-ticker",
                 {ticker}
-                if let Some((f, text)) = forfeit {
-                    span {
-                        class: "dt-forfeit",
-                        "data-forfeit": "{f.seat}",
-                        "data-seconds": "{f.seconds}",
-                        " {text}"
-                    }
-                }
+                ForfeitNotice { running: s.running, starting }
                 if let Some(e) = error {
                     span { class: "dt-error", "data-error": "1", " {e}" }
                 }
@@ -316,9 +327,17 @@ fn counter_action(kind: &str) -> Option<&'static str> {
     match kind {
         "coffers" => Some("spend-coffers"),
         "villagers" => Some("spend-villager"),
-        "debt" => Some("pay-debt"),
         _ => None,
     }
+}
+
+/// The options not shown as buttons of their own: those its counters and sliders answer.
+const OFF_THE_ROW: [&str; 3] = ["spend-coffers", "spend-villager", "pay-debt"];
+
+/// The `value` of target `i`'s option.
+fn target_value(u: &Ui, i: usize) -> Option<i32> {
+    let o = *u.inter.targets[i].options.first()?;
+    u.decision.options.iter().find(|x| x.index == o)?.value
 }
 
 /// A token counter in the status bar; clicking it spends one where that is offered.
@@ -339,6 +358,142 @@ fn SpendCounter(kind: &'static str, title: &'static str, n: u32, target: Option<
                 }
             },
             "{n}"
+        }
+    }
+}
+
+/// A number to pick, as dominion.games asks one (its `NumericButtonView`).
+#[derive(Clone, Debug, PartialEq)]
+struct Slider {
+    /// Each value's target, least first.
+    targets: Vec<usize>,
+    /// What the button says to send each.
+    labels: Vec<String>,
+    /// The words at the track's ends.
+    ends: (String, String),
+    /// The value picked at first.
+    default: usize,
+}
+
+/// dominion.games' number picker: a track from the least value to the most with a tick
+/// for each, the knob on the one picked (dragged, or a click on the track), and the
+/// button at its right end sending it. Its proportions are theirs, of its box.
+#[component]
+fn NumberSlider(slider: Slider, rect: Rect, busy: bool) -> Element {
+    let ctx = use_table();
+    let assets = use_assets();
+    let mut pick = use_signal(|| slider.default);
+    let mut dragging = use_signal(|| false);
+    let n = slider.targets.len();
+    let at = pick().min(n.saturating_sub(1));
+    let (w, h) = (rect.w, rect.h);
+    let (left, right) = (0.05 * w, 0.9 * w - 1.5 * h);
+    let x = move |k: usize| {
+        if n <= 1 {
+            (left + right) / 2.0
+        } else {
+            left + k as f64 * (right - left) / (n - 1) as f64
+        }
+    };
+    // The value nearest a point on the track, as theirs rounds it.
+    let nearest = move |px: f64| {
+        if n <= 1 {
+            return 0;
+        }
+        let steps = 2.0 * (n - 1) as f64;
+        let l = ((px - left) / (right - left) * steps).clamp(0.0, steps);
+        (((l + 1.0) / 2.0).floor() as usize).min(n - 1)
+    };
+    let go = Rect::new(0.99 * w - 1.47 * h, 0.065 * h, 1.47 * h, 0.87 * h);
+    let chosen = slider.targets.get(at).copied();
+    let label = slider.labels.get(at).cloned().unwrap_or_default();
+    // The button's words at its font, else on two lines as large as they fit.
+    let m = crate::card::measure::measurer(assets.fonts);
+    let fit = |text: &str, cap: f64| {
+        let ems = f64::from(m.width(text, crate::card::fit::Font::Title)).max(0.01);
+        cap.min(0.9 * go.w / ems)
+    };
+    let lines: Vec<(String, f64)> = match label.split_once(' ') {
+        Some((a, b)) if fit(&label, 0.36 * h) < 0.3 * h => {
+            [a, b].map(|l| (l.to_string(), fit(l, 0.3 * h))).to_vec()
+        }
+        _ => vec![(label.clone(), fit(&label, 0.36 * h))],
+    };
+    let line = 0.05 * h;
+    let knob = 0.28 * h;
+    let ends = [
+        (left, slider.ends.0.clone()),
+        (right, slider.ends.1.clone()),
+    ];
+    rsx! {
+        div {
+            class: "dt-slider",
+            style: "{rect.style()}border-width:{h / 60.0:.2}px;",
+            "data-target-group": "number",
+            "data-options": "{n}",
+            div {
+                class: "dt-slider-pad",
+                style: "width:{go.x:.1}px;",
+                onpointerdown: move |e| {
+                    e.stop_propagation();
+                    dragging.set(true);
+                    pick.set(nearest(e.element_coordinates().x));
+                },
+                onpointermove: move |e| {
+                    if dragging() {
+                        pick.set(nearest(e.element_coordinates().x));
+                    }
+                },
+                onpointerup: move |_| dragging.set(false),
+                onpointerleave: move |_| dragging.set(false),
+                onclick: move |e| e.stop_propagation(),
+            }
+            div {
+                class: "dt-slider-line dt-slider-done",
+                style: "left:{left:.1}px;width:{x(at) - left:.1}px;top:{0.5 * h - line / 2.0:.1}px;height:{line:.1}px;",
+            }
+            div {
+                class: "dt-slider-line",
+                style: "left:{x(at):.1}px;width:{right - x(at):.1}px;top:{0.5 * h - line / 2.0:.1}px;height:{line:.1}px;",
+            }
+            for (k, tall) in (0..n).map(|k| (k, if k == at { 0.2 * h } else { 0.1 * h })) {
+                div {
+                    key: "{k}",
+                    class: "dt-slider-tick",
+                    class: if k < at { "dt-slider-tick-done" },
+                    class: if k == at { "dt-slider-tick-on" },
+                    style: "left:{x(k) - line / 2.0:.1}px;width:{line:.1}px;top:{0.55 * h:.1}px;height:{tall:.1}px;",
+                }
+            }
+            for (k, (cx, end)) in ends.into_iter().enumerate() {
+                span {
+                    key: "e{k}",
+                    class: "dt-slider-end",
+                    style: "left:{cx - 0.04 * w:.1}px;width:{0.08 * w:.1}px;top:{0.22 * h:.1}px;height:{0.24 * h:.1}px;font-size:{0.26 * h:.1}px;",
+                    "{end}"
+                }
+            }
+            div {
+                class: "dt-slider-knob",
+                class: if dragging() { "dt-slider-knob-held" },
+                style: "left:{x(at) - knob / 2.0:.1}px;top:{0.5 * h - knob / 2.0:.1}px;width:{knob:.1}px;height:{knob:.1}px;border-width:{line:.1}px;",
+            }
+            button {
+                class: "dt-slider-go",
+                style: "{go.style()}border-width:{0.03 * h:.2}px;",
+                disabled: busy || chosen.is_none(),
+                "data-target": chosen.map(|i| i.to_string()),
+                "data-options": chosen.map(|_| "1"),
+                onclick: move |e| {
+                    e.stop_propagation();
+                    if let Some(i) = chosen {
+                        ctx.act(i);
+                    }
+                },
+                for (k, (line, px)) in lines.into_iter().enumerate() {
+                    span { key: "{k}", style: "font-size:{px:.1}px;", "{line}" }
+                }
+            }
         }
     }
 }
@@ -364,13 +519,14 @@ enum Act {
     Confirm,
     Decline,
     GainCurse,
+    /// The number picker of this index.
+    Slider(usize),
 }
 
 #[component]
 pub fn Buttons(
     g: Rc<Geometry>,
     ui: Option<Rc<Ui>>,
-    sel: Selection,
     busy: bool,
     can_treasures: bool,
     /// The question's window shows cards looked at, which may answer it.
@@ -380,20 +536,16 @@ pub fn Buttons(
     let ctx = use_table();
     let assets = use_assets();
     let cards = use_cards();
-    let mut number = use_signal(|| 0usize);
     let Some(u) = ui else {
         return rsx! {};
     };
+    let sel = ctx.selection();
     let d = &u.decision;
     let by_cards = wording::answered_by_cards(d).filter(|_| looking);
     let main: Vec<usize> = (0..u.spots.len())
         .filter(|&i| u.spots[i] == Spot::Button && u.inter.targets[i].action != "end-phase")
         .filter(|&i| by_cards != Some(u.inter.targets[i].label.as_str()))
-        .filter(|&i| {
-            !["coffers", "villagers", "debt"]
-                .iter()
-                .any(|k| counter_action(k) == Some(u.inter.targets[i].action.as_str()))
-        })
+        .filter(|&i| !OFF_THE_ROW.contains(&u.inter.targets[i].action.as_str()))
         .collect();
     // dominion.games lists abilities by the ids of their cards, which follow its list
     // of cards.
@@ -404,7 +556,55 @@ pub fn Buttons(
     let numbers = main.len() > MAX_NUMBER_BUTTONS
         && main.iter().all(|&i| u.inter.targets[i].action == "number");
     let picks = sel.picks().len();
-    let mut row: Vec<Btn> = vec![];
+    let value = |i: usize| target_value(&u, i);
+    let amounts = |action: &str| {
+        let mut v: Vec<(i32, usize)> = (0..u.spots.len())
+            .filter(|&i| u.spots[i] == Spot::Button && u.inter.targets[i].action == action)
+            .filter_map(|i| Some((value(i)?, i)))
+            .collect();
+        v.sort();
+        v
+    };
+    let amount_slider = |v: &[(i32, usize)], unit: &str, default: usize| Slider {
+        labels: v.iter().map(|(n, _)| format!("{n} {unit}")).collect(),
+        default,
+        targets: v.iter().map(|&(_, i)| i).collect(),
+        ends: (v[0].0.to_string(), v[v.len() - 1].0.to_string()),
+    };
+    let mut sliders: Vec<Slider> = vec![];
+    // Debt to pay off, as dominion.games asks it: how much, the most preset.
+    let debt = amounts("pay-debt");
+    if !debt.is_empty() {
+        sliders.push(amount_slider(&debt, "Debt", debt.len() - 1));
+    }
+    // Coffers to spend, more than the counter's one a click: the least preset.
+    let coffers = amounts("spend-coffers");
+    if coffers.len() > 1 {
+        sliders.push(amount_slider(&coffers, "Coffers", 0));
+    }
+    if numbers {
+        let end = |i: usize| value(i).map(|v| v.to_string()).unwrap_or_default();
+        sliders.push(Slider {
+            labels: main
+                .iter()
+                .map(|&i| u.inter.targets[i].label.clone())
+                .collect(),
+            default: 0,
+            ends: (end(main[0]), end(main[main.len() - 1])),
+            targets: main.clone(),
+        });
+    }
+    // dominion.games sorts its number picker before the other buttons.
+    let mut row: Vec<Btn> = (0..sliders.len())
+        .map(|k| Btn {
+            label: String::new(),
+            icon: None,
+            count: None,
+            disabled: busy,
+            on: false,
+            what: Act::Slider(k),
+        })
+        .collect();
     let both: Vec<u32> = d.options.iter().take(2).map(|o| o.index).collect();
     if let Some((label, icon)) = wording::shortcut(d)
         && Selection::new(both.clone()).is_legal(d)
@@ -536,7 +736,9 @@ pub fn Buttons(
     }
     let (bw, bh) = g.button;
     let width = |b: &Btn| {
-        if b.icon.is_some() || b.count.is_some() {
+        if matches!(b.what, Act::Slider(_)) {
+            SLIDER_WIDTH * g.vh
+        } else if b.icon.is_some() || b.count.is_some() {
             bw * 4.0 / 3.0
         } else {
             bw
@@ -564,14 +766,20 @@ pub fn Buttons(
     let side_w = 21.0 * g.vh;
     let side_h = side_w * 5.0 / 12.0;
     let below_side = g.side_top + side.len() as f64 * (side_h + g.vh);
-    // With abilities to choose from, or five buttons or more, every button joins the
-    // column at the right.
+    // With abilities to choose from, or five buttons or more, every button but the number
+    // picker joins the column at the right.
     if !side.is_empty() || row.len() >= 5 {
         rows.clear();
+        let mut k = 0;
         for (i, b) in row.iter().enumerate() {
+            if matches!(b.what, Act::Slider(_)) {
+                rows.push(vec![i]);
+                continue;
+            }
             let w = width(b);
-            let y = below_side + i as f64 * (bh + g.vh);
+            let y = below_side + k as f64 * (bh + g.vh);
             placed.push((i, Rect::new(g.side_right - w, y, w, bh)));
+            k += 1;
         }
     }
     for (ri, r) in rows.iter().enumerate() {
@@ -585,17 +793,25 @@ pub fn Buttons(
             x += w + gap;
         }
     }
+    // Leave at least 34vh for the prompt and counters beside the two actions.
+    let docked = can_treasures
+        && row.len() == 1
+        && side.is_empty()
+        && g.end_button.x - g.status.x >= width(&row[0]) + 35.0 * g.vh;
+    if docked {
+        let w = width(&row[0]);
+        placed[0].1 = Rect::new(g.end_button.x - g.vh - w, g.end_button.y, w, bh);
+    }
     let undo = (!u.click_answers && picks > 0)
         .then(|| Rect::new(69.0 * g.vw, 60.5 * g.vh, 14.0 * g.vh, 5.0 * g.vh));
     let refuse = assets.file_url("images/buttons/refuse.png");
-    let slider = numbers.then(|| {
-        let w = 35.0 * g.vh;
-        Rect::new(g.buttons_cx - w / 2.0, g.buttons_bottom - bh, w, bh)
-    });
     let m = crate::card::measure::measurer(assets.fonts);
     rsx! {
         for (i, r) in placed.iter() {
-            {
+            if let Act::Slider(k) = row[*i].what && let Some(s) = sliders.get(k).cloned() {
+                NumberSlider { key: "slider-{d.id}-{k}", slider: s, rect: *r, busy }
+            } else {
+                {
                 let b = row[*i].clone();
                 let what = b.what.clone();
                 let icon_url = b.icon.and_then(|k| {
@@ -627,12 +843,13 @@ pub fn Buttons(
                     Act::Decline => Some("decline"),
                     Act::GainCurse => Some("gain-curse"),
                     Act::Options(_) => Some("shortcut"),
-                    Act::Target(_) => None,
+                    Act::Target(_) | Act::Slider(_) => None,
                 };
                 rsx! {
                     button {
                         key: "{i}{b.label}",
                         class: "dt-btn",
+                        class: if docked { "dt-docked" },
                         class: if b.on { "dt-on" },
                         class: if b.icon.is_some() { "dt-btn-icon" },
                         style: "{r.style()}",
@@ -650,6 +867,7 @@ pub fn Buttons(
                                 Act::Decline => ctx.decline(),
                                 Act::GainCurse => ctx.gain_torturer_curse(),
                                 Act::Options(o) => ctx.answer_options(o.clone()),
+                                Act::Slider(_) => {}
                             }
                         },
                         span { class: "dt-btn-label",
@@ -669,39 +887,6 @@ pub fn Buttons(
                         }
                     }
                 }
-            }
-        }
-        if let Some(r) = slider {
-            {
-                let values: Vec<usize> = main.clone();
-                let n = values.len();
-                let pick = number().min(n.saturating_sub(1));
-                let chosen = values.get(pick).copied();
-                let label = chosen.map(|i| u.inter.targets[i].label.clone()).unwrap_or_default();
-                rsx! {
-                    div { class: "dt-slider", style: "{r.style()}",
-                        "data-target-group": "number",
-                        "data-options": "{n}",
-                        input {
-                            r#type: "range",
-                            min: "0",
-                            max: "{n.saturating_sub(1)}",
-                            value: "{pick}",
-                            oninput: move |e| number.set(e.value().parse().unwrap_or(0)),
-                        }
-                        button {
-                            class: "dt-btn dt-slider-go",
-                            disabled: busy || chosen.is_none(),
-                            "data-target": chosen.map(|i| i.to_string()),
-                            onclick: move |e| {
-                                e.stop_propagation();
-                                if let Some(i) = chosen {
-                                    ctx.act(i);
-                                }
-                            },
-                            "{label}"
-                        }
-                    }
                 }
             }
         }
@@ -903,13 +1088,35 @@ fn zone_text(zone: &str) -> &str {
     }
 }
 
+/// The options the decision window shows. Naming a card, dominion.games shows its input
+/// box alone, even for cards on no pile.
+fn tray(u: &Ui) -> Vec<usize> {
+    (0..u.spots.len())
+        .filter(|&i| {
+            !u.inter.name_any
+                && (u.spots[i] == Spot::Tray
+                    || (u.spots[i] == Spot::Ability
+                        && discard_reaction_preview(&u.inter.targets[i])))
+        })
+        .collect()
+}
+
+/// Whether [`DecisionWindow`] shows a window, and if so whether low (over the hand).
+pub fn decision_window(ui: Option<&Ui>, sel: &Selection, looking: bool) -> Option<bool> {
+    let Some(u) = ui else {
+        return looking.then_some(false);
+    };
+    let order = u.inter.ordered && sel.picks().len() > 1;
+    let tray = !tray(u).is_empty() || u.inter.name_any || order;
+    (tray || looking).then(|| u.piles_clickable())
+}
+
 /// The window of choices the table shows nowhere else, as dominion.games opens one over
 /// the table for revealed or looked-at cards. Its ✕ hides it until the next decision.
 #[component]
 pub fn DecisionWindow(
     g: Rc<Geometry>,
     ui: Option<Rc<Ui>>,
-    sel: Selection,
     /// Cards looked at while answering a question about something else.
     #[props(default)]
     looking: Rc<Vec<String>>,
@@ -928,15 +1135,8 @@ pub fn DecisionWindow(
             LookingWindow { key: "revealed:{reveal}", g, cards: looking, answer: None, low: false }
         };
     };
-    // Naming a card, dominion.games shows its input box alone, even for cards on no pile.
-    let tray: Vec<usize> = (0..u.spots.len())
-        .filter(|&i| {
-            !u.inter.name_any
-                && (u.spots[i] == Spot::Tray
-                    || (u.spots[i] == Spot::Ability
-                        && discard_reaction_preview(&u.inter.targets[i])))
-        })
-        .collect();
+    let sel = ctx.selection();
+    let tray = tray(&u);
     let show_order = u.inter.ordered && sel.picks().len() > 1;
     if tray.is_empty() && !u.inter.name_any && !show_order && !looking.is_empty() {
         let answer = wording::answered_by_cards(&u.decision)
@@ -1029,14 +1229,15 @@ pub fn DecisionWindow(
                 .is_some_and(crate::card::is_landscape)
         })
         .collect();
-    let units: f64 = wide
-        .iter()
-        .map(|&w| if w { 2.0 } else { 1.0 })
-        .sum::<f64>()
-        .max(1.0);
-    let mut win = g.window(units, u.piles_clickable());
+    let units = |landscape: f64| {
+        (wide.iter())
+            .map(|&w| if w { landscape } else { 1.0 })
+            .sum::<f64>()
+            .max(1.0)
+    };
+    let mut win = g.window(units(3.0), u.piles_clickable());
     if from_trash {
-        let w = g.tab_window(units).w;
+        let w = g.tab_window(units(2.0)).w;
         win = Rect::new(win.x + (win.w - w) / 2.0, win.y, w, win.h);
     }
     let extra = if u.inter.name_any || show_order {

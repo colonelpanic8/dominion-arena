@@ -4,6 +4,11 @@
    near-duplicates anywhere else. Pure black and white, at any opacity, need no token. */
 
 :root {
+  /* The castle and cards on parchment. On dark surfaces use text and gold. */
+  --brand-ink: #231b17;
+  --brand-orange: #b26712;
+  --parchment: #f6efdf;
+
   /* Gold, the accent: selected, current, the turn's seat, yours. */
   --gold: #f5bc34;
   /* A number worth reading: ratings, scores, records. */
@@ -30,7 +35,48 @@
   --good: #8fd07a;
   --bad: #f17878;
 
+  /* Arena panels and controls. */
+  --slate: #20262c;
+  --slate-deep: #11161b;
+  --bg: #140e09;
+  --panel: rgba(14, 9, 5, .62);
+  --surface: color-mix(in srgb, var(--bg) 86%, transparent);
+  --panel-2: #1f1812;
+  --line: color-mix(in srgb, var(--gold-deep) 55%, transparent);
+  --rail: linear-gradient(165deg, var(--brand-ink), var(--bg));
+  --stone-face: linear-gradient(#43382f, #302720);
+  --copper-face: linear-gradient(var(--copper), #703c1f);
+  --gold-face: linear-gradient(#ffda86, #e9aa40);
+  --diamond: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  --line-soft: rgba(214, 203, 182, .13);
+  --rule: #8a6a2c;
+  --muted: #c2b498;
+  --accent: var(--gold);
+  --accent-2: var(--ember);
+  --radius: 4px;
+  --gap: clamp(.6rem, 1.2vh, .9rem);
+  --inset: clamp(.9rem, 2vh, 1.4rem);
+  --ui-size: clamp(.94rem, 1.75vh, 1.16rem);
+  --control-height: clamp(2.25rem, 4.2vh, 2.75rem);
+
+  /* Seat order stays the same across views. */
+  --seat-0: #7fb0e6;
+  --seat-1: #f0a050;
+  --seat-2: #93c47d;
+  --seat-3: #e6d36a;
+  --seat-4: #c99be0;
+  --seat-5: #e08a8a;
+
   --ui: DomUi, Raleway, "Segoe UI", sans-serif;
   --title: DomTitle, "Trajan Pro", "Times New Roman", serif;
   --num: DomCount, Montserrat, "Segoe UI", sans-serif;
+}
+
+/* Cooler surfaces around the cards, with the same gold and copper actions. */
+.dt-root:not(:has(> .lb-score-page)), .dt-theme {
+  --panel: color-mix(in srgb, var(--slate-deep) 60%, transparent);
+  --surface: color-mix(in srgb, var(--slate-deep) 90%, transparent);
+  --panel-2: var(--slate);
+  --rail: linear-gradient(165deg, var(--slate), var(--slate-deep));
+  --stone-face: linear-gradient(#394149, #272e35);
 }

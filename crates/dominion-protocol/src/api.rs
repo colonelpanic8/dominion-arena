@@ -60,6 +60,15 @@ pub struct NewGame {
     /// Count the game for ratings. Only where every seat is a different one of the
     /// server's agents; such a game allows no undo.
     pub rated: Option<bool>,
+    /// Cards the random kingdom features. With it, `kingdom` and `landscapes` are cards
+    /// the kingdom must have, as at a table, and the rest is dealt from `sets`.
+    #[serde(default)]
+    pub featured: Option<crate::lobby::FeaturedPool>,
+    /// Every player's starting deck by card name, in the order they draw it (first hand,
+    /// then second), instead of shuffled ones. It must be exactly the cards a player starts
+    /// with: 7 Coppers and 3 Estates unless Shelters, Heirlooms or the like change them.
+    #[serde(default)]
+    pub opening: Option<Vec<String>>,
 }
 
 /// `POST /api/deal`: a kingdom dealt by a table's rules without creating a game. Giving
@@ -67,6 +76,7 @@ pub struct NewGame {
 /// kingdom; with only `sets` (or nothing) and the same seed, it is the kingdom
 /// `POST /api/games` would deal from those sets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DealRequest {
     /// Number of players, 2 to 6.
@@ -80,6 +90,10 @@ pub struct DealRequest {
     /// One random Kingdom pile from each of these sets, in or out of `sets`.
     #[serde(default)]
     pub from_sets: Vec<String>,
+    /// Those of `sets` and `from_sets` whose cards removed in second editions are dealt
+    /// too (default: none).
+    #[serde(default)]
+    pub removed_from: Vec<String>,
     /// Landscapes the game must have, besides the slots.
     #[serde(default)]
     pub landscapes: Vec<String>,
@@ -90,11 +104,15 @@ pub struct DealRequest {
     /// Cards never dealt at random.
     #[serde(default)]
     pub banned: Vec<String>,
+    /// Cards some of the kingdom is dealt from first.
+    #[serde(default)]
+    pub featured: Option<crate::lobby::FeaturedPool>,
     pub seed: Option<u64>,
 }
 
 /// A place for one random landscape.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DealSlot {
     /// `event`, `landmark`, `project`, `way` and `trait`: what it may hold.
@@ -157,9 +175,23 @@ pub struct GameSummary {
     /// Per seat: the server's agent playing it, if one is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<Option<SeatAgent>>,
+    /// When the game started, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     /// Where a running game stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
+}
+
+impl GameSummary {
+    /// How to name `seat` for display ([`SeatAgent::display_name`] for a server agent).
+    pub fn seat_display_name(&self, seat: usize) -> String {
+        let name = self.names.get(seat).map(String::as_str).unwrap_or_default();
+        match self.agents.get(seat) {
+            Some(Some(agent)) => agent.display_name(name),
+            _ => name.to_string(),
+        }
+    }
 }
 
 /// Where a running game stands.
@@ -168,8 +200,12 @@ pub struct GameSummary {
 pub struct Progress {
     /// The seat whose turn it is.
     pub player: u8,
-    /// That seat's turns taken, this one included.
+    /// That seat's regular turns taken, as the log numbers its turns: an extra turn
+    /// counts none.
     pub turn: u32,
+    /// The card that gave the turn, for an extra turn or a turn of Fleet's round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<String>,
     /// `start`, `action`, `buy`, `night` or `cleanup`.
     pub phase: String,
     /// Per seat, in a game anyone may watch: what it would score if the game ended now
@@ -193,6 +229,19 @@ pub struct SeatInfo {
     pub game_id: String,
     pub seat: u8,
     pub name: String,
+}
+
+/// `GET /api/version`: the build the server runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerVersion {
+    /// The commit it was built from, `-dirty` after it when built with changes; empty
+    /// when unknown.
+    pub commit: String,
+    /// When that commit was made: `YYYYMMDDHHMMSS`, UTC; empty when unknown.
+    pub commit_time: String,
+    /// When the server started, in milliseconds since the Unix epoch.
+    pub started: u64,
 }
 
 /// `GET /api/settings`: how the web client behaves, from the server's config file.
@@ -314,6 +363,9 @@ pub struct ReplayTurn {
     pub step: usize,
     pub player: u8,
     pub turn: u32,
+    /// The card that gave it, for an extra turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,6 +448,11 @@ pub struct PlayerTable {
     /// dominion.games gives each card's set-aside cards a tab ("Set Aside (Archive)").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<SetAsideFor>,
+    /// The Boons and Hexes they have turned over and not yet put back, while they are
+    /// received (not those kept until Clean-up): dominion.games shows them in the
+    /// player's Reveal zone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fates: Vec<String>,
 }
 
 /// One source of a player's VP: `count` copies of a card they own, worth `vp` together,
@@ -497,6 +554,9 @@ pub struct CardInfo {
     pub kingdom: bool,
     pub basic: bool,
     pub removed: bool,
+    /// Left out of the engine (Possession, Arcana's unrevealed cards): never in a game.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unimplemented: bool,
     /// The randomizer or top card of the mixed or split pile it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pile: Option<String>,
@@ -981,11 +1041,21 @@ pub struct Aside {
     /// What the answer offers to tell the model playing the seat, for a person to send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// Answered together with a later message sent before this one was answered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steered: bool,
     /// The turn it was asked in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u32>,
     /// Milliseconds since the Unix epoch.
     pub at: u64,
+}
+
+impl Aside {
+    /// Whether this question is still waiting for an answer.
+    pub fn is_open(&self) -> bool {
+        self.answer.is_none() && !self.steered
+    }
 }
 
 /// When a model writes about the decisions of the person holding its seat.

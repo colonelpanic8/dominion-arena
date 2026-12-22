@@ -6,15 +6,15 @@
 use super::agent_picker::{AgentPicker, without};
 use super::chat::Chat;
 use super::rules::{
-    LandscapeSlot, MAX_PLAYERS, Pick, SLOT_KINDS, Ternary, expansion_icon, expansions,
-    free_seat_name, seat_edits, waiting_for,
+    KINGDOM_SLOTS, LandscapeSlot, MAX_PLAYERS, Pick, SLOT_KINDS, Ternary, expansion_icon,
+    expansions, free_seat_name, seat_edits, sets_with_removed, waiting_for,
 };
 use super::seat_link::SeatLink;
 use super::selector::CardSelector;
 use super::store;
 use super::{
     Fieldset, LobbyCtx, LobbyFrame, OptionRow, Switch, Tab, TooltipLayer, UserName, create_table,
-    handed_out, show_tooltip, use_lobby, use_toast, use_tooltip,
+    flash, handed_out, show_tooltip, use_lobby, use_toast, use_tooltip,
 };
 use crate::account::use_account;
 use crate::api;
@@ -213,6 +213,7 @@ pub fn KingdomOptions(selector: Signal<bool>, study: Signal<Option<String>>) -> 
                 div { class: "lb-kingdom-code", "data-kingdom-code": "{code}", "{code}" }
             }
             Expansions {}
+            RemovedCards {}
             div { class: "lb-special-rules",
                 if host {
                     button {
@@ -514,6 +515,76 @@ fn Expansions() -> Element {
     }
 }
 
+/// Which expansions also deal the cards their second editions removed: none, those picked
+/// one by one, or every one that is on.
+#[component]
+fn RemovedCards() -> Element {
+    let ctx = use_lobby();
+    let cards = use_cards();
+    let sets = sets_with_removed(&cards, &expansions(&cards));
+    let Some(r) = ctx.rules.read().clone() else {
+        return rsx! {};
+    };
+    let host = ctx.is_host();
+    let on = r.removed_from;
+    let usable: Vec<String> = (sets.iter())
+        .filter(|s| r.sets.contains(*s))
+        .cloned()
+        .collect();
+    let all = !usable.is_empty() && usable.iter().all(|s| on.contains(s));
+    rsx! {
+        div { class: "lb-removed", role: "group", "aria-label": "Removed cards",
+            div { class: "lb-row",
+                div { class: "lb-row-label", title: "Cards a second edition took out of its expansion", "Removed Cards" }
+                div { class: "lb-row-rule" }
+                div { class: "lb-multibutton",
+                    button {
+                        class: if on.is_empty() { "lb-multi active" } else { "lb-multi" },
+                        "data-action": "current-only",
+                        "aria-pressed": on.is_empty(),
+                        disabled: !host,
+                        title: "Deal only the cards in each expansion's current edition",
+                        onclick: move |_| ctx.edit(|r| r.removed_from.clear()),
+                        "Current only"
+                    }
+                    button {
+                        class: if all { "lb-multi active" } else { "lb-multi" },
+                        "data-action": "include-removed",
+                        "aria-pressed": all,
+                        disabled: !host || usable.is_empty(),
+                        title: "Also deal the removed cards of every expansion that is on",
+                        onclick: move |_| {
+                            let sets = usable.clone();
+                            ctx.edit(move |r| r.include_removed(&sets));
+                        },
+                        "Include all"
+                    }
+                }
+            }
+            div { class: "lb-removed-sets",
+                for set in sets {
+                    {
+                        let active = on.contains(&set);
+                        let s = set.clone();
+                        rsx! {
+                            button {
+                                key: "{set}",
+                                class: if active { "lb-multi active" } else { "lb-multi" },
+                                "data-removed-set": "{set}",
+                                "aria-pressed": active,
+                                disabled: !host,
+                                title: if active { "Deal only {set}'s current cards" } else { "Also deal the cards removed from {set}" },
+                                onclick: move |_| { let s = s.clone(); ctx.edit(move |r| r.toggle_removed(&s)); },
+                                "{set}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Colonies (Colony and Platinum, or Province and Gold) or Shelters (Hovel, Necropolis
 /// and Overgrown Estate, or three Estates), a dice while Random, and the oval saying
 /// which. A click cycles Random, Yes, No.
@@ -579,19 +650,19 @@ pub fn GameOptions() -> Element {
                     oninput: move |e| { let v = e.value(); ctx.edit(move |r| r.turn_limit = v); },
                 }
             }
-            div { class: "lb-row", "data-option": "rated", title: "The game counts for ratings when every seat is a different registered player or bot",
-                div { class: "lb-row-label", "Rated game" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "rated", title: "The game counts for ratings when every seat is a different registered player or bot",
+                span { class: "lb-row-label", "Rated game" }
+                span { class: "lb-row-rule" }
                 Switch { on: r.rated, fixed: !host, onclick: move |_| ctx.edit(|r| r.rated = !r.rated) }
             }
-            div { class: "lb-row", "data-option": "watchable", title: "Anyone may watch the game, signed in or not, with every player's hand and full deck visible",
-                div { class: "lb-row-label", "Spectators allowed" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "watchable", title: "Anyone may watch the game, signed in or not, with every player's hand and full deck visible",
+                span { class: "lb-row-label", "Spectators allowed" }
+                span { class: "lb-row-rule" }
                 Switch { on: r.watchable, fixed: !host, onclick: move |_| ctx.edit(|r| r.watchable = !r.watchable) }
             }
-            div { class: "lb-row", "data-option": "timed", title: "A player who must decide and has left, or takes too long, forfeits",
-                div { class: "lb-row-label", "Timed: leaving forfeits" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "timed", title: "A player who must decide and has left, or takes too long, forfeits",
+                span { class: "lb-row-label", "Timed: leaving forfeits" }
+                span { class: "lb-row-rule" }
                 Switch { on: r.timed, fixed: !host, onclick: move |_| ctx.edit(|r| r.timed = !r.timed) }
             }
             div { class: "lb-row", "data-option": "clock", title: "A chess clock: each player's time runs only while they must decide, and grows at the start of each of their turns. Whoever runs out forfeits",
@@ -633,6 +704,181 @@ pub fn GameOptions() -> Element {
                     for rule in UndoRule::ALL {
                         option { key: "{rule:?}", value: "{rule:?}", selected: r.undo == rule, "{rule.label()}" }
                     }
+                }
+            }
+            FeaturedCards {}
+        }
+    }
+}
+
+/// The featured pool: cards some Kingdom and landscape slots are dealt from first, added by
+/// name or a whole set at a time, and how many slots.
+#[component]
+fn FeaturedCards() -> Element {
+    let ctx = use_lobby();
+    let cards = use_cards();
+    let toast = use_toast();
+    let host = ctx.is_host();
+    let mut query = use_signal(String::new);
+    // Remounts the set picker after each pick, back on its prompt.
+    let mut picks = use_signal(|| 0u32);
+    let presets = use_resource(|| async { api::presets().await.unwrap_or_default() });
+    let Some(r) = ctx.rules.read().clone() else {
+        return rsx! {};
+    };
+    let featured = r.featured.clone();
+    let presets = presets.read().clone().unwrap_or_default();
+    let sets = expansions(&cards);
+    let shortfall = featured.shortfall(&cards);
+    let slots = r.slots.len();
+    let db = cards.clone();
+    let mut submit = move || {
+        let text = query();
+        if text.trim().is_empty() {
+            return;
+        }
+        let db = db.clone();
+        let mut unknown = vec![];
+        ctx.edit(|r| unknown = r.featured.apply_text(&db, &text));
+        if !unknown.is_empty() {
+            flash(
+                toast,
+                format!(
+                    "No cards or sets matching \"{}\" were found.",
+                    unknown.join(", ")
+                ),
+            );
+        }
+        query.set(String::new());
+    };
+    let db = cards.clone();
+    let count = move |kingdom: bool, value: String| {
+        let max = if kingdom { KINGDOM_SLOTS } else { slots };
+        let Ok(n) = value.trim().parse::<u8>() else {
+            return;
+        };
+        let n = n.min(max as u8);
+        ctx.edit(move |r| {
+            if kingdom {
+                r.featured.kingdom = n;
+            } else {
+                r.featured.landscapes = n;
+            }
+        });
+    };
+    rsx! {
+        div { class: "lb-featured", "data-option": "featured",
+            div { class: "lb-row", title: "Cards the kingdom features: some of its Kingdom and landscape slots are dealt from them first, the rest as usual",
+                div { class: "lb-row-label", "Featured cards" }
+                div { class: "lb-row-rule" }
+                if host && !presets.is_empty() {
+                    select {
+                        key: "preset-{picks}",
+                        class: "lb-agent-select",
+                        "data-field": "featured-preset",
+                        onchange: {
+                            let presets = presets.clone();
+                            move |e: Event<FormData>| {
+                                let name = e.value();
+                                if let Some(preset) = presets.iter().find(|p| p.name == name).cloned() {
+                                    ctx.edit(move |r| r.featured.apply_preset(&preset));
+                                }
+                                picks += 1;
+                            }
+                        },
+                        option { value: "", selected: true, "Preset…" }
+                        for preset in presets.iter() {
+                            option { key: "{preset.name}", value: "{preset.name}", title: "{preset.about}", "{preset.name}" }
+                        }
+                    }
+                }
+                if host {
+                    select {
+                        key: "{picks}",
+                        class: "lb-agent-select",
+                        "data-field": "featured-set",
+                        onchange: move |e| {
+                            let set = e.value();
+                            if !set.is_empty() {
+                                let db = db.clone();
+                                ctx.edit(move |r| { r.featured.add_set(&db, &set); });
+                            }
+                            picks += 1;
+                        },
+                        option { value: "", selected: true, "Add a set…" }
+                        for set in sets {
+                            option { key: "{set}", value: "{set}", "{set}" }
+                        }
+                    }
+                } else if featured.cards.is_empty() && featured.preset.is_none() {
+                    span { class: "lb-featured-none", "None" }
+                }
+            }
+            if host {
+                input {
+                    class: "lb-input lb-featured-input",
+                    "data-field": "featured-cards",
+                    placeholder: "Card or set names, Enter adds",
+                    value: "{query}",
+                    oninput: move |e| query.set(e.value()),
+                    onkeydown: move |e| {
+                        if e.key() == Key::Enter {
+                            submit();
+                        }
+                    },
+                }
+            }
+            if !featured.cards.is_empty() || featured.preset.is_some() {
+                div { class: "lb-featured-cards",
+                    if let Some(preset) = &featured.preset {
+                        span { class: "lb-featured-preset", "data-preset": "{preset}", "{preset}" }
+                    }
+                    for name in featured.cards.iter().cloned() {
+                        span { key: "{name}", class: "lb-featured-card", "data-featured": "{name}",
+                            "{name}"
+                            if host {
+                                button {
+                                    class: "lb-featured-remove",
+                                    "aria-label": "Remove {name}",
+                                    onclick: {
+                                        let name = name.clone();
+                                        move |_| { let name = name.clone(); ctx.edit(move |r| r.featured.remove(&name)); }
+                                    },
+                                    "×"
+                                }
+                            }
+                        }
+                    }
+                    if host {
+                        button { class: "lb-oval", "data-action": "clear-featured", onclick: move |_| ctx.edit(|r| r.featured.clear()), "Clear" }
+                    }
+                }
+                OptionRow { label: "Kingdom slots from the pool",
+                    input {
+                        class: "lb-rule-input lb-featured-count",
+                        r#type: "number",
+                        "data-field": "featured-kingdom",
+                        min: "0",
+                        max: "{KINGDOM_SLOTS}",
+                        readonly: !host,
+                        value: "{featured.kingdom}",
+                        oninput: move |e| count(true, e.value()),
+                    }
+                }
+                OptionRow { label: "Landscape slots from the pool",
+                    input {
+                        class: "lb-rule-input lb-featured-count",
+                        r#type: "number",
+                        "data-field": "featured-landscapes",
+                        min: "0",
+                        max: "{slots}",
+                        readonly: !host,
+                        value: "{featured.landscapes}",
+                        oninput: move |e| count(false, e.value()),
+                    }
+                }
+                if let Some(note) = shortfall {
+                    p { class: "lb-note lb-featured-note", role: "status", "{note}" }
                 }
             }
         }
@@ -832,6 +1078,10 @@ pub fn Players() -> Element {
                                             let models = models_but(Some(&user_name));
                                             let pickable = mine_to_change && house_choice(&models, &user_name).is_some();
                                             let by = seat.by.clone().filter(|b| Some(b) != me.as_ref());
+                                            let shown_user = user.clone().map(|mut u| {
+                                                u.name = dominion_protocol::lobby::house_display_name(&house.models, &u.name);
+                                                u
+                                            });
                                             rsx! {
                                                 if pickable {
                                                     AgentPicker {
@@ -846,7 +1096,7 @@ pub fn Players() -> Element {
                                                             }
                                                         },
                                                     }
-                                                } else if let Some(u) = user.clone() {
+                                                } else if let Some(u) = shown_user {
                                                     UserName { user: u }
                                                 }
                                                 span { class: "lb-person-away",
@@ -1052,8 +1302,8 @@ pub fn Players() -> Element {
                     }
                 }
             }
-            div { class: "lb-row lb-randomize",
-                div { class: "lb-row-label", "Randomize Player Order" }
+            label { class: "lb-row lb-randomize",
+                span { class: "lb-row-label", "Randomize Player Order" }
                 Switch { on: randomize, fixed: !host, onclick: move |_| ctx.edit(|r| r.randomize_order = !r.randomize_order) }
             }
         }
@@ -1078,7 +1328,7 @@ fn SeatLinks(game: GameSummary) -> Element {
         .deciding
         .filter(|&d| links.iter().any(|l| l.seat == d))
         .filter(|&d| !game.joined.get(usize::from(d)).copied().unwrap_or(true))
-        .and_then(|d| game.names.get(usize::from(d)).cloned());
+        .map(|d| game.seat_display_name(usize::from(d)));
     rsx! {
         Fieldset { title: "Seat Links", class: "lb-links",
             div { class: "lb-links-content",
@@ -1181,10 +1431,14 @@ fn LockedPlayers(game: GameSummary) -> Element {
     rsx! {
         Fieldset { title: "Players ({n}/{n})", class: "lb-players",
             div { class: "lb-players-content",
-                for (i, name) in game.names.iter().cloned().enumerate() {
+                for i in 0..n {
                     {
                         let here = held.iter().any(|h| usize::from(h.seat) == i);
-                        let user = game.users.get(i).cloned().flatten();
+                        let mut user = game.users.get(i).cloned().flatten();
+                        let display = game.seat_display_name(i);
+                        if let (Some(u), Some(Some(a))) = (&mut user, game.agents.get(i)) {
+                            u.name = a.display_name(&u.name);
+                        }
                         let joined = here || user.is_some() || game.joined.get(i).copied().unwrap_or(false);
                         let (icon, path, glyph, what) = match &user {
                             Some(u) if u.name == host => ("lb-icon lb-icon-crown c3", "elements/crown", "♛", "Host"),
@@ -1202,7 +1456,7 @@ fn LockedPlayers(game: GameSummary) -> Element {
                                     if let Some(u) = user.clone() {
                                         UserName { user: u }
                                     } else {
-                                        span { class: "lb-person-fixed", "{name}" }
+                                        span { class: "lb-person-fixed", "{display}" }
                                     }
                                     if deciding { span { class: "lb-person-turn", "to play" } }
                                 }
@@ -1291,7 +1545,6 @@ fn TableButtons(table: TableInfo) -> Element {
     let can_watch = table.game.is_none() && !watching && table.spec.watchable;
     rsx! {
         div { class: "lb-table-buttons",
-            // Always present: it holds the column left of the buttons.
             p { class: "lb-table-note", role: "status", {note.unwrap_or_default()} }
             if let Some(game) = table.game.clone() {
                 button {

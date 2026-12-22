@@ -6,17 +6,20 @@
 //! only ever appended to: once it has outgrown its limit the API clears old game updates
 //! itself (`clear_tool_uses`) where the OpenAI agent replaces them in its input.
 
-use crate::archive::{Archive, call};
-use crate::openai::{
-    DEFAULT_KEEP_RESULTS, MAX_NUDGES, card_ratings, direct_instructions, list_files, playbook_call,
-    read_file, token, user_message,
-};
+use crate::archive::Archive;
+use crate::openai::user_message;
 use crate::runner::AgentSpec;
 use crate::runner::aside::Fork;
+use crate::runner::direct::{
+    CANCELLED, Conversation, DEFAULT_KEEP_RESULTS, Direct, Next, Output, effort,
+    read_body_cancellable,
+};
 use crate::runner::provider::{PlayerOpening, Seat};
 use crate::usage::Tally;
+use dominion_protocol::lobby::InferenceSpeed;
 use serde_json::{Value, json};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const VERSION: &str = "2026-10-21";
@@ -57,15 +60,31 @@ impl Session {
     }
 
     async fn respond(&self, body: &Value) -> Result<Reply, String> {
+        self.respond_cancellable(body, &CancellationToken::new())
+            .await
+    }
+
+    async fn respond_cancellable(
+        &self,
+        body: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Reply, String> {
         let mut delay = Duration::from_secs(2);
         let mut attempt = 0;
         loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
             attempt += 1;
             let agent = self.agent.clone();
             let key = self.key.clone();
             let workspace = self.workspace.clone();
             let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-            let reply = tokio::task::spawn_blocking(move || {
+            let blocking_cancel = cancel.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                if blocking_cancel.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
                 let mut request = agent
                     .post(API_URL)
                     .header("Content-Type", "application/json")
@@ -80,21 +99,25 @@ impl Session {
                     .send(payload.as_slice())
                     .map_err(|e| e.to_string())?;
                 let status = reply.status().as_u16();
-                let text = reply
-                    .body_mut()
-                    .with_config()
-                    .limit(256 * 1024 * 1024)
-                    .read_to_string()
-                    .map_err(|e| e.to_string())?;
+                let text =
+                    read_body_cancellable(reply.body_mut(), 256 * 1024 * 1024, &blocking_cancel)?;
                 Ok::<_, String>((status, text))
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+            });
+            let reply = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CANCELLED.into()),
+                res = handle => res.map_err(|e| e.to_string())?,
+            };
             let (status, text) = match reply {
                 Ok(reply) => reply,
+                Err(_) if cancel.is_cancelled() => return Err(CANCELLED.into()),
                 Err(e) if attempt < 5 => {
                     eprintln!("dominion agents: Anthropic request failed ({e}); retrying");
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(CANCELLED.into()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
                     delay *= 2;
                     continue;
                 }
@@ -108,7 +131,11 @@ impl Session {
                 429 | 500..=599 if attempt < 6 => {}
                 _ => return Err(format!("Anthropic: HTTP {status}: {}", snippet(&text))),
             }
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CANCELLED.into()),
+                () = tokio::time::sleep(delay) => {}
+            }
             delay *= 2;
         }
     }
@@ -254,14 +281,6 @@ fn parse_stream(text: &str) -> Result<Reply, StreamError> {
     Ok(reply)
 }
 
-/// The direct OpenAI agent's tools, as Messages API tools.
-fn tools(playbook: bool) -> Vec<Value> {
-    crate::openai::tools(playbook)
-        .iter()
-        .map(messages_tool)
-        .collect()
-}
-
 /// A Responses API function tool as a Messages API tool.
 pub(crate) fn messages_tool(t: &Value) -> Value {
     json!({"name": t["name"], "description": t["description"], "input_schema": t["parameters"]})
@@ -294,6 +313,9 @@ pub(crate) async fn analyze(
     if let Some(effort) = &spec.effort {
         body["output_config"] = json!({"effort":effort});
     }
+    if spec.speed() == InferenceSpeed::Fast {
+        body["speed"] = json!("fast");
+    }
     let reply = session.respond(&body).await?;
     archive.record("direct_usage", reply.usage)?;
     let text = reply
@@ -318,6 +340,7 @@ pub(crate) async fn aside(
     body: &Value,
     prompt: &str,
     archive: &mut Archive,
+    cancel: &CancellationToken,
 ) -> Result<String, String> {
     let session = Session::new(spec)?;
     let mut body = body.clone();
@@ -333,7 +356,7 @@ pub(crate) async fn aside(
         None => messages.push(json!({"role": "user", "content": [said]})),
     }
     for _ in 0..3 {
-        let reply = session.respond(&body).await?;
+        let reply = session.respond_cancellable(&body, cancel).await?;
         archive.record("direct_usage", reply.usage.clone())?;
         let refused: Vec<Value> = (reply.content.iter())
             .filter(|b| b["type"] == "tool_use")
@@ -379,27 +402,36 @@ pub(crate) async fn play_player(
     archive: &mut Archive,
     opening: PlayerOpening,
 ) -> Result<Result<String, String>, String> {
+    let (instructions, first, direct) = Direct::open(seat, opening)?;
+    converse(seat.spec, instructions, &first, direct, archive).await
+}
+
+/// Has `spec`'s model work at `at`, from its `first` message until it is done: its last
+/// words.
+pub(crate) async fn converse(
+    spec: &AgentSpec,
+    instructions: String,
+    first: &str,
+    at: impl Conversation,
+    archive: &mut Archive,
+) -> Result<Result<String, String>, String> {
     let mut tally = Tally::default();
-    let played = converse(seat, archive, opening, &mut tally).await;
+    let played = exchange(spec, instructions, first, at, archive, &mut tally).await;
     tally.finish(archive, played)
 }
 
-async fn converse(
-    seat: &Seat<'_>,
+pub(crate) fn tool_call(item: &Value) -> (&str, Value) {
+    (item["name"].as_str().unwrap_or(""), item["input"].clone())
+}
+
+async fn exchange(
+    spec: &AgentSpec,
+    instructions: String,
+    first: &str,
+    mut at: impl Conversation,
     archive: &mut Archive,
-    opening: PlayerOpening,
     tally: &mut Tally,
 ) -> Result<Result<String, String>, String> {
-    let (client, spec, sandbox, job) = (seat.client.as_ref(), seat.spec, seat.sandbox, seat.job);
-    let PlayerOpening {
-        message: first,
-        guidance,
-        clocked,
-        advice,
-    } = opening;
-    let playbook = sandbox.playbook.as_deref();
-    let mut instructions = direct_instructions(playbook, clocked)?;
-    instructions.push_str(&guidance);
     let session = Session::new(spec)?;
     let model = spec
         .model
@@ -407,19 +439,15 @@ async fn converse(
         .ok_or("an anthropic agent needs a model")?;
     archive.record("direct_instructions", json!({"instructions": instructions}))?;
     let mut messages = vec![];
-    say(archive, &mut messages, &first)?;
+    say(archive, &mut messages, first)?;
     let system =
         json!([{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]);
-    let tools = tools(playbook.is_some());
+    let tools: Vec<_> = at.tools().iter().map(messages_tool).collect();
     let context = context_management(
         spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS),
         spec.context_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS),
     );
     let mut cleared = 0;
-    let mut nudges = 0;
-    let mut over = false;
-    let mut debrief = crate::harness::debrief_request(job).filter(|_| !job.official);
-    let mut asked = false;
     loop {
         let mut body = json!({
             "model": model,
@@ -433,16 +461,30 @@ async fn converse(
             "context_management": context,
             "messages": messages,
         });
-        if let Some(effort) = &spec.effort {
+        if let Some(effort) = effort(spec, &at) {
             body["output_config"] = json!({"effort": effort});
+        }
+        if spec.speed() == InferenceSpeed::Fast {
+            body["speed"] = json!("fast");
         }
         archive.record(
             "direct_request",
-            json!({"model": model, "items": messages.len()}),
+            json!({"model": model, "items": messages.len(), "speed": body.get("speed")}),
         )?;
         let body = std::sync::Arc::new(body);
-        seat.asides.keep(Fork::Anthropic(body.clone()));
-        let reply = session.respond(&body).await?;
+        at.keep(Fork::Anthropic(body.clone()));
+        let cancel = CancellationToken::new();
+        let reply = tokio::select! {
+            biased;
+            () = at.interrupted() => {
+                cancel.cancel();
+                if let Some(text) = at.news(archive)? {
+                    say(archive, &mut messages, &text)?;
+                }
+                continue;
+            }
+            reply = session.respond_cancellable(&body, &cancel) => reply?,
+        };
         let count = |field: &str| reply.usage[field].as_u64().unwrap_or(0);
         tally.request(
             count("cache_read_input_tokens"),
@@ -512,76 +554,20 @@ async fn converse(
             _ => {}
         }
         if calls.is_empty() {
-            let ended = over
-                || archive.has_result()
-                || call(client, archive, "dominion", "state", token(job, json!({})))
-                    .await?
-                    .game_over();
-            if ended {
-                archive.record("native_response", json!({"response": said}))?;
-                if let Some(request) = debrief.take() {
-                    over = true;
-                    asked = true;
-                    say(archive, &mut messages, &request)?;
-                    continue;
+            match at.no_calls(archive, said).await? {
+                Next::Message(text) => {
+                    say(archive, &mut messages, &text)?;
                 }
-                return Ok(if asked { Ok(said) } else { Ok(String::new()) });
+                Next::Done(review) => return Ok(Ok(review)),
             }
-            nudges += 1;
-            if nudges > MAX_NUDGES {
-                return Err("the model stopped playing before the game finished".into());
-            }
-            say(
-                archive,
-                &mut messages,
-                "The game isn't over: keep playing (step to answer your decision, wait when there is none).",
-            )?;
             continue;
         }
         let mut results = vec![];
         for block in calls {
-            let name = block["name"].as_str().unwrap_or("");
-            let args = block["input"].clone();
-            let output = match (name, playbook) {
-                ("read_file", Some(dir)) => {
-                    playbook_call(archive, name, &args, read_file(dir, &args))?
-                }
-                ("list_files", Some(dir)) => {
-                    playbook_call(archive, name, &args, list_files(dir, &args))?
-                }
-                ("card_ratings", Some(dir)) => {
-                    let result = card_ratings(sandbox, dir, &args).await;
-                    playbook_call(archive, name, &args, result)?
-                }
-                _ => match crate::harness::GAME_TOOLS.iter().find(|t| **t == name) {
-                    Some(tool) => {
-                        let mut args = if matches!(*tool, "cards" | "log" | "turns") {
-                            args
-                        } else {
-                            token(job, args)
-                        };
-                        // The archive's call gives up after 90 seconds.
-                        if args["timeout_s"].as_u64().is_some_and(|t| t > 60) {
-                            args["timeout_s"] = json!(60);
-                        }
-                        let mut reply = match call(client, archive, "dominion", tool, args).await {
-                            Ok(reply) => reply,
-                            // An official seat's access ends with its game.
-                            Err(_) if archive.has_result() => return Ok(Ok(String::new())),
-                            Err(error) => return Err(error),
-                        };
-                        advice.deliver(&mut reply);
-                        if reply.game_over() {
-                            over = true;
-                        }
-                        if reply.ok {
-                            reply.text
-                        } else {
-                            format!("ERROR: {}", reply.text)
-                        }
-                    }
-                    None => format!("ERROR: no tool named {name:?}"),
-                },
+            let (name, args) = tool_call(&block);
+            let output = match at.dispatch(archive, name, args).await? {
+                Output::Closed => return Ok(Ok(String::new())),
+                Output::Game(text) | Output::Other(text) => text,
             };
             archive.record(
                 "direct_input",
@@ -592,14 +578,25 @@ async fn converse(
             );
         }
         messages.push(json!({"role": "user", "content": results}));
+        if let Some(text) = at.news(archive)? {
+            say(archive, &mut messages, &text)?;
+        }
     }
 }
 
-/// Adds a user message to the conversation, recorded as the direct OpenAI agent records
-/// its input.
+/// Adds a user message to the conversation, merging into the last user turn if one is
+/// already open (the Messages API requires alternating roles), recorded as the direct
+/// OpenAI agent records its input.
 fn say(archive: &mut Archive, messages: &mut Vec<Value>, text: &str) -> Result<(), String> {
     archive.record("direct_input", user_message(text))?;
-    messages.push(json!({"role": "user", "content": [{"type": "text", "text": text}]}));
+    let block = json!({"type": "text", "text": text});
+    let last = (messages.last_mut())
+        .filter(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_array_mut());
+    match last {
+        Some(content) => content.push(block),
+        None => messages.push(json!({"role": "user", "content": [block]})),
+    }
     Ok(())
 }
 
@@ -667,7 +664,10 @@ mod tests {
 
     #[test]
     fn tools_take_the_messages_api_shape_and_clearing_spares_the_playbook() {
-        let tools = tools(true);
+        let tools: Vec<_> = crate::runner::direct::tools(&crate::harness::GAME_TOOLS, true)
+            .iter()
+            .map(messages_tool)
+            .collect();
         let step = tools.iter().find(|t| t["name"] == "step").unwrap();
         assert!(step["input_schema"]["properties"]["token"].is_null());
         assert!(step.get("parameters").is_none());
@@ -681,5 +681,21 @@ mod tests {
             edit["trigger"],
             json!({"type": "input_tokens", "value": 500_000})
         );
+    }
+
+    #[test]
+    fn consecutive_user_steers_merge_into_the_open_user_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut archive = Archive::open(&dir.path().join("attempt")).unwrap();
+        let mut messages = vec![json!({
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]
+        })];
+        say(&mut archive, &mut messages, "STEER: buy Lab").unwrap();
+        say(&mut archive, &mut messages, "STEER: actually Village").unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["content"].as_array().unwrap().len(), 3);
+        assert_eq!(messages[0]["content"][1]["text"], "STEER: buy Lab");
+        assert_eq!(messages[0]["content"][2]["text"], "STEER: actually Village");
     }
 }

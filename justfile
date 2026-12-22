@@ -24,7 +24,14 @@ test:
 build:
     cargo build --workspace
 
-check: fmt-check clippy test
+test-web-finalizer:
+    python3 -B tools/test_finalize_web.py
+
+check: fmt-check clippy test-web-finalizer test
+
+# Check the TLA+ models, or replay the original failures with --traces.
+model-check *args:
+    nix shell --inputs-from . nixpkgs#tlaplus --command bash tools/tla/check.sh {{args}}
 
 # Write the example streams of protocol/events.md again from the current code.
 events-examples:
@@ -41,7 +48,7 @@ web-build:
     #!/usr/bin/env bash
     set -euo pipefail
     rm -rf target/dx/dominion-web/release/web/public
-    (cd crates/dominion-web && dx build --release --platform web --package dominion-web --features web)
+    (cd crates/dominion-web && dx build --release --profile wasm-release --debug-symbols false --platform web --package dominion-web --features web)
     python3 tools/finalize_web.py target/dx/dominion-web/release/web/public
     rm -rf {{web_out}}
     cp -r target/dx/dominion-web/release/web/public {{web_out}}

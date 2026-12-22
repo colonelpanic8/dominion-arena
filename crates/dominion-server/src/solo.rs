@@ -386,6 +386,18 @@ mod tests {
     }
 
     #[test]
+    fn some_of_the_debt_is_paid_in_one_answer() {
+        let mut solo = game(&["Engineer"], 7);
+        assert_eq!(
+            solo.run("treasures; buy Engineer; pay 2").unwrap().stopped,
+            None
+        );
+        assert_eq!(solo.view().turn.debt, Some(2));
+        let (_, why) = solo.run("pay 9").unwrap().stopped.unwrap();
+        assert!(why.contains("paying off 9 Debt"), "{why}");
+    }
+
+    #[test]
     fn pick_can_make_a_turn_move_by_its_text() {
         let mut solo = game(&["Village", "Smithy"], 7);
         solo.run("treasures").unwrap();

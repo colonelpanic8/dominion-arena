@@ -364,6 +364,35 @@ impl Table {
         Ok(table)
     }
 
+    /// Wraps an already-constructed mid-game [`Game`] and [`Knowledge`] (from
+    /// [`Table::from_view`]).
+    pub(crate) fn from_parts(
+        id: String,
+        game: Game,
+        knowledge: Knowledge,
+        names: Vec<String>,
+    ) -> Table {
+        let n = game.num_players();
+        Table {
+            id,
+            game,
+            knowledge,
+            names,
+            seq: 1,
+            log_from: vec![0; n],
+            ways: vec![],
+            undone_by: vec![],
+            undone_answers: vec![],
+            undos_seen: vec![0; n],
+            history: vec![],
+            complete: false,
+            sealed: true,
+            recording: None,
+            unwritten: vec![],
+            fault: None,
+        }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -378,6 +407,22 @@ impl Table {
 
     pub fn knowledge(&self) -> &Knowledge {
         &self.knowledge
+    }
+
+    /// Returns a determinized copy of this table for `seat`: hidden card identities are
+    /// permuted uniformly within `seat`'s indistinguishable knowledge pools, other
+    /// viewers' minds are resynced to the permuted cards, and the game's RNG is reseeded
+    /// from `rng`. Recording and history are cleared on the returned copy.
+    pub fn determinize(&self, seat: PlayerId, rng: &mut impl rand::Rng) -> Table {
+        let mut out = self.clone();
+        out.recording = None;
+        out.unwritten.clear();
+        out.history.clear();
+        out.complete = false;
+        out.sealed = true;
+        out.game.stop_journal();
+        out.knowledge.determinize(&mut out.game, seat, rng);
+        out
     }
 
     /// How many answers have been undone: the log may have changed behind any earlier
@@ -538,13 +583,19 @@ impl Table {
     }
 
     /// Each turn's start: how many answers there were when it was logged, whose turn it
-    /// is and its number.
-    pub fn turn_starts(&self) -> Vec<(usize, PlayerId, u32)> {
+    /// is, its number as the log shows it and the card that gave it, for an extra turn.
+    pub fn turn_starts(&self) -> Vec<(usize, PlayerId, u32, Option<Card>)> {
         (self.game.log().iter().enumerate())
             .filter_map(|(i, e)| match e {
-                dominion_engine::Event::TurnStart { player, turn } => {
+                dominion_engine::Event::TurnStart {
+                    player,
+                    turn,
+                    number,
+                    extra,
+                } => {
                     let answers = self.history.iter().filter(|s| s.log <= i).count();
-                    Some((answers, *player, *turn))
+                    let number = if *number == 0 { *turn } else { *number };
+                    Some((answers, *player, number, *extra))
                 }
                 _ => None,
             })
@@ -686,6 +737,7 @@ impl Table {
                             }
                         })
                         .collect(),
+                    fates: p.fates().iter().map(|c| c.name().to_string()).collect(),
                 })
                 .collect(),
             shadowed: view

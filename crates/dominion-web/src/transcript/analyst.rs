@@ -43,7 +43,7 @@ fn body(report: &AnalystReport) -> &str {
     }
 }
 
-fn sheet(text: &str) -> Element {
+pub(super) fn sheet(text: &str) -> Element {
     rsx! {
         div { class: "analyst-text",
             for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -87,6 +87,24 @@ fn line(report: &AnalystReport) -> Element {
     }
 }
 
+fn kind(r: &AnalystReport) -> &'static str {
+    if r.turn.is_some() { "turn" } else { "opening" }
+}
+
+pub(super) fn evaluation(r: &AnalystReport, caption: &str) -> Element {
+    if body(r).is_empty() {
+        return line(r);
+    }
+    rsx! {
+        article { class: "analyst-entry", "data-kind": kind(r), "data-status": mark(r.delivery()),
+            header { b { class: "analyst-kind", "{title(r.turn)}" } span { class: "analyst-when", "{caption}" } }
+            p { class: "analyst-status", span { class: "analyst-mark" } b { "{status(r.delivery(), r.seat)}" } }
+            {sheet(body(r))}
+            footer { class: "analyst-by", "{byline(r)}" }
+        }
+    }
+}
+
 /// The latest substantive evaluation stays open while the analyst works on another.
 pub(super) fn evaluations(reports: &[AnalystReport], seat: u8) -> Element {
     let reports: Vec<_> = reports.iter().rev().filter(|r| r.seat == seat).collect();
@@ -99,18 +117,12 @@ pub(super) fn evaluations(reports: &[AnalystReport], seat: u8) -> Element {
         .enumerate()
         .filter_map(|(i, r)| (i != 0 && Some(i) != latest).then_some(*r))
         .collect();
-    let kind = |r: &AnalystReport| if r.turn.is_some() { "turn" } else { "opening" };
     rsx! {
         section { class: "analyst", "aria-label": "Analyst evaluations",
             header { class: "analyst-head", b { "Analyst" } span { class: "analyst-by", "advising P{u16::from(seat) + 1}" } }
             if latest != Some(0) { {line(newest)} }
             if let Some(r) = latest.map(|i| reports[i]) {
-                article { class: "analyst-entry", "data-kind": kind(r), "data-status": mark(r.delivery()),
-                    header { b { class: "analyst-kind", "{title(r.turn)}" } span { class: "analyst-when", "Latest evaluation" } }
-                    p { class: "analyst-status", span { class: "analyst-mark" } b { "{status(r.delivery(), seat)}" } }
-                    {sheet(body(r))}
-                    footer { class: "analyst-by", "{byline(r)}" }
-                }
+                {evaluation(r, "Latest evaluation")}
             }
             if !earlier.is_empty() {
                 span { class: "analyst-earlier-head", "Earlier" }

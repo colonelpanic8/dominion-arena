@@ -27,10 +27,27 @@ pub enum Route {
     Cardlists {},
     #[route("/leaderboard")]
     Leaderboard {},
+    #[route("/stats?:player")]
+    Stats { player: Option<String> },
+    #[route("/series")]
+    SeriesList {},
+    #[route("/series/:id/coaches")]
+    Coaches { id: String },
+    #[route("/series/:id")]
+    Series { id: String },
     #[route("/history")]
     History {},
+    #[route("/history/:pattern?:focus&:model&:boards")]
+    PatternHistory {
+        pattern: String,
+        focus: Option<String>,
+        model: Option<String>,
+        boards: Option<String>,
+    },
     #[route("/account")]
     Account {},
+    #[route("/about")]
+    About {},
     #[route("/invite/:code")]
     Invited { code: String },
     #[route("/user/:name")]
@@ -102,7 +119,7 @@ pub fn App() -> Element {
     let assets = crate::assets::use_provide_assets();
     let asset_css = assets.read().css();
     rsx! {
-        document::Title { "Dominion" }
+        document::Title { "Dominion Arena" }
         document::Style { "{TOKENS_CSS}" }
         document::Style { "{CSS}" }
         document::Style { "{CARD_CSS}" }
@@ -115,11 +132,18 @@ pub fn App() -> Element {
 }
 
 #[component]
+pub(crate) fn Wordmark() -> Element {
+    rsx! {
+        img { class: "arena-wordmark", src: asset!("/assets/dominion-arena.svg"), alt: "Dominion Arena" }
+    }
+}
+
+#[component]
 fn Shell() -> Element {
     let account = crate::account::use_account();
     rsx! {
         header { class: "topbar",
-            Link { class: "brand", to: Route::Lobby {}, "Dominion" span { "Arena" } }
+            Link { class: "brand", to: Route::Lobby {}, Wordmark {} }
             nav { "aria-label": "Main",
                 Link { to: Route::Lobby {}, active_class: "on", "Lobby" }
                 Link { to: Route::Gallery {}, active_class: "on", "Gallery" }
@@ -160,13 +184,56 @@ fn Leaderboard() -> Element {
 }
 
 #[component]
+fn Stats(player: Option<String>) -> Element {
+    rsx! { crate::lobby::StatsTab { player } }
+}
+
+#[component]
+fn SeriesList() -> Element {
+    rsx! { crate::lobby::SeriesTab {} }
+}
+
+#[component]
+fn Series(id: String) -> Element {
+    rsx! { crate::lobby::SeriesTab { picked: id } }
+}
+
+#[component]
+fn Coaches(id: String) -> Element {
+    rsx! { for id in [id] { crate::transcript::CoachesPage { key: "{id}", id } } }
+}
+
+#[component]
 fn History() -> Element {
     rsx! { crate::lobby::HistoryTab {} }
 }
 
 #[component]
+fn PatternHistory(
+    pattern: String,
+    focus: Option<String>,
+    model: Option<String>,
+    boards: Option<String>,
+) -> Element {
+    rsx! {
+        crate::lobby::HistoryTab {
+            key: "{pattern}-{focus:?}-{model:?}-{boards:?}",
+            pattern,
+            focus,
+            model,
+            boards,
+        }
+    }
+}
+
+#[component]
 fn Account() -> Element {
     rsx! { crate::lobby::AccountTab {} }
+}
+
+#[component]
+fn About() -> Element {
+    rsx! { crate::lobby::AboutTab {} }
 }
 
 /// An invite link: the Account tab, its invite code filled in.

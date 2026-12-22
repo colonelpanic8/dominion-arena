@@ -47,34 +47,46 @@ pub fn PlainGame() -> Element {
             }
         };
     };
-    let deciding = (*ctx.deciding.read()).map(|d| player_name(&view, d));
+    let has_seat = ctx.seat.read().is_some();
+    let game_meta = st.meta.clone();
+    let deciding =
+        (*ctx.deciding.read()).map(|d| game_meta.seat_display_name(d, &player_name(&view, d)));
     let error = st.error.clone();
     let answering = st.answering;
     let can_undo = st.may_undo();
     let undo_title = super::undo_title(st.undo.rule);
+    let undo_to = (ctx.undo_to.is_some()
+        && super::can_undo_to_log(has_seat, &view, st.can_undo, &st.undo))
+    .then(|| super::undo_to_title(st.undo.rule));
     let log = st.log.clone();
-    let game_meta = st.meta.clone();
     drop(st);
     let watching = view.seat.is_none();
     rsx! {
         div { class: "plain-game",
             div { class: "board-col",
-                TurnLine { view: view.clone() }
-                if let Some(r) = view.game.result.clone() {
-                    section { class: "panel result",
-                        h2 { "Game over" }
-                        if let Some(reason) = meta::end_reason(r.reason.as_deref(), &r.players, game_meta.ended.as_deref()) {
-                            p { class: "muted", "data-ended": "1", "{reason}" }
+                TurnLine { view: view.clone(), meta: game_meta.clone() }
+                if let Some(mut r) = view.game.result.clone() {
+                    {
+                        for p in &mut r.players {
+                            p.name = game_meta.seat_display_name(p.index, &p.name);
                         }
-                        table {
-                            thead { tr { th { "Rank" } th { "Player" } th { "VP" } th { "Turns" } } }
-                            tbody {
-                                for p in r.players.iter() {
-                                    tr { key: "{p.index}",
-                                        td { "{p.rank}" }
-                                        td { "{p.name}" if p.resigned { " (resigned)" } }
-                                        td { "{p.vp}" }
-                                        td { "{p.turns}" }
+                        rsx! {
+                            section { class: "panel result",
+                                h2 { "Game over" }
+                                if let Some(reason) = meta::end_reason(r.reason.as_deref(), &r.players, game_meta.ended.as_deref()) {
+                                    p { class: "muted", "data-ended": "1", "{reason}" }
+                                }
+                                table {
+                                    thead { tr { th { "Rank" } th { "Player" } th { "VP" } th { "Turns" } } }
+                                    tbody {
+                                        for p in r.players.iter() {
+                                            tr { key: "{p.index}",
+                                                td { "{p.rank}" }
+                                                td { "{p.name}" if p.resigned { " (resigned)" } }
+                                                td { "{p.vp}" }
+                                                td { "{p.turns}" }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -123,7 +135,7 @@ pub fn PlainGame() -> Element {
                         p { class: "muted", "The game is over." }
                     }
                 }
-                LogPanel { entries: log }
+                LogPanel { entries: log, undo_to, busy: answering }
                 if ctx.offers.read().chat || ctx.offers.read().transcript.is_some() {
                     section { class: "panel chat-panel",
                         super::model::Aside {}
@@ -135,21 +147,30 @@ pub fn PlainGame() -> Element {
 }
 
 #[component]
-fn TurnLine(view: AgentView) -> Element {
+fn TurnLine(view: AgentView, #[props(default)] meta: GameMeta) -> Element {
     let t = &view.turn;
     let mut parts = vec![];
+    // The log's number: an extra turn has the number of the turn before it.
+    let extras = (view.you.iter().chain(&view.opponents))
+        .find(|p| Some(p.index) == t.player)
+        .and_then(|p| p.counters.get("extraTurnsTaken"))
+        .map_or(0, |&n| n as u32);
     if let Some(n) = t.number {
-        parts.push(format!("Turn {n}"));
+        parts.push(match &t.extra {
+            Some(extra) => format!("Turn {} [{extra}]", n.saturating_sub(extras)),
+            None => format!("Turn {}", n.saturating_sub(extras)),
+        });
     }
     if let Some(active) = &t.active_player {
+        let active = match t.player {
+            Some(seat) => meta.seat_display_name(seat, active),
+            None => active.clone(),
+        };
         parts.push(if t.your_turn {
             format!("{active}'s turn (you)")
         } else {
             format!("{active}'s turn")
         });
-    }
-    if let Some(extra) = &t.extra {
-        parts.push(format!("extra turn from {extra}"));
     }
     if let Some(phase) = &t.phase {
         parts.push(format!("{phase} phase"));
@@ -250,12 +271,13 @@ fn token_list(t: &Tokens) -> Vec<String> {
 #[component]
 fn PlayerBox(
     player: PlayerView,
+    display_name: String,
     you: bool,
     account: Option<SeatAccount>,
     level: Option<f64>,
 ) -> Element {
     let p = &player;
-    let clock = super::use_clock().and_then(|c| meta::seat_clock(&c, p.index));
+    let clock = super::use_seat_clock(p.index);
     let mut extras = token_list(&p.tokens);
     for (token, pile) in &p.adventure_tokens {
         extras.push(match pile {
@@ -278,7 +300,7 @@ fn PlayerBox(
     rsx! {
         section { class: if you { "panel player you" } else { "panel player" },
             h3 {
-                "{p.name}"
+                "{display_name}"
                 if you { span { class: "muted", " (you)" } }
                 if let Some(a) = &account {
                     span { class: "muted who", "data-connected": "{a.connected}", title: "{a.title()}",
@@ -429,14 +451,27 @@ fn PileTable(title: String, piles: Vec<PileView>) -> Element {
 #[component]
 pub fn PlainBoard(view: AgentView, #[props(default)] meta: GameMeta) -> Element {
     let v = &view;
-    let name = |p: u8| player_name(v, p);
+    let name = |p: u8| meta.seat_display_name(p, &player_name(v, p));
     rsx! {
         div { class: "players",
             if let Some(you) = v.you.clone() {
-                PlayerBox { account: meta::account(&meta, you.index), level: meta::level(&meta, you.index), player: you, you: true }
+                PlayerBox {
+                    display_name: meta.seat_display_name(you.index, &you.name),
+                    account: meta::account(&meta, you.index),
+                    level: meta::level(&meta, you.index),
+                    player: you,
+                    you: true,
+                }
             }
             for o in v.opponents.iter().cloned() {
-                PlayerBox { key: "{o.index}", account: meta::account(&meta, o.index), level: meta::level(&meta, o.index), player: o, you: false }
+                PlayerBox {
+                    key: "{o.index}",
+                    display_name: meta.seat_display_name(o.index, &o.name),
+                    account: meta::account(&meta, o.index),
+                    level: meta::level(&meta, o.index),
+                    player: o,
+                    you: false,
+                }
             }
         }
         PileTable { title: "Supply", piles: v.supply.clone() }
@@ -593,8 +628,17 @@ pub fn PlainBoard(view: AgentView, #[props(default)] meta: GameMeta) -> Element 
 
 /// The log, newest at the bottom, kept scrolled to the end.
 #[component]
-pub fn LogPanel(entries: Vec<LogEntry>) -> Element {
+pub fn LogPanel(
+    entries: Vec<LogEntry>,
+    #[props(default)] undo_to: Option<&'static str>,
+    #[props(default)] busy: bool,
+) -> Element {
+    let ctx = use_game();
     let len = entries.len();
+    let first_turn = entries
+        .iter()
+        .find(|e| e.kind == "turn-start")
+        .map(|e| e.seq);
     use_effect(use_reactive!(|len| {
         let _ = len;
         document::eval(
@@ -606,7 +650,35 @@ pub fn LogPanel(entries: Vec<LogEntry>) -> Element {
             h3 { "Log" }
             ol { id: "game-log", class: "log",
                 for e in entries.iter() {
-                    li { key: "{e.seq}", class: "log-{e.kind}", "data-seq": "{e.seq}", "{e.text}" }
+                    {
+                        let seq = e.seq;
+                        let line_undo = undo_to.filter(|_| {
+                            e.kind != "turn-start"
+                                && first_turn.is_some_and(|start| seq > start)
+                        });
+                        rsx! {
+                            li { key: "{seq}", class: "log-{e.kind}", "data-seq": "{seq}",
+                                "{e.text}"
+                                if let Some(label) = line_undo {
+                                    button {
+                                        class: "log-undo",
+                                        "data-action": "undo-to",
+                                        "data-undo-seq": "{seq}",
+                                        "aria-label": "{label}",
+                                        title: "{label}",
+                                        disabled: busy,
+                                        onclick: move |ev| {
+                                            ev.stop_propagation();
+                                            if let Some(undo_to) = ctx.undo_to {
+                                                undo_to.call(seq);
+                                            }
+                                        },
+                                        "↶"
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

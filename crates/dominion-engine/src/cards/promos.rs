@@ -39,6 +39,32 @@ impl SetRules for Rules {
         (l.card == Card::Prince).then_some(Until::Removed)
     }
 
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() || spec.until == Some(Until::EndOfTurn) {
+            return None;
+        }
+        match spec.card {
+            Card::Captain if set_aside.is_empty() => {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::Church if !set_aside.is_empty() => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), Scratch::default()),
+            ),
+            Card::Prince if set_aside.len() == 1 => {
+                Some(super::ReconstructedLasting::duration_pick_face_up(
+                    set_aside[0],
+                    Scratch::default(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         // Which cards are in the Black Market deck is public, not their order.
         if let Some(pile) = g.ext.promos.black_market {

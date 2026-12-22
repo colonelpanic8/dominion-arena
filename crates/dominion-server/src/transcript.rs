@@ -1,7 +1,9 @@
 //! Normalized model output and game activity, uploaded independently of the archive.
 
 use crate::house::Job;
-use dominion_protocol::transcript::{Evaluation, TranscriptInput, TranscriptKind as Kind};
+use dominion_protocol::transcript::{
+    BATCH_REASON, BatchOutcome, Evaluation, TranscriptInput, TranscriptKind as Kind, Usage,
+};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -28,8 +30,11 @@ fn queue(batch: &mut Vec<TranscriptInput>, next: TranscriptInput) -> usize {
                 && next.kind == last.kind
                 && next.block == last.block
                 && next.attempt == last.attempt
+                && next.usage.is_empty()
                 && next.evaluation.is_none()
                 && last.evaluation.is_none()
+                && next.batch.is_none()
+                && last.batch.is_none()
                 && last.text.len() + size <= ENTRY_TEXT =>
         {
             last.text.push_str(&next.text)
@@ -78,7 +83,8 @@ impl Drop for Live {
 }
 
 impl Live {
-    pub fn new(dir: &Path, server: &str, job: &Job) -> Result<Self, String> {
+    /// Publishes `job`'s game to its transcript.
+    pub fn game(dir: &Path, server: &str, job: &Job) -> Result<Self, String> {
         let base = server
             .trim_end_matches('/')
             .strip_suffix("/mcp")
@@ -91,13 +97,17 @@ impl Live {
                 format!("{base}/api/online/{id}/transcript")
             }
         };
+        Self::new(dir, url, job.token.clone())
+    }
+
+    /// Publishes to the transcript at `url` with `token`.
+    pub fn new(dir: &Path, url: String, token: String) -> Result<Self, String> {
         let client: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
             .max_redirects(0)
             .build()
             .into();
-        let token = job.token.clone();
         let (send, mut receive) = mpsc::unbounded_channel::<TranscriptInput>();
         let writer = TranscriptWriter::open(dir, send)?;
         let task = tokio::spawn(async move {
@@ -197,8 +207,11 @@ impl TranscriptWriter {
     pub(crate) fn evaluation(
         &self,
         evaluation: Evaluation,
-        text: Option<&str>,
+        reply: Option<(&str, Usage)>,
     ) -> Result<(), String> {
+        let (text, usage) = reply
+            .map(|(text, usage)| (Some(text), usage))
+            .unwrap_or_default();
         let mut writer = crate::hub::lock(&self.0);
         let n = &mut writer.normalizer;
         let block = evaluation
@@ -219,9 +232,12 @@ impl TranscriptWriter {
                 block,
                 append: text.is_none(),
                 text: String::new(),
+                usage: Default::default(),
                 evaluation: None,
+                batch: None,
             });
         }
+        entries[0].usage = usage;
         for entry in &mut entries {
             entry.evaluation = Some(evaluation.clone());
         }
@@ -264,6 +280,7 @@ pub(crate) fn read(dir: &Path) -> Result<Vec<TranscriptInput>, String> {
 }
 
 struct Normalizer {
+    usage: crate::usage::Tracker,
     attempt: String,
     offset: u64,
     response: u64,
@@ -276,6 +293,61 @@ struct Normalizer {
     /// blocks are one transcript block each.
     claude_message: String,
     claude_block: u64,
+    /// The answers the last `step` queued after its first, and whether by `then_play`.
+    batch: Option<(u32, bool)>,
+}
+
+/// An answer a `step` queued: a `then_play` card or a `then` item.
+fn queued_text(step: &Value) -> String {
+    if let Some(card) = step.as_str() {
+        return format!("Play {card}");
+    }
+    let card = step["card"].as_str().unwrap_or("?");
+    let list = |key: &str| {
+        (step[key].as_array())
+            .map(|xs| xs.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .join(", ")
+    };
+    match step["action"].as_str().unwrap_or("") {
+        "play" | "treasure" => format!("Play {card}"),
+        "buy" | "buy-landscape" => format!("Buy {card}"),
+        "gain" => format!("Gain {card}"),
+        "spend-coffers" => format!("Spend {} Coffers", step["value"]),
+        "spend-villager" => "Spend a Villager".into(),
+        "pay-debt" => format!("Pay {} Debt", step["value"]),
+        "end-phase" => format!("End {} phase", step["phase"].as_str().unwrap_or("the")),
+        "discard" => format!("Discard {}", list("cards")),
+        "trash" => format!("Trash {}", list("cards")),
+        "topdeck" => format!("Topdeck {}", list("cards")),
+        "mode" | "choose" => list("labels"),
+        _ => step.to_string(),
+    }
+}
+
+/// Why a batch stopped or was refused, short enough to count alike with others.
+fn batch_reason(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    let line = line.strip_prefix("REJECTED: ").unwrap_or(line);
+    let mut reason = if line.starts_with("STEER:") {
+        "STEER: new instruction arrived first".to_string()
+    } else {
+        line.to_string()
+    };
+    for prefix in ["then_play item ", "then item "] {
+        if let Some((_, rest)) = reason.strip_prefix(prefix).and_then(|r| r.split_once(": ")) {
+            reason = format!("{}: {rest}", prefix.trim_end());
+        }
+    }
+    if reason.len() > BATCH_REASON {
+        let mut end = BATCH_REASON - '…'.len_utf8();
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+        reason.push('…');
+    }
+    reason
 }
 
 /// A tool call as the model made it, without the MCP server's name prefix.
@@ -340,6 +412,7 @@ impl Normalizer {
         Self {
             attempt,
             offset: 0,
+            usage: Default::default(),
             response: 0,
             message: false,
             view: Value::Null,
@@ -347,6 +420,7 @@ impl Normalizer {
             system: None,
             claude_message: String::new(),
             claude_block: 0,
+            batch: None,
         }
     }
 
@@ -366,7 +440,9 @@ impl Normalizer {
             }
             self.offset += 1;
             out.push(TranscriptInput {
+                usage: Default::default(),
                 evaluation: None,
+                batch: None,
                 attempt: self.attempt.clone(),
                 offset: self.offset,
                 time,
@@ -377,6 +453,22 @@ impl Normalizer {
             });
             append = true;
             text = &text[end..];
+        }
+    }
+
+    /// A status line saying how far a batched step went, carrying it for statistics.
+    fn batched(
+        &mut self,
+        out: &mut Vec<TranscriptInput>,
+        time: u64,
+        text: &str,
+        outcome: BatchOutcome,
+    ) {
+        let first = out.len();
+        let block = format!("batch-{}", self.offset + 1);
+        self.emit(out, time, Kind::Status, block, false, text);
+        if let Some(entry) = out.get_mut(first) {
+            entry.batch = Some(outcome);
         }
     }
 
@@ -660,6 +752,7 @@ impl Normalizer {
 
     fn record(&mut self, kind: &str, data: &Value, time: u64) -> Vec<TranscriptInput> {
         let mut out = vec![];
+        self.usage.record(kind, data);
         match kind {
             "seat" => self.emit(
                 &mut out,
@@ -767,10 +860,27 @@ impl Normalizer {
                         if let Some(way) = args["way"].as_str() {
                             labels.push(format!("Way: {way}"));
                         }
-                        Some(if labels.is_empty() {
+                        let text = if labels.is_empty() {
                             "Submit empty selection".into()
                         } else {
                             labels.join("; ")
+                        };
+                        let shorthand = args["then_play"].as_array().filter(|xs| !xs.is_empty());
+                        let queued: Vec<String> = (shorthand.or_else(|| args["then"].as_array()))
+                            .map(|xs| xs.iter().map(queued_text).collect())
+                            .unwrap_or_default();
+                        if data["tool"] == "step" {
+                            self.batch = (!queued.is_empty())
+                                .then(|| (queued.len() as u32, shorthand.is_some()));
+                        }
+                        Some(if queued.is_empty() {
+                            text
+                        } else {
+                            format!(
+                                "{text} [batch 1/{}; then {}]",
+                                queued.len() + 1,
+                                queued.join(" → ")
+                            )
                         })
                     }
                     _ => None,
@@ -801,6 +911,21 @@ impl Normalizer {
                 let reply = &data["reply"];
                 // What a game or playbook tool returned is shown from the model's own
                 // stream, as it saw it. T3 Code's tools are the runner's, not the model's.
+                if reply["ok"] == false
+                    && data["tool"] == "step"
+                    && let Some((queued, shorthand)) = self.batch.take()
+                {
+                    let reason = batch_reason(reply["text"].as_str().unwrap_or(""));
+                    let text = format!("Batch of {} answers refused: {reason}", queued + 1);
+                    let outcome = BatchOutcome {
+                        queued,
+                        completed: 0,
+                        shorthand,
+                        refused: true,
+                        reason: Some(reason),
+                    };
+                    self.batched(&mut out, time, &text, outcome);
+                }
                 if reply["ok"] == false && data["source"] == "t3" {
                     self.emit(
                         &mut out,
@@ -816,24 +941,80 @@ impl Normalizer {
                     .map(|v| v.get("view").unwrap_or(v))
                     .filter(|v| v["decision"].is_object() || v["game"].is_object())
                 {
-                    if let Some(events) = view["sinceLastDecision"].as_array() {
-                        for event in events {
-                            if let (Some(seq), Some(text)) =
-                                (event["seq"].as_u64(), event["text"].as_str())
-                                && self.game_seq.is_none_or(|last| seq > last)
-                            {
-                                self.game_seq = Some(seq);
-                                self.emit(
-                                    &mut out,
-                                    time,
-                                    Kind::Game,
-                                    format!("game/{seq}"),
-                                    false,
-                                    text,
-                                );
-                            }
+                    let batch = &reply["json"]["batch"];
+                    let plays = batch["played"].as_array();
+                    let answers = plays.or_else(|| batch["completed"].as_array());
+                    let remaining = batch["remaining"].as_array().map_or(&[][..], Vec::as_slice);
+                    let total = answers.map_or(0, Vec::len) + remaining.len();
+                    // The request already emitted the first answer. Each other one goes
+                    // before the log lines that came after it.
+                    let mut follow_ons = (answers.into_iter().flatten().enumerate().skip(1))
+                        .filter_map(|(i, answer)| {
+                            let answer = answer.as_str()?;
+                            let after = batch["after"][i].as_u64();
+                            let text = if plays.is_some() {
+                                format!("Play {answer}")
+                            } else {
+                                answer.to_owned()
+                            };
+                            Some((after, format!("{text} [batch {}/{total}]", i + 1)))
+                        })
+                        .peekable();
+                    let events = (batch["log"].as_array())
+                        .or_else(|| view["sinceLastDecision"].as_array())
+                        .map_or(&[][..], Vec::as_slice);
+                    for event in events {
+                        let seq = event["seq"].as_u64();
+                        while let Some((_, text)) = follow_ons.next_if(|(after, _)| {
+                            after.is_none_or(|after| seq.is_some_and(|seq| seq > after))
+                        }) {
+                            let block = format!("action-{}", self.offset + 1);
+                            self.emit(&mut out, time, Kind::Action, block, false, &text);
+                        }
+                        if let (Some(seq), Some(text)) = (seq, event["text"].as_str())
+                            && self.game_seq.is_none_or(|last| seq > last)
+                        {
+                            self.game_seq = Some(seq);
+                            self.emit(
+                                &mut out,
+                                time,
+                                Kind::Game,
+                                format!("game/{seq}"),
+                                false,
+                                text,
+                            );
                         }
                     }
+                    for (_, text) in follow_ons {
+                        let block = format!("action-{}", self.offset + 1);
+                        self.emit(&mut out, time, Kind::Action, block, false, &text);
+                    }
+                    if let Some(answers) = answers.filter(|_| total > 1) {
+                        self.batch = None;
+                        let reason = batch["stopped"].as_str().map(batch_reason);
+                        let outcome = BatchOutcome {
+                            queued: total as u32 - 1,
+                            completed: answers.len().saturating_sub(1) as u32,
+                            shorthand: plays.is_some(),
+                            refused: false,
+                            reason: reason.clone(),
+                        };
+                        let text = match (remaining.first(), reason) {
+                            (Some(next), Some(why)) => format!(
+                                "Batch stopped after {} of {total} answers, before {}: {why}",
+                                answers.len(),
+                                queued_text(next)
+                            ),
+                            (Some(next), None) => format!(
+                                "Batch stopped after {} of {total} answers, before {}",
+                                answers.len(),
+                                queued_text(next)
+                            ),
+                            (None, _) => format!("Batch completed all {total} answers"),
+                        };
+                        self.batched(&mut out, time, &text, outcome);
+                    }
+                    self.usage.position(view);
                     self.view = view.clone();
                 }
             }
@@ -874,6 +1055,13 @@ impl Normalizer {
             ),
             _ => {}
         }
+        if let Some(entry) = out.first_mut() {
+            entry.usage = if kind == "aside" {
+                serde_json::from_value(data["usage"].clone()).unwrap_or_default()
+            } else {
+                self.usage.take()
+            };
+        }
         out
     }
 }
@@ -885,7 +1073,9 @@ mod tests {
 
     fn delta(offset: u64, kind: Kind, block: &str, append: bool, text: &str) -> TranscriptInput {
         TranscriptInput {
+            usage: Default::default(),
             evaluation: None,
+            batch: None,
             attempt: "attempt".into(),
             offset,
             time: offset,
@@ -988,6 +1178,124 @@ mod tests {
         );
         assert_eq!(action[0].text, "Buy Silver ($3)");
         assert!(action[0].offset > full[1].offset);
+    }
+
+    #[test]
+    fn a_partial_batch_shows_each_answer_before_its_own_log_lines() {
+        let mut n = Normalizer::new("attempt".into());
+        n.record("response",&json!({"reply":{"ok":true,"json":{"decision":{"options":[{"index":1,"label":"Play Village"}]},"sinceLastDecision":[]}}}),1);
+        let request = n.record(
+            "request",
+            &json!({"tool":"step","arguments":{"decision":"d1","indices":[1],
+                "then_play":["Laboratory","Smithy"]}}),
+            2,
+        );
+        assert_eq!(
+            request[0].text,
+            "Play Village [batch 1/3; then Play Laboratory → Play Smithy]"
+        );
+        let line = |seq, text| json!({"seq": seq, "text": text});
+        let events = n.record(
+            "response",
+            &json!({"tool":"step","reply":{"ok":true,"json":{
+                "view":{"game":{"running":true},"sinceLastDecision":[line(7, "Ada draws a card")]},
+                "batch":{"played":["Village", "Laboratory"],"remaining":["Smithy"],
+                    "stopped":"the deck was shuffled","after":[3, 5],
+                    "log":[line(4, "Ada plays Village"), line(5, "Ada draws two cards"),
+                        line(6, "Ada plays Laboratory"), line(7, "Ada draws a card")]}
+            }}}),
+            3,
+        );
+        let lines = events.iter().map(|e| e.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            lines,
+            [
+                "Ada plays Village",
+                "Ada draws two cards",
+                "Play Laboratory [batch 2/3]",
+                "Ada plays Laboratory",
+                "Ada draws a card",
+                "Batch stopped after 2 of 3 answers, before Play Smithy: the deck was shuffled",
+            ]
+        );
+        let status = events.last().unwrap();
+        assert_eq!(status.kind, Kind::Status);
+        assert_eq!(
+            status.batch,
+            Some(BatchOutcome {
+                queued: 2,
+                completed: 1,
+                shorthand: true,
+                refused: false,
+                reason: Some("the deck was shuffled".into()),
+            })
+        );
+        assert!(events[..5].iter().all(|e| e.batch.is_none()));
+    }
+
+    #[test]
+    fn mixed_batch_transcripts_keep_the_effect_and_omit_unexecuted_answers() {
+        let mut n = Normalizer::new("attempt".into());
+        let events = n.record(
+            "response",
+            &json!({"reply":{"ok":true,"json":{
+                "view":{"game":{"running":true}},
+                "batch":{"completed":["Play Remodel", "Remodel trash Estate"],
+                    "remaining":[{"action":"gain","card":"Province"}]}
+            }}}),
+            1,
+        );
+        let got = events
+            .iter()
+            .map(|e| (e.kind, e.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            [
+                (Kind::Action, "Remodel trash Estate [batch 2/3]"),
+                (
+                    Kind::Status,
+                    "Batch stopped after 2 of 3 answers, before Gain Province"
+                ),
+            ]
+        );
+        assert!(!events[1].batch.as_ref().unwrap().shorthand);
+    }
+
+    #[test]
+    fn a_refused_batch_is_counted_with_others_refused_alike() {
+        let mut n = Normalizer::new("attempt".into());
+        let request = n.record(
+            "request",
+            &json!({"tool":"step","arguments":{"decision":"d1","indices":[],"then":[
+                {"action":"treasure","card":"Copper"},{"action":"buy","card":"Silver"}]}}),
+            1,
+        );
+        assert_eq!(
+            request[0].text,
+            "Submit empty selection [batch 1/3; then Play Copper → Buy Silver]"
+        );
+        let refused = n.record(
+            "response",
+            &json!({"tool":"step","reply":{"ok":false,
+                "text":"REJECTED: then item 2: invalid phase, amount, name or label\nDECISION d1"}}),
+            2,
+        );
+        assert_eq!(refused.len(), 1);
+        assert_eq!(
+            refused[0].text,
+            "Batch of 3 answers refused: then item: invalid phase, amount, name or label"
+        );
+        let outcome = refused[0].batch.as_ref().unwrap();
+        assert!(outcome.refused && outcome.is_valid());
+        assert_eq!(outcome.queued, 2);
+        // The batch is settled: a later failure is not counted again.
+        let again = n.record(
+            "response",
+            &json!({"tool":"step","reply":{"ok":false,"text":"x"}}),
+            3,
+        );
+        assert!(again.is_empty());
     }
 
     #[test]
@@ -1197,5 +1505,49 @@ mod tests {
         assert_eq!(gemini[0].kind, Kind::Reasoning);
         let raw = n.record("seat", &json!({"job":{"token":"secret"}}), 3);
         assert!(!serde_json::to_string(&raw).unwrap().contains("secret"));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_follows_the_position_seen_before_the_move_and_flushes_on_error() {
+        let mut n = Normalizer::new("run".into());
+        let view = |player| {
+            json!({"source":"dominion","reply":{"json":{"view":{
+            "game":{"running":true},"turn":{"number":4,"player":player},
+            "sinceLastDecision":[{"seq":player,"text":"Turn"}]}}}})
+        };
+        n.record("response", &view(0), 1);
+        let request = json!({"model":"test","service_tier":"priority"});
+        let usage = json!({"input_tokens":100,"input_tokens_details":{"cached_tokens":50,"cache_write_tokens":5},"output_tokens":30,"output_tokens_details":{"reasoning_tokens":20},"service_tier":"default"});
+        for _ in 0..3 {
+            n.record("direct_request", &request, 2);
+            assert!(n.record("direct_usage", &usage, 3).is_empty());
+        }
+        let next = n.record("response", &view(1), 4);
+        assert_eq!(next.len(), 1);
+        let samples = &next[0].usage.samples;
+        assert_eq!(samples.len(), 1);
+        let s = &samples[0];
+        assert_eq!((s.turn, s.player), (Some(4), Some(0)));
+        assert_eq!(s.speed, dominion_protocol::lobby::InferenceSpeed::Standard);
+        assert_eq!(
+            (s.uncached, s.cached, s.written, s.output, s.reasoning),
+            (135, 150, 15, 90, 60)
+        );
+        n.record("direct_request", &json!({"model":"other"}), 5);
+        n.record("direct_usage",&json!({"input_tokens":10,"cache_creation_input_tokens":1000,"cache_read_input_tokens":3000,"output_tokens":7}),6);
+        let end = n.record("seat_finished", &json!({"result":{"Err":"cancelled"}}), 7);
+        let s = &end[0].usage.samples[0];
+        assert_eq!((s.turn, s.player), (Some(4), Some(1)));
+        assert_eq!(
+            (s.uncached, s.cached, s.written, s.output),
+            (10, 3000, 1000, 7)
+        );
+        assert_eq!(s.model, "other");
     }
 }

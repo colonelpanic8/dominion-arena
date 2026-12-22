@@ -177,6 +177,16 @@ impl Biased {
             .filter(|m| matches!(m, Move::Play(_)))
             .collect();
         let has = |m: Move| moves.contains(&m);
+        let pays: Vec<Move> = moves
+            .iter()
+            .copied()
+            .filter(|m| matches!(m, Move::PayDebt(_)))
+            .collect();
+        let spends: Vec<Move> = moves
+            .iter()
+            .copied()
+            .filter(|m| matches!(m, Move::Coffers(_)))
+            .collect();
         if !plays.is_empty() && rng.random_bool(0.96) {
             return *plays.choose(rng).unwrap();
         }
@@ -188,16 +198,16 @@ impl Biased {
                 if has(Move::Villager) && rng.random_bool(if stuck { 0.9 } else { 0.1 }) {
                     return Move::Villager;
                 }
-                if has(Move::PayDebt) && rng.random_bool(0.4) {
-                    return Move::PayDebt;
+                if !pays.is_empty() && rng.random_bool(0.4) {
+                    return *pays.choose(rng).unwrap();
                 }
             }
             Phase::Buy => {
-                if has(Move::Coffers) && rng.random_bool(0.55) {
-                    return Move::Coffers;
+                if !spends.is_empty() && rng.random_bool(0.55) {
+                    return *spends.choose(rng).unwrap();
                 }
-                if has(Move::PayDebt) && rng.random_bool(0.9) {
-                    return Move::PayDebt;
+                if !pays.is_empty() && rng.random_bool(0.9) {
+                    return *pays.choose(rng).unwrap();
                 }
                 let buys: Vec<(Move, f64)> = moves
                     .iter()
@@ -354,7 +364,9 @@ fn landscapes(kinds: &[Kind]) -> Vec<Card> {
     Card::ALL
         .iter()
         .copied()
-        .filter(|c| kinds.contains(&c.kind()) && IMPLEMENTED.contains(&c.set()))
+        .filter(|c| {
+            kinds.contains(&c.kind()) && IMPLEMENTED.contains(&c.set()) && !c.def().unimplemented
+        })
         .collect()
 }
 
@@ -429,14 +441,6 @@ type Family = fn(&mut ChaCha8Rng, u64) -> Kingdom;
 fn some_landscapes(rng: &mut ChaCha8Rng, max: usize) -> Vec<Card> {
     let n = rng.random_range(0..=max);
     deal_landscapes(rng, &[], &landscapes(DEALT), n)
-}
-
-fn stack(rng: &mut ChaCha8Rng, forced: &[Card], core: &[Card], n_core: usize) -> Kingdom {
-    Kingdom {
-        cards: kingdom(rng, forced, core, n_core),
-        landscapes: some_landscapes(rng, 3),
-        ..Kingdom::default()
-    }
 }
 
 fn fam_mixed(rng: &mut ChaCha8Rng, seed: u64) -> Kingdom {
@@ -536,6 +540,40 @@ fn fam_costs(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
     Kingdom {
         cards: kingdom(rng, &first[..4.min(first.len())], &remodels, 6),
         landscapes: deal_landscapes(rng, &[], &ls, n),
+        ..Kingdom::default()
+    }
+}
+
+/// Arcana's cards, with trashers, discarders, gainers, Elder and Throne Rooms for them to meet.
+fn fam_arcana(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
+    let arcana: Vec<Card> = pool()
+        .into_iter()
+        .filter(|c| c.set() == Set::Arcana)
+        .collect();
+    let mut core = with_text(&[
+        "trash a card",
+        "trash up to",
+        "discard a card",
+        "gain a card",
+        "play an action",
+    ]);
+    core.extend([
+        Card::ThroneRoom,
+        Card::Townsfolk,
+        Card::Cellar,
+        Card::FaithfulHound,
+        Card::Lurker,
+        Card::Graverobber,
+        Card::Necromancer,
+    ]);
+    let projects = landscapes(&[Kind::Project])
+        .into_iter()
+        .filter(|c| c.set() == Set::Arcana)
+        .collect::<Vec<_>>();
+    let n = rng.random_range(1..=2);
+    Kingdom {
+        cards: kingdom(rng, &arcana, &core, 4),
+        landscapes: deal_landscapes(rng, &projects, &landscapes(DEALT), n),
         ..Kingdom::default()
     }
 }
@@ -1170,7 +1208,10 @@ fn enrich(g: &mut Game, rng: &mut ChaCha8Rng, level: u8) {
             }
         }
         for l in g.landscapes.clone() {
-            if l.kind() == Kind::Project && rng.random_bool(0.35) {
+            if matches!(l.kind(), Kind::Project | Kind::Study)
+                && rng.random_bool(0.35)
+                && g.players[p].can_place_cube(l)
+            {
                 g.players[p].projects.push(l);
             }
         }
@@ -1520,9 +1561,9 @@ fn check_decision(g: &Game, d: &Decision, flags: &mut Flags) {
                     Move::BuyLandscape(l) => {
                         g.has_landscape(l) && *phase == Phase::Buy && pl.debt == 0
                     }
-                    Move::Coffers => pl.coffers > 0,
+                    Move::Coffers(n) => n > 0 && n <= pl.coffers,
                     Move::Villager => pl.villagers > 0 && *phase == Phase::Action,
-                    Move::PayDebt => pl.debt > 0 && t.coins > 0,
+                    Move::PayDebt(n) => n > 0 && n <= pl.debt && n <= t.coins,
                     Move::EndPhase => true,
                 };
                 if !ok {
@@ -1741,9 +1782,11 @@ fn invalid_responses(g: &Game, d: &Decision) -> Vec<Response> {
                 Move::Play(no_card),
                 Move::Buy(no_pile),
                 Move::BuyLandscape(Card::Copper),
-                Move::Coffers,
+                Move::Coffers(1),
+                Move::Coffers(g.player(g.turn().player).coffers + 1),
                 Move::Villager,
-                Move::PayDebt,
+                Move::PayDebt(1),
+                Move::PayDebt(g.player(g.turn().player).debt + 1),
             ] {
                 if !moves.contains(&m) {
                     out.push(Response::Move(m));
@@ -1871,6 +1914,11 @@ fn check_invariants(g: &Game, flags: &mut Flags) {
         if pl.vp_tokens < 0 {
             flags.bug("negative-vp-tokens", || {
                 format!("{pid}: {}; {}", pl.vp_tokens, ctx(g))
+            });
+        }
+        if pl.projects.len() > 2 {
+            flags.bug("too-many-project-cubes", || {
+                format!("{pid}: {:?}; {}", pl.projects, ctx(g))
             });
         }
         if !unique(&pl.projects) {
@@ -3005,8 +3053,14 @@ fn check_setup(g: &Game, flags: &mut Flags) {
             );
         }
     }
+    let starting: usize = Card::ALL
+        .iter()
+        .filter(|&&c| !c.related().starting.is_empty() && crate::setup::in_game(g, |d| d == c))
+        .map(|c| c.related().starting.len())
+        .sum();
+    let (hand, owned) = (g.hand_size(), 10 + starting);
     for (p, pl) in g.players.iter().enumerate() {
-        if pl.hand.len() != 5 || pl.deck.len() != 5 || pl.owned().count() != 10 {
+        if pl.hand.len() != hand || pl.deck.len() != owned - hand || pl.owned().count() != owned {
             flags.bug("starting-cards", || format!("P{}: {pl:?}", p + 1));
         }
     }
@@ -3999,4 +4053,5 @@ families! {
     fuzz_odd_configurations => fam_odd, 6;
     fuzz_cards_leaving_play => fam_leaving_play, 6;
     fuzz_start_of_turn_effects => fam_start_of_turn, 6;
+    fuzz_arcana => fam_arcana, 6;
 }

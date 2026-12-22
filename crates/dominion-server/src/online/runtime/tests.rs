@@ -12,6 +12,11 @@ use dominion_protocol::LogEntry;
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 
+fn http_client() -> reqwest::Client {
+    crate::client::install_tls_provider();
+    reqwest::Client::new()
+}
+
 /// The requests a hosted account's backend gets, without those for its game's players'
 /// levels.
 fn without_levels(mut requests: mpsc::Receiver<Request>) -> mpsc::Receiver<Request> {
@@ -244,6 +249,56 @@ pub(crate) fn fixture_client(logs: Vec<LogEntry>) -> (TempDir, Client) {
         }
     });
     (directory, Client { tx, updates })
+}
+
+#[tokio::test]
+async fn batch_relay_needs_a_consecutive_question_in_the_same_game_and_epoch() {
+    use crate::mcp::play::PlaySeat;
+    for interruption in ["none", "gap", "undo", "game", "incoming", "timeout"] {
+        let (_dir, runtime) = active_runtime();
+        let answer = Answer::indices(decision_id(&runtime), vec![1]);
+        let mut update = runtime.update;
+        let (publish, updates) = watch::channel(update.clone());
+        let (tx, mut requests) = mpsc::channel(1);
+        let seat = crate::online::Session::new(Client { tx, updates });
+        let responder = async {
+            let Some(Request::Answer(answer, expect, reply)) = requests.recv().await else {
+                panic!("expected one answer");
+            };
+            let (index, _) = update.reducer.answer(&answer, expect.as_deref()).unwrap();
+            if interruption != "timeout" {
+                let offset = if interruption == "gap" { 2 } else { 1 };
+                update.reducer.ask(question(index + offset)).unwrap();
+            }
+            match interruption {
+                "undo" => update.reducer.epoch += 1,
+                "game" => update.reducer.game_id = Some(456),
+                "incoming" => {
+                    update.undo.incoming = Some(IncomingUndo {
+                        player: 1,
+                        decision: index,
+                    })
+                }
+                _ => {}
+            }
+            publish.send_replace(update);
+            reply.send(Ok(())).unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            seat.answer_and_next(&answer, None, None, Duration::ZERO),
+            responder
+        );
+        let (_, next) = result.unwrap();
+        if interruption == "none" {
+            assert_eq!(
+                next.unwrap(),
+                seat.observe().unwrap().unwrap().1.view.decision.unwrap().id
+            );
+        } else {
+            assert_eq!(next, None, "{interruption}");
+        }
+        assert!(requests.try_recv().is_err());
+    }
 }
 
 #[test]
@@ -706,7 +761,7 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
             .await
             .unwrap()
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     for path in ["/api/online/manage", "/mcp/online"] {
         assert_eq!(
             http.get(format!("{base}{path}"))
@@ -804,7 +859,6 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
                 ..Default::default()
             })
             .into(),
-        1,
         offering,
     );
     let _ = jobs.recv().await.unwrap();
@@ -875,7 +929,7 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
     let first = arena.official_job(crate::online::LEGACY_ID).unwrap();
     assert!(first.official);
     assert!(first.transcript);
-    let crate::house::ToRunner::Jobs { jobs } = jobs.recv().await.unwrap() else {
+    let crate::house::ToRunner::Jobs { jobs, .. } = jobs.recv().await.unwrap() else {
         panic!("job dispatch")
     };
     assert_eq!(jobs, vec![first.clone()]);
@@ -1237,7 +1291,6 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
     assert!(
         arena
             .reserve_official(
-                "observer-owner",
                 crate::online::LEGACY_ID,
                 "fixture-agent",
                 Default::default()
@@ -1460,7 +1513,6 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
             about: "fixture".into(),
             ..Default::default()
         }],
-        2,
         offering,
     );
     let stop = tokio_util::sync::CancellationToken::new();
@@ -1494,7 +1546,7 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
             .await
             .unwrap()
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     let listed: Vec<OnlineAccountInfo> = http
         .get(format!("{base}/api/online/accounts"))
         .send()
@@ -1603,7 +1655,7 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
         "http://127.0.0.1:1/mcp/online/sol"
     );
     loop {
-        let crate::house::ToRunner::Jobs { jobs } =
+        let crate::house::ToRunner::Jobs { jobs, .. } =
             tokio::time::timeout(Duration::from_secs(2), jobs.recv())
                 .await
                 .unwrap()
@@ -1731,16 +1783,30 @@ fn human_matching_requires_explicit_search_and_checks_roster_rating_and_snapshot
         assert!(runtime.process(Message::TableDetails(foreign)).is_err());
         runtime
             .process(Message::Metagame {
-                kind: 0,
-                player: 99,
+                kind: UNDO_REQUEST,
+                player: 1,
                 decision: 7,
             })
             .unwrap();
-        let bytes = runtime.outbox.pop().unwrap();
-        let mut reader = Reader::new(&bytes);
-        assert_eq!(reader.int().unwrap(), 42);
-        assert_eq!(reader.int().unwrap(), 99);
-        assert_eq!(reader.int().unwrap(), 7);
+        assert!(
+            runtime.outbox.is_empty(),
+            "incoming undo is not auto-denied"
+        );
+        assert_eq!(
+            runtime.update.undo.incoming,
+            Some(IncomingUndo {
+                player: 1,
+                decision: 7,
+            })
+        );
+        runtime
+            .process(Message::Metagame {
+                kind: UNDO_REQUEST_CANCELLED,
+                player: 1,
+                decision: 7,
+            })
+            .unwrap();
+        assert_eq!(runtime.update.undo.incoming, None);
     }
 }
 #[test]
@@ -2259,7 +2325,7 @@ async fn ratings_are_public_and_asked_of_the_server_once_a_minute() {
             .await
             .unwrap()
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     for path in ["rating?type=3p", "default/rating?type=3p", "rating"] {
         let response = http
             .get(format!("{base}/api/online/{path}"))
@@ -2287,6 +2353,164 @@ async fn ratings_are_public_and_asked_of_the_server_once_a_minute() {
             OnlineRatingType::ThreePlayer.ordinal(),
             OnlineRatingType::TwoPlayer.ordinal()
         ]
+    );
+}
+
+#[tokio::test]
+async fn mcp_reads_the_official_leaderboard_and_ratings_through_the_routes_caches() {
+    use crate::mcp::browse::{OfficialLeaderboardParams, OfficialRatingParams, RatingTypeParam};
+    use dominion_protocol::api::OnlineRatingType;
+    use rmcp::handler::server::wrapper::Parameters;
+    let (_directory, runtime) = active_runtime();
+    let (_publish, updates) = watch::channel(runtime.update.clone());
+    let (tx, mut requests) = mpsc::channel(16);
+    let hosted = crate::online::Hosted::new(
+        Client { tx, updates },
+        crate::online::LEGACY_ID.into(),
+        "fixture-42".into(),
+        "rating-owner".into(),
+    );
+    let entry = |id: i32, name: &str, rank: i32| -> LeaderboardEntry {
+        serde_json::from_value(serde_json::json!({
+            "player": {"id": id, "name": name},
+            "rank": rank, "level": 50.0 - rank as f64, "level_change": 0.5,
+            "skill": 30.0, "deviation": 2.0, "volatility": 0.06,
+            "converted_skill": 0.0, "converted_deviation": 0.0, "game_count": 10,
+            "record": {"wins": 6, "losses": 3, "ties": 1,
+                "best_win_streak": 0, "best_win_streak_start": 0, "best_win_streak_end": 0,
+                "best_loss_streak": 0, "best_loss_streak_start": 0, "best_loss_streak_end": 0,
+                "best_tie_streak": 0, "best_tie_streak_start": 0, "best_tie_streak_end": 0}
+        }))
+        .unwrap()
+    };
+    let boards = vec![
+        (
+            0,
+            vec![
+                entry(1, "alpha", 1),
+                entry(42, "fixture-42", 2),
+                entry(3, "gamma", 3),
+            ],
+        ),
+        (1, vec![entry(4, "delta", 1)]),
+    ];
+    let backend = tokio::spawn(async move {
+        let mut asked = vec![];
+        while let Some(request) = requests.recv().await {
+            match request {
+                Request::Profile(None, kind, reply) => {
+                    asked.push(kind);
+                    reply.send(Ok(profile(42, kind, 41.5))).unwrap();
+                }
+                Request::Results(_, reply) => reply.send(Ok(vec![result(1, 2)])).unwrap(),
+                Request::Leaderboard(reply) => {
+                    asked.push(-1);
+                    reply.send(Ok(boards.clone())).unwrap();
+                }
+                _ => {}
+            }
+        }
+        asked
+    });
+    let arena = crate::arena::Arena::open(Arc::new(crate::hub::Hub::default()), Default::default())
+        .unwrap();
+    let session = crate::mcp::Session::new(arena.clone(), Duration::from_secs(60), false);
+    let none = session
+        .official_rating(Parameters(OfficialRatingParams {
+            account: None,
+            rating_type: RatingTypeParam::TwoPlayer,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        none.is_error,
+        Some(true),
+        "no official account is hosted yet"
+    );
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _router = crate::online::router(
+        &[hosted],
+        &[],
+        arena,
+        vec!["127.0.0.1".into()],
+        None,
+        stop.clone(),
+    );
+
+    let board = session
+        .official_leaderboard(Parameters(OfficialLeaderboardParams {
+            rating_type: RatingTypeParam::TwoPlayer,
+            name: Some("A".into()),
+            offset: 1,
+            limit: Some(5),
+        }))
+        .await
+        .unwrap();
+    assert_ne!(board.is_error, Some(true));
+    let board = board.structured_content.unwrap();
+    assert_eq!(board["type"], "2p");
+    assert_eq!(board["total"], 2, "every name with an a");
+    let names: Vec<_> = (board["players"].as_array().unwrap().iter())
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["gamma"]);
+    let whole = session
+        .official_leaderboard(Parameters(OfficialLeaderboardParams {
+            rating_type: RatingTypeParam::TwoPlayer,
+            name: None,
+            offset: 0,
+            limit: None,
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(whole["total"], 3);
+    assert_eq!(whole["players"][1]["name"], "fixture-42");
+    assert_eq!(whole["players"][1]["hosted"], true);
+    assert!(whole["players"][0].get("hosted").is_none());
+    let three = session
+        .official_leaderboard(Parameters(OfficialLeaderboardParams {
+            rating_type: RatingTypeParam::ThreePlayer,
+            name: None,
+            offset: 0,
+            limit: None,
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(three["players"][0]["name"], "delta");
+
+    for account in [None, Some("fixture-42"), Some(crate::online::LEGACY_ID)] {
+        let rating = session
+            .official_rating(Parameters(OfficialRatingParams {
+                account: account.map(String::from),
+                rating_type: RatingTypeParam::ThreePlayer,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(rating.is_error, Some(true), "{account:?}");
+        let rating = rating.structured_content.unwrap();
+        assert_eq!(rating["account"], "fixture-42");
+        assert_eq!(rating["skill"], 41.5);
+        assert_eq!(rating["results"][0]["opponents"][0]["name"], "fixture-7");
+    }
+    let unknown = session
+        .official_rating(Parameters(OfficialRatingParams {
+            account: Some("nobody".into()),
+            rating_type: RatingTypeParam::TwoPlayer,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(unknown.is_error, Some(true));
+    stop.cancel();
+    drop(session);
+    drop(_router);
+    assert_eq!(
+        backend.await.unwrap(),
+        [-1, OnlineRatingType::ThreePlayer.ordinal()],
+        "the leaderboard and each rating are asked once, then cached"
     );
 }
 
@@ -2349,7 +2573,7 @@ async fn watchers_and_the_lobby_see_the_players_levels_once_asked() {
         ),
         "the bot's level is never asked"
     );
-    let http = reqwest::Client::new();
+    let http = http_client();
     let mut levels = vec![];
     for _ in 0..100 {
         let observed: dominion_protocol::api::OnlineObservation = http
@@ -2745,6 +2969,42 @@ async fn connected(
     };
     (directory, runtime, fake)
 }
+#[tokio::test]
+async fn answering_an_incoming_undo_sends_granted_or_denied() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_dir, mut runtime, mut fake) = connected(&listener, 42).await;
+    runtime.human = Some(HumanTable {
+        table: human_table(true),
+        mode: OnlineMode::Rated,
+        owner: 42,
+        paired: false,
+    });
+    for (allow, opcode) in [(true, 41), (false, 42)] {
+        runtime
+            .process(Message::Metagame {
+                kind: UNDO_REQUEST,
+                player: 1,
+                decision: 7,
+            })
+            .unwrap();
+        assert!(runtime.outbox.is_empty());
+        assert_eq!(
+            runtime.update.undo.incoming,
+            Some(IncomingUndo {
+                player: 1,
+                decision: 7,
+            })
+        );
+        let (res, payload) = tokio::join!(runtime.answer_undo(allow), fake.expect(opcode));
+        res.unwrap();
+        assert_eq!(runtime.update.undo.incoming, None);
+        let mut reader = Reader::new(&payload);
+        assert_eq!(reader.int().unwrap(), 1);
+        assert_eq!(reader.int().unwrap(), 7);
+        reader.finish().unwrap();
+    }
+}
+
 /// The table a fake server makes of a new-table request's rules, hosted by 42.
 fn requested_table(rules: &[u8]) -> TableDetails {
     let mut reader = Reader::new(rules);
@@ -3017,12 +3277,13 @@ async fn exercise_hosted_pair(host_loses_connection: bool) {
             name: name.into(),
             effort: None,
             fast_mode: false,
-            supports_speed: true,
+            speeds: vec![dominion_protocol::lobby::InferenceSpeed::Fast],
             supports_clock_aware: true,
+            supplements: vec![],
         }),
         ..Default::default()
     };
-    arena.runner_connected(vec![offer("agent-a"), offer("agent-b")], 2, offering);
+    arena.runner_connected(vec![offer("agent-a"), offer("agent-b")], offering);
     let stop = tokio_util::sync::CancellationToken::new();
     let router = crate::online::router(
         &hosted,
@@ -3089,7 +3350,7 @@ async fn exercise_hosted_pair(host_loses_connection: bool) {
         }
         (host_requests, guest_requests, host_publish, guest_publish)
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     let response = http
         .post(format!("{base}/api/online/astra/start"))
         .bearer_auth(&owner)
@@ -3262,7 +3523,6 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
             about: "fixture".into(),
             ..Default::default()
         }],
-        1,
         offering,
     );
     let stop = tokio_util::sync::CancellationToken::new();
@@ -3300,7 +3560,7 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
         }
         requests
     });
-    let http = reqwest::Client::new();
+    let http = http_client();
     let response = http
         .post(format!("{base}/reconnect"))
         .bearer_auth(&owner)
@@ -3381,5 +3641,126 @@ async fn an_agent_seat_outlives_disconnects_and_restarts_and_only_the_owner_resi
     backend.await.unwrap();
     assert_eq!(job(), None);
     assert!(!file.exists());
+    stop.cancel();
+}
+
+/// An external program plays the account's seat with its job's token through the same
+/// routes as an Arena token seat, under `/online/<id>`; no other token gets in.
+#[tokio::test]
+async fn an_external_program_plays_the_official_seat_with_its_jobs_token() {
+    let (_directory, runtime) = active_runtime();
+    let (_publish, updates) = watch::channel(runtime.update.clone());
+    let (tx, requests) = mpsc::channel(16);
+    let mut requests = without_levels(requests);
+    let client = Client { tx, updates };
+    let view = client.current().view().unwrap().unwrap();
+    let game = view.game.id.clone().unwrap();
+    let decision = view.decision.clone().unwrap();
+    let arena = crate::arena::Arena::open(Arc::new(crate::hub::Hub::default()), Default::default())
+        .unwrap();
+    arena.set_official_job(
+        crate::online::LEGACY_ID,
+        Some(crate::house::Job {
+            options: Default::default(),
+            official: true,
+            official_account: Some(crate::online::LEGACY_ID.into()),
+            transcript: true,
+            configuration: None,
+            agent: "fixture-program".into(),
+            brief: None,
+            debrief: None,
+            game_id: game.clone(),
+            seat: view.seat.unwrap(),
+            name: "fixture-42".into(),
+            token: "program-token".into(),
+            attached: false,
+        }),
+    );
+    let hosted = crate::online::Hosted::new(
+        client,
+        crate::online::LEGACY_ID.into(),
+        "fixture-42".into(),
+        "program-owner".into(),
+    );
+    let stop = tokio_util::sync::CancellationToken::new();
+    let router = crate::online::router(
+        &[hosted],
+        &[],
+        arena,
+        vec!["127.0.0.1".into()],
+        None,
+        stop.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!(
+        "http://{}/online/{}/api",
+        listener.local_addr().unwrap(),
+        crate::online::LEGACY_ID
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let http = http_client();
+    let get = |path: String, token: &str| http.get(format!("{base}{path}")).bearer_auth(token);
+
+    let seat: dominion_protocol::api::SeatInfo = get("/seat".into(), "program-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (seat.game_id.as_str(), seat.seat),
+        (game.as_str(), view.seat.unwrap())
+    );
+    for (path, token) in [
+        ("/seat".to_string(), "other-token"),
+        (format!("/games/{game}/view"), "other-token"),
+    ] {
+        let status = get(path, token).send().await.unwrap().status();
+        assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    }
+    let status = get("/games/dominion.games:0/view".into(), "program-token")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+
+    let shown: dominion_protocol::api::SeatView =
+        get(format!("/games/{game}/view"), "program-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    assert_eq!(shown.deciding, view.seat);
+    assert_eq!(
+        shown.view.decision.as_ref().map(|d| &d.id),
+        Some(&decision.id)
+    );
+
+    let backend = tokio::spawn(async move {
+        match requests.recv().await.unwrap() {
+            Request::Answer(answer, None, reply) => {
+                reply.send(Ok(())).unwrap();
+                answer
+            }
+            _ => panic!("expected an answer"),
+        }
+    });
+    let response = http
+        .post(format!("{base}/games/{game}/answer"))
+        .bearer_auth("program-token")
+        .json(&serde_json::json!({"decision": decision.id, "indices": [0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let answered = backend.await.unwrap();
+    assert_eq!(
+        (answered.decision, answered.indices),
+        (decision.id, Some(vec![0]))
+    );
     stop.cancel();
 }

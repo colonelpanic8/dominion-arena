@@ -2,12 +2,12 @@
    running game. Sizes are in --vh, which the table sets and the lobby's popup sets too. */
 
 /* Player colours, by seat: the table's and the counts'. */
-.dt-p0 { --pc: rgb(255, 0, 0); }
-.dt-p1 { --pc: rgb(80, 160, 255); }
-.dt-p2 { --pc: rgb(0, 128, 0); }
-.dt-p3 { --pc: rgb(255, 255, 0); }
-.dt-p4 { --pc: rgb(255, 165, 0); }
-.dt-p5 { --pc: rgb(128, 0, 128); }
+.dt-p0 { --pc: var(--seat-0); }
+.dt-p1 { --pc: var(--seat-1); }
+.dt-p2 { --pc: var(--seat-2); }
+.dt-p3 { --pc: var(--seat-3); }
+.dt-p4 { --pc: var(--seat-4); }
+.dt-p5 { --pc: var(--seat-5); }
 .dt-decks-grid {
   display: grid;
   align-items: center;

@@ -530,8 +530,7 @@ fn debt_can_be_paid_in_the_action_phase() {
     g.prophecy = None;
     g.start();
     play(&mut g, Card::TeaHouse);
-    respond(&mut g, Response::Move(Move::PayDebt));
-    respond(&mut g, Response::Move(Move::PayDebt));
+    respond(&mut g, Response::Move(Move::PayDebt(2)));
     assert_eq!((g.player(P0).debt, g.turn().coins), (0, 0));
     play(&mut g, Card::Change);
     assert_eq!(purpose(&g), Purpose::Trash);
@@ -894,7 +893,7 @@ fn continue_returns_to_the_action_phase_and_plays_the_card_gained() {
     assert_eq!(in_play_kinds(&g, P0), [Card::Copper, Card::Village]);
     assert_eq!((g.turn().actions, g.turn().buys), (4, 1));
     // Debt can be paid now; Treasures can be played again in the next Buy phase.
-    respond(&mut g, Response::Move(Move::PayDebt));
+    respond(&mut g, Response::Move(Move::PayDebt(1)));
     assert_eq!(g.player(P0).debt, 7);
     play(&mut g, Card::Smithy);
     to_buy(&mut g);

@@ -72,6 +72,53 @@ fn call_does(card: Card) -> &'static str {
 }
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Amulet | Card::CaravanGuard | Card::Champion | Card::Dungeon | Card::Hireling
+                if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::BridgeTroll if set_aside.is_empty() => {
+                if spec.until == Some(Until::EndOfTurn) {
+                    Some(super::ReconstructedLasting::end_of_turn(Scratch::default()))
+                } else {
+                    Some(super::ReconstructedLasting::duration(Scratch::default()))
+                }
+            }
+            Card::HauntedWoods | Card::SwampHag
+                if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch {
+                    i: super::others_mask(g, spec.owner) as usize,
+                    ..Scratch::default()
+                }))
+            }
+            Card::Gear if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), Scratch::default()),
+            ),
+            _ => None,
+        }
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        (card == Card::BridgeTroll)
+            .then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         for &(p, c) in &g.ext.adventures.inherited {
             if let Some(c) = c {
@@ -511,12 +558,12 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
         let Some(p) = g.turn_player() else {
-            return;
+            return 0;
         };
         let player = g.player(p);
         let trolls = g
@@ -526,12 +573,13 @@ impl SetRules for Rules {
                 l.card == Card::BridgeTroll
                     && (l.data.n == 1 || (l.owner == p && player.turns_taken > l.turn))
             })
-            .count() as u8;
-        *cost = cost.minus_coins(trolls);
+            .count();
         if let Some(&Some(pile)) = player.tokens.get(&Token::MinusCost)
             && g.home_pile(card) == Some(pile)
         {
-            *cost = cost.minus_coins(2);
+            trolls + 2
+        } else {
+            trolls
         }
     }
 
@@ -546,9 +594,11 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_types(g: &Game, card: Card, types: &mut Types) {
+    fn grant_types(g: &Game, card: Card, _types: Types) -> Types {
         if card == Card::Estate && inherited(g) {
-            *types |= Types::ACTION | Types::COMMAND;
+            Types::ACTION | Types::COMMAND
+        } else {
+            Types::empty()
         }
     }
 

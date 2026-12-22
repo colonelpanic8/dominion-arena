@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Dominion Arena · Design reference</title>
+  <link rel="icon" href="../crates/dominion-web/public/favicon.svg">
+  <link rel="stylesheet" href="../crates/dominion-web/assets/tokens.css">
+  <link rel="stylesheet" href="../crates/dominion-web/assets/style.css">
+  <link rel="stylesheet" href="../crates/dominion-web/assets/lobby.css">
+  <link rel="stylesheet" href="../crates/dominion-web/assets/table.css">
+  <style>
+    main { max-width: 58rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+    header { background: var(--parchment); color: var(--brand-ink); padding: 6%; text-align: center; }
+    h1 { margin: 0 auto; max-width: 28rem; }
+    h1 img { display: block; width: 100%; }
+    header p { margin: 1.5em 0 0; }
+    h2 { font: 700 1.6em var(--title); margin: 1.4em 0 .6em; }
+    .marks { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; }
+    .marks a { display: grid; place-items: center; gap: 1rem; padding: 1rem 0; color: inherit; }
+    .marks a:first-child { background: var(--parchment); color: var(--brand-ink); }
+    .marks img { width: min(16vw, 6rem); height: 5rem; object-fit: contain; }
+    .marks span { display: flex; align-items: center; height: 5rem; gap: .75rem; }
+    .marks span img { width: 2rem; height: 2rem; }
+    .marks span img + img { width: 1rem; height: 1rem; }
+    .palette { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 1em; }
+    .palette code { display: grid; gap: .3em; color: var(--text-soft); }
+    .palette code::before { content: ""; height: 2.5rem; background: var(--sample); border: 1px solid var(--line-soft); }
+    .palette strong { color: var(--text); }
+    .rating { font: 700 1.2em var(--num); color: var(--gold-pale); }
+    .panel { margin-top: 2rem; }
+    .row { gap: var(--gap); }
+    .row + .row { margin-top: var(--gap); }
+    .table-sample { --vh: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--gap); }
+    .table-sample .dt-btn, .table-sample .dt-end { position: static; min-height: var(--control-height); }
+    .table-sample .dt-counters { margin-right: auto; }
+    .row > button:not(.lb-switch) { min-height: var(--control-height); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1><img src="../crates/dominion-web/assets/dominion-arena.svg" alt="Dominion Arena"></h1>
+      <p>Play Dominion with people and AI.</p>
+    </header>
+    <h2>Artwork</h2>
+    <div class="marks">
+      <a href="../crates/dominion-web/assets/castle.svg"><img src="../crates/dominion-web/assets/castle.svg" alt="">Primary</a>
+      <a href="../crates/dominion-web/assets/castle-on-dark.svg"><img src="../crates/dominion-web/assets/castle-on-dark.svg" alt="">Reversed</a>
+      <a href="../crates/dominion-web/public/favicon.svg">
+        <span><img src="../crates/dominion-web/public/favicon.svg" alt=""><img src="../crates/dominion-web/public/favicon.svg" alt=""></span>
+        Favicon
+      </a>
+    </div>
+    <h2>Palette</h2>
+    <div class="palette"></div>
+    <h2>Type and controls</h2>
+    <section class="panel">
+      <h3>Practice table</h3>
+      <div class="row"><span class="dot dot-ok"></span> You <span class="rating">1,562</span></div>
+      <div class="row"><span class="dot dot-model"></span> AI opponent <span class="muted">Ready</span></div>
+      <div class="row">
+        <label class="row">Rated game
+          <button class="lb-switch active" role="switch" aria-checked="true"></button>
+        </label>
+      </div>
+      <div class="row">View
+        <div class="seg">
+          <button class="toggle on" aria-pressed="true">Table</button>
+          <button class="toggle" aria-pressed="false">Plain</button>
+        </div>
+      </div>
+      <div class="row">
+        <button class="primary">Start game</button>
+        <button>Choose kingdom</button>
+        <button class="copper">Leave table</button>
+        <button disabled>Undo</button>
+      </div>
+    </section>
+    <h2>At the table</h2>
+    <div class="row table-sample dt-theme">
+      <div class="dt-counters">
+        <span class="dt-counter dt-actions">1 Action</span>
+        <span class="dt-sep"></span>
+        <span class="dt-counter dt-buys">1 Buy</span>
+        <span class="dt-sep"></span>
+        <span class="dt-counter dt-coin" title="Coins">3</span>
+      </div>
+      <button class="dt-btn" data-action="play-treasures">Autoplay Treasures</button>
+      <button class="dt-end dt-end-stone">End Buys</button>
+    </div>
+    <p class="muted">Sample controls use the client styles with fallback fonts and materials.
+      See the <a href="../DESIGN.md">design guide</a> for usage.</p>
+  </main>
+  <script>
+    const rated = document.querySelector(".lb-switch");
+    rated.onclick = () => rated.setAttribute("aria-checked", rated.classList.toggle("active"));
+    const views = document.querySelectorAll(".seg button");
+    for (const view of views) {
+      view.onclick = () => views.forEach(button => {
+        button.classList.toggle("on", button === view);
+        button.setAttribute("aria-pressed", button === view);
+      });
+    }
+    const styles = getComputedStyle(document.documentElement);
+    for (const name of ["brand-ink", "brand-orange", "parchment", "slate", "slate-deep", "gold", "text", "ember", "copper", "good", "bad", "text-muted"]) {
+      const swatch = document.createElement("code");
+      swatch.style.setProperty("--sample", "var(--" + name + ")");
+      const label = document.createElement("strong");
+      label.textContent = "--" + name;
+      swatch.append(label, styles.getPropertyValue("--" + name).trim());
+      document.querySelector(".palette").append(swatch);
+    }
+  </script>
+</body>
+</html>

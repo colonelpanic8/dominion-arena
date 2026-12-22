@@ -54,6 +54,9 @@ pub struct GameCtx {
     pub submit_torturer_discard: Option<Callback<(Answer, Vec<String>)>>,
     /// Asks to take back the shown seat's last answer.
     pub undo: Callback<()>,
+    /// Asks to take back the answer that led to a log entry (and every answer after it),
+    /// when the source supports rewinding to a log line.
+    pub undo_to: Option<Callback<usize>>,
     /// Allows (true) or refuses the undo waiting for the shown seat.
     pub answer_undo: Callback<bool>,
     /// Withdraws the shown seat's undo request.
@@ -134,8 +137,10 @@ pub fn use_card_types(game: GameCtx) {
 #[derive(Clone, Copy)]
 pub struct Powers {
     pub resign: Callback<()>,
-    /// Takes back the held seat's last answer, and withdraws that request.
+    /// Takes back the held seat's last answer, withdraws that request, or answers an
+    /// opponent's undo request.
     pub undo: Callback<()>,
+    pub answer_undo: Callback<bool>,
     pub cancel_undo: Callback<()>,
     pub may_resign: Memo<bool>,
     pub standby: Memo<Option<Standby>>,
@@ -146,6 +151,7 @@ pub fn use_no_powers() -> Powers {
     Powers {
         resign: use_callback(|()| {}),
         undo: use_callback(|()| {}),
+        answer_undo: use_callback(|_| {}),
         cancel_undo: use_callback(|()| {}),
         may_resign: use_memo(|| false),
         standby: use_memo(|| None),
@@ -180,7 +186,8 @@ pub fn use_watched_game(
         submit_way: Callback::new(move |(a, _): (Answer, String)| answer.call(a)),
         submit_torturer_discard: None,
         undo: powers.undo,
-        answer_undo: Callback::new(|_| {}),
+        undo_to: None,
+        answer_undo: powers.answer_undo,
         cancel_undo: powers.cancel_undo,
         resign: powers.resign,
         resigning,
@@ -244,7 +251,7 @@ pub(crate) fn server_ahead(server_now: u64, was: i64) -> i64 {
 }
 
 /// The deciding seat's time running out, when there is something to say about it; the
-/// calling component is drawn again every second while it counts down.
+/// calling component is drawn again only when the notice actually changes.
 pub fn use_forfeit() -> Option<(meta::Forfeit, String)> {
     let game = use_game();
     let mut now = use_signal(now_ms);
@@ -252,48 +259,83 @@ pub fn use_forfeit() -> Option<(meta::Forfeit, String)> {
         let st = game.state.read();
         st.deciding.is_some() && st.meta.forfeit_at.is_some()
     });
-    use_future(move || async move {
-        while now_ms() != 0 {
-            platform::sleep(1000).await;
-            if *counting.peek() {
+    use_resource(move || {
+        let active = counting();
+        async move {
+            if !active {
+                return;
+            }
+            if now_ms() != 0 {
+                now.set(now_ms());
+            }
+            while now_ms() != 0 {
+                platform::sleep(1000).await;
                 now.set(now_ms());
             }
         }
     });
-    let st = game.state.read();
-    let view = st.view.as_ref()?;
-    let server_now = match now() {
-        0 => 0,
-        here => (here as i64 + st.server_ahead).max(1) as u64,
-    };
-    let f = meta::forfeit(&st.meta, st.deciding, view.seat, server_now)?;
-    let names = logfmt::names(view);
-    let name = names.get(usize::from(f.seat)).cloned().unwrap_or_default();
-    let text = f.text(&name);
-    Some((f, text))
+    let value = use_memo(move || {
+        let st = game.state.read();
+        let view = st.view.as_ref()?;
+        let server_now = match now() {
+            0 => 0,
+            here => (here as i64 + st.server_ahead).max(1) as u64,
+        };
+        let f = meta::forfeit(&st.meta, st.deciding, view.seat, server_now)?;
+        let names = logfmt::shown_names(view, &st.meta);
+        let name = names.get(usize::from(f.seat)).cloned().unwrap_or_default();
+        let text = f.text(&name);
+        Some((f, text))
+    });
+    value()
 }
 
-/// The game's chess clock as it stands now, if it has one; the calling component is
-/// drawn again as the running seat's time counts down.
-pub fn use_clock() -> Option<dominion_protocol::lobby::ClockView> {
+/// One seat's chess clock as it stands now, if the game has one; ticks only while
+/// `seat`'s clock is running, and only re-renders the caller when the displayed clock
+/// changes.
+pub fn use_seat_clock(seat: u8) -> Option<meta::SeatClock> {
     let game = use_game();
+    let mut seat_sig = use_signal(|| seat);
+    if *seat_sig.peek() != seat {
+        seat_sig.set(seat);
+    }
     let mut now = use_signal(now_ms);
-    use_future(move || async move {
-        while now_ms() != 0 {
-            platform::sleep(250).await;
-            let st = game.state.peek();
-            if st.meta.clock.as_ref().is_some_and(|c| c.running.is_some()) {
+    let running = use_memo(move || {
+        let s = seat_sig();
+        game.state
+            .read()
+            .meta
+            .clock
+            .as_ref()
+            .is_some_and(|c| c.running == Some(s))
+    });
+    use_resource(move || {
+        let active = running();
+        async move {
+            if !active {
+                return;
+            }
+            if now_ms() != 0 {
+                now.set(now_ms());
+            }
+            while now_ms() != 0 {
+                platform::sleep(250).await;
                 now.set(now_ms());
             }
         }
     });
-    let st = game.state.read();
-    let clock = st.meta.clock.as_ref()?;
-    let server_now = match now() {
-        0 => 0,
-        here => (here as i64 + st.server_ahead).max(1) as u64,
-    };
-    Some(meta::clock_at(clock, st.meta.now, server_now))
+    let value = use_memo(move || {
+        let s = seat_sig();
+        let st = game.state.read();
+        let clock = st.meta.clock.as_ref()?;
+        let server_now = match now() {
+            0 => 0,
+            here => (here as i64 + st.server_ahead).max(1) as u64,
+        };
+        let clock = meta::clock_at(clock, st.meta.now, server_now);
+        meta::seat_clock(&clock, s)
+    });
+    value()
 }
 
 /// How a page reaches its game: as a seat, by its token, or as someone watching, by the
@@ -548,7 +590,7 @@ async fn send_resign(ctx: Live) {
     sent(ctx, Via::Seat(seat.token), result).await;
 }
 
-async fn send_undo(ctx: Live) {
+async fn send_undo(ctx: Live, log_seq: Option<usize>) {
     let Some(seat) = ctx.seat.peek().clone() else {
         return;
     };
@@ -558,7 +600,7 @@ async fn send_undo(ctx: Live) {
     }
     let game = ctx.game.peek().clone();
     state.write().answering = true;
-    let result = api::undo(&game, &seat.token).await;
+    let result = api::undo(&game, &seat.token, log_seq).await;
     sent(ctx, Via::Seat(seat.token), result).await;
 }
 
@@ -609,11 +651,11 @@ pub fn waiting_for(g: &GameSummary, held: &[HeldSeat]) -> Option<(u8, String)> {
     if joined || held.iter().any(|h| h.seat == d) {
         return None;
     }
-    Some((d, g.names.get(usize::from(d)).cloned().unwrap_or_default()))
+    Some((d, g.seat_display_name(usize::from(d))))
 }
 
 pub use replay::ReplayPage;
-pub use undo::{UndoNotice, UndoRow, undo_title};
+pub use undo::{UndoNotice, UndoRow, can_undo_to_log, undo_title, undo_to_title};
 
 /// Says the game is waiting for a seat nobody has joined, with what to give its agent
 /// when this browser handed the seat out.
@@ -693,6 +735,16 @@ fn Watchers() -> Element {
     }
 }
 
+#[component]
+fn GameHeading(title: String) -> Element {
+    rsx! {
+        p { class: "game-name",
+            img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
+            "{title}"
+        }
+    }
+}
+
 /// The game of the [`GameCtx`] provided, on the table or as plain text under its bar:
 /// the one page every source of games is shown through. `who` says whose view it is and
 /// switches it; `extra` is what only this source has (an official account's connection).
@@ -704,7 +756,7 @@ pub fn GameShell(title: String, who: Element, extra: Element) -> Element {
         return rsx! {
             table::TableGame {
                 about: rsx! {
-                    p { class: "game-name", "{title}" }
+                    GameHeading { title }
                     div { class: "game-who", {who} Watchers {} }
                     div { class: "game-opt",
                         span { class: "game-opt-name", "View" }
@@ -821,8 +873,11 @@ pub fn GamePage(id: String) -> Element {
             ));
         })),
         undo: Callback::new(move |()| {
-            spawn(send_undo(live));
+            spawn(send_undo(live, None));
         }),
+        undo_to: Some(Callback::new(move |seq: usize| {
+            spawn(send_undo(live, Some(seq)));
+        })),
         answer_undo: Callback::new(move |allow: bool| {
             spawn(send_answer_undo(live, Some(allow)));
         }),
@@ -893,7 +948,7 @@ pub fn GamePage(id: String) -> Element {
         if let Some(t) = driver.take() {
             t.cancel();
         }
-        state.set(GameState::default());
+        state.write().reset();
         if let Some(via) = via {
             driver.set(Some(spawn(drive(live, via))));
         }
@@ -953,13 +1008,13 @@ pub fn GamePage(id: String) -> Element {
     let played = held.len() + models_held.len();
     let current = (seat().map(|s| s.seat)).or(playing_model());
     let player_names = match summary.read().as_ref() {
-        Some(g) => g.names.clone(),
-        None => state
-            .read()
-            .view
-            .as_ref()
-            .map(logfmt::names)
-            .unwrap_or_default(),
+        Some(g) => (0..g.names.len()).map(|i| g.seat_display_name(i)).collect(),
+        None => {
+            let st = state.read();
+            (st.view.as_ref())
+                .map(|v| logfmt::shown_names(v, &st.meta))
+                .unwrap_or_default()
+        }
     };
     let mut paste = use_signal(String::new);
     let table_on = use_signal(table::table_mode);

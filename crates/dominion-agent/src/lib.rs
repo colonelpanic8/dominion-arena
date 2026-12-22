@@ -8,6 +8,7 @@
 //! language models. The JSON Schema is vendored at `protocol/agent-view.schema.json`.
 
 pub mod events;
+mod from_view;
 mod project;
 pub mod recording;
 pub mod replay;
@@ -16,6 +17,7 @@ pub mod text;
 pub mod turns;
 
 pub use dominion_protocol::view::*;
+pub use from_view::{Determinizer, FromViewError, map_answer_to_view};
 pub use project::WAY_HINT;
 pub use table::{AnswerError, Answered, RECORDING_VERSION, Table, Unreplayed, WayChoice};
 
@@ -105,11 +107,18 @@ pub(crate) fn component_sources(view: &AgentView) -> std::collections::BTreeSet<
             sources.extend(card.pile_members());
         }
     }
-    let heirlooms: Vec<_> = sources
+    let brought: Vec<_> = sources
         .iter()
-        .filter_map(|card| card.related().heirloom)
+        .flat_map(|card| {
+            let related = card.related();
+            related
+                .heirloom
+                .into_iter()
+                .chain(related.study)
+                .chain(related.starting.iter().copied())
+        })
         .collect();
-    sources.extend(heirlooms);
+    sources.extend(brought);
     sources
 }
 

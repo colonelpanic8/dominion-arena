@@ -82,7 +82,7 @@
         buildPhase = ''
           runHook preBuild
           export HOME=$TMPDIR
-          (cd crates/dominion-web && dx build --release --platform web --package dominion-web --features web)
+          (cd crates/dominion-web && dx build --release --profile wasm-release --debug-symbols false --platform web --package dominion-web --features web)
           python3 tools/finalize_web.py target/dx/dominion-web/release/web/public
           runHook postBuild
         '';

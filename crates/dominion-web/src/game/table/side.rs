@@ -14,7 +14,6 @@ use crate::game::score::{self, Source};
 use crate::game::{chat, menu, model, use_game};
 use crate::notes::{Note, Notes};
 use dioxus::prelude::*;
-use dominion_protocol::LogEntry;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -39,10 +38,19 @@ fn spans(spans: &[Span], short: &[String]) -> Element {
 }
 
 /// A log line, marked when the agent that made it said why, or said its plan or its
-/// read of the game with it: the mark opens what it said under the line.
+/// read of the game with it: the mark opens what it said under the line. When `undo_to`
+/// is set, offers a button to rewind to before this move.
 #[component]
-fn LogRow(line: LogLine, short: Vec<String>, notes: Vec<Note>) -> Element {
+fn LogRow(
+    line: LogLine,
+    short: Rc<Vec<String>>,
+    notes: Vec<Note>,
+    #[props(default)] undo_to: Option<&'static str>,
+    #[props(default)] busy: bool,
+) -> Element {
+    let ctx = use_context::<TableCtx>();
     let l = &line;
+    let seq = l.seq;
     let pad = f64::from(l.depth) / (f64::from(l.depth) + 10.0) * 50.0;
     let mut open = use_signal(|| false);
     let hint = (notes.iter())
@@ -53,7 +61,7 @@ fn LogRow(line: LogLine, short: Vec<String>, notes: Vec<Note>) -> Element {
         li {
             class: "dt-log-line dt-log-{l.kind}",
             style: if l.depth > 0 { format!("padding-left:{pad:.1}%;") } else { String::new() },
-            "data-seq": "{l.seq}",
+            "data-seq": "{seq}",
             {spans(&l.spans, &short)}
             if !notes.is_empty() {
                 button {
@@ -64,6 +72,21 @@ fn LogRow(line: LogLine, short: Vec<String>, notes: Vec<Note>) -> Element {
                     title: "{hint}",
                     onclick: move |e| { e.stop_propagation(); open.toggle(); },
                     "✎"
+                }
+            }
+            if let Some(label) = undo_to {
+                button {
+                    class: "dt-log-undo",
+                    "data-action": "undo-to",
+                    "data-undo-seq": "{seq}",
+                    "aria-label": "{label}",
+                    title: "{label}",
+                    disabled: busy,
+                    onclick: move |e| {
+                        e.stop_propagation();
+                        ctx.undo_to(seq);
+                    },
+                    "↶"
                 }
             }
             if open() {
@@ -95,7 +118,14 @@ fn line_notes(lines: &[LogLine], until: usize, notes: &Notes) -> Vec<Vec<Note>> 
 /// A turn's header, which opens and closes it, with what each player gained (+) and
 /// trashed (−) in it.
 #[component]
-fn TurnHead(turn: LogTurn, short: Vec<String>, open: bool, ontoggle: EventHandler) -> Element {
+fn TurnHead(
+    turn: Rc<LogTurn>,
+    short: Rc<Vec<String>>,
+    open: bool,
+    key_seq: usize,
+    mut toggled: Signal<HashMap<usize, bool>>,
+) -> Element {
+    let ctx = use_context::<TableCtx>();
     let head = turn.head.as_ref().expect("a turn's header");
     let owner = head.player;
     let mut players = turn.changed_players();
@@ -110,7 +140,10 @@ fn TurnHead(turn: LogTurn, short: Vec<String>, open: bool, ontoggle: EventHandle
         div {
             class: "dt-log-line dt-log-turn dt-log-head",
             "data-seq": "{head.seq}",
-            onclick: move |_| ontoggle.call(()),
+            onclick: move |_| {
+                ctx.hover_clear();
+                toggled.write().insert(key_seq, !open);
+            },
             span { class: "dt-log-caret", if open { "▾" } else { "▸" } }
             {spans(&head.spans, &short)}
         }
@@ -135,6 +168,53 @@ fn TurnHead(turn: LogTurn, short: Vec<String>, open: bool, ontoggle: EventHandle
                                     span { class: "dt-log-minus", {spans(&tally_spans("−", &trashed), &short)} }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One turn in the log, isolated so unchanged past turns skip re-rendering when new
+/// entries arrive in later turns.
+#[component]
+fn TurnGroup(
+    turn: Rc<LogTurn>,
+    end: usize,
+    short: Rc<Vec<String>>,
+    open: bool,
+    key_seq: usize,
+    toggled: Signal<HashMap<usize, bool>>,
+    undo_to: Option<&'static str>,
+    busy: bool,
+) -> Element {
+    let game = use_game();
+    let said = if open {
+        let notes = game.notes.read();
+        line_notes(&turn.lines, end, &notes)
+    } else {
+        vec![]
+    };
+    rsx! {
+        li { class: "dt-log-group",
+            TurnHead {
+                turn: turn.clone(),
+                short: short.clone(),
+                open,
+                key_seq,
+                toggled,
+            }
+            if open {
+                ol { class: "dt-log-body",
+                    for (l, said) in turn.lines.iter().zip(said) {
+                        LogRow {
+                            key: "{l.seq}",
+                            line: l.clone(),
+                            short: short.clone(),
+                            notes: said,
+                            undo_to,
+                            busy,
                         }
                     }
                 }
@@ -187,8 +267,6 @@ impl Tab {
 pub fn Column(
     g: Rc<Geometry>,
     tab: Signal<Tab>,
-    entries: Vec<LogEntry>,
-    names: Vec<String>,
     game_id: Option<String>,
     board: Rc<Board>,
     muted: Signal<bool>,
@@ -198,9 +276,7 @@ pub fn Column(
     let game = use_game();
     let ctx = use_context::<TableCtx>();
     let offers = game.offers.read().clone();
-    let st = game.state.read();
-    let shown = st.view.as_ref().and_then(|v| v.seat);
-    drop(st);
+    let shown = use_memo(move || game.state.read().view.as_ref().and_then(|v| v.seat))();
     let seats = game.models.listed();
     let tabs: Vec<Tab> = [
         Some(Tab::Log),
@@ -232,7 +308,11 @@ pub fn Column(
                         class: if t == current { "on" },
                         "data-tab": t.key(),
                         "aria-selected": "{t == current}",
-                        onclick: move |e| { e.stop_propagation(); tab.set(t); },
+                        onclick: move |e| {
+                            e.stop_propagation();
+                            ctx.hover_clear();
+                            tab.set(t);
+                        },
                         if let (Tab::Seat, Some(at)) = (t, seat_at) {
                             span { class: "dot dot-{at.key()}", "aria-hidden": "true" }
                         }
@@ -251,7 +331,13 @@ pub fn Column(
             }
             // Kept while another tab shows: it holds which turns are open.
             div { class: "dt-side-pane", hidden: current != Tab::Log,
-                Log { entries, names, game_id, board: board.clone(), shown: current == Tab::Log }
+                Log {
+                    game_id,
+                    rated: board.rated,
+                    voided: board.voided,
+                    timed: board.timed,
+                    shown: current == Tab::Log,
+                }
                 More { board: board.clone() }
                 div { class: "dt-side-tools dt-controls",
                     button {
@@ -287,23 +373,35 @@ pub fn Column(
 /// The log, a turn to a group that opens and closes, following its end unless scrolled
 /// up. The last round's turns are open until someone opens or closes them.
 #[component]
-fn Log(
-    entries: Vec<LogEntry>,
-    names: Vec<String>,
-    game_id: Option<String>,
-    board: Rc<Board>,
-    shown: bool,
-) -> Element {
-    let cards = use_cards();
-    let turns = use_memo(use_reactive!(|entries, names| {
-        log_turns(&entries, &names, &cards)
-    }));
-    let mut toggled = use_signal(HashMap::<usize, bool>::new);
-    let short = initials(&names);
-    let header =
-        crate::game::meta::log_header(game_id.as_deref(), board.rated, board.voided, board.timed);
+fn Log(game_id: Option<String>, rated: bool, voided: bool, timed: bool, shown: bool) -> Element {
+    let game = use_game();
+    let ctx = use_context::<TableCtx>();
+    let cards = use_context::<crate::app::Cards>().0;
+    let log_key = use_memo(move || {
+        let st = game.state.read();
+        let names = st
+            .view
+            .as_ref()
+            .map(crate::game::logfmt::names)
+            .unwrap_or_default();
+        let shown = (st.view.as_ref())
+            .map(|v| crate::game::logfmt::shown_names(v, &st.meta))
+            .unwrap_or_default();
+        (st.log_gen, st.log.len(), names, shown)
+    });
+    let turns = use_memo(move || {
+        let (_, _, names, shown) = log_key();
+        let st = game.state.peek();
+        log_turns(&st.log, &names, &cards.read())
+            .into_iter()
+            .map(|t| Rc::new(t.with_names(&shown)))
+            .collect::<Vec<_>>()
+    });
+    let (_, len, _, names) = log_key();
+    let toggled = use_signal(HashMap::<usize, bool>::new);
+    let short = Rc::new(initials(&names));
+    let header = crate::game::meta::log_header(game_id.as_deref(), rated, voided, timed);
     let mut stick = use_signal(|| true);
-    let len = entries.len();
     use_effect(use_reactive!(|len, shown| {
         let _ = len;
         if shown && *stick.peek() {
@@ -312,9 +410,19 @@ fn Log(
             );
         }
     }));
+    let undo_state = use_memo(move || {
+        let has_seat = game.seat.read().is_some();
+        let st = game.state.read();
+        let undo_to = (game.undo_to.is_some()
+            && st
+                .view
+                .as_ref()
+                .is_some_and(|v| crate::game::can_undo_to_log(has_seat, v, st.can_undo, &st.undo)))
+        .then(|| crate::game::undo_to_title(st.undo.rule));
+        (undo_to, st.answering)
+    });
+    let (undo_to, busy) = undo_state();
     let turns = turns.read();
-    let notes = crate::game::use_game().notes;
-    let notes = notes.read();
     // Where each turn's lines end: at the next turn's first line, so that a note placed
     // at that turn's header is on the line before it.
     let ends: Vec<usize> = (turns.iter().skip(1))
@@ -327,12 +435,18 @@ fn Log(
         .collect();
     let headed = turns.iter().filter(|t| t.head.is_some()).count();
     let recent = headed.saturating_sub(names.len().max(1));
+    let before_notes = turns
+        .first()
+        .filter(|t| t.head.is_none())
+        .map(|before| line_notes(&before.lines, ends[0], &game.notes.read()));
+    let toggled_map = toggled.read();
     rsx! {
         div { class: "dt-log-wrap",
             ol {
                 id: "dt-log",
                 class: "dt-log",
                 onscroll: move |e| {
+                    ctx.hover_clear();
                     // Hidden, it has no height to be scrolled to the end of.
                     if e.client_height() == 0 {
                         return;
@@ -342,35 +456,33 @@ fn Log(
                         stick.set(end);
                     }
                 },
-                li { class: "dt-log-line dt-log-meta", "{header[0]}" }
-                li { class: "dt-log-line dt-log-meta dt-log-meta-last", "{header[1]}" }
-                if let Some(before) = turns.first().filter(|t| t.head.is_none()) {
-                    for (l, said) in before.lines.iter().zip(line_notes(&before.lines, ends[0], &notes)) {
+                li { class: "dt-log-meta",
+                    img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
+                    div {
+                        strong { "{header[0]}" }
+                        div { "{header[1]}" }
+                    }
+                }
+                if let (Some(before), Some(said_list)) = (turns.first().filter(|t| t.head.is_none()), before_notes) {
+                    for (l, said) in before.lines.iter().zip(said_list) {
                         LogRow { key: "{l.seq}", line: l.clone(), short: short.clone(), notes: said }
                     }
                 }
                 for (i, (t, end)) in turns.iter().zip(ends.iter().copied()).filter(|(t, _)| t.head.is_some()).enumerate() {
                     {
-                        let key = t.head.as_ref().map_or(0, |h| h.seq);
-                        let open = toggled.read().get(&key).copied().unwrap_or(i >= recent);
-                        let said = line_notes(&t.lines, end, &notes);
+                        let key_seq = t.head.as_ref().map_or(0, |h| h.seq);
+                        let open = toggled_map.get(&key_seq).copied().unwrap_or(i >= recent);
                         rsx! {
-                            li { key: "{key}", class: "dt-log-group",
-                                TurnHead {
-                                    turn: t.clone(),
-                                    short: short.clone(),
-                                    open,
-                                    ontoggle: move |_| {
-                                        toggled.write().insert(key, !open);
-                                    },
-                                }
-                                if open {
-                                    ol { class: "dt-log-body",
-                                        for (l, said) in t.lines.iter().zip(said) {
-                                            LogRow { key: "{l.seq}", line: l.clone(), short: short.clone(), notes: said }
-                                        }
-                                    }
-                                }
+                            TurnGroup {
+                                key: "{key_seq}",
+                                turn: t.clone(),
+                                end,
+                                short: short.clone(),
+                                open,
+                                key_seq,
+                                toggled,
+                                undo_to,
+                                busy,
                             }
                         }
                     }
@@ -410,6 +522,13 @@ fn extra_count(b: &Board) -> usize {
 #[component]
 fn More(board: Rc<Board>) -> Element {
     let mut open = use_signal(|| true);
+    let lobby = crate::lobby::use_lobby().lobby;
+    let agent_name = |name: &str| {
+        lobby.read().as_ref().map_or_else(
+            || name.to_string(),
+            |l| dominion_protocol::lobby::house_display_name(&l.house.models, name),
+        )
+    };
     let b = &board;
     let n = extra_count(b);
     if n == 0 {
@@ -459,7 +578,7 @@ fn More(board: Rc<Board>) -> Element {
                         if let Some(m) = &p.model {
                             li { key: "m{p.seat}", "data-seat-model": "{p.seat}",
                                 span { class: "dt-pc {seat_class(p.seat)}", "{p.name}" }
-                                if m.playing { " has handed the seat to {m.agent}" } else { " plays with {m.agent} reading along" }
+                                if m.playing { " has handed the seat to {agent_name(&m.agent)}" } else { " plays with {agent_name(&m.agent)} reading along" }
                             }
                         }
                     }
@@ -550,12 +669,13 @@ pub fn GameOver(board: Rc<Board>) -> Element {
         0 => {
             return rsx! {
                 div { class: "dt-ended", "data-gameover": "1",
+                    img { src: asset!("/assets/castle-on-dark.svg"), alt: "" }
                     p { "The game has ended." }
                     for line in crate::game::meta::ended_lines(&players, board.ended.as_deref()) {
                         p { key: "{line}", "data-ended": "1", "{line}" }
                     }
                     button {
-                        class: "dt-ok",
+                        class: "lb-button lb-gold dt-ok",
                         "data-action": "ok",
                         onclick: move |_| {
                             crate::platform::run_js("window.__dtResultSound && window.__dtResultSound(); window.__dtResultSound = null;");
@@ -609,9 +729,8 @@ pub fn GameOver(board: Rc<Board>) -> Element {
     let study = use_signal(|| None::<String>);
     rsx! {
         div { class: "lb-page lb-score-page {painting}", "data-gameover": "1",
-            div { class: "lb-spear lb-spear-left" }
-            div { class: "lb-spear lb-spear-right" }
             ul { class: "lb-tabs",
+                crate::lobby::BrandBanner {}
                 li {
                     class: if focus_score() { "lb-tab selected" } else { "lb-tab" },
                     onclick: move |_| focus_score.set(true),

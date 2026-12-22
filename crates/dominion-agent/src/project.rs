@@ -890,11 +890,23 @@ pub(crate) fn decision(
                         o.cost = Some(cost(c));
                         o
                     }
-                    Move::Coffers => option(i, "spend-coffers", "Spend a Coffers (+$1)".into()),
+                    Move::Coffers(n) => {
+                        let label = match n {
+                            1 => "Spend a Coffers (+$1)".into(),
+                            n => format!("Spend {n} Coffers (+${n})"),
+                        };
+                        let mut o = option(i, "spend-coffers", label);
+                        o.value = Some(n as i32);
+                        o
+                    }
                     Move::Villager => {
                         option(i, "spend-villager", "Spend a Villager (+1 Action)".into())
                     }
-                    Move::PayDebt => option(i, "pay-debt", "Pay off 1 Debt with $1".into()),
+                    Move::PayDebt(n) => {
+                        let mut o = option(i, "pay-debt", format!("Pay off {n} Debt with ${n}"));
+                        o.value = Some(n as i32);
+                        o
+                    }
                     Move::EndPhase => {
                         option(i, "end-phase", format!("End your {} phase", phase_label))
                     }
@@ -1055,6 +1067,7 @@ pub(crate) fn decision(
             min: min as u32,
             max: max as u32,
         }],
+        alternatives: vec![],
         options,
     };
     (decision, targets)
@@ -1447,10 +1460,19 @@ fn note_text(game: &Game, note: &Note, cx: &Context<'_>) -> String {
 pub(crate) fn log_entry(seq: usize, event: &Event, game: &Game, cx: &Context<'_>) -> LogEntry {
     let name = |p: PlayerId| cx.name(p);
     let (player, card, text) = match event {
-        Event::TurnStart { player, turn } => (
+        Event::TurnStart {
+            player,
+            turn,
+            number,
+            extra,
+        } => (
             Some(*player),
-            None,
-            format!("{} starts turn {turn}", name(*player)),
+            *extra,
+            format!(
+                "{} starts turn {}",
+                name(*player),
+                if *number == 0 { turn } else { number }
+            ),
         ),
         Event::TurnSkipped { player, extra } => (
             Some(*player),

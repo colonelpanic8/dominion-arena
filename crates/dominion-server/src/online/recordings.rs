@@ -260,6 +260,7 @@ impl Recording {
                         step: ends.len(),
                         player: t.owner_id as u8,
                         turn: t.turn_number as u32,
+                        extra: None,
                     });
                 }
             }

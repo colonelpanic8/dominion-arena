@@ -7,6 +7,7 @@ pub mod arena;
 pub mod assets;
 pub mod backfill;
 pub mod bench;
+mod blocking;
 pub mod catalog;
 pub mod client;
 mod codex_usage;
@@ -23,12 +24,15 @@ mod model_control;
 pub mod official_host;
 pub mod online;
 pub mod openai;
+pub mod presets;
 pub mod rating;
 pub mod runner;
 pub mod setup_cards;
 pub mod solo;
+pub mod stats;
 pub mod steps;
 pub mod store;
+pub mod study;
 pub mod t3;
 mod transcript;
 mod usage;
@@ -51,6 +55,8 @@ use tokio_util::sync::CancellationToken;
 
 /// How often forfeits, departures and matches are looked for.
 const SWEEP: Duration = Duration::from_secs(5);
+/// How often coached series are moved on.
+const SERIES_TICK: Duration = Duration::from_secs(1);
 
 /// How [`serve`] serves.
 #[derive(Clone, Debug)]
@@ -162,6 +168,19 @@ pub async fn serve(
             }
             let arena = sweeper.clone();
             let _ = tokio::task::spawn_blocking(move || arena.sweep()).await;
+        }
+    });
+    let (driver, stopped) = (arena.clone(), stop.clone());
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SERIES_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = stopped.cancelled() => return,
+                _ = tick.tick() => {}
+            }
+            let arena = driver.clone();
+            let _ = tokio::task::spawn_blocking(move || arena.drive_series(hub::now_ms())).await;
         }
     });
     let config = StreamableHttpServerConfig::default()

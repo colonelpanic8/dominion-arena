@@ -5,11 +5,11 @@ browser. It has no dependency on `dominion-engine`. The official server decides
 all game outcomes; Arena's local card data is used only for glossary text.
 `dominion serve` and existing hosted-game APIs are unchanged.
 
-The live adapter uses **client 2.3.8**, guarded by the SHA-256 of
+The live adapter uses **client 2.5.1**, guarded by the SHA-256 of
 its public body bundle. `dominion online sync` downloads that bundle into the
 cache and validates it; it is parsed as data, never executed or bundled in Git.
 Another version or changed bytes at the same URL require a protocol update.
-Replays of 2.3.7 recordings still use the verified 2.3.7 catalog.
+Replays of 2.3.7, 2.3.8, 2.4.0 and 2.5.0 recordings still use their verified catalogs.
 
 ## Setup
 
@@ -209,7 +209,9 @@ only after confirmation, including the snapshot roster check. A completed result
 authorizes leaving only its own table, never a subsequently assigned table. It
 never joins or takes over an unrelated human table. Spectators can be present at public
 matches, but the adapter uses only its own playing seat's legal view. Opponent
-undo requests are declined automatically. The account's own undo
+undo requests are granted automatically while an agent holds the seat (matching
+Arena's server agents); when a person holds the seat, they are surfaced to allow
+or refuse (`POST /api/online/{id}/undo/allow` and `/refuse`). The account's own undo
 (`POST /api/online/{id}/undo`, `DELETE` to withdraw, for whoever holds its seat) asks
 the server, as the official client does, to go back to the decision of its last
 answer that was its own choice: not autoplayed, not one answered for it because it had
@@ -252,7 +254,7 @@ official name, whether it is the unprefixed one, connected, playing) to anyone.
 Only an account's own owner (or that owner's bot keys) can manage it or use its
 MCP endpoint; watching stays public. Each account has at most one assigned agent,
 and the runner's job for it carries the account id, so its revocable capability
-opens only that account's `/mcp/online/<id>`. The runner's capacity is shared.
+opens only that account's `/mcp/online/<id>`.
 At startup a settings error stops the server, but an account that fails to log in
 is reported and left out while the others are served (unless none logs in).
 

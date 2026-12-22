@@ -937,6 +937,30 @@ fn one_hex_is_received_by_each_other_player() {
 }
 
 #[test]
+fn a_hex_is_out_with_whoever_turned_it_over_until_it_is_discarded() {
+    let mut g = hexed(
+        Card::Poverty,
+        &[
+            Card::Copper,
+            Card::Silver,
+            Card::Estate,
+            Card::Estate,
+            Card::Gold,
+        ],
+        &[],
+    );
+    assert_eq!(g.view(P1).player(P0).fates(), [Card::Poverty]);
+    choose_kinds(&mut g, &[Card::Estate, Card::Estate]);
+    assert!(g.view(P1).player(P0).fates().is_empty());
+    assert_eq!(g.hexes().discard.last(), Some(&Card::Poverty));
+
+    let mut g = bard_receives(Card::TheFieldsGift, &[], &[Card::Copper; 10]);
+    assert!(g.view(P0).player(P0).fates().is_empty());
+    next_turn(&mut g);
+    assert!(g.player(P0).fates.is_empty());
+}
+
+#[test]
 fn skulk_gains_a_gold_when_gained() {
     let mut g = setup(&[Card::Skulk]);
     hand(&mut g, P0, &[Card::Silver, Card::Silver]);

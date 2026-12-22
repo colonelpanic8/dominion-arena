@@ -8,19 +8,96 @@ use crate::hub::{Ended, Hub, lock, now_ms};
 use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    KeptAccount, Leader, Leaderboard, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
-    Profile, RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind,
-    Venue,
+    KeptAccount, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility, OfficialName,
+    OfficialPlayer, PastGame, PastPlayer, PlayedBy, Profile, RatingChange, RecordPlayer,
+    RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue,
+    split_model_effort,
 };
+use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 /// The most rating deviation an anchor may have here to count, and the least spread of
 /// the anchors' ratings: closer than that, they can't tell a slope.
 const ANCHOR_DEVIATION: f64 = 100.0;
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Visibility {
+    hidden: Vec<String>,
+}
+
+impl Visibility {
+    pub(super) fn load(settings: &super::Settings) -> std::io::Result<Self> {
+        if let Some(path) = &settings.leaderboard_file {
+            match std::fs::read_to_string(path) {
+                Ok(text) => {
+                    return toml::from_str(&text)
+                        .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Self {
+            hidden: settings.leaderboard_hidden.clone(),
+        })
+    }
+
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        temp.write_all(
+            toml::to_string(self)
+                .map_err(std::io::Error::other)?
+                .as_bytes(),
+        )?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(())
+    }
+}
+
 impl Arena {
+    pub fn set_leaderboard_visibility(
+        &self,
+        ident: &super::Ident,
+        change: &LeaderboardVisibility,
+    ) -> Result<()> {
+        if ident.agent || !self.is_admin(&self.user(&ident.user)?) {
+            return Err(Error::Forbidden(
+                "only admins can change leaderboard visibility".into(),
+            ));
+        }
+        let user = self.named(&change.name)?;
+        let key = user.name.to_lowercase();
+        let mut current = lock(&self.leaderboard);
+        let hidden = current
+            .hidden
+            .iter()
+            .any(|name| name.trim().to_lowercase() == key);
+        if hidden != change.visible {
+            return Ok(());
+        }
+        let mut next = current.clone();
+        next.hidden.retain(|name| name.trim().to_lowercase() != key);
+        if !change.visible {
+            next.hidden.push(user.name);
+        }
+        if let Some(path) = &self.settings.leaderboard_file {
+            next.save(path)
+                .map_err(|e| Error::Storage(format!("saving leaderboard visibility: {e}")))?;
+        }
+        *current = next;
+        Ok(())
+    }
+
     /// Writes an ended game's record and counts it for its players, all or nothing. A
     /// game played only by seat tokens leaves none.
     pub(super) fn record(&self, ended: Ended) {
@@ -33,7 +110,10 @@ impl Arena {
             return;
         }
         match self.write_record(ended) {
-            Ok(()) => self.hub.set_recorded(&id),
+            Ok(()) => {
+                self.hub.set_recorded(&id);
+                self.invalidate_stats();
+            }
             Err(e) => eprintln!("dominion: recording game {id}: {e}"),
         }
         self.bump();
@@ -46,7 +126,9 @@ impl Arena {
             seed,
             info,
             setup,
+            featured,
             emptied,
+            activity,
         } = ended;
         let Some(result) = info.result else {
             return Ok(());
@@ -74,9 +156,11 @@ impl Arena {
             let after = rating::after_game(&before, &ranks, now / 1000);
             // Everyone tied for first has no win to show for it.
             let won = ranks.iter().filter(|&&r| r == 1).count() < ranks.len();
+            // A series is rated and counted as one result of its own.
+            let tallied = voided.is_none() && meta.series.is_none();
             let mut players = vec![];
             for (i, p) in result.players.iter().enumerate() {
-                if let Some(user) = accounts[i].as_ref().filter(|_| voided.is_none()) {
+                if let Some(user) = accounts[i].as_ref().filter(|_| tallied) {
                     let tally = Tally {
                         user: &user.id,
                         win: p.rank == 1 && won,
@@ -124,6 +208,7 @@ impl Arena {
                 started: meta.started,
                 ended: now,
                 source: meta.source,
+                series: meta.series.clone(),
                 rated,
                 voided,
                 reason: (meta.ended.clone())
@@ -132,6 +217,7 @@ impl Arena {
                 kingdom: info.kingdom.clone(),
                 landscapes: info.landscapes.clone(),
                 others: setup,
+                featured,
                 emptied,
                 players,
                 seed: Some(seed),
@@ -140,7 +226,11 @@ impl Arena {
             let users: Vec<Option<String>> = (accounts.iter())
                 .map(|u| u.as_ref().map(|u| u.id.clone()))
                 .collect();
-            db::add_record(tx, Venue::Arena, &record, &users)
+            db::add_record(tx, Venue::Arena, &record, &users)?;
+            if let Some(act) = &activity {
+                db::set_game_stats_in(tx, &record.game_id, crate::stats::STATS_VERSION, act)?;
+            }
+            Ok(())
         })
     }
 
@@ -172,9 +262,12 @@ impl Arena {
             ..Ask::default()
         };
         let mut recent = self.history.find(&ask, u64::MAX, 20)?.games;
-        complete_agents(&mut recent, &lock(&self.state).house.setups());
-        let agent = matches!(user.login, Login::House)
-            .then(|| agent_of(&user, &lock(&self.state).house.setups(), &recent));
+        let about = matches!(user.login, Login::House)
+            .then(|| lock(&self.state).house.about_of(&user.name))
+            .flatten();
+        let setups = self.agent_setups();
+        complete_agents(&mut recent, &setups);
+        let agent = matches!(user.login, Login::House).then(|| agent_of(&user, &setups, &recent));
         Ok(Profile {
             user: self.user_ref(&user),
             rating: user.rating_info(self.skill_scale().as_ref()),
@@ -182,8 +275,34 @@ impl Arena {
             official_games: self.history.count(&user.id, Venue::Official)?,
             official_names: self.official_names(&user)?,
             agent,
+            about,
+            rating_history: self.rating_history(&user)?,
             recent,
         })
+    }
+
+    /// What each rated game `user` finished did to their rating, oldest first.
+    fn rating_history(&self, user: &User) -> Result<Vec<RatingChange>> {
+        let ask = Ask {
+            user: Some(&user.id),
+            venue: Some(Venue::Arena),
+            rated: true,
+            ..Ask::default()
+        };
+        let theirs = |p: &&PastPlayer| {
+            (p.account.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(&user.name))
+        };
+        let games = self.history.all(&ask)?;
+        Ok((games.iter().rev())
+            .filter_map(|g| {
+                let (before, after) = g.players.iter().find(theirs)?.rating?;
+                Some(RatingChange {
+                    ended: g.ended,
+                    before,
+                    after,
+                })
+            })
+            .collect())
     }
 
     /// The names `user` played under on dominion.games, most games first.
@@ -224,7 +343,7 @@ impl Arena {
             ..Ask::default()
         };
         let mut games = self.history.all(&ask)?;
-        complete_agents(&mut games, &lock(&self.state).house.setups());
+        complete_agents(&mut games, &self.agent_setups());
         let kept = (lock(&self.state).official.values())
             .find(|o| o.info.account.eq_ignore_ascii_case(name))
             .map(|o| KeptAccount {
@@ -252,12 +371,11 @@ impl Arena {
                         level,
                     });
             }
-            let Some(account) = &seat.account else {
+            if seat.account.is_none() {
                 continue;
-            };
-            let same = |s: &&mut Sitter| {
-                (s.seat.account.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(account))
-            };
+            }
+            let who = history::player_key(seat);
+            let same = |s: &&mut Sitter| history::player_key(&s.seat) == who;
             let sitter = match played_by.iter_mut().find(same) {
                 Some(s) => s,
                 None => {
@@ -279,9 +397,7 @@ impl Arena {
         let recorded_levels = levels
             .into_iter()
             .map(|(players, mut points)| {
-                points.sort_by_key(|p| std::cmp::Reverse(p.started));
-                points.truncate(30);
-                points.reverse();
+                points.sort_by_key(|p| p.started);
                 RecordedLevels { players, points }
             })
             .collect();
@@ -301,43 +417,91 @@ impl Arena {
     /// Finished games, newest first, as `q` asks.
     pub fn history(&self, q: &HistoryQuery) -> Result<History> {
         let user = q.user.as_deref().map(|name| self.named(name)).transpose()?;
+        let setups = self.agent_setups();
+        let complete = |g: &mut PastGame| complete_agents(std::slice::from_mut(g), &setups);
+        let boards = q
+            .boards
+            .as_deref()
+            .map(serde_json::from_str::<StatsQuery>)
+            .transpose()
+            .map_err(|_| Error::BadRequest("Invalid board filters".into()))?;
+        let accept = |g: &PastGame| {
+            crate::stats::flow::matches(
+                g,
+                q.style.as_deref(),
+                q.user.as_deref(),
+                q.model.as_deref(),
+                boards.as_ref(),
+            )
+        };
+        let enrich = |games: &mut [PastGame]| self.db.add_flows(games);
         let ask = Ask {
+            accept: Some(&accept),
+            enrich: if q.style.is_some() {
+                Some(&enrich)
+            } else {
+                None
+            },
+
             user: user.as_ref().map(|u| u.id.as_str()),
             venue: q.venue,
             rated: q.rated,
             voided: q.voided,
             text: q.q.as_deref(),
             vs: q.vs.as_deref(),
+            vs_model: q.vs_model.as_deref(),
             player: q.player.as_deref(),
+            complete: Some(&complete),
         };
-        let before = q.before.unwrap_or(u64::MAX);
-        let mut found = (self.history).find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))?;
-        complete_agents(&mut found.games, &lock(&self.state).house.setups());
-        Ok(found)
+        let before = history::Cursor {
+            before: q.before.unwrap_or(u64::MAX),
+            after_id: q.after_id.clone(),
+        };
+        let mut page = self
+            .history
+            .find(&ask, before, q.limit.unwrap_or(20).clamp(1, 100))?;
+        if q.style.is_none() {
+            enrich(&mut page.games)?;
+        }
+        self.add_usage(&mut page.games)?;
+        Ok(page)
     }
 
     /// A player's record against everyone they played, over their finished games `q`
     /// picks.
     pub fn head_to_head(&self, name: &str, q: &HeadToHeadQuery) -> Result<HeadToHead> {
         let user = self.named(name)?;
+        let setups = self.agent_setups();
+        let complete = |g: &mut PastGame| complete_agents(std::slice::from_mut(g), &setups);
         let ask = Ask {
             user: Some(&user.id),
             venue: q.venue,
             rated: q.rated,
+            complete: Some(&complete),
             ..Ask::default()
         };
-        let mut games = self.history.all(&ask)?;
-        complete_agents(&mut games, &lock(&self.state).house.setups());
+        let games = self.history.all(&ask)?;
         Ok(HeadToHead {
             opponents: history::head_to_head(&games, &user.name),
         })
     }
 
-    /// The rated players, best first.
-    pub fn leaderboard(&self, limit: usize) -> Result<Leaderboard> {
-        let leaders = self.db.leaders(limit.clamp(1, 200))?;
+    /// The rated players `q` asks for, best first.
+    pub fn leaderboard(&self, q: &LeaderboardQuery) -> Result<Leaderboard> {
+        let limit = q.limit.unwrap_or(50).clamp(1, 200);
+        let hidden: Vec<_> = lock(&self.leaderboard)
+            .hidden
+            .iter()
+            .map(|n| n.trim().to_lowercase())
+            .collect();
+        let excluded = if q.include_hidden {
+            &[][..]
+        } else {
+            &hidden[..]
+        };
+        let leaders = self.db.leaders(q.only, limit, q.offset, excluded)?;
         let scale = self.skill_scale();
-        let setups = lock(&self.state).house.setups();
+        let setups = self.agent_setups();
         let mut players = vec![];
         for (i, u) in leaders.iter().enumerate() {
             let agent = match u.login {
@@ -358,13 +522,339 @@ impl Arena {
                 _ => None,
             };
             players.push(Leader {
-                rank: i as u32 + 1,
+                rank: q.offset + i as u32 + 1,
+                hidden: q.include_hidden && hidden.contains(&u.name.to_lowercase()),
                 user: self.user_ref(u),
                 rating: u.rating_info(scale.as_ref()),
                 agent,
             });
         }
         Ok(Leaderboard { players })
+    }
+
+    /// Rate-limits stats requests per client IP.
+    pub fn may_stats(&self, ip: std::net::IpAddr) -> Result<()> {
+        super::limited(&self.limits.stats, ip, "stats requests")
+    }
+
+    /// Marks cached stats data stale after a game is recorded, voided, rated, or indexed.
+    pub(super) fn invalidate_stats(&self) {
+        self.stats_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(stale) = lock(&self.stats_stale).as_ref() {
+            let _ = stale.send(());
+        }
+    }
+
+    /// Rebuilds a stale snapshot, and what the Stats page opens with, before a request
+    /// needs them.
+    pub(super) fn warm_stats(&self) {
+        let opening = StatsQuery {
+            players: Some(2),
+            ..StatsQuery::default()
+        };
+        if let Err(e) = self.global_stats(&opening) {
+            eprintln!("dominion: reading games for stats: {e}");
+        }
+    }
+
+    fn cached_stats(&self) -> Option<Arc<StatsCache>> {
+        let generation = self
+            .stats_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        lock(&self.stats_cache)
+            .as_ref()
+            .filter(|c| c.generation == generation)
+            .cloned()
+    }
+
+    /// Loads (or returns the cached) history read-model snapshot and current-version
+    /// `game_stats` map. Reads finished games strictly through `self.history`.
+    fn stats_snapshot(&self) -> Result<Arc<StatsCache>> {
+        if let Some(cached) = self.cached_stats() {
+            return Ok(cached);
+        }
+        let _building = lock(&self.stats_build);
+        if let Some(cached) = self.cached_stats() {
+            return Ok(cached);
+        }
+        let generation = self
+            .stats_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        let mut games = self.history.all(&Ask::default())?;
+        let setups = self.agent_setups();
+        complete_agents(&mut games, &setups);
+        self.add_usage(&mut games)?;
+        let snapshot = Arc::new(StatsCache {
+            generation,
+            games,
+            activities: self.db.game_stats_map(crate::stats::STATS_VERSION)?,
+            summaries: Recent::default(),
+            cards: Recent::default(),
+            players: Recent::default(),
+        });
+        if self
+            .stats_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            == generation
+        {
+            *lock(&self.stats_cache) = Some(snapshot.clone());
+        }
+        Ok(snapshot)
+    }
+
+    /// Returns the number of games indexed. Leave failures eligible for the next run.
+    pub fn index_game_stats(&self) -> Result<usize> {
+        use crate::hub::ActivityError;
+        let version = crate::stats::STATS_VERSION;
+        let ids = self.db.arena_games_needing_stats(version)?;
+        let (mut indexed, mut missing, mut unreadable, mut invalid) = (0, 0, 0, 0);
+        for id in ids {
+            match self.hub.game_activity(&id) {
+                Ok(activity) => {
+                    if let Err(error) = self.db.set_game_stats(&id, version, &activity) {
+                        if indexed > 0 {
+                            self.invalidate_stats();
+                        }
+                        return Err(error);
+                    }
+                    indexed += 1;
+                }
+                Err(ActivityError::Missing) => missing += 1,
+                Err(error) => {
+                    match error {
+                        ActivityError::Read(_) => unreadable += 1,
+                        _ => invalid += 1,
+                    }
+                    eprintln!("indexing stats for {id}: {error}");
+                }
+            }
+        }
+        if missing + unreadable + invalid > 0 {
+            eprintln!(
+                "stats skipped {missing} missing, {unreadable} unreadable, {invalid} invalid snapshots"
+            );
+        }
+        if indexed > 0 {
+            self.invalidate_stats();
+        }
+        Ok(indexed)
+    }
+
+    /// Global advanced statistics, card meta, and player/agent comparisons.
+    pub fn global_stats(&self, q: &StatsQuery) -> Result<GlobalStats> {
+        Ok(GlobalStats {
+            cards: self.card_stats(q)?,
+            ..self.stats_summary(q)?
+        })
+    }
+
+    /// The card meta of [`Arena::global_stats`].
+    pub fn card_stats(&self, q: &StatsQuery) -> Result<Vec<CardStat>> {
+        let stats = self.stats_snapshot()?;
+        Ok(stats.cards.get_or(q.clone(), || {
+            crate::stats::compute_cards(&stats.games, &stats.activities, q)
+        }))
+    }
+
+    /// [`Arena::global_stats`] with `cards` left empty.
+    pub fn stats_summary(&self, q: &StatsQuery) -> Result<GlobalStats> {
+        let stats = self.stats_snapshot()?;
+        let users = self.db.all_users()?;
+        let setups = self.agent_setups();
+        let mut by_key = Accounts::with_capacity(users.len());
+        for u in &users {
+            let key = u.name.to_ascii_lowercase();
+            let agent = matches!(u.login, Login::House).then(|| agent_of(u, &setups, &[]));
+            let rating = (u.rated_games > 0).then_some(u.rating.rating);
+            by_key.insert(key, (self.user_ref(u), agent, rating));
+        }
+        let key = (q.clone(), by_key);
+        Ok(stats.summaries.get_or(key.clone(), || {
+            crate::stats::compute_summary(&stats.games, &stats.activities, q, |k| {
+                key.1.get(k).cloned()
+            })
+        }))
+    }
+
+    /// Advanced statistics for Arena account `name`.
+    pub fn player_stats(&self, name: &str, q: &StatsQuery) -> Result<PlayerStats> {
+        let user = self.named(name)?;
+        Ok(self.stats_snapshot()?.player(&user.name, false, q))
+    }
+
+    /// Advanced statistics for dominion.games player `name`.
+    pub fn official_player_stats(&self, name: &str, q: &StatsQuery) -> Result<PlayerStats> {
+        let snapshot = self.stats_snapshot()?;
+        let stats = snapshot.player(name, true, q);
+        if stats.overview.games == 0 {
+            let has_any = snapshot.games.iter().any(|g| {
+                g.venue == Venue::Official
+                    && g.players.iter().any(|p| p.name.eq_ignore_ascii_case(name))
+            });
+            if !has_any {
+                return Err(Error::NotFound(format!(
+                    "no game here has {name} on dominion.games"
+                )));
+            }
+        }
+        Ok(stats)
+    }
+    /// Every known agent setup: the models old transcripts name, overlaid with those pinned
+    /// in SQLite, then with the live setups last offered by the runner, so retired agents
+    /// and offline runners still resolve to their versioned models.
+    pub(super) fn agent_setups(&self) -> Setups {
+        let mut setups = self.unpinned.get_or_init(|| self.unpinned_setups()).clone();
+        if let Ok(pins) = self.db.all_house_models() {
+            for (name, pin) in pins {
+                setups.insert(
+                    name.trim().to_lowercase(),
+                    AgentSetup {
+                        agent: name,
+                        program: pin.program,
+                        model: Some(pin.model),
+                        effort: pin.effort,
+                        ..AgentSetup::default()
+                    },
+                );
+            }
+        }
+        for (key, setup) in lock(&self.state).house.setups() {
+            setups.insert(key, setup);
+        }
+        setups
+    }
+
+    fn unpinned_setups(&self) -> Setups {
+        let models = self.db.unpinned_agent_models().unwrap_or_else(|e| {
+            eprintln!("dominion: the models of old agents are unknown: {e}");
+            vec![]
+        });
+        (models.into_iter())
+            .map(|(name, id)| {
+                let (model, effort) = split_model_effort(&id);
+                let setup = AgentSetup {
+                    agent: name.clone(),
+                    model: Some(model),
+                    effort,
+                    ..AgentSetup::default()
+                };
+                (name.trim().to_lowercase(), setup)
+            })
+            .collect()
+    }
+
+    /// Fills in missing model metadata on games' seat agents from known setups, which are
+    /// read only if some is missing.
+    pub(super) fn complete_seat_agents(&self, mut agents: Vec<&mut SeatAgent>) {
+        agents.retain(|a| a.model.is_none() || a.program.is_none() || a.name.is_none());
+        if agents.is_empty() {
+            return;
+        }
+        let setups = self.agent_setups();
+        for agent in agents {
+            complete_seat_agent(agent, &setups);
+        }
+    }
+}
+
+/// Finds a display name for `agent`'s model from any known setup playing the same model.
+fn model_name_from(agent: &SeatAgent, setups: &Setups) -> Option<String> {
+    let key = agent.model_key();
+    setups.values().find_map(|s| {
+        let same = match (&key, SeatAgent::from(s).model_key()) {
+            (Some(a), Some(b)) => a == &b,
+            _ => s.model.is_some() && s.model == agent.model,
+        };
+        (same && s.model_name != s.model)
+            .then(|| s.model_name.clone())
+            .flatten()
+    })
+}
+
+/// Fills in missing model, program, effort and display name on `a` from `setups`.
+pub(super) fn complete_seat_agent(a: &mut SeatAgent, setups: &Setups) {
+    if a.model.is_none()
+        && let Some(setup) = setups.get(&a.agent.trim().to_lowercase())
+    {
+        *a = SeatAgent {
+            agent: std::mem::take(&mut a.agent),
+            runner_strategy: a.runner_strategy,
+            speed: a.speed,
+            ..SeatAgent::from(setup)
+        };
+    } else {
+        if let Some(setup) = setups.get(&a.agent.trim().to_lowercase()) {
+            let same_model = match (a.model_key(), SeatAgent::from(setup).model_key()) {
+                (Some(x), Some(y)) => x == y,
+                _ => a.model == setup.model,
+            };
+            if same_model {
+                if a.program.is_none() && !setup.program.is_empty() {
+                    a.program = Some(setup.program.clone());
+                }
+                if a.effort.is_none() {
+                    a.effort = setup.effort.clone();
+                }
+            }
+        }
+        if a.name.is_none() || a.name == a.model {
+            a.name = model_name_from(a, setups).or_else(|| a.name.clone());
+        }
+    }
+}
+
+type ActivityMap = HashMap<String, crate::stats::GameActivity>;
+
+/// Each account as the stats show it, by lowercase name: its agent and its rating.
+type Accounts = HashMap<String, (UserRef, Option<SeatAgent>, Option<f64>)>;
+
+/// Cached history & activity snapshot shared across concurrent stats queries, with the
+/// answers worked out from it.
+pub(super) struct StatsCache {
+    generation: u64,
+    games: Vec<PastGame>,
+    activities: ActivityMap,
+    /// Accounts change without the games changing.
+    summaries: Recent<(StatsQuery, Accounts), GlobalStats>,
+    cards: Recent<StatsQuery, Vec<CardStat>>,
+    /// By name, whether that is a dominion.games name, and filters.
+    players: Recent<(String, bool, StatsQuery), PlayerStats>,
+}
+
+impl StatsCache {
+    fn player(&self, name: &str, official: bool, q: &StatsQuery) -> PlayerStats {
+        (self.players).get_or((name.to_string(), official, q.clone()), || {
+            crate::stats::compute_player(name, official, &self.games, &self.activities, q)
+        })
+    }
+}
+
+/// The answers given last, newest first.
+struct Recent<K, V>(Mutex<Vec<(K, Arc<V>)>>);
+
+impl<K, V> Default for Recent<K, V> {
+    fn default() -> Self {
+        Recent(Mutex::default())
+    }
+}
+
+impl<K: PartialEq, V: Clone> Recent<K, V> {
+    const LIMIT: usize = 32;
+
+    fn get_or(&self, key: K, compute: impl FnOnce() -> V) -> V {
+        let kept = lock(&self.0)
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone());
+        if let Some(kept) = kept {
+            return V::clone(&kept);
+        }
+        let value = compute();
+        let mut recent = lock(&self.0);
+        recent.insert(0, (key, Arc::new(value.clone())));
+        recent.truncate(Self::LIMIT);
+        value
     }
 }
 
@@ -379,19 +869,19 @@ fn agent_of(user: &User, setups: &Setups, recent: &[PastGame]) -> SeatAgent {
             _ => None,
         }
     });
+    let played = latest.as_ref().map(|a| a.supplements.clone());
     let mut agent = (setups.get(&user.name.to_lowercase()).map(SeatAgent::from))
         .or(latest)
         .unwrap_or_else(|| SeatAgent {
             agent: user.name.clone(),
             ..SeatAgent::default()
         });
+    // An offer names no playbook: its supplements are those it last played with.
+    if agent.supplements.is_empty() {
+        agent.supplements = played.unwrap_or_default();
+    }
     if agent.name.is_none() || agent.name == agent.model {
-        let named = setups.values().find_map(|s| {
-            (s.model.is_some() && s.model == agent.model && s.model_name != s.model)
-                .then(|| s.model_name.clone())
-                .flatten()
-        });
-        agent.name = named.or(agent.name);
+        agent.name = model_name_from(&agent, setups).or(agent.name);
     }
     agent
 }
@@ -433,20 +923,12 @@ pub(super) fn who_played(
     })
 }
 
-/// Fills in an agent seat kept with only its name (an official account's, or one recorded
-/// before its runner offered it) from the agent of that name as it is offered now.
+/// Fills in agent seats with missing metadata (an official account's, one recorded before
+/// its runner offered it, or one recorded without a display name) from known setups.
 fn complete_agents(games: &mut [PastGame], setups: &Setups) {
     for p in games.iter_mut().flat_map(|g| &mut g.players) {
-        if let PlayedBy::Agent(a) = &mut p.played_by
-            && a.model.is_none()
-            && let Some(setup) = setups.get(&a.agent.trim().to_lowercase())
-        {
-            *a = SeatAgent {
-                agent: std::mem::take(&mut a.agent),
-                runner_strategy: a.runner_strategy,
-                speed: a.speed,
-                ..SeatAgent::from(setup)
-            };
+        if let PlayedBy::Agent(a) = &mut p.played_by {
+            complete_seat_agent(a, setups);
         }
     }
 }
@@ -476,14 +958,18 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
     // A game made directly has accounts only in the seats the server's agents played.
     let agents = record.players.iter().any(|p| p.kind.is_some());
     PastGame {
+        flow: None,
+        usage: vec![],
         venue,
         arranged: match record.source {
             Source::Automatch => Some(Arranged::Automatch),
             Source::Table => Some(Arranged::Table),
             Source::Direct if agents => Some(Arranged::Agents),
             Source::Direct => Some(Arranged::Tokens),
+            Source::Series => Some(Arranged::Series),
             Source::Official => None,
         },
+        series: record.series,
         official_id: None,
         open: false,
         replayable: false,
@@ -495,6 +981,7 @@ pub(super) fn past_game(record: GameRecord, venue: Venue, recall: Recall<'_>) ->
         kingdom: record.kingdom,
         landscapes: record.landscapes,
         others: record.others,
+        featured: record.featured,
         emptied: record.emptied,
         players: (record.players.into_iter())
             .map(|p| {
@@ -549,8 +1036,13 @@ impl GameSource for ArenaRecords {
         Venue::Arena
     }
 
-    fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>> {
-        let records = self.db.games(Venue::Arena, user, before, limit)?;
+    fn page(
+        &self,
+        user: Option<&str>,
+        cursor: &super::history::Cursor,
+        limit: usize,
+    ) -> Result<Vec<PastGame>> {
+        let records = self.db.games(Venue::Arena, user, cursor, limit)?;
         let games = records.into_iter().map(|r| {
             let mut game = past_game(r, Venue::Arena, &|name| recall(&self.db, name));
             game.open = self.hub.meta(&game.id).is_ok();

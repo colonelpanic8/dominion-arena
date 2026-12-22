@@ -1,3 +1,5 @@
+mod common;
+
 use dominion_server::archive::Archive;
 use dominion_server::arena::{Arena, Ident};
 use dominion_server::client::Client;
@@ -230,7 +232,6 @@ async fn setup(fake: FakeT3) -> Harness {
             about: "T3 Code".into(),
             ..Default::default()
         }],
-        2,
         send,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -316,7 +317,7 @@ fn request() -> NewGame {
 fn dispatched(jobs: &mut tokio::sync::mpsc::UnboundedReceiver<ToRunner>) -> Vec<Job> {
     let mut result = vec![];
     while let Ok(message) = jobs.try_recv() {
-        if let ToRunner::Jobs { jobs } = message {
+        if let ToRunner::Jobs { jobs, .. } = message {
             result = jobs;
         }
     }
@@ -379,7 +380,7 @@ async fn normal_game_creation_runs_two_agents_through_t3_with_complete_archives(
     assert_eq!(jobs[0].configuration.as_ref().unwrap().seed, 42);
     assert!(h.arena.hub.watch_view(id, 0, None).unwrap().view.spectating);
     let prompt = "Favor Village in this game.";
-    reqwest::Client::new()
+    common::http_client()
         .post(format!(
             "{}/api/games/{id}/model",
             h.config.server().trim_end_matches("/mcp")
@@ -531,7 +532,7 @@ async fn http_creation_assigns_only_requested_seats_and_respects_privacy() {
     request.agents = vec![None, Some("Test".into())];
     request.watchable = Some(false);
     let base = h.config.server().trim_end_matches("/mcp").to_string();
-    let response = reqwest::Client::new()
+    let response = common::http_client()
         .post(format!("{base}/api/games"))
         .bearer_auth(&h.token)
         .body(serde_json::to_string(&request).unwrap())
@@ -547,7 +548,7 @@ async fn http_creation_assigns_only_requested_seats_and_respects_privacy() {
 }
 
 #[tokio::test]
-async fn creation_checks_permissions_capacity_and_seat_assignments() {
+async fn creation_checks_permissions_daily_limit_and_seat_assignments() {
     let h = setup(FakeT3::default()).await;
     assert!(h.arena.create_game(None, &request()).is_err());
     let mut malformed = request();
@@ -556,6 +557,7 @@ async fn creation_checks_permissions_capacity_and_seat_assignments() {
     malformed.agents = vec![Some("Missing".into()), None];
     assert!(h.arena.create_game(Some(&h.who), &malformed).is_err());
     assert!(h.arena.hub.list().is_empty());
+    h.arena.create_game(Some(&h.who), &request()).unwrap();
     h.arena.create_game(Some(&h.who), &request()).unwrap();
     assert!(h.arena.create_game(Some(&h.who), &request()).is_err());
 }
@@ -655,7 +657,7 @@ async fn login_uses_oauth_pkce_and_returns_the_token_without_a_credential_file()
     let token = t3::login(&format!("{base}/mcp"), |url| {
         let url = url.to_string();
         tokio::spawn(async move {
-            reqwest::Client::new()
+            common::http_client()
                 .get(url)
                 .send()
                 .await
@@ -723,6 +725,13 @@ async fn briefed_agents_debrief_before_they_leave_and_the_report_collects_it() {
     }
     assert!(value["seats"][0]["deck"]["Copper"].as_u64().unwrap() >= 7);
     assert!(!value["turns"].as_array().unwrap().is_empty());
+    assert!(value["turns"][0].get("entries").is_none());
+    let detailed = client
+        .call("game_report", json!({"game": id, "detail": true}))
+        .await
+        .unwrap();
+    let entry = &detailed.json.unwrap()["turns"][0]["entries"][0];
+    assert!(detailed.text.contains(entry.as_str().unwrap()));
     assert!(report.text.contains("DEBRIEF seat 1 (Test (2))"));
     // Each agent read its own brief and nobody else's.
     let launches: Vec<String> = (calls.lock().unwrap().iter())

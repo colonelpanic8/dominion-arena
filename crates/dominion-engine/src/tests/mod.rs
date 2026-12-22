@@ -3,6 +3,7 @@
 mod adventures;
 mod alchemy;
 mod allies;
+mod arcana;
 mod base;
 mod cornucopia_guilds;
 mod dark_ages;
@@ -49,6 +50,7 @@ pub(crate) const IMPLEMENTED: &[Set] = &[
     Set::Menagerie,
     Set::RisingSun,
     Set::Plunder,
+    Set::Arcana,
     Set::Promos,
 ];
 
@@ -443,7 +445,7 @@ fn card_data_is_consistent() {
     for &card in Card::ALL {
         let def = card.def();
         assert_eq!(Card::from_name(def.name), Some(card), "{card:?}");
-        if card.kind() == Kind::Card && card.set() != Set::Arcana {
+        if card.kind() == Kind::Card && !def.unimplemented {
             assert!(def.cost.is_some(), "{card} has no cost");
         }
         if let Some(pile) = def.pile {
@@ -670,10 +672,11 @@ fn coffers_and_debt_can_be_used_in_every_phase() {
             panic!("{d:?}");
         };
         assert_eq!(*at, phase);
-        assert!(moves.contains(&Move::Coffers), "{moves:?}");
-        respond(&mut g, Response::Move(Move::Coffers));
+        let coffers = g.player(P0).coffers;
+        assert!(moves.contains(&Move::Coffers(coffers)), "{moves:?}");
+        respond(&mut g, Response::Move(Move::Coffers(1)));
         assert_eq!(g.turn().coins, 1);
-        respond(&mut g, Response::Move(Move::PayDebt));
+        respond(&mut g, Response::Move(Move::PayDebt(1)));
         end_phase(&mut g);
     }
     assert_eq!(g.pending().unwrap().player, P1);
@@ -689,6 +692,63 @@ fn coffers_and_debt_can_be_used_in_every_phase() {
         &g,
         &[&each[..], &each[..], &each[..]].concat()
     ));
+}
+
+#[test]
+fn debt_is_paid_off_in_one_move_and_logged_as_one_change() {
+    let mut g = setup(&[Card::Smithy]);
+    hand(&mut g, P0, &[Card::Gold, Card::Silver]);
+    g.players[0].debt = 4;
+    g.start();
+    play(&mut g, Card::Gold);
+    play(&mut g, Card::Silver);
+    respond(&mut g, Response::Move(Move::PayDebt(4)));
+    assert_eq!((g.player(P0).debt, g.turn().coins), (0, 1));
+    assert!(logged_in_order(
+        &g,
+        &[Event::Counter {
+            player: Some(P0),
+            pile: None,
+            counter: Counter::Debt,
+            delta: -4,
+        }]
+    ));
+}
+
+#[test]
+fn coffers_are_spent_in_one_move() {
+    let mut g = setup(&[Card::Smithy]);
+    hand(&mut g, P0, &[Card::Copper]);
+    g.players[0].coffers = 4;
+    g.start();
+    let d = g.pending().unwrap();
+    let DecisionKind::Turn { moves, .. } = &d.kind else {
+        panic!("{d:?}");
+    };
+    assert!(
+        (1..=4).all(|n| moves.contains(&Move::Coffers(n))),
+        "{moves:?}"
+    );
+    assert!(!moves.contains(&Move::Coffers(5)));
+    respond(&mut g, Response::Move(Move::Coffers(3)));
+    assert_eq!((g.player(P0).coffers, g.turn().coins), (1, 3));
+}
+
+/// Games saved before Coffers and Debt were spent in amounts answered a bare `Coffers` or
+/// `PayDebt`: one of each.
+#[test]
+fn a_saved_bare_pay_debt_is_one_debt() {
+    let bare: Response = serde_json::from_str(r#"{"Move":"PayDebt"}"#).unwrap();
+    assert_eq!(bare, Response::Move(Move::PayDebt(1)));
+    let bare: Response = serde_json::from_str(r#"{"Move":"Coffers"}"#).unwrap();
+    assert_eq!(bare, Response::Move(Move::Coffers(1)));
+    let now = serde_json::to_string(&Response::Move(Move::PayDebt(3))).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Response>(&now).unwrap(),
+        Response::Move(Move::PayDebt(3))
+    );
+    let end: Move = serde_json::from_str(r#""EndPhase""#).unwrap();
+    assert_eq!(end, Move::EndPhase);
 }
 
 #[test]
@@ -731,7 +791,7 @@ fn token_moves_are_not_offered_where_nothing_can_be_played() {
         g.pending().unwrap().kind,
         DecisionKind::Turn {
             phase: Phase::Buy,
-            moves: vec![Move::Play(copper), Move::Coffers, Move::EndPhase]
+            moves: vec![Move::Play(copper), Move::Coffers(1), Move::EndPhase]
         }
     );
     play(&mut g, Card::Copper);
@@ -740,10 +800,10 @@ fn token_moves_are_not_offered_where_nothing_can_be_played() {
         g.pending().unwrap().kind,
         DecisionKind::Turn {
             phase: Phase::Night,
-            moves: vec![Move::PayDebt, Move::EndPhase]
+            moves: vec![Move::PayDebt(1), Move::EndPhase]
         }
     );
-    respond(&mut g, Response::Move(Move::PayDebt));
+    respond(&mut g, Response::Move(Move::PayDebt(1)));
     assert_eq!(g.pending().unwrap().player, P1);
     assert_eq!((g.player(P0).coffers, g.player(P0).debt), (1, 0));
 }

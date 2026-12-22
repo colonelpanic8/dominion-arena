@@ -7,6 +7,7 @@
 use crate::arena::Arena;
 use dominion_protocol::lobby::AgentSetup;
 use dominion_protocol::lobby::LaunchOptions;
+use dominion_protocol::series::SeriesStage;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
@@ -33,8 +34,9 @@ pub struct Offer {
 pub struct OfferedModel {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_clock_aware: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub supports_speed: bool,
+    /// The speeds the model offers beyond standard, as its provider lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<dominion_protocol::lobby::InferenceSpeed>,
 
     /// What runs it ("Claude Code").
     pub program: String,
@@ -46,13 +48,16 @@ pub struct OfferedModel {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast_mode: bool,
+    /// The playbook supplements it plays with, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplements: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum FromRunner {
-    /// The first line: the agents it offers, and how many seats it plays at once.
-    Hello { agents: Vec<Offer>, capacity: u32 },
+    /// The first line: the agents it offers.
+    Hello { agents: Vec<Offer> },
     /// The agents it offers now, in place of those it offered before.
     Offers { agents: Vec<Offer> },
     /// It started playing a job's seat afresh: a new conversation, kept in `archive`.
@@ -74,8 +79,13 @@ pub enum FromRunner {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToRunner {
-    /// Every seat its agents hold in a running game, in place of the last list.
-    Jobs { jobs: Vec<Job> },
+    /// Every seat its agents hold in a running game, and every series they have to coach
+    /// now, in place of the last lists.
+    Jobs {
+        jobs: Vec<Job>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        coaching: Vec<CoachJob>,
+    },
     /// An agent it offered that the server won't seat.
     Refused { agent: String, reason: String },
 }
@@ -111,6 +121,30 @@ pub struct Job {
     /// them, and plays only while they hand it the seat. `token` is the agent's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attached: bool,
+}
+
+/// One stage of a coached series for one side's coach: it is done once this is no longer
+/// among the jobs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoachJob {
+    /// The series' id.
+    pub series: String,
+    /// From 1.
+    pub round: u32,
+    pub stage: SeriesStage,
+    /// The side it coaches, 0 or 1.
+    pub side: u8,
+    pub agent: String,
+    /// What the coach's tools are called with (`POST /api/series/coach/{tool}`), its own
+    /// to this stage.
+    pub token: String,
+    /// Its time has run out: it was warned, and has the little that is left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warned: bool,
+    /// How long it has once it is warned.
+    #[serde(default)]
+    pub warning_seconds: u32,
 }
 
 /// Accepts runners on `path` until `stop`: owner and group may connect.
@@ -150,20 +184,17 @@ async fn serve_runner(arena: Arc<Arena>, stream: UnixStream, stop: CancellationT
         Ok(Some(line)) => serde_json::from_str::<FromRunner>(&line),
         _ => return,
     };
-    let Ok(FromRunner::Hello { agents, capacity }) = hello else {
+    let Ok(FromRunner::Hello { agents }) = hello else {
         let _ = write
             .write_all(b"{\"error\":\"the first line is a hello\"}\n")
             .await;
         return;
     };
     let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
-    eprintln!(
-        "dominion: an agent runner connected: {} ({capacity} at once)",
-        names.join(", ")
-    );
+    eprintln!("dominion: an agent runner connected: {}", names.join(", "));
     let (send, mut told) = mpsc::unbounded_channel();
     let arena2 = arena.clone();
-    let id = tokio::task::spawn_blocking(move || arena2.runner_connected(agents, capacity, send))
+    let id = tokio::task::spawn_blocking(move || arena2.runner_connected(agents, send))
         .await
         .expect("registering a runner");
     loop {

@@ -1,6 +1,9 @@
 //! Typed question trees for the hash-pinned 2.3.7 client. Choice answers are
 //! positions; only Name answers contain global card-name ordinals.
-use crate::{Error, Result, wire::Reader};
+use crate::{
+    Error, Result,
+    wire::{Limits, Reader},
+};
 use dominion_protocol::{AgentDecision, AgentOption, Answer, DecisionGroup};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +62,12 @@ const TYPE_NAMES: &[&str] = &[
     "OVERPAY_POTIONS",
     "REJECT_ABILITY",
     "REVEAL_SELECT",
+    "REMOVE_FROM_SCORING",
 ];
+/// The live client puts REMOVE_FROM_SCORING before REVEAL_SELECT; questions keep the
+/// pinned client's ordinals, with it last.
+const LIVE_SWAPPED: (i32, i32) = (50, 51);
+const _: () = assert!(Limits::LIVE.question_types as usize == TYPE_NAMES.len());
 fn protocol(message: impl Into<String>) -> Error {
     Error::Protocol(message.into())
 }
@@ -279,9 +287,14 @@ pub struct QuestionDescription {
 impl QuestionDescription {
     fn parse(r: &mut Reader<'_>) -> Result<Self> {
         let question_type = r.int()?;
-        if question_type < 0 || question_type as usize >= TYPE_NAMES.len() {
+        if !(0..r.limits().question_types).contains(&question_type) {
             return Err(protocol(format!("unknown question type {question_type}")));
         }
+        let question_type = match (r.is_live(), question_type) {
+            (true, t) if t == LIVE_SWAPPED.0 => LIVE_SWAPPED.1,
+            (true, t) if t == LIVE_SWAPPED.1 => LIVE_SWAPPED.0,
+            (_, t) => t,
+        };
         Ok(Self {
             question_type,
             association: r.int()?,
@@ -517,6 +530,14 @@ impl Question {
             _ => return None,
         })
     }
+    /// The turn's own "how much Debt to pay off", which a turn's moves name as the
+    /// engine does (`pay-debt`), not a card's.
+    fn turn_repay(&self, c: &impl QuestionContext) -> bool {
+        self.description.association < 0
+            && self.description.question_type == 11
+            && c.enum_key("QuestionIds", self.description.story.question_id)
+                == Some("GAME_REPAY_HOW_MUCH")
+    }
     /// Only beside other parts of an AND answer: under an OR, even a choice of nothing
     /// is a branch to take (Torturer's discard of no cards rather than a Curse).
     fn has_shown_leaf(&self, under_and: bool) -> bool {
@@ -722,6 +743,10 @@ pub trait QuestionContext {
     fn enum_label(&self, _catalog: &str, _ordinal: i32) -> Option<String> {
         None
     }
+    /// The upstream catalog enum key (e.g. `"GAME_ACTION_PHASE"` in `"QuestionIds"`).
+    fn enum_key(&self, _catalog: &str, _ordinal: i32) -> Option<&str> {
+        None
+    }
     fn story_text(&self, _story: &Story) -> Option<String> {
         None
     }
@@ -885,7 +910,7 @@ fn element_options(
                         format!("unlabelled game button {id}"),
                     )?,
                     None,
-                    None,
+                    (id == 4).then_some(1),
                 ))
             })
             .collect::<Result<_>>()?,
@@ -1016,6 +1041,86 @@ fn purpose(q: &Question) -> &'static str {
         _ => "other",
     }
 }
+fn story_phase(key: &str) -> Option<&'static str> {
+    match key {
+        "GAME_ACTION_PHASE" | "GAME_MAY_PLAY_ACTION" | "GAME_USE_VILLAGER" => Some("action"),
+        "GAME_BUY_PHASE"
+        | "GAME_BUY_PHASE_NONCARDS"
+        | "GAME_MAY_BUY"
+        | "GAME_MAY_START_BUYING"
+        | "GAME_MAY_BUY_NONCARDS"
+        | "GAME_MAY_START_BUYING_NONCARDS"
+        | "GAME_MAY_PLAY_TREASURES"
+        | "GAME_PLAY_ALL_TREASURES"
+        | "GAME_USE_COFFERS" => Some("buy"),
+        "WHAT_NIGHT_TO_PLAY" => Some("night"),
+        "GAME_CLEANUP_PHASE" => Some("cleanup"),
+        _ => None,
+    }
+}
+
+/// The turn phase of a phase-level decision, read directly from upstream wire ordinals
+/// (`QuestionIds`, `QuestionTypes`, `DeclineButtonIds`, `GameButtons`), or `None` for
+/// card-sourced and mid-effect decisions.
+fn question_phase(q: &Question, c: &impl QuestionContext) -> Option<&'static str> {
+    if q.description.association >= 0 {
+        return None;
+    }
+    if matches!(
+        q.kind,
+        QuestionKind::Number { .. } | QuestionKind::Name | QuestionKind::Delayed { .. }
+    ) {
+        return None;
+    }
+    for story in [&q.description.story, &q.description.short_story] {
+        if let Some(key) = c.enum_key("QuestionIds", story.question_id)
+            && let Some(phase) = story_phase(key)
+        {
+            return Some(phase);
+        }
+    }
+    match q.description.question_type {
+        9 => return Some("buy"),
+        35 => return Some("cleanup"),
+        39 => return Some("action"),
+        _ => {}
+    }
+    match &q.kind {
+        QuestionKind::Choice {
+            decline, elements, ..
+        } => {
+            if *decline >= 0
+                && let Some(key) = c.enum_key("DeclineButtonIds", *decline)
+            {
+                match key {
+                    "END_ACTION_PHASE" => return Some("action"),
+                    "END_BUY_PHASE" | "DONE_PLAYING_TREASURES" => return Some("buy"),
+                    "END_NIGHT_PHASE" => return Some("night"),
+                    _ => {}
+                }
+            }
+            if let QuestionElements::Buttons(buttons) = elements {
+                for &btn in buttons {
+                    match btn {
+                        0 | 4 => return Some("buy"),
+                        1 => return Some("action"),
+                        _ => {}
+                    }
+                }
+            }
+            None
+        }
+        QuestionKind::Complex(children) => {
+            let and = q.description.question_type == 19;
+            children
+                .iter()
+                .filter(|child| !(and && child.hidden()))
+                .find_map(|child| question_phase(child, c))
+        }
+        _ => None,
+    }
+}
+
 impl Question {
     /// `id` must identify this opening of the decision, including reconnect/undo
     /// epoch. The caller retires it after sending; server indices may be reused.
@@ -1041,12 +1146,13 @@ impl Question {
                 kind: "choose".into(),
                 purpose: purpose(self).into(),
                 source: c.card_name(self.description.association),
-                phase: None,
+                phase: question_phase(self, c).map(String::from),
                 ordered: false,
                 name_any: matches!(self.kind, QuestionKind::Name),
                 min: None,
                 max: None,
                 groups: vec![],
+                alternatives: vec![],
                 options: vec![],
             },
             leaves: vec![],
@@ -1057,6 +1163,14 @@ impl Question {
         if matches!(self.kind, QuestionKind::Complex(_)) {
             name_roles(&mut out);
             let alternatives = self.group_combinations(&out.leaves, &mut vec![])?;
+            let non_empty: Vec<Vec<u32>> = alternatives
+                .iter()
+                .filter(|a| !a.is_empty())
+                .map(|a| a.iter().map(|&g| g as u32).collect())
+                .collect();
+            if non_empty.len() > 1 {
+                out.decision.alternatives = non_empty;
+            }
             if let Some(text) = alternatives_text(&out.decision, &alternatives) {
                 out.decision.prompt.push(' ');
                 out.decision.prompt.push_str(&text);
@@ -1214,14 +1328,22 @@ impl Question {
                         "number question range exceeds option limit".into(),
                     ));
                 }
+                let repay = self.turn_repay(c);
                 for value in *min..=*max {
-                    let label = self
-                        .number_label(value)
-                        .unwrap_or_else(|| value.to_string());
-                    add(
-                        option("number", label, None, Some(value)),
-                        Target::Number(value),
-                    );
+                    let o = if repay {
+                        option(
+                            "pay-debt",
+                            format!("Pay off {value} Debt with ${value}"),
+                            None,
+                            Some(value),
+                        )
+                    } else {
+                        let label = self
+                            .number_label(value)
+                            .unwrap_or_else(|| value.to_string());
+                        option("number", label, None, Some(value))
+                    };
+                    add(o, Target::Number(value));
                 }
                 *decline
             }
@@ -1717,6 +1839,32 @@ mod tests {
         }));
         assert_eq!(encode(&delayed, vec![0]), [1]);
         assert_eq!(encode(&delayed, vec![1]), [0]);
+    }
+    #[test]
+    fn live_question_types_keep_the_pinned_ordinals() {
+        let bytes = |last| {
+            root(2, |w| {
+                description(w, 18);
+                w.int(2);
+                w.int(0);
+                choice(w, 50, 1, 1, &[]);
+                w.int(0);
+                choice(w, last, 1, 1, &[]);
+            })
+        };
+        let types = |q: &Question| {
+            let QuestionKind::Complex(children) = &q.kind else {
+                panic!("not complex")
+            };
+            children.iter().map(Question::type_name).collect::<Vec<_>>()
+        };
+        let pinned = parse(&bytes(49));
+        assert_eq!(types(&pinned), ["REVEAL_SELECT", "REJECT_ABILITY"]);
+        assert!(Question::parse(&mut Reader::new(&bytes(51))).is_err());
+        let live = Question::parse(&mut Reader::live(&bytes(51))).unwrap();
+        assert_eq!(types(&live), ["REMOVE_FROM_SCORING", "REVEAL_SELECT"]);
+        assert_eq!(live.type_name(), "COMPLEX_OR");
+        assert!(Question::parse(&mut Reader::live(&bytes(52))).is_err());
     }
     #[test]
     fn nested_and_or_lengths_and_unselected_defaults() {
@@ -2248,6 +2396,9 @@ mod tests {
         );
         let d = q.project(&Context, "d", None).unwrap();
         assert_eq!(d.groups.len(), 3, "{:?}", d.groups);
+        assert_eq!(d.phase.as_deref(), Some("buy"));
+        assert_eq!(d.alternatives, vec![vec![0], vec![1], vec![2]]);
+        assert!(d.is_mutually_exclusive());
         assert!(
             d.prompt.ends_with(
                 "Answer from one alternative only: (a) options 0-1; (b) options 2-4; (c) options 5-6."

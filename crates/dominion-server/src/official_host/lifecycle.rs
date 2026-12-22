@@ -681,6 +681,7 @@ impl Session {
                                     dominion_protocol::lobby::SeatEdit::Open;
                                     seats - 1
                                 ]),
+                                watch: false,
                             },
                         )
                     })

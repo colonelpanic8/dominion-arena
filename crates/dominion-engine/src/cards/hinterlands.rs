@@ -47,6 +47,32 @@ const ON_GAIN: [Card; 10] = [
 ];
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if matches!(spec.card, Card::Haggler | Card::Highway | Card::Scheme)
+            && spec.until == Some(Until::EndOfTurn)
+            && set_aside.is_empty()
+            && spec.count.is_none()
+        {
+            return Some(super::ReconstructedLasting::end_of_turn(Scratch::default()));
+        }
+        None
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        (card == Card::Highway)
+            .then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn run(g: &mut Game, f: &mut CardFrame, input: Input) -> Option<Flow> {
         Some(match (f.card, f.hook) {
             (Card::Berserker, Hook::Ability(GAINED)) => {
@@ -526,16 +552,14 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
-        let n = g
-            .lasting()
+        g.lasting()
             .iter()
             .filter(|l| l.card == Card::Highway)
-            .count();
-        *cost = cost.minus_coins(n.min(255) as u8);
+            .count()
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {

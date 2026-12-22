@@ -641,6 +641,7 @@ mod tests {
                 min,
                 max,
             }],
+            alternatives: vec![],
             options: vec![],
         }
     }
@@ -660,6 +661,7 @@ mod tests {
             kingdom: true,
             basic: false,
             removed: false,
+            unimplemented: false,
             pile: None,
             text: text.into(),
             online_text: None,

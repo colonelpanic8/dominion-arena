@@ -4,7 +4,7 @@
 
 use super::avatar::Avatar;
 use dioxus::prelude::*;
-use dominion_protocol::lobby::{PastPlayer, PlayedBy, SeatAgent, UserKind, UserRef};
+use dominion_protocol::lobby::{PastPlayer, PlayedBy, SeatAgent, UserKind, UserRef, Venue};
 
 /// A player's face, round and ringed: an account's picture (its initial without one),
 /// else the mark of what played it on a disc; `None` is an open seat. An agent always
@@ -38,6 +38,24 @@ pub fn caption(p: &PastPlayer) -> String {
     }
 }
 
+/// Caption under a seat in the history list: on Arena an agent's name already carries its
+/// model, version and effort, so the caption carries its maker, playbook and any shared
+/// seat note; elsewhere it names what played the seat.
+pub fn seat_caption(venue: Venue, p: &PastPlayer) -> String {
+    if venue == Venue::Arena
+        && let PlayedBy::Agent(a) = &p.played_by
+    {
+        let mut parts: Vec<String> = vec![makers_line(a)];
+        parts.extend(playbook_title(a));
+        if let Some(other) = p.model.as_ref().or(p.held_by.as_ref()) {
+            parts.push(format!("with {other}"));
+        }
+        parts.retain(|s| !s.is_empty());
+        return parts.join(" · ");
+    }
+    caption(p)
+}
+
 fn played_by(p: &PastPlayer) -> String {
     match &p.played_by {
         // A person playing under another name (an official account's) is named.
@@ -50,13 +68,10 @@ fn played_by(p: &PastPlayer) -> String {
         PlayedBy::Bot { owner: None } => "Bot".into(),
         PlayedBy::Official => "dominion.games".into(),
         PlayedBy::Agent(a) => {
-            let product = (a.name.clone())
-                .or(a.model.clone())
-                .unwrap_or(a.agent.clone());
-            match &a.effort {
-                Some(effort) => format!("{product} · {}", effort_title(effort)),
-                None => product,
-            }
+            let mut parts = vec![a.model_title()];
+            parts.extend(a.display_effort());
+            parts.extend(playbook_title(a));
+            parts.join(" · ")
         }
     }
 }
@@ -103,29 +118,12 @@ impl Maker {
 
 /// An agent's model by its name, version and all: "Claude Opus 5.5", "GPT-6.2-Sol".
 pub fn model_title(a: &SeatAgent) -> String {
-    let name = (a.name.clone())
-        .or(a.model.clone())
-        .unwrap_or(a.agent.clone());
-    match maker(a) {
-        Some(Maker::Claude) if !name.to_lowercase().starts_with("claude") => {
-            format!("Claude {name}")
-        }
-        _ => name,
-    }
+    a.model_title()
 }
 
 /// A reasoning effort as the agent picker names it: "High", "XHigh".
 pub fn effort_title(effort: &str) -> String {
-    match effort.to_lowercase().as_str() {
-        "xhigh" => "XHigh".into(),
-        _ => {
-            let mut chars = effort.chars();
-            (chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect()))
-            .unwrap_or_default()
-        }
-    }
+    dominion_protocol::lobby::effort_title(effort)
 }
 
 /// The class of the icon before a seat's name.
@@ -199,16 +197,80 @@ pub fn makers_line(a: &SeatAgent) -> String {
     parts.join(" · ")
 }
 
+/// The playbook supplements an agent reads beside the shared playbook: "Playbook + claude,
+/// opus".
+pub fn playbook_title(a: &SeatAgent) -> Option<String> {
+    supplements_title(&a.supplements)
+}
+
+pub fn supplements_title(supplements: &[String]) -> Option<String> {
+    (!supplements.is_empty()).then(|| format!("Playbook + {}", supplements.join(", ")))
+}
+
+/// An agent's caption where its model is its title: the account it plays as (a profile's
+/// own name: two profiles may run one model) and who makes and runs it.
+pub fn agent_caption(account: &str, a: &SeatAgent) -> String {
+    [account.to_string(), makers_line(a)]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A listed seat's title, effort and caption. One of the server's agents is titled by its
+/// model, as on the leaderboard, since its account's name may not carry the version.
+pub struct SeatLines {
+    pub title: String,
+    pub effort: Option<String>,
+    pub caption: String,
+}
+
+pub fn seat_lines(p: &PastPlayer) -> SeatLines {
+    match &p.played_by {
+        PlayedBy::Agent(a) => {
+            let mut lines = leaderboard_lines(p.account.as_deref().unwrap_or(&p.name), a);
+            if let Some(holder) = &p.held_by {
+                if !lines.caption.is_empty() {
+                    lines.caption.push_str(" · ");
+                }
+                lines.caption.push_str(&format!("with {holder}"));
+            }
+            lines
+        }
+        _ => SeatLines {
+            title: p.name.clone(),
+            effort: None,
+            caption: caption(p),
+        },
+    }
+}
+
 /// One of the server's agents in a line: "Claude Opus 5.5 · High effort · Anthropic ·
 /// Claude Code".
 pub fn agent_title(a: &SeatAgent) -> String {
-    let mut parts = vec![model_title(a)];
-    parts.extend(
-        a.effort
-            .as_deref()
-            .map(|e| format!("{} effort", effort_title(e))),
-    );
+    let mut parts = vec![a.model_title()];
+    parts.extend(a.display_effort().map(|e| format!("{e} effort")));
+    parts.extend(playbook_title(a));
     parts.push(makers_line(a));
     parts.retain(|p| !p.is_empty());
     parts.join(" · ")
+}
+
+/// Put the version and effort in the heading once. Keep profile qualifiers
+/// such as "Coached" or "Fast" alongside the runner.
+pub fn leaderboard_lines(account: &str, agent: &SeatAgent) -> SeatLines {
+    let title = agent.model_title();
+    let effort = agent.display_effort();
+    let makers = makers_line(agent);
+    let variant = agent.account_variant(account, &makers);
+    let caption = [makers, variant]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    SeatLines {
+        title,
+        effort,
+        caption,
+    }
 }

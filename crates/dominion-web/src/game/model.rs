@@ -452,7 +452,10 @@ fn Asides(
     busy: bool,
     tell: Callback<String>,
 ) -> Element {
-    let count = asides.iter().filter(|a| a.answer.is_some()).count() + asides.len();
+    let answering = asides.iter().any(Asked::is_open);
+    let count = asides.iter().filter(|a| a.answer.is_some()).count()
+        + asides.len()
+        + usize::from(answering);
     use_effect(use_reactive!(|count| {
         let _ = count;
         document::eval(
@@ -463,6 +466,7 @@ fn Asides(
         ol { id: "seat-asides", class: "model-notes", "data-asides": "{asides.len()}",
             for a in asides.iter() {
                 li { key: "q{a.id}", class: "model-note", "data-asked": "1",
+                    "data-steered": a.steered.then_some("1"),
                     span { class: "model-note-when",
                         "Asked · "
                         if let Some(turn) = a.turn { "Turn {turn} " }
@@ -471,8 +475,6 @@ fn Asides(
                 }
                 if let Some(answer) = &a.answer {
                     li { class: "model-note", "data-answer": "{a.id}", "{answer}" }
-                } else {
-                    li { class: "model-note-none", "data-writing": "1", "Answering on the side…" }
                 }
                 if let Some(suggestion) = &a.suggestion {
                     li { class: "model-note model-suggest", "data-suggestion": "{a.id}",
@@ -482,7 +484,7 @@ fn Asides(
                             span { class: "model-note-when", "Told" }
                         } else {
                             button { class: "link", "data-action": "tell-suggestion", disabled: busy,
-                                title: "It reaches {model} with its next decision",
+                                title: "Steers {model} right away if it's deciding, or with its next decision",
                                 onclick: {
                                     let text = suggestion.clone();
                                     move |_| tell.call(text.clone())
@@ -492,6 +494,9 @@ fn Asides(
                         }
                     }
                 }
+            }
+            if answering {
+                li { class: "model-note-none", "data-writing": "1", "Answering on the side…" }
             }
         }
     }
@@ -509,8 +514,28 @@ pub fn SeatPane() -> Element {
     let mut selected = use_signal(|| None::<u8>);
     let mut draft = use_signal(String::new);
     let mut picked = use_signal(|| None::<AgentSelection>);
+    let meta = ctx.state.read().meta.clone();
+    let house_models = lobby
+        .lobby
+        .read()
+        .as_ref()
+        .map(|l| l.house.models.clone())
+        .unwrap_or_default();
+    let resolve_agent = |name: &str| -> String {
+        dominion_protocol::lobby::house_display_name(&house_models, name)
+    };
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
-    let listed = models.listed();
+    let listed: Vec<ModelSeat> = models
+        .listed()
+        .into_iter()
+        .map(|mut s| {
+            s.name = meta.seat_display_name(s.seat, &s.name);
+            if let Some(a) = &s.agent {
+                s.agent = Some(resolve_agent(a));
+            }
+            s
+        })
+        .collect();
     let chosen = listed.iter().find(|s| Some(s.seat) == selected());
     let default = listed.iter().find(|s| Some(s.seat) == shown);
     let Some(current) = chosen.or(default).or(listed.first()).cloned() else {
@@ -521,7 +546,9 @@ pub fn SeatPane() -> Element {
     let busy = (models.busy)() || standby.as_ref().is_some_and(|s| s.busy);
     let (act, run) = (models.act, models.run);
     let error = (models.error)().or_else(|| standby.as_ref().and_then(|s| s.error.clone()));
-    let stopped = standby.as_ref().and_then(|s| s.stopped.clone());
+    let stopped = standby
+        .as_ref()
+        .and_then(|s| s.stopped.as_deref().map(resolve_agent));
     let segments = switch(
         &current,
         standby.as_ref().map(|s| (s.running, s.stopped.as_deref())),
@@ -532,10 +559,13 @@ pub fn SeatPane() -> Element {
     let whose = if current.own { "your" } else { "this" };
     // Its model plays the seat and answers questions on the side.
     let aside = now == At::Model && current.aside;
+    let aside_answering = aside && current.asides.iter().any(Asked::is_open);
+    let advising_writing =
+        !current.attach && current.holding && awaited(&current.notes, current.requested);
     let say = match (now, current.attach, &stopped) {
         (At::Model, ..) if aside => None,
         (At::Model, ..) => Some(format!(
-            "{model} is playing {whose} seat. What you write reaches it with its next decision."
+            "{model} is playing {whose} seat. What you write steers it right away if it's deciding, or reaches it with its next decision."
         )),
         (At::Person, ..) => Some(format!(
             "A person is playing this seat. {model} answers what you write in a note for them."
@@ -573,10 +603,7 @@ pub fn SeatPane() -> Element {
         }
     };
     // A model can be attached where none is and none stopped waits to play on.
-    let offered = (current.attach && stopped.is_none()).then(|| {
-        let models = lobby.lobby.read().as_ref().map(|l| l.house.models.clone());
-        models.unwrap_or_default()
-    });
+    let offered = (current.attach && stopped.is_none()).then_some(house_models);
     rsx! {
         style { {CSS} }
         div { class: "seat-pane dt-controls", "data-seat": "{seat}", "data-at": now.key(),
@@ -711,7 +738,17 @@ pub fn SeatPane() -> Element {
                     input {
                         class: "game-chat-input",
                         "data-action": "prompt-model",
-                        placeholder: if current.holding { format!("Ask {model} about the game…") } else if aside { format!("Ask {model} about its game, or tell it something…") } else { format!("Tell {model} what to consider…") },
+                        placeholder: if advising_writing {
+                            format!("Steer {model}'s reply…")
+                        } else if current.holding {
+                            format!("Ask {model} about the game…")
+                        } else if aside_answering {
+                            format!("Steer the reply, or tell {model} something…")
+                        } else if aside {
+                            format!("Ask {model} about its game, or tell it something…")
+                        } else {
+                            format!("Tell {model} what to consider…")
+                        },
                         maxlength: "2000",
                         value: "{draft}",
                         oninput: move |e| draft.set(e.value()),
@@ -723,15 +760,31 @@ pub fn SeatPane() -> Element {
                     }
                     if aside {
                         button { class: "primary", "data-action": "ask-aside", disabled: busy || draft.read().trim().is_empty(),
-                            title: "Answered on the side: {model} plays on and isn't told",
+                            title: if aside_answering {
+                                "Steers the in-flight side answer with your new message".to_string()
+                            } else {
+                                format!("Answered on the side: {model} plays on and isn't told")
+                            },
                             onclick: move |_| send(true),
-                            "Ask"
+                            if aside_answering { "Steer" } else { "Ask" }
                         }
                     }
                     button { "data-action": "send-prompt", disabled: busy || draft.read().trim().is_empty(),
-                        title: if current.holding { "" } else { "It reaches the model with its next decision" },
+                        title: if advising_writing {
+                            format!("Steers the reply {model} is writing")
+                        } else if current.holding {
+                            String::new()
+                        } else {
+                            format!("Steers {model} right away if it's deciding, or with its next decision")
+                        },
                         onclick: move |_| send(false),
-                        if current.holding { "Ask" } else { "Tell" }
+                        if advising_writing {
+                            "Steer"
+                        } else if current.holding {
+                            "Ask"
+                        } else {
+                            "Tell"
+                        }
                     }
                 }
             }
@@ -782,17 +835,19 @@ pub fn use_unread_evaluations(looking: bool) -> usize {
     }
 }
 
-/// The agents' transcript for the pane that shows it: loaded once it is first in view
-/// (`looking`), and followed from then on.
+/// The agents' transcript for the pane that shows it: loaded and followed while it is in
+/// view (`looking`), paused when another tab is shown, and caught up from `timeline.next`
+/// when revisited.
 pub fn use_agents(looking: bool) -> (crate::transcript::Feed, crate::transcript::Show) {
-    let offers = use_game().offers;
-    let mut opened = use_signal(|| false);
-    let game = use_memo(move || opened().then(|| offers.read().transcript.clone()).flatten());
-    if looking && !opened() {
-        opened.set(true);
+    let ctx = use_game();
+    let offers = ctx.offers;
+    let mut active = use_signal(|| looking);
+    if *active.peek() != looking {
+        active.set(looking);
     }
+    let game = use_memo(move || active().then(|| offers.read().transcript.clone()).flatten());
     (
-        crate::transcript::use_feed(game),
+        crate::transcript::use_feed(game, Some(ctx.notes)),
         crate::transcript::use_show(),
     )
 }
@@ -809,7 +864,7 @@ pub fn has_agents(ctx: &super::GameCtx) -> bool {
 pub fn Agents(feed: crate::transcript::Feed, show: crate::transcript::Show) -> Element {
     let offers = use_game().offers.read().clone();
     rsx! {
-        crate::transcript::AgentNotes {}
+        crate::transcript::AgentNotes { feed, show }
         if let Some(game) = offers.transcript {
             crate::transcript::AgentsPane { feed, show, game }
         } else if let Some(id) = offers.notes {
@@ -894,13 +949,20 @@ pub fn Aside() -> Element {
 #[component]
 pub fn HeldNotice(#[props(default)] style: String) -> Element {
     let ctx = use_game();
+    let lobby = use_lobby();
     let models = ctx.models;
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
     let playing = |s: &ModelSeat| s.own && !s.controlled && !s.attach;
     let Some(seat) = models.shared(shown).filter(playing) else {
         return rsx! {};
     };
-    let model = seat.agent.clone().unwrap_or_else(|| "The model".into());
+    let model = match seat.agent.as_deref() {
+        Some(a) => lobby.lobby.read().as_ref().map_or_else(
+            || a.to_string(),
+            |l| dominion_protocol::lobby::house_display_name(&l.house.models, a),
+        ),
+        None => "The model".into(),
+    };
     let (number, act) = (seat.seat, models.act);
     rsx! {
         div { class: "waiting-notice", role: "status", style, "data-held": "model",

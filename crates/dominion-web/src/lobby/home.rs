@@ -1,14 +1,15 @@
 //! The Automatch tab: dominion.games' landing tab. Searching for a game against whoever
-//! else is searching, Bot Game (a search for agents), the table starter, joining a seat
+//! else is searching, Bot Game (a search for agents, or two of the server's agents to
+//! watch), the table starter, joining a seat
 //! by its token, the lobby's chat, the sign-in panel while nobody is signed in, and for
 //! the owner of a dominion.games account, sending agents to play as it.
 
 use super::account::SignIn;
-use super::agent_picker::AgentPicker;
+use super::agent_picker::{AgentPicker, without};
 use super::chat::Chat;
 use super::{
     Fieldset, LobbyFrame, OptionRow, Switch, Tab, create_table, flash, now_ms, signed_in, store,
-    use_lobby, use_toast,
+    use_lobby, use_toast, watch_agents,
 };
 use crate::account::use_account;
 use crate::api;
@@ -16,7 +17,10 @@ use crate::app::Route;
 use crate::platform;
 use crate::session::{self, HeldSeat};
 use dioxus::prelude::*;
-use dominion_protocol::lobby::{House, MatchRequest, Opponents, QueueState, house_choice};
+use dominion_protocol::lobby::{
+    AgentSelection, House, HouseModel, LaunchOptions, MatchRequest, Opponents, QueueState,
+    house_choice,
+};
 
 #[component]
 pub fn AutomatchTab() -> Element {
@@ -33,8 +37,13 @@ pub fn AutomatchTab() -> Element {
                     if signed_out {
                         SignIn {}
                     }
-                    TableStarter {}
-                    JoinSeat {}
+                    Fieldset { title: "Custom table", class: "lb-custom",
+                        div { class: "lb-custom-actions",
+                            TableStarter {}
+                            span { class: "lb-or", "or" }
+                            JoinSeat {}
+                        }
+                    }
                     Chat { key: "lobby", channel: "lobby", title: "Lobby Chat", class: "lb-lobby-chat" }
                 }
             }
@@ -49,14 +58,17 @@ pub fn elapsed(since: u64, now: u64) -> String {
 }
 
 /// What a search is for, in a few words: "2/3 players, agents only".
-pub fn search_text(request: &MatchRequest) -> String {
+fn search_text(request: &MatchRequest, models: &[HouseModel]) -> String {
     let counts: Vec<String> = request.players.iter().map(|n| n.to_string()).collect();
     let who = match request.opponents {
         Opponents::Any => "",
         Opponents::Humans => ", people only",
         Opponents::Agents => ", agents only",
     };
-    let agent = request.agent.as_ref().map(|a| format!(", against {a}"));
+    let agent = request.agent.as_ref().map(|a| {
+        let shown = dominion_protocol::lobby::house_display_name(models, a);
+        format!(", against {shown}")
+    });
     format!(
         "{} players{who}{}",
         counts.join("/"),
@@ -83,7 +95,16 @@ fn Automatch() -> Element {
     let house = lobby.as_ref().map(|l| l.house.clone()).unwrap_or_default();
     drop(lobby);
     let mut opponent = use_signal(|| None::<dominion_protocol::lobby::AgentSelection>);
-    let house_names: Vec<String> = house.models.iter().map(|m| m.name.clone()).collect();
+    let house_names: Vec<String> = house
+        .models
+        .iter()
+        .map(|m| {
+            m.choices.first().map_or_else(
+                || m.name.clone(),
+                |c| dominion_protocol::lobby::SeatAgent::from_house(m, c).model_title(),
+            )
+        })
+        .collect();
     if opponent
         .peek()
         .as_ref()
@@ -124,8 +145,9 @@ fn Automatch() -> Element {
             OptionRow { label: "Players",
                 div { class: "lb-multibutton",
                     for n in 2..=6u8 {
-                        div {
+                        button {
                             key: "{n}",
+                            "aria-pressed": r.players.contains(&n),
                             class: if r.players.contains(&n) { "lb-multi active" } else { "lb-multi" },
                             "data-players": "{n}",
                             onclick: move |_| change(&|r| {
@@ -148,8 +170,9 @@ fn Automatch() -> Element {
                         (Opponents::Humans, "Humans", "Only people"),
                         (Opponents::Agents, "Agents", "Only agents: bots, and anyone searching over MCP"),
                     ] {
-                        div {
+                        button {
                             key: "{label}",
+                            "aria-pressed": r.opponents == o,
                             class: if r.opponents == o { "lb-multi active" } else { "lb-multi" },
                             "data-opponents": "{label}",
                             title,
@@ -159,17 +182,27 @@ fn Automatch() -> Element {
                     }
                 }
             }
-            div { class: "lb-row", "data-option": "rated", title: "A game is rated when everyone in it accepts rated games and is a registered player or a bot",
-                div { class: "lb-row-label", "Rated games" }
-                div { class: "lb-row-rule" }
+            label { class: "lb-row", "data-option": "rated", title: "A game is rated when everyone in it accepts rated games and is a registered player or a bot",
+                span { class: "lb-row-label", "Rated games" }
                 Switch { on: r.rated, onclick: move |_| change(&|r| r.rated = !r.rated) }
             }
             div { class: "lb-search",
+                if let Some((online, s)) = counts {
+                    p { class: "lb-online", "data-online": "{online}",
+                        strong { "{online} online" }
+                        span {
+                            "Searching: {s.humans} "
+                            if s.humans == 1 { "person" } else { "people" }
+                            ", {s.agents} "
+                            if s.agents == 1 { "agent" } else { "agents" }
+                        }
+                    }
+                }
                 match queue {
                     Some(q) if q.state == QueueState::Searching => rsx! {
                         p { class: "lb-searching", role: "status", "data-searching": "1",
                             "Searching for a game... {elapsed(q.since, now())}"
-                            span { class: "lb-search-what", "{search_text(&q.request)}" }
+                            span { class: "lb-search-what", "{search_text(&q.request, &house.models)}" }
                         }
                         button { class: "lb-button lb-copper lb-search-button", "data-action": "cancel-search", onclick: cancel, "Cancel" }
                     },
@@ -190,25 +223,16 @@ fn Automatch() -> Element {
                     },
                 }
             }
-            if let Some((online, s)) = counts {
-                p { class: "lb-note lb-online", "data-online": "{online}",
-                    "{online} online. Searching: {s.humans} "
-                    if s.humans == 1 { "person" } else { "people" }
-                    ", {s.agents} "
-                    if s.agents == 1 { "agent" } else { "agents" }
-                    "."
-                }
-            }
         }
         Fieldset { title: "Bot Game", class: "lb-botmatch",
-            p { class: "lb-note", "A game against agents searching for one: bots, and agents signed in over MCP." }
+            p { class: "lb-note", "Match with bots or AI agents connected over MCP." }
             if !house.models.is_empty() {
                 p { class: "lb-note lb-house", "data-house": "{house.models.len()}",
                     match house.left {
                         Some(left) => {
                             let left_today = House::left_today(left);
                             rsx! {
-                            "Or one of the server's own agents, which it starts for a 1 Bot game when no other agent answers ({house.free} free now, {left_today} for you): "
+                            "For 1 Bot, use a house agent if nobody joins ({left_today}): "
                             AgentPicker {
                                 models: house.models.clone(),
                                 value: opponent(),
@@ -241,11 +265,91 @@ fn Automatch() -> Element {
                     }
                 }
             }
+            if house.left.is_some() && house.models.len() > 1 {
+                AgentMatch { models: house.models.clone(), left: house.left.unwrap_or(0), rated: r.rated }
+            }
         }
     }
 }
 
-/// The row of gold buttons over a rule: Create Table.
+/// The first agent `models` offers but those `taken`.
+fn first_agent(models: &[HouseModel], taken: &[String]) -> Option<AgentSelection> {
+    let models = without(models, taken);
+    let choice = models.first()?.default_choice()?;
+    Some(AgentSelection::new(
+        choice.agent.clone(),
+        LaunchOptions::default(),
+    ))
+}
+
+/// Two of the server's agents playing each other, watched: a table seating both, which
+/// starts at once.
+#[component]
+fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
+    let ctx = use_lobby();
+    let account = use_account();
+    let toast = use_toast();
+    let nav = navigator();
+    let mut picks = use_signal(|| [None::<AgentSelection>, None::<AgentSelection>]);
+    let mut busy = use_signal(|| false);
+    let offered = |p: &Option<AgentSelection>| {
+        p.clone()
+            .filter(|p| house_choice(&models, p.name()).is_some())
+    };
+    let [a, b] = picks();
+    let a = offered(&a).or_else(|| first_agent(&models, &[]));
+    let a_name: Vec<String> = a.iter().map(|a| a.name().to_owned()).collect();
+    let b = offered(&b)
+        .filter(|b| !a_name.iter().any(|a| a.eq_ignore_ascii_case(b.name())))
+        .or_else(|| first_agent(&models, &a_name));
+    let b_name: Vec<String> = b.iter().map(|b| b.name().to_owned()).collect();
+    let enough = left >= 2;
+    let ready = a.clone().zip(b.clone()).filter(|_| enough && !busy());
+    let blocked = ready.is_none();
+    rsx! {
+        div { class: "lb-agent-match",
+            p { class: "lb-note",
+                "Watch two house agents play"
+                if enough { " ({House::left_today(left)} for you):" } else { " (it takes 2 of your agent seats; you have {left} left today)." }
+            }
+            div { class: "lb-agent-match-row",
+                AgentPicker {
+                    models: without(&models, &b_name),
+                    value: a.clone(),
+                    class: "lb-agent-select",
+                    action: "match-agent-1",
+                    onpick: move |pick| picks.write()[0] = pick,
+                }
+                span { class: "lb-agent-match-vs", "vs" }
+                AgentPicker {
+                    models: without(&models, &a_name),
+                    value: b.clone(),
+                    class: "lb-agent-select",
+                    action: "match-agent-2",
+                    onpick: move |pick| picks.write()[1] = pick,
+                }
+                button {
+                    class: "lb-button lb-stone lb-agent-match-button",
+                    "data-action": "watch-agents",
+                    disabled: blocked,
+                    onclick: move |_| {
+                        let Some((a, b)) = ready.clone() else {
+                            return;
+                        };
+                        busy.set(true);
+                        spawn(async move {
+                            watch_agents(ctx, account, toast, nav, vec![a, b], rated).await;
+                            busy.set(false);
+                        });
+                    },
+                    "Watch"
+                }
+            }
+        }
+    }
+}
+
+/// Create a table or return to the current one.
 #[component]
 pub fn TableStarter() -> Element {
     let ctx = use_lobby();
@@ -254,19 +358,17 @@ pub fn TableStarter() -> Element {
     let nav = navigator();
     let has_table = ctx.lobby.read().as_ref().is_some_and(|l| l.table.is_some());
     rsx! {
-        div { class: "lb-table-start",
-            button {
-                class: "lb-button lb-gold lb-starter-button",
-                "data-action": "create-table",
-                onclick: move |_| {
-                    spawn(async move {
-                        if create_table(ctx, account, toast, nav).await {
-                            nav.push(Route::MyTable {});
-                        }
-                    });
-                },
-                if has_table { "My Table" } else { "Create Table" }
-            }
+        button {
+            class: "lb-button lb-stone lb-create",
+            "data-action": "create-table",
+            onclick: move |_| {
+                spawn(async move {
+                    if create_table(ctx, account, toast, nav).await {
+                        nav.push(Route::MyTable {});
+                    }
+                });
+            },
+            if has_table { "My Table" } else { "Create Table" }
         }
     }
 }
@@ -301,21 +403,20 @@ fn JoinSeat() -> Element {
         });
     };
     rsx! {
-        Fieldset { title: "Join a Seat", class: "lb-join",
-            div { class: "lb-join-row",
-                input {
-                    class: "lb-input",
-                    placeholder: "seat token",
-                    value: "{token}",
-                    oninput: move |e| token.set(e.value()),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Enter {
-                            join();
-                        }
-                    },
-                }
-                button { class: "lb-button lb-copper lb-join-button", onclick: move |_| join(), "Join" }
+        div { class: "lb-join",
+            input {
+                class: "lb-input",
+                placeholder: "Seat token",
+                "aria-label": "Seat token",
+                value: "{token}",
+                oninput: move |e| token.set(e.value()),
+                onkeydown: move |e| {
+                    if e.key() == Key::Enter {
+                        join();
+                    }
+                },
             }
+            button { class: "lb-button lb-copper lb-join-button", onclick: move |_| join(), "Join" }
             if let Some(e) = error() {
                 p { class: "lb-error", "{e}" }
             }

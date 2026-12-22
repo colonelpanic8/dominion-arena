@@ -14,6 +14,19 @@ use std::path::{Path, PathBuf};
 /// The subdirectory of the state directory holding games no longer hosted.
 pub const EXPIRED: &str = "expired";
 
+/// Reserve the last range of exact JavaScript integers for immutable views.
+pub(crate) const ARCHIVED_VERSION: u64 = (1 << 53) - 1;
+const CHANGE_BITS: u32 = 32;
+
+/// A published snapshot must remain the live position even when its durability is unknown.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SaveError {
+    #[error("{0}")]
+    Before(#[from] io::Error),
+    #[error("directory sync after rename: {0}")]
+    Published(io::Error),
+}
+
 pub struct Store {
     dir: PathBuf,
     /// Held locked while the directory is in use, so two servers never share it.
@@ -22,7 +35,16 @@ pub struct Store {
     shared: bool,
     /// Test hooks: how many of the next snapshot and stream writes fail.
     #[cfg(test)]
+    pub(crate) pause_save: std::sync::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
+    #[cfg(test)]
     pub(crate) fail_saves: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    pub(crate) fail_syncs: std::sync::atomic::AtomicU32,
     #[cfg(test)]
     pub(crate) fail_streams: std::sync::atomic::AtomicU32,
 }
@@ -49,13 +71,24 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(dir.join(".lock"))?;
-        lock.try_lock().map_err(|e| match e {
-            fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                "another dominion server is using this directory",
-            ),
-            fs::TryLockError::Error(e) => e,
-        })?;
+        // The lock belongs to the open file, which a child process being spawned holds
+        // until it execs: a lock let go of in this process may stay held for a moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ResourceBusy,
+                        "another dominion server is using this directory",
+                    ));
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
         // Fail now rather than at the first save.
         let probe = dir.join(".probe.tmp");
         fs::write(&probe, b"")?;
@@ -65,7 +98,11 @@ impl Store {
             _lock: lock,
             shared: false,
             #[cfg(test)]
+            pause_save: Default::default(),
+            #[cfg(test)]
             fail_saves: Default::default(),
+            #[cfg(test)]
+            fail_syncs: Default::default(),
             #[cfg(test)]
             fail_streams: Default::default(),
         })
@@ -73,6 +110,24 @@ impl Store {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Reserve a range of change counters for restored games before serving any of
+    /// them. The directory lock serializes restarts. Keep JSON integers exact in JS.
+    pub(crate) fn next_game_version(&self) -> io::Result<u64> {
+        let previous: u64 = match fs::read(self.dir.join(".game-epoch.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                io::Error::new(io::ErrorKind::InvalidData, format!(".game-epoch.json: {e}"))
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e),
+        };
+        let epoch = previous
+            .checked_add(1)
+            .filter(|n| *n < ARCHIVED_VERSION >> CHANGE_BITS)
+            .ok_or_else(|| io::Error::other("game version epochs exhausted"))?;
+        self.save(".game-epoch", &epoch)?;
+        Ok(epoch << CHANGE_BITS)
     }
 
     /// Lets the directory's group read the games' snapshots (the directory 0750, each
@@ -96,17 +151,61 @@ impl Store {
     /// Writes `<key>.json` holding `bytes`, atomically and durably: once it returns, the
     /// new file survives a power loss.
     pub fn save_bytes(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        #[cfg(test)]
-        injected(&self.fail_saves)?;
+        self.save_snapshot(key, bytes).map_err(|e| match e {
+            SaveError::Before(e) | SaveError::Published(e) => e,
+        })
+    }
+
+    pub(crate) fn save_snapshot(&self, key: &str, bytes: &[u8]) -> Result<(), SaveError> {
+        match self.publish(key, bytes) {
+            // Recreate and sync both files after a failed directory sync.
+            // Even a failure before the second rename leaves the first visible.
+            Err(first @ SaveError::Published(_)) => self.publish(key, bytes).map_err(|_| first),
+            result => result,
+        }
+    }
+
+    fn publish(&self, key: &str, bytes: &[u8]) -> Result<(), SaveError> {
+        #[cfg(unix)]
+        let dir = fs::File::open(&self.dir)?;
         let tmp = self.dir.join(format!(".{key}.json.tmp"));
-        let file = new_file(&tmp, if self.shared { 0o640 } else { 0o600 })?;
+        let file = private_file(&tmp)?;
         let mut out = BufWriter::new(&file);
         out.write_all(bytes)?;
         out.flush()?;
         drop(out);
-        file.sync_all()?;
+        // The creation mode is filtered by the server's umask.
+        #[cfg(unix)]
+        if self.shared {
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o640))?;
+        }
+        #[cfg(test)]
+        {
+            let pause = self.pause_save.lock().unwrap().take();
+            if let Some((entered, release)) = pause {
+                entered.send(()).unwrap();
+                release
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+            }
+        }
+        {
+            #[cfg(test)]
+            let _sync = crate::blocking::cost::Timer::start(|c| &mut c.sync);
+            file.sync_all()?;
+        }
+        #[cfg(test)]
+        injected(&self.fail_saves)?;
         fs::rename(&tmp, self.dir.join(format!("{key}.json")))?;
-        sync_dir(&self.dir)
+        #[cfg(unix)]
+        {
+            #[cfg(test)]
+            let _sync = crate::blocking::cost::Timer::start(|c| &mut c.sync);
+            #[cfg(test)]
+            injected(&self.fail_syncs).map_err(SaveError::Published)?;
+            dir.sync_all().map_err(SaveError::Published)?;
+        }
+        Ok(())
     }
 
     /// Deletes `<key>.json`. Never used for a game: see [`Store::retire`].
@@ -125,21 +224,29 @@ impl Store {
     /// Moves `<key>.json` and its event stream into `expired/`, replacing older copies
     /// there.
     pub fn retire(&self, key: &str) -> io::Result<()> {
+        self.retire_snapshot(key)?;
+        self.retire_streams(key)
+    }
+
+    /// Once the snapshot moves, the hub must stop accepting writes even if the
+    /// stream move or directory sync fails.
+    pub(crate) fn retire_snapshot(&self, key: &str) -> io::Result<()> {
         let expired = self.expired_dir();
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&expired)?;
+        let name = format!("{key}.json");
+        fs::rename(self.dir.join(&name), expired.join(name))
+    }
+
+    pub(crate) fn retire_streams(&self, key: &str) -> io::Result<()> {
+        let expired = self.expired_dir();
         let names = Encoding::ALL.map(|e| format!("{key}{}", e.suffix()));
         let incomplete = Encoding::ALL.map(|e| incomplete_name(key, e));
         let stale = Encoding::ALL.map(|e| stale_name(key, e));
-        for name in [format!("{key}.json")]
-            .iter()
-            .chain(&names)
-            .chain(&incomplete)
-            .chain(&stale)
-        {
+        for name in names.iter().chain(&incomplete).chain(&stale) {
             match fs::rename(self.dir.join(name), expired.join(name)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -258,17 +365,18 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn private_file(path: &Path) -> io::Result<fs::File> {
-    new_file(path, 0o600)
-}
-
-fn new_file(path: &Path, mode: u32) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    #[cfg(not(unix))]
-    let _ = mode;
-    options.open(path)
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        // An interrupted save may have different permissions and readers.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?;
+            options.open(path)
+        }
+        result => result,
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -290,5 +398,31 @@ mod tests {
         store.share_with_group().unwrap();
         store.save_bytes("g1", b"{}").unwrap();
         assert_eq!((mode(&dir), mode(&dir.join("g1.json"))), (0o750, 0o640));
+    }
+
+    #[test]
+    fn retrying_a_snapshot_uses_the_current_sharing_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("games");
+        let mut store = Store::open(&dir).unwrap();
+        let interrupt = |store: &Store| {
+            store
+                .fail_saves
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(store.save_bytes("g1", b"interrupted").is_err());
+            std::fs::File::open(dir.join(".g1.json.tmp")).unwrap()
+        };
+        let snapshot = dir.join("g1.json");
+        interrupt(&store);
+        store.share_with_group().unwrap();
+        store.save_bytes("g1", b"shared").unwrap();
+        assert_eq!(mode(&snapshot), 0o640);
+
+        let previous = interrupt(&store);
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        store.save_bytes("g1", b"private").unwrap();
+        assert_eq!(mode(&snapshot), 0o600);
+        assert_eq!(std::io::read_to_string(previous).unwrap(), "interrupted");
     }
 }

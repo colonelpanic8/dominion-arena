@@ -1,7 +1,7 @@
 //! Card data from `GET /api/cards`, looked up by name.
 
 use dominion_protocol::api::CardInfo;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
 pub const LANDSCAPE_KINDS: [&str; 7] = [
     "event", "landmark", "project", "way", "ally", "trait", "prophecy",
@@ -10,7 +10,9 @@ pub const LANDSCAPE_KINDS: [&str; 7] = [
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardDb {
     cards: Vec<CardInfo>,
-    by_key: BTreeMap<String, usize>,
+    by_name: HashMap<String, usize>,
+    by_key: HashMap<String, usize>,
+    piles: HashMap<String, Vec<usize>>,
 }
 
 fn key(name: &str) -> String {
@@ -22,12 +24,23 @@ fn key(name: &str) -> String {
 
 impl CardDb {
     pub fn new(cards: Vec<CardInfo>) -> CardDb {
-        let by_key = cards
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (key(&c.name), i))
-            .collect();
-        CardDb { cards, by_key }
+        let mut by_name = HashMap::with_capacity(cards.len());
+        let mut by_key = HashMap::with_capacity(cards.len());
+        let mut piles: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, c) in cards.iter().enumerate() {
+            by_name.insert(c.name.clone(), i);
+            by_key.insert(key(&c.name), i);
+            if c.kind == "card" {
+                let pile = c.pile.as_deref().unwrap_or(&c.name);
+                piles.entry(pile.to_string()).or_default().push(i);
+            }
+        }
+        CardDb {
+            cards,
+            by_name,
+            by_key,
+            piles,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -38,15 +51,22 @@ impl CardDb {
         &self.cards
     }
 
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.by_name
+            .get(name)
+            .copied()
+            .or_else(|| self.by_key.get(&key(name)).copied())
+    }
+
     /// Looks a card up by name, ignoring case, spaces and punctuation.
     pub fn get(&self, name: &str) -> Option<&CardInfo> {
-        self.by_key.get(&key(name)).map(|&i| &self.cards[i])
+        self.index_of(name).map(|i| &self.cards[i])
     }
 
     /// Where a card comes in the server's list: by set as released, as dominion.games
     /// orders its cards (unknown cards last).
     pub fn order(&self, name: &str) -> usize {
-        self.by_key.get(&key(name)).copied().unwrap_or(usize::MAX)
+        self.index_of(name).unwrap_or(usize::MAX)
     }
 
     /// Possible cards in the same pile, whether named by its top, randomizer or a member.
@@ -55,10 +75,19 @@ impl CardDb {
             return vec![];
         };
         let pile = card.pile.as_deref().unwrap_or(&card.name);
-        self.cards
-            .iter()
-            .filter(|c| c.kind == "card" && (c.name == pile || c.pile.as_deref() == Some(pile)))
-            .collect()
+        self.piles
+            .get(pile)
+            .map(|indices| indices.iter().map(|&i| &self.cards[i]).collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether the pile `name` belongs to contains more than one distinct card.
+    pub fn has_multiple_pile_members(&self, name: &str) -> bool {
+        let Some(card) = self.get(name) else {
+            return false;
+        };
+        let pile = card.pile.as_deref().unwrap_or(&card.name);
+        self.piles.get(pile).is_some_and(|v| v.len() > 1)
     }
 
     /// The card's text as a tooltip: name, types, cost and official text.

@@ -121,10 +121,10 @@ pub fn launch(spec: &AgentSpec, playbook: bool) -> Launch {
     if let Some(model) = &spec.model {
         launch.args.extend(["--model".into(), model.clone()]);
     }
-    if spec.fast_mode {
+    if let Some(tier) = crate::catalog::openai_service_tier(spec.speed()) {
         launch
             .args
-            .extend(["-c".into(), r#"service_tier="fast""#.into()]);
+            .extend(["-c".into(), format!("service_tier={tier:?}")]);
     }
     if let Some(effort) = &spec.effort {
         launch.args.extend([
@@ -185,6 +185,23 @@ mod tests {
         assert_eq!(model["experimental_supported_tools"], json!([]));
         assert_eq!(model["tool_mode"], "direct");
         assert_eq!(model["context_window"], 100000);
+    }
+
+    #[test]
+    fn a_seat_asks_codex_for_its_speeds_service_tier() {
+        use dominion_protocol::lobby::InferenceSpeed;
+        let mut spec = crate::runner::default_agents().remove(2);
+        let tier = |spec: &AgentSpec| {
+            let args = launch(spec, false).args;
+            (args.windows(2))
+                .find(|w| w[0] == "-c" && w[1].starts_with("service_tier="))
+                .map(|w| w[1].clone())
+        };
+        assert_eq!(tier(&spec), None);
+        spec.speed = Some(InferenceSpeed::Fast);
+        assert_eq!(tier(&spec).as_deref(), Some(r#"service_tier="priority""#));
+        spec.speed = Some(InferenceSpeed::Ultrafast);
+        assert_eq!(tier(&spec).as_deref(), Some(r#"service_tier="ultrafast""#));
     }
 
     #[test]

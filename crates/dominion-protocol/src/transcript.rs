@@ -2,7 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+mod usage;
+pub use usage::{
+    BatchTotals, ListCost, SeatUsage, UsageLedger, UsageRole, UsageTotals, usage_totals,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum TranscriptKind {
     /// The model's system prompt.
@@ -75,6 +81,43 @@ pub struct Evaluation {
     pub log_end: Option<usize>,
 }
 
+/// Completed model work since the previous update. The transcript's seat, attempt and
+/// offset identify the delta even when a delivery is retried or its text is replaced.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<TokenUsage>,
+    /// A CLI's reported total for the attempt, in millionths of a US dollar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_micros: Option<u64>,
+}
+
+impl Usage {
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty() && self.reported_micros.is_none()
+    }
+}
+
+/// Token categories are disjoint except for reasoning, which is part of output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub model: String,
+    pub speed: crate::lobby::InferenceSpeed,
+    /// The last game position the model saw. Absent for a whole-session report.
+    pub turn: Option<u32>,
+    pub player: Option<u8>,
+    pub uncached: u64,
+    pub cached: u64,
+    pub written: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    /// Calculated when serving the transcript. Missing when the model has no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_micros: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TranscriptInput {
@@ -88,6 +131,44 @@ pub struct TranscriptInput {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation: Option<Evaluation>,
+    #[serde(default, skip_serializing_if = "Usage::is_empty")]
+    pub usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<BatchOutcome>,
+}
+
+/// The most answers a `step` queues after its first.
+pub const BATCH_QUEUE: u32 = 6;
+/// The longest reason a [`BatchOutcome`] keeps.
+pub const BATCH_REASON: usize = 200;
+
+/// How far a `step` that queued answers after its first went.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchOutcome {
+    /// Answers queued after the first.
+    pub queued: u32,
+    /// Queued answers made.
+    pub completed: u32,
+    /// Queued as `then_play` card names rather than `then` answers.
+    #[serde(default)]
+    pub shorthand: bool,
+    /// The server refused the whole step, so not even the first answer was made.
+    #[serde(default)]
+    pub refused: bool,
+    /// Why it was refused, or stopped before its last queued answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl BatchOutcome {
+    pub fn is_valid(&self) -> bool {
+        self.queued > 0
+            && self.queued <= BATCH_QUEUE
+            && self.completed <= self.queued
+            && !(self.refused && self.completed > 0)
+            && self.reason.as_ref().is_none_or(|r| r.len() <= BATCH_REASON)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

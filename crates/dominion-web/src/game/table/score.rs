@@ -87,7 +87,7 @@ pub fn ScoreWindow(board: Rc<Board>, g: Rc<Geometry>, seat: u8) -> Element {
     let place = if bar.y + bar.h / 2.0 < height / 2.0 {
         format!("top:{:.1}px;", bar.y)
     } else {
-        format!("bottom:{:.1}px;", height - bar.bottom())
+        format!("bottom:{:.1}px;", g.side.bottom() - bar.bottom())
     };
     rsx! {
         div {

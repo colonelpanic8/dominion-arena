@@ -6,6 +6,7 @@
 
 use super::home::TableStarter;
 use super::rules::TableStatus;
+use super::store;
 use super::who::{Face, agent_title};
 use super::{LobbyFrame, Oval, Tab, join_table, use_lobby, use_toast};
 use crate::account::use_account;
@@ -18,8 +19,11 @@ use crate::session;
 use dioxus::prelude::*;
 use dominion_protocol::api::{GameSummary, Progress};
 use dominion_protocol::lobby::{
-    Lobby, PlayedBy, SeatAgent, SeatKind, Source, TableSpec, UserKind, UserRef,
+    HouseModel, Lobby, PlayedBy, SeatAgent, SeatKind, Source, TableSpec, UserKind, UserRef,
+    house_choice,
 };
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 const REFRESH_MS: u32 = 3000;
 
@@ -88,12 +92,29 @@ impl Seat {
         }
     }
 
+    /// How to display this seat's name: a server agent is shown by its versioned model.
+    pub fn display_name(&self) -> Option<String> {
+        let name = self.name()?;
+        Some(match &self.agent {
+            Some(a) => a.display_name(name),
+            None => name.to_string(),
+        })
+    }
+
     /// What its face says while hovered.
     fn title(&self) -> String {
         let name = self.name().unwrap_or_default();
         match (&self.mark, &self.agent, &self.user) {
             (SeatMark::Open, _, _) => "Empty Slot".into(),
-            (_, Some(a), _) => format!("{name}: {}", agent_title(a)),
+            (_, Some(a), _) => {
+                let display = a.display_name(name);
+                let detail = agent_title(a);
+                if detail.to_lowercase().starts_with(&display.to_lowercase()) {
+                    detail
+                } else {
+                    format!("{display}: {detail}")
+                }
+            }
             (SeatMark::You, _, _) => "You".into(),
             (_, _, Some(u)) if u.kind == UserKind::Bot => match &u.owner {
                 Some(owner) => format!("{name}: {owner}'s bot"),
@@ -119,10 +140,233 @@ pub struct Line {
     pub action: Action,
     /// The official account whose dominion.games game this is.
     pub official: Option<String>,
+    /// When its running game started, in milliseconds since the Unix epoch.
+    pub started: Option<u64>,
     /// Where its running game stands.
     pub progress: Option<Progress>,
     /// The seat its running game waits for.
     pub deciding: Option<u8>,
+}
+
+/// How the Tables tab orders its lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TableSort {
+    #[default]
+    Default,
+    Turn,
+    Vp,
+    Started,
+    Rating,
+    Players,
+    Status,
+}
+
+impl TableSort {
+    pub const ALL: [TableSort; 7] = [
+        TableSort::Default,
+        TableSort::Turn,
+        TableSort::Vp,
+        TableSort::Started,
+        TableSort::Rating,
+        TableSort::Players,
+        TableSort::Status,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TableSort::Default => "default",
+            TableSort::Turn => "turn",
+            TableSort::Vp => "vp",
+            TableSort::Started => "started",
+            TableSort::Rating => "rating",
+            TableSort::Players => "players",
+            TableSort::Status => "status",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TableSort> {
+        TableSort::ALL.into_iter().find(|s| s.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TableSort::Default => "Default",
+            TableSort::Turn => "Turn",
+            TableSort::Vp => "VP",
+            TableSort::Started => "Started",
+            TableSort::Rating => "Rating",
+            TableSort::Players => "Players",
+            TableSort::Status => "Status",
+        }
+    }
+
+    /// Natural starting direction when picked.
+    pub fn default_ascending(self) -> bool {
+        matches!(
+            self,
+            TableSort::Default | TableSort::Players | TableSort::Status
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TablesOrder {
+    pub by: TableSort,
+    pub ascending: bool,
+}
+
+impl Default for TablesOrder {
+    fn default() -> Self {
+        Self::for_key(TableSort::Default)
+    }
+}
+
+impl TablesOrder {
+    pub fn for_key(by: TableSort) -> Self {
+        Self {
+            by,
+            ascending: by.default_ascending(),
+        }
+    }
+
+    pub fn flip(self) -> Self {
+        Self {
+            by: self.by,
+            ascending: !self.ascending,
+        }
+    }
+
+    fn direction_title(self) -> &'static str {
+        match (self.by, self.ascending) {
+            (TableSort::Default, true) => "Tables first, A–Z — click to reverse",
+            (TableSort::Default, false) => "Reversed — click for default order",
+            (TableSort::Turn, false) => "Furthest along first — click for earliest first",
+            (TableSort::Turn, true) => "Earliest first — click for furthest along first",
+            (TableSort::Vp, false) => "Highest VP first — click for lowest first",
+            (TableSort::Vp, true) => "Lowest VP first — click for highest first",
+            (TableSort::Started, false) => "Newest first — click for oldest first",
+            (TableSort::Started, true) => "Oldest first — click for newest first",
+            (TableSort::Rating, false) => "Highest rated first — click for lowest first",
+            (TableSort::Rating, true) => "Lowest rated first — click for highest first",
+            (TableSort::Players, true) => "Fewest players first — click for most first",
+            (TableSort::Players, false) => "Most players first — click for fewest first",
+            (TableSort::Status, true) => "New first — click to reverse",
+            (TableSort::Status, false) => "Post-game first — click to reverse",
+        }
+    }
+}
+
+fn phase_rank(phase: &str) -> u8 {
+    match phase {
+        "start" => 0,
+        "action" => 1,
+        "buy" => 2,
+        "night" => 3,
+        "cleanup" => 4,
+        "end" => 5,
+        _ => 6,
+    }
+}
+
+fn progress_key(line: &Line) -> Option<(u32, u8, bool, u8)> {
+    line.progress
+        .as_ref()
+        .map(|p| (p.turn, p.player, p.extra.is_some(), phase_rank(&p.phase)))
+}
+
+fn vp_key(line: &Line) -> Option<(i32, i32)> {
+    let seats = &line.progress.as_ref()?.seats;
+    let max = seats.iter().map(|s| s.vp).max()?;
+    let total: i32 = seats.iter().map(|s| s.vp).sum();
+    Some((max, total))
+}
+
+fn rating_key(line: &Line) -> Option<(i64, usize, i32)> {
+    let mut sum = 0i64;
+    let mut count = 0usize;
+    let mut max = i32::MIN;
+    for r in line
+        .seats
+        .iter()
+        .filter_map(|s| s.user.as_ref().and_then(|u| u.rating))
+    {
+        sum += i64::from(r);
+        count += 1;
+        max = max.max(r);
+    }
+    (count > 0).then_some((sum, count, max))
+}
+
+fn cmp_opt<T>(
+    a: Option<T>,
+    b: Option<T>,
+    ascending: bool,
+    cmp: impl FnOnce(&T, &T) -> Ordering,
+) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let ord = cmp(&a, &b);
+            if ascending { ord } else { ord.reverse() }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn status_rank(status: TableStatus) -> u8 {
+    match status {
+        TableStatus::New => 0,
+        TableStatus::Running => 1,
+        TableStatus::PostGame => 2,
+    }
+}
+
+fn default_tiebreak(a: &Line, b: &Line) -> Ordering {
+    a.table
+        .is_none()
+        .cmp(&b.table.is_none())
+        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        .then_with(|| a.key().cmp(&b.key()))
+}
+
+/// Orders the Tables tab's lines according to `order`. Lines missing the chosen key (for
+/// example, non-running tables when sorting by turn, VP, started time or rating) always
+/// sort after lines that have it.
+pub fn sort_lines(lines: &mut [Line], order: TablesOrder) {
+    lines.sort_by(|a, b| {
+        let primary = match order.by {
+            TableSort::Default => {
+                let ord = default_tiebreak(a, b);
+                return if order.ascending { ord } else { ord.reverse() };
+            }
+            TableSort::Turn => cmp_opt(progress_key(a), progress_key(b), order.ascending, Ord::cmp),
+            TableSort::Vp => cmp_opt(vp_key(a), vp_key(b), order.ascending, Ord::cmp)
+                .then_with(|| cmp_opt(progress_key(a), progress_key(b), order.ascending, Ord::cmp)),
+            TableSort::Started => cmp_opt(a.started, b.started, order.ascending, Ord::cmp),
+            TableSort::Rating => cmp_opt(
+                rating_key(a),
+                rating_key(b),
+                order.ascending,
+                |&(sa, ca, ma), &(sb, cb, mb)| {
+                    (sa * cb as i64)
+                        .cmp(&(sb * ca as i64))
+                        .then_with(|| ma.cmp(&mb))
+                },
+            ),
+            TableSort::Players => {
+                let ord = a.seats.len().cmp(&b.seats.len());
+                if order.ascending { ord } else { ord.reverse() }
+            }
+            TableSort::Status => {
+                let ord = status_rank(a.status).cmp(&status_rank(b.status));
+                let ord = if order.ascending { ord } else { ord.reverse() };
+                ord.then_with(|| cmp_opt(progress_key(a), progress_key(b), false, Ord::cmp))
+            }
+        };
+        primary.then_with(|| default_tiebreak(a, b))
+    });
 }
 
 impl Line {
@@ -139,11 +383,25 @@ impl Line {
 }
 
 /// A running game's seats: each one's account, agent or token.
-fn game_seats(g: &GameSummary, me: Option<&str>) -> Vec<Seat> {
+fn game_seats(g: &GameSummary, me: Option<&str>, models: &[HouseModel]) -> Vec<Seat> {
     (g.names.iter().enumerate())
         .map(|(i, name)| {
             let user = g.users.get(i).cloned().flatten();
-            let agent = g.agents.get(i).cloned().flatten();
+            let agent = g.agents.get(i).cloned().flatten().map(|a| {
+                if a.model.is_none()
+                    && let Some((m, c)) = house_choice(models, &a.agent)
+                {
+                    SeatAgent {
+                        runner_strategy: a.runner_strategy,
+                        speed: a.speed.or(c
+                            .fast_mode
+                            .then_some(dominion_protocol::lobby::InferenceSpeed::Fast)),
+                        ..SeatAgent::from_house(m, c)
+                    }
+                } else {
+                    a
+                }
+            });
             let mark = match (&user, &agent) {
                 (Some(u), _) if Some(u.name.as_str()) == me => SeatMark::You,
                 (_, Some(_)) => SeatMark::Agent(name.clone()),
@@ -177,6 +435,12 @@ pub fn spec_note(spec: &TableSpec) -> String {
     if !spec.sets.is_empty() {
         parts.push(spec.sets.join(", "));
     }
+    if !spec.removed_from.is_empty() {
+        parts.push(format!(
+            "removed cards from {}",
+            spec.removed_from.join(", ")
+        ));
+    }
     parts.join(" · ")
 }
 
@@ -194,7 +458,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
     for t in &lobby.tables {
         let summary = running(&t.game);
         let seats = match summary {
-            Some(g) => game_seats(g, me),
+            Some(g) => game_seats(g, me, &lobby.house.models),
             None => (t.seats.iter())
                 .map(|s| {
                     let mark = match (s.kind, &s.user) {
@@ -204,11 +468,23 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
                         (SeatKind::Agent, Some(u)) => SeatMark::Agent(u.name.clone()),
                         _ => SeatMark::Open,
                     };
-                    let agent = (s.kind == SeatKind::Agent).then(|| SeatAgent {
-                        runner_strategy: s.options.strategy,
-                        speed: s.options.speed,
-                        agent: s.user.as_ref().map(|u| u.name.clone()).unwrap_or_default(),
-                        ..SeatAgent::default()
+                    let agent = (s.kind == SeatKind::Agent).then(|| {
+                        let account = s.user.as_ref().map(|u| u.name.clone()).unwrap_or_default();
+                        match house_choice(&lobby.house.models, &account) {
+                            Some((m, c)) => SeatAgent {
+                                runner_strategy: s.options.strategy,
+                                speed: s.options.speed.or(c
+                                    .fast_mode
+                                    .then_some(dominion_protocol::lobby::InferenceSpeed::Fast)),
+                                ..SeatAgent::from_house(m, c)
+                            },
+                            None => SeatAgent {
+                                runner_strategy: s.options.strategy,
+                                speed: s.options.speed,
+                                agent: account,
+                                ..SeatAgent::default()
+                            },
+                        }
                     });
                     Seat {
                         mark,
@@ -237,6 +513,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             note: spec_note(&t.spec),
             action,
             official: None,
+            started: summary.and_then(|g| g.started),
             progress: summary.and_then(|g| g.progress.clone()),
             deciding: summary.and_then(|g| g.deciding),
         });
@@ -249,17 +526,21 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
         if !g.running || at_table(&g.game_id) {
             continue;
         }
-        let seats = game_seats(g, me);
+        let seats = game_seats(g, me, &lobby.house.models);
         // Seats played by token are the usual case: only another origin is worth saying.
         let source = match g.source {
             Source::Automatch => Some("Automatch"),
             Source::Table => Some("Table"),
             Source::Direct => None,
             Source::Official => Some("dominion.games"),
+            Source::Series => Some("Series"),
         };
         let rated = if g.rated { "Rated" } else { "Unrated" };
         lines.push(Line {
-            title: g.names.join(", "),
+            title: (0..g.names.len())
+                .map(|i| g.seat_display_name(i))
+                .collect::<Vec<_>>()
+                .join(", "),
             host: None,
             table: None,
             game: Some(g.game_id.clone()),
@@ -277,6 +558,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
                 Action::None
             },
             official: None,
+            started: g.started,
             progress: g.progress.clone(),
             deciding: g.deciding,
         });
@@ -287,13 +569,18 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
         };
         let seats = (g.players.iter().enumerate())
             .map(|(i, name)| match &a.agent {
-                Some(agent) if g.seat == Some(i as u8) => Seat {
-                    agent: Some(SeatAgent {
-                        agent: agent.clone(),
-                        ..SeatAgent::default()
-                    }),
-                    ..Seat::of(SeatMark::Agent(agent.clone()))
-                },
+                Some(agent) if g.seat == Some(i as u8) => {
+                    let seat_agent = house_choice(&lobby.house.models, agent)
+                        .map(|(m, c)| SeatAgent::from_house(m, c))
+                        .unwrap_or_else(|| SeatAgent {
+                            agent: agent.clone(),
+                            ..SeatAgent::default()
+                        });
+                    Seat {
+                        agent: Some(seat_agent),
+                        ..Seat::of(SeatMark::Agent(agent.clone()))
+                    }
+                }
                 _ => Seat::of(SeatMark::Player(name.clone())),
             })
             .collect();
@@ -308,6 +595,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             note: format!("As {} · {rated}", a.account),
             action: Action::Watch,
             official: Some(a.id.clone()),
+            started: g.started,
             progress: None,
             deciding: None,
         });
@@ -342,7 +630,7 @@ pub fn TablesTab() -> Element {
     let mut host = use_signal(String::new);
     let mut players = use_signal(|| [true; 3]);
     let mut statuses = use_signal(|| [true; 3]);
-    let mut sort = use_signal(|| 0u8);
+    let mut sort = use_signal(store::tables_sort);
     let mut peek = use_signal(|| None::<Peek>);
 
     let held = session::all();
@@ -368,48 +656,91 @@ pub fn TablesTab() -> Element {
             .iter()
             .position(|s| *s == l.status)
             .unwrap_or(0)];
-        l.title.to_lowercase().starts_with(&prefix) && size && status
+        let matches = prefix.is_empty()
+            || l.title.to_lowercase().starts_with(&prefix)
+            || l.seats.iter().any(|s| {
+                s.display_name()
+                    .is_some_and(|n| n.to_lowercase().contains(&prefix))
+            });
+        matches && size && status
     });
-    match sort() {
-        1 => lines.sort_by(|a, b| {
-            a.seats
-                .len()
-                .cmp(&b.seats.len())
-                .then(a.title.cmp(&b.title))
-        }),
-        2 => lines.sort_by(|a, b| {
-            b.seats
-                .len()
-                .cmp(&a.seats.len())
-                .then(a.title.cmp(&b.title))
-        }),
-        _ => lines.sort_by_key(|l| (l.table.is_none(), l.title.to_lowercase())),
-    }
-    let sort_class = ["lb-sorter", "lb-sorter sort-up", "lb-sorter sort-down"][sort() as usize];
+    let order = sort();
+    sort_lines(&mut lines, order);
+    let sort_class = if order == TablesOrder::default() {
+        "lb-sorter"
+    } else if order.ascending {
+        "lb-sorter sort-up"
+    } else {
+        "lb-sorter sort-down"
+    };
     let empty = lines.is_empty();
     let peeked = lines.clone();
     rsx! {
         LobbyFrame { tab: Tab::Tables,
             div { class: "lb-tables-page",
-                TableStarter {}
-                div { class: "lb-table-line lb-sort-line",
+                div { class: "lb-sort-line",
+                    TableStarter {}
                     input {
                         class: "lb-host-input",
                         placeholder: "Host",
+                        "aria-label": "Filter by host",
                         value: "{host}",
                         oninput: move |e| host.set(e.value()),
                     }
-                    div {
+                    button {
                         class: "lb-refresh",
                         title: "Refresh",
+                        "aria-label": "Refresh tables",
                         onclick: move |_| {
                             spawn(async move {
                                 ctx.refresh().await;
                                 load().await;
                             });
                         },
+                        svg { view_box: "0 0 24 24", "aria-hidden": "true",
+                            path { d: "M20 4v6h-6 M20 10a8 8 0 1 0-1 7" }
+                        }
                     }
-                    div { class: sort_class, title: "Sort", onclick: move |_| sort.set((sort() + 1) % 3) }
+                    div { class: "lb-sort-control",
+                        select {
+                            class: "lb-sort-select",
+                            "aria-label": "Sort tables by",
+                            title: "Sort by",
+                            value: "{order.by.key()}",
+                            onchange: move |e| {
+                                if let Some(by) = TableSort::from_key(&e.value()) {
+                                    let next = TablesOrder::for_key(by);
+                                    sort.set(next);
+                                    store::set_tables_sort(next);
+                                }
+                            },
+                            for kind in TableSort::ALL {
+                                option {
+                                    key: "{kind.key()}",
+                                    value: "{kind.key()}",
+                                    selected: order.by == kind,
+                                    "{kind.label()}"
+                                }
+                            }
+                        }
+                        button {
+                            class: sort_class,
+                            "aria-label": "{order.direction_title()}",
+                            title: "{order.direction_title()}",
+                            onclick: move |_| {
+                                let next = order.flip();
+                                sort.set(next);
+                                store::set_tables_sort(next);
+                            },
+                            svg { view_box: "0 0 24 24", "aria-hidden": "true",
+                                if order == TablesOrder::default() {
+                                    path { d: "M7 20V4L3 8 M7 4l4 4 M17 4v16l4-4 M17 20l-4-4" }
+                                } else {
+                                    path { d: "M12 20V4 M5 11l7-7 7 7" }
+                                }
+                            }
+                        }
+                    }
                     for (i, label) in ["2P", "3P", "4P+"].into_iter().enumerate() {
                         Oval {
                             key: "{label}",
@@ -477,7 +808,7 @@ pub fn TablesTab() -> Element {
                                         span { class: "lb-table-rules", "{l.note}" }
                                     }
                                     if action != Action::None {
-                                        div {
+                                        button {
                                             class: "lb-button lb-copper lb-table-play",
                                             "data-action": "{action.label().to_lowercase()}",
                                             onclick: move |_| {
@@ -529,10 +860,14 @@ fn turn_text(p: &Progress) -> String {
     if let Some(first) = phase.get_mut(..1) {
         first.make_ascii_uppercase();
     }
+    let turn = match &p.extra {
+        Some(card) => format!("Turn {} [{card}]", p.turn),
+        None => format!("Turn {}", p.turn),
+    };
     match p.phase.as_str() {
-        "" | "start" | "end" => format!("Turn {}", p.turn),
-        "cleanup" => format!("Turn {} · Clean-up", p.turn),
-        _ => format!("Turn {} · {phase}", p.turn),
+        "" | "start" | "end" => turn,
+        "cleanup" => format!("{turn} · Clean-up"),
+        _ => format!("{turn} · {phase}"),
     }
 }
 
@@ -580,7 +915,7 @@ fn SeatChip(
     } else if waits {
         title.push_str(" — deciding");
     }
-    let name = seat.name().unwrap_or_default().to_string();
+    let name = seat.display_name().unwrap_or_default();
     let has_cards = known.is_some();
     rsx! {
         div {
@@ -620,7 +955,7 @@ fn GamePeek(line: Line, at: (f64, f64)) -> Element {
         .enumerate()
         .map(|(i, known)| {
             let who = line.seats.get(i);
-            let name = who.and_then(Seat::name).unwrap_or_default().to_string();
+            let name = who.and_then(Seat::display_name).unwrap_or_default();
             let cards: u32 = known.owned.values().sum();
             CountsColumn {
                 seat: i as u8,

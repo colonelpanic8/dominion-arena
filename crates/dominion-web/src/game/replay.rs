@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use dominion_protocol::api::{GameSummary, Replay, SeatView};
 use dominion_protocol::lobby::OFFICIAL_GAME_PREFIX;
 
-/// How long autoplay shows each step, in milliseconds.
+/// Minimum time autoplay shows each step, in milliseconds.
 const AUTOPLAY_MS: u32 = 800;
 
 /// The step to go to for a move of the replay's controls.
@@ -52,10 +52,8 @@ fn take(mut state: Signal<GameState>, sv: SeatView, onward: bool) {
         table::before_change();
     } else {
         let jumps = st.jumps + 1;
-        *st = GameState {
-            jumps,
-            ..GameState::default()
-        };
+        st.reset();
+        st.jumps = jumps;
     }
     st.server_ahead = ahead;
     st.apply(sv);
@@ -117,16 +115,16 @@ pub fn ReplayPage(id: String) -> Element {
         });
     });
 
-    use_future(move || async move {
-        loop {
-            platform::sleep(AUTOPLAY_MS).await;
-            if !*playing.peek() || *shown.peek() != Some((*step.peek(), *watch_as.peek())) {
-                continue;
-            }
-            match replay.peek().as_ref() {
-                Some(r) if *step.peek() < r.steps => step += 1,
-                _ => playing.set(false),
-            }
+    // Restart the delay when a view arrives. Pausing or seeking cancels the wait.
+    use_resource(move || async move {
+        if !playing() || shown() != Some((step(), watch_as())) {
+            return;
+        }
+        platform::sleep(AUTOPLAY_MS).await;
+        table::wait_for_motion().await;
+        match replay.peek().as_ref() {
+            Some(r) if *step.peek() < r.steps => step += 1,
+            _ => playing.set(false),
         }
     });
 
@@ -148,12 +146,12 @@ pub fn ReplayPage(id: String) -> Element {
         };
     }
 
-    let names = state
-        .read()
-        .view
-        .as_ref()
-        .map(logfmt::names)
-        .unwrap_or_default();
+    let names = {
+        let st = state.read();
+        (st.view.as_ref())
+            .map(|v| logfmt::shown_names(v, &st.meta))
+            .unwrap_or_default()
+    };
     let r = replay();
     let now = step();
     let mut go = move |to: Go| {
@@ -169,7 +167,10 @@ pub fn ReplayPage(id: String) -> Element {
             .get(usize::from(t.player))
             .cloned()
             .unwrap_or_default();
-        Some(format!("Turn {}: {name}", t.turn))
+        Some(match &t.extra {
+            Some(card) => format!("Turn {}: {name} [{card}]", t.turn),
+            None => format!("Turn {}: {name}", t.turn),
+        })
     });
     let steps = r.as_ref().map_or(0, |r| r.steps);
     // A dominion.games game was recorded as one seat saw it, and isn't hosted here.
@@ -182,7 +183,7 @@ pub fn ReplayPage(id: String) -> Element {
         None => format!("Replay of game {game}"),
     };
     let about = rsx! {
-        p { class: "game-name", "{title}" }
+        super::GameHeading { title: title.clone() }
         if !official {
             div { class: "game-who",
                 Link { class: "replay-open", to: Route::Game { id: id.clone() }, "Open the game" }
@@ -272,6 +273,7 @@ mod tests {
             step,
             player: 0,
             turn,
+            extra: None,
         };
         let r = Replay {
             step: 0,

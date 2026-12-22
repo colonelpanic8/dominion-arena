@@ -745,6 +745,8 @@ fn log_entries_carry_turns_players_and_entry_names() {
         }],
     };
     let entry = r.log_entry(4, &turn(0)).unwrap();
+    assert_eq!(entry.turn_number(), Some(3));
+    assert_eq!(r.log_entry(5, &turn(2)).unwrap().turn_number(), Some(3));
     assert_eq!(
         (
             entry.seq,
@@ -1359,11 +1361,12 @@ fn a_landscape_is_named_by_the_card_in_its_zone() {
 }
 
 #[test]
-fn only_a_bought_landscape_has_a_cost() {
+fn landscapes_have_their_kind_and_only_bought_ones_a_cost() {
     let mut catalog = (*catalog()).clone();
     for (key, name, kind) in [
         ("ALMS", "Alms", "Event"),
         ("WAY_OF_THE_OX", "Way of the Ox", "Way"),
+        ("HUNTING", "Hunting", "Study"),
     ] {
         catalog.cards.push(CardInfo {
             key: key.into(),
@@ -1374,7 +1377,7 @@ fn only_a_bought_landscape_has_a_cost() {
         });
     }
     let mut snap = snapshot();
-    for (i, name) in [4, 5].into_iter().enumerate() {
+    for (i, name) in [4, 5, 6].into_iter().enumerate() {
         let id = 8 + i as i32;
         snap.state.cards.push(model::Card {
             id,
@@ -1394,18 +1397,20 @@ fn only_a_bought_landscape_has_a_cost() {
     }
     let mut r = Reducer::new(Arc::new(catalog), 42);
     r.replace(snap).unwrap();
-    let shown: Vec<_> = r
+    assert!(!r.name_choices().iter().any(|(_, n)| n == "Hunting"));
+    let shown: Vec<(String, String, Option<view::Cost>)> = r
         .view()
         .unwrap()
         .landscapes
         .into_iter()
-        .map(|l| (l.card, l.cost))
+        .map(|l| (l.card, l.kind, l.cost))
         .collect();
     assert_eq!(
         shown,
         [
-            ("Alms".into(), Some(view::Cost::default())),
-            ("Way of the Ox".into(), None)
+            ("Alms".into(), "event".into(), Some(view::Cost::default())),
+            ("Way of the Ox".into(), "way".into(), None),
+            ("Hunting".into(), "study".into(), None)
         ]
     );
     sound(&r);
@@ -1977,4 +1982,142 @@ fn an_official_result_says_how_the_game_ended() {
         "piles-empty"
     );
     assert_eq!(ending_reason(None, &[]), "official server result");
+}
+
+#[test]
+fn reducer_populates_decision_and_turn_phase_and_alternatives_from_wire_ordinals() {
+    let mut cat = (*catalog()).clone();
+    cat.enums.insert(
+        "QuestionIds".into(),
+        vec![
+            "GAME_RESOLVE_ABILITY".into(),
+            "GAME_ACTION_PHASE".into(),
+            "GAME_BUY_PHASE".into(),
+            "GAME_MAY_PLAY_TREASURES".into(),
+            "GAME_MAY_BUY".into(),
+            "WHAT_NIGHT_TO_PLAY".into(),
+        ],
+    );
+    cat.labels.insert(
+        "QuestionIds".into(),
+        vec![
+            Some("Resolve an effect".into()),
+            Some("You may play Actions".into()),
+            Some("You may buy cards".into()),
+            Some("You may play Treasures".into()),
+            Some("You may buy cards".into()),
+            Some("What Night to play?".into()),
+        ],
+    );
+    cat.enums.insert(
+        "DeclineButtonIds".into(),
+        vec![
+            "END_ACTION_PHASE".into(),
+            "END_BUY_PHASE".into(),
+            "END_TURN".into(),
+        ],
+    );
+    cat.labels.insert(
+        "DeclineButtonIds".into(),
+        vec![
+            Some("End Actions".into()),
+            Some("End Buys".into()),
+            Some("End Turn".into()),
+        ],
+    );
+
+    let mut r = Reducer::new(Arc::new(cat), 42);
+    r.replace(snapshot()).unwrap();
+
+    let mk_story = |qid: i32| crate::questions::Story {
+        question_id: qid,
+        arguments: vec![],
+        context: None,
+    };
+    let mk_desc = |qtype: i32, qid: i32| crate::questions::QuestionDescription {
+        question_type: qtype,
+        association: -1,
+        story: mk_story(qid),
+        short_story: mk_story(qid),
+    };
+
+    // Action phase question.
+    r.ask(Question {
+        index: 1,
+        description: mk_desc(0, 1),
+        kind: crate::questions::QuestionKind::Choice {
+            min: 0,
+            max: 1,
+            elements: crate::questions::QuestionElements::Cards(vec![0]),
+            decline: 0,
+            defaults: vec![],
+            affected: vec![],
+        },
+    })
+    .unwrap();
+    let v = r.view().unwrap();
+    assert_eq!(v.turn.phase.as_deref(), Some("action"));
+    let d = v.decision.as_ref().unwrap();
+    assert_eq!(d.phase.as_deref(), Some("action"));
+    assert!(d.alternatives.is_empty());
+    sound(&r);
+
+    // Compound OR Buy phase question.
+    r.ask(Question {
+        index: 2,
+        description: mk_desc(18, 2),
+        kind: crate::questions::QuestionKind::Complex(vec![
+            Question {
+                index: 2,
+                description: mk_desc(9, 4),
+                kind: crate::questions::QuestionKind::Choice {
+                    min: 0,
+                    max: 1,
+                    elements: crate::questions::QuestionElements::BuyableCards(vec![(1, true)]),
+                    decline: 1,
+                    defaults: vec![],
+                    affected: vec![],
+                },
+            },
+            Question {
+                index: 2,
+                description: mk_desc(0, 3),
+                kind: crate::questions::QuestionKind::Choice {
+                    min: 0,
+                    max: 1,
+                    elements: crate::questions::QuestionElements::Cards(vec![0]),
+                    decline: -1,
+                    defaults: vec![],
+                    affected: vec![],
+                },
+            },
+        ]),
+    })
+    .unwrap();
+    let v = r.view().unwrap();
+    assert_eq!(v.turn.phase.as_deref(), Some("buy"));
+    let d = v.decision.as_ref().unwrap();
+    assert_eq!(d.phase.as_deref(), Some("buy"));
+    assert_eq!(d.alternatives, vec![vec![0], vec![1]]);
+    assert!(d.is_mutually_exclusive());
+    sound(&r);
+
+    // Night phase question.
+    r.ask(Question {
+        index: 3,
+        description: mk_desc(0, 5),
+        kind: crate::questions::QuestionKind::Choice {
+            min: 0,
+            max: 1,
+            elements: crate::questions::QuestionElements::Cards(vec![0]),
+            decline: 2,
+            defaults: vec![],
+            affected: vec![],
+        },
+    })
+    .unwrap();
+    let v = r.view().unwrap();
+    assert_eq!(v.turn.phase.as_deref(), Some("night"));
+    assert_eq!(v.decision.as_ref().unwrap().phase.as_deref(), Some("night"));
+    sound(&r);
 }

@@ -1,13 +1,15 @@
 //! The server's agent runner. Each native harness receives game observations and
 //! returns structured actions; only Dominion's bridge holds the seat credentials.
 
-use crate::house::{FromRunner, Job, Offer, ToRunner};
+use crate::house::{CoachJob, FromRunner, Job, Offer, ToRunner};
 pub use clock_guard::ClockGuardSettings;
-use dominion_protocol::lobby::AgentSetup;
 pub use dominion_protocol::lobby::RunnerStrategy;
+use dominion_protocol::lobby::{AgentSetup, InferenceSpeed};
 pub(crate) mod analyst;
 pub(crate) mod aside;
 pub(crate) mod clock_guard;
+pub(crate) mod coach;
+pub(crate) mod direct;
 pub(crate) mod provider;
 pub(crate) mod strategy;
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,8 @@ const OFFICIAL_MAX_RETRY: Duration = Duration::from_secs(10);
 const SETTLED: Duration = Duration::from_secs(120);
 /// How often the providers' catalogs are read again.
 const REDISCOVER: Duration = Duration::from_secs(600);
+/// How often external agents' `metadata_file`s are checked for live updates.
+const METADATA_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +105,25 @@ fn default_opening_target() -> u32 {
     45
 }
 
+/// Dynamic metadata an external agent writes to its `metadata_file` (JSON) so upgrades
+/// surface in the lobby, player page and game history without restarting `dominion`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMetadata {
+    /// Short model / checkpoint identifier (e.g. `"tactician/all_ppo_v2/iter_0110"`).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Display name for the model / checkpoint (e.g. `"Tactician · all_ppo_v2 iter 110"`).
+    #[serde(default)]
+    pub model_name: Option<String>,
+    /// Optional full description overriding the profile's `about`.
+    #[serde(default)]
+    pub about: Option<String>,
+    /// Optional model / checkpoint version recorded in each game's `AgentSetup`.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSpec {
@@ -111,11 +134,30 @@ pub struct AgentSpec {
     /// external: the arguments `command` is started with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// external: optional JSON file supplying live metadata (`model`, `modelName`, `about`,
+    /// `version`), polled by the runner and re-read at each seat start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_file: Option<PathBuf>,
+    /// Resolved display name from `metadata_file` (not read from config TOML).
+    #[serde(skip)]
+    pub(crate) model_name: Option<String>,
+    /// Resolved version from `metadata_file` (not read from config TOML).
+    #[serde(skip)]
+    pub(crate) model_version: Option<String>,
     pub about: Option<String>,
     pub instructions: Option<String>,
-    /// Request the priority service tier for a direct OpenAI or native Codex seat.
+    /// Legacy: `speed = "fast"`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast_mode: bool,
+    /// The speed it plays at unless a seat asks for another (default standard); one of
+    /// its model's `speeds`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<InferenceSpeed>,
+    /// The speeds its model offers beyond standard. A catalog's model comes with those its
+    /// provider lists, and so does a profile of it; a direct Anthropic model with those of
+    /// `catalog::anthropic_speeds`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<InferenceSpeed>,
     /// Optional concurrent Antigravity analysis of the public opening in clocked games.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_analyst: Option<OpeningAnalyst>,
@@ -130,9 +172,14 @@ pub struct AgentSpec {
     /// Optional per-agent dominion-playbook checkout, overriding the runner's `playbook_dir`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playbook_dir: Option<PathBuf>,
-    /// antigravity: where seats keep their conversations, a folder each, so what counts
-    /// Antigravity's usage from them counts the seats' (default
-    /// `<auth_dir>/antigravity-cli/conversations/dominion-arena`).
+    /// Supplements of the playbook for this agent alone, added in order: each
+    /// `supplements/<name>/` (`harness::compose`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playbook_supplements: Vec<String>,
+    /// claude, antigravity: where seats keep their conversations, a folder each, so what
+    /// counts the CLI's usage from them counts the seats' (default
+    /// `<auth_dir>/projects/dominion-arena` for claude,
+    /// `<auth_dir>/antigravity-cli/conversations/dominion-arena` for antigravity).
     pub conversations_dir: Option<PathBuf>,
     /// T3 Code's provider instance (account), when program is t3code.
     pub provider_instance: Option<String>,
@@ -152,8 +199,22 @@ pub struct AgentSpec {
 }
 
 impl Program {
-    pub(crate) fn supports_speed(self) -> bool {
-        matches!(self, Self::OpenAi | Self::Codex)
+    /// Whether its CLI's own conversations are kept after a seat ends.
+    pub(crate) fn keeps_conversations(self) -> bool {
+        matches!(self, Self::Claude | Self::Antigravity)
+    }
+
+    /// Whether its seats are given the playbook.
+    pub(crate) fn reads_playbook(self) -> bool {
+        !matches!(self, Self::T3Code | Self::External)
+    }
+
+    /// Whether it can ask for a speed other than standard, for the models that have one.
+    pub(crate) fn selects_speed(self) -> bool {
+        matches!(
+            self,
+            Self::OpenAi | Self::Codex | Self::Claude | Self::Anthropic
+        )
     }
 
     pub(crate) fn supports_clock_aware(self) -> bool {
@@ -168,15 +229,26 @@ impl AgentSpec {
     ) -> Result<Self, String> {
         let mut spec = self.clone();
         if let Some(speed) = options.speed {
-            if !spec.program.supports_speed() {
+            if !speed.offered(&spec.speeds) {
                 return Err(format!(
-                    "{} does not support selectable inference speed",
-                    spec.name
+                    "{} does not offer {} inference",
+                    spec.name,
+                    speed.label()
                 ));
             }
-            spec.fast_mode = speed == dominion_protocol::lobby::InferenceSpeed::Fast;
+            spec.speed = Some(speed);
+            spec.fast_mode = false;
         }
         Ok(spec)
+    }
+
+    /// The speed it plays at.
+    pub fn speed(&self) -> InferenceSpeed {
+        match (self.speed, self.fast_mode) {
+            (Some(speed), _) => speed,
+            (None, true) => InferenceSpeed::Fast,
+            (None, false) => InferenceSpeed::Standard,
+        }
     }
 
     /// What plays it: "Claude Code, claude-opus-5-5, high effort".
@@ -188,12 +260,80 @@ impl AgentSpec {
             parts.flatten().collect::<Vec<_>>().join(", ")
         })
     }
+    /// Applies live metadata from `metadata_file`, if configured and readable.
+    pub(crate) fn with_external_metadata(&self) -> Self {
+        let Some(path) = &self.metadata_file else {
+            return self.clone();
+        };
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(_) => return self.clone(),
+        };
+        let meta: ExternalMetadata = match serde_json::from_str(&raw) {
+            Ok(meta) => meta,
+            Err(e) => {
+                eprintln!("dominion agents: {}: {e}", path.display());
+                return self.clone();
+            }
+        };
+        self.apply_external_metadata(meta)
+    }
+
+    fn apply_external_metadata(&self, meta: ExternalMetadata) -> Self {
+        let non_empty =
+            |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let model = non_empty(meta.model);
+        let model_name = non_empty(meta.model_name);
+        let version = non_empty(meta.version);
+        let about_override = non_empty(meta.about);
+
+        let mut out = self.clone();
+        if let Some(m) = model.clone() {
+            out.model = Some(m);
+        }
+        out.model_name = model_name.clone();
+        out.model_version = version.clone();
+        out.about = match about_override {
+            Some(about) => Some(about),
+            None => {
+                let label = model_name.or(model);
+                let suffix = match (label, version) {
+                    (Some(l), Some(v)) => Some(format!("{l} ({v})")),
+                    (Some(l), None) => Some(l),
+                    (None, Some(v)) => Some(v),
+                    (None, None) => None,
+                };
+                match (out.about, suffix) {
+                    (Some(base), Some(suf)) => Some(format!("{base} · {suf}")),
+                    (Some(base), None) => Some(base),
+                    (None, Some(suf)) => Some(suf),
+                    (None, None) => None,
+                }
+            }
+        };
+        out
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() || self.name.trim() != self.name {
             return Err("agent name must be nonempty without surrounding whitespace".into());
         }
-        if self.fast_mode && !self.program.supports_speed() {
-            return Err(format!("{}: fast_mode requires openai or codex", self.name));
+        if !self.playbook_supplements.is_empty() && !self.program.reads_playbook() {
+            return Err(format!("{}: its program is given no playbook", self.name));
+        }
+        for (i, name) in self.playbook_supplements.iter().enumerate() {
+            if self.playbook_supplements[..i].contains(name) {
+                return Err(format!("{}: playbook supplement {name:?} twice", self.name));
+            }
+        }
+        if self.speed() != InferenceSpeed::Standard && !self.program.selects_speed() {
+            return Err(format!(
+                "{}: a speed requires openai, codex, claude or anthropic",
+                self.name
+            ));
+        }
+        if self.fast_mode && self.speed.is_some() {
+            return Err(format!("{}: give speed or fast_mode, not both", self.name));
         }
         if let Some(analyst) = &self.opening_analyst
             && (self.program != Program::Antigravity
@@ -215,6 +355,12 @@ impl AgentSpec {
                 self.name
             ));
         }
+        if !external && self.metadata_file.is_some() {
+            return Err(format!(
+                "{}: metadata_file requires program = \"external\"",
+                self.name
+            ));
+        }
         if self.response_seconds == Some(0) {
             return Err("response_seconds must be positive".into());
         }
@@ -226,9 +372,9 @@ impl AgentSpec {
                 self.name
             ));
         }
-        if self.program != Program::Antigravity && self.conversations_dir.is_some() {
+        if !self.program.keeps_conversations() && self.conversations_dir.is_some() {
             return Err(format!(
-                "{}: conversations_dir requires program = \"antigravity\"",
+                "{}: conversations_dir requires program = \"claude\" or \"antigravity\"",
                 self.name
             ));
         }
@@ -268,10 +414,15 @@ pub fn default_agents() -> Vec<AgentSpec> {
         model: model.map(String::from),
         command: None,
         args: vec![],
+        metadata_file: None,
+        model_name: None,
+        model_version: None,
         about: None,
         instructions: None,
         effort: None,
         fast_mode: false,
+        speed: None,
+        speeds: vec![],
         response_seconds: None,
         history_turns: None,
         opening_analyst: None,
@@ -280,6 +431,7 @@ pub fn default_agents() -> Vec<AgentSpec> {
         context_results: None,
         auth_dir: None,
         playbook_dir: None,
+        playbook_supplements: vec![],
         conversations_dir: None,
         provider_instance: None,
         options: BTreeMap::new(),
@@ -297,8 +449,6 @@ pub struct Settings {
     pub clock_guard: ClockGuardSettings,
     /// Providers whose models are each offered, at each effort.
     pub catalogs: Vec<crate::catalog::CatalogSpec>,
-    /// Agent seats played at once.
-    pub capacity: u32,
     /// Workspaces and durable archives.
     pub dir: PathBuf,
     pub t3code: Option<crate::t3::Settings>,
@@ -307,6 +457,13 @@ pub struct Settings {
 }
 
 type Key = (String, u8);
+
+/// A coach at work, by its job's token.
+struct Coaching {
+    warned: tokio::sync::watch::Sender<bool>,
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
 
 struct Playing {
     job: Job,
@@ -331,6 +488,23 @@ pub async fn run(settings: Settings) -> Result<(), String> {
 pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<(), String> {
     let logs = settings.dir.join("archives");
     std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    for spec in &settings.agents {
+        if spec.playbook_supplements.is_empty() {
+            continue;
+        }
+        let dir = (spec.playbook_dir.as_ref())
+            .or(settings.sandbox.playbook.as_ref())
+            .ok_or_else(|| format!("{}: playbook supplements need a playbook", spec.name))?;
+        for name in &spec.playbook_supplements {
+            if !dir.join(crate::harness::SUPPLEMENTS).join(name).is_dir() {
+                return Err(format!(
+                    "{}: the playbook {} has no supplement {name:?}",
+                    spec.name,
+                    dir.display()
+                ));
+            }
+        }
+    }
     if settings.agents.iter().any(|a| a.program == Program::T3Code) {
         let t3 = settings
             .t3code
@@ -354,6 +528,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
     // Every agent offered since it started, by name: a game goes on with one no longer offered.
     let mut known: HashMap<String, AgentSpec> = HashMap::new();
     let mut playing: HashMap<Key, Playing> = HashMap::new();
+    let mut coaching: HashMap<String, Coaching> = HashMap::new();
     let mut stopping: Vec<JoinHandle<()>> = vec![];
     let mut said_unreachable = false;
     let connected = async {
@@ -379,10 +554,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
             );
             let (read, mut write) = stream.into_split();
             let agents = remember(&mut known, &offers.borrow_and_update());
-            let hello = FromRunner::Hello {
-                agents,
-                capacity: settings.capacity,
-            };
+            let hello = FromRunner::Hello { agents };
             if send(&mut write, &hello).await.is_err() {
                 tokio::time::sleep(RECONNECT).await;
                 continue;
@@ -390,15 +562,18 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
             let mut lines = BufReader::new(read).lines();
             // The jobs the server told last: an agent offered later may play one it skipped.
             let mut told: Vec<Job> = vec![];
+            let mut coaches: Vec<CoachJob> = vec![];
             loop {
                 tokio::select! {
                     line = lines.next_line() => {
                         let Ok(Some(line)) = line else { break };
                         match serde_json::from_str::<ToRunner>(&line) {
-                            Ok(ToRunner::Jobs { jobs }) => {
+                            Ok(ToRunner::Jobs { jobs, coaching: wanted }) => {
                                 told = jobs;
+                                coaches = wanted;
                                 stopping.retain(|task| !task.is_finished());
                                 stopping.extend(reconcile(&settings, &known, &mut playing, told.clone(), &logs, &report));
+                                stopping.extend(coach::reconcile(&settings, &known, &mut coaching, &coaches, &logs));
                             }
                             Ok(ToRunner::Refused { agent, reason }) => {
                                 eprintln!("dominion agents: the server refused {agent}: {reason}");
@@ -412,6 +587,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
                         }
                         let agents = remember(&mut known, &offers.borrow_and_update());
                         stopping.extend(reconcile(&settings, &known, &mut playing, told.clone(), &logs, &report));
+                        stopping.extend(coach::reconcile(&settings, &known, &mut coaching, &coaches, &logs));
                         if send(&mut write, &FromRunner::Offers { agents }).await.is_err() {
                             break;
                         }
@@ -435,7 +611,14 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
     for p in playing.values() {
         p.stop.cancel();
     }
-    for task in playing.into_values().map(|p| p.task).chain(stopping) {
+    for c in coaching.values() {
+        c.stop.cancel();
+    }
+    let coaches = coaching.into_values().map(|c| c.task);
+    for task in (playing.into_values().map(|p| p.task))
+        .chain(coaches)
+        .chain(stopping)
+    {
         let _ = task.await;
     }
     Ok(())
@@ -458,32 +641,70 @@ fn remember(known: &mut HashMap<String, AgentSpec>, offered: &[(AgentSpec, Offer
     offered.iter().map(|(_, offer)| offer.clone()).collect()
 }
 
-/// Reads the providers' catalogs now and every [`REDISCOVER`], and publishes what the
-/// runner offers when it changes. A catalog that can't be read keeps what it last listed.
+/// Reads the providers' catalogs now and every [`REDISCOVER`], and polls any external
+/// agents' `metadata_file`s every [`METADATA_POLL`], publishing what the runner offers
+/// whenever it changes. A catalog that can't be read keeps what it last listed.
 async fn discover(
     settings: Settings,
     offered: tokio::sync::watch::Sender<Vec<(AgentSpec, Offer)>>,
     stop: CancellationToken,
 ) {
     let mut listed: Vec<Option<Vec<crate::catalog::Found>>> = vec![None; settings.catalogs.len()];
+    let mut dropped_warned: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     let mut first = true;
+    let has_metadata_files = settings.agents.iter().any(|a| a.metadata_file.is_some());
+    let mut next_catalog_refresh = tokio::time::Instant::now();
     loop {
-        let catalogs = settings.catalogs.clone();
-        let read = tokio::task::spawn_blocking(move || {
-            catalogs.iter().map(|c| c.discover()).collect::<Vec<_>>()
-        })
-        .await
-        .unwrap_or_default();
-        for ((catalog, found), last) in settings.catalogs.iter().zip(read).zip(&mut listed) {
-            match found {
-                Ok(found) => *last = Some(found),
-                Err(e) => eprintln!("dominion agents: {:?} models: {e}", catalog.program),
+        let now = tokio::time::Instant::now();
+        if first || now >= next_catalog_refresh {
+            let catalogs = settings.catalogs.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                catalogs
+                    .iter()
+                    .map(|c| c.discover_all())
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for ((catalog, found), last) in settings.catalogs.iter().zip(read).zip(&mut listed) {
+                match found {
+                    Ok(found) => *last = Some(found),
+                    Err(e) => eprintln!("dominion agents: {:?} models: {e}", catalog.program),
+                }
+            }
+            next_catalog_refresh = tokio::time::Instant::now() + REDISCOVER;
+        }
+        let agents: Vec<AgentSpec> = settings
+            .agents
+            .iter()
+            .map(AgentSpec::with_external_metadata)
+            .collect();
+        let raw_catalogs: Vec<_> = settings
+            .catalogs
+            .iter()
+            .cloned()
+            .zip(listed.iter().map(|l| l.as_deref()))
+            .collect();
+        let (agents, dropped) = crate::catalog::available_profiles(agents, &raw_catalogs);
+        let dropped_now: std::collections::HashSet<(String, String)> =
+            dropped.into_iter().collect();
+        for (name, model) in &dropped_now {
+            if !dropped_warned.contains(&(name.clone(), model.clone())) {
+                eprintln!(
+                    "dominion agents: {name} not offered: Antigravity no longer lists {model}"
+                );
             }
         }
+        dropped_warned = dropped_now;
         let catalogs: Vec<_> = (settings.catalogs.iter().cloned())
             .zip(listed.iter().map(|l| l.clone().unwrap_or_default()))
+            .map(|(spec, found)| {
+                let filtered = spec.filter(found);
+                (spec, filtered)
+            })
             .collect();
-        let offers = crate::catalog::offers(&settings.agents, &catalogs);
+        let offers = crate::catalog::offers(&agents, &catalogs);
         offered.send_if_modified(|old| {
             let same = old.len() == offers.len()
                 && old
@@ -495,9 +716,14 @@ async fn discover(
             }
             !same || std::mem::take(&mut first)
         });
+        let wait = if has_metadata_files {
+            METADATA_POLL
+        } else {
+            REDISCOVER
+        };
         tokio::select! {
             _ = stop.cancelled() => return,
-            () = tokio::time::sleep(REDISCOVER) => {},
+            () = tokio::time::sleep(wait) => {},
         }
     }
 }
@@ -564,18 +790,15 @@ async fn keep_playing(
     stop: CancellationToken,
     report: UnboundedSender<FromRunner>,
 ) {
+    let whole = settings.clone();
     let Settings {
         server,
         t3code,
         analysis,
-        mut sandbox,
         clock_guard,
         dir,
         ..
     } = settings;
-    if let Some(dir) = spec.playbook_dir.clone() {
-        sandbox.playbook = Some(dir);
-    }
     let notices = clock_guard::Notices::default();
     let guarding = stop.child_token();
     let _guarding = guarding.clone().drop_guard();
@@ -603,7 +826,8 @@ async fn keep_playing(
                 job.game_id,
                 archive.dir.display()
             );
-            let setup = setup(&spec, &sandbox, job.options).await;
+            let (sandbox, source) = given_sandbox(&spec, &whole).await?;
+            let setup = setup(&spec, &sandbox, source.as_deref(), job.options).await;
             archive.record("setup", serde_json::to_value(&setup).expect("serializable"))?;
             archived = (archive.dir.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
@@ -665,13 +889,11 @@ async fn keep_playing(
                 error: error.clone(),
             });
         }
-        // Only a seat that broke its sandbox's rules is stopped. Anything else (a provider
-        // error, the server away, a model that ended its conversation early) is retried
-        // for as long as the game wants the seat: one that never recovers forfeits by the
-        // server's timing, which ends the job.
-        if error.contains("native harness attempted a forbidden tool")
-            || error.contains("native harness exposed forbidden tools")
-        {
+        // Stop retrying only on deterministic, non-recoverable failures (a sandbox rule
+        // violation or a retired/unrecognized model ID). Transient failures (provider
+        // outages, quota resets, a model ending its turn early) keep retrying for as long
+        // as the game wants the seat.
+        if permanent_harness_error(&error) {
             eprintln!(
                 "dominion agents: {} in {}: {error}; stopped",
                 spec.name, job.game_id
@@ -695,36 +917,90 @@ async fn keep_playing(
     }
 }
 
+/// What `spec`'s sessions run in, with its playbook and supplements put together, and the
+/// checkout the playbook is from.
+async fn given_sandbox(
+    spec: &AgentSpec,
+    settings: &Settings,
+) -> Result<(crate::harness::Sandbox, Option<PathBuf>), String> {
+    let mut sandbox = settings.sandbox.clone();
+    let source = (spec.playbook_dir.clone()).or_else(|| sandbox.playbook.clone());
+    sandbox.playbook = source.clone();
+    if let Some(source) = source.clone().filter(|_| spec.program.reads_playbook()) {
+        let supplements = spec.playbook_supplements.clone();
+        let cache = settings.dir.join("playbooks");
+        let given = tokio::task::spawn_blocking(move || {
+            crate::harness::compose(&source, &supplements, &cache)
+        });
+        sandbox.playbook = Some(given.await.map_err(|e| e.to_string())??);
+    }
+    Ok((sandbox, source))
+}
+
 /// What plays a seat: the agent's profile, this build, and the playbook it is given.
 async fn setup(
     spec: &AgentSpec,
     sandbox: &crate::harness::Sandbox,
+    source: Option<&Path>,
     options: dominion_protocol::lobby::LaunchOptions,
 ) -> AgentSetup {
+    let spec = spec.with_external_metadata();
     let dir = sandbox
         .playbook
         .clone()
-        .filter(|_| spec.program != Program::T3Code);
+        .filter(|_| spec.program.reads_playbook());
+    let source = source.map(Path::to_path_buf);
+    let supplements = spec.playbook_supplements.clone();
     let playbook = match dir {
         None => None,
-        Some(dir) => tokio::task::spawn_blocking(move || crate::harness::playbook(&dir))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-            .inspect_err(|e| eprintln!("dominion agents: {e}"))
-            .ok(),
+        Some(dir) => tokio::task::spawn_blocking(move || {
+            let source = source.unwrap_or_else(|| dir.clone());
+            crate::harness::playbook(&source, &dir, &supplements)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .inspect_err(|e| eprintln!("dominion agents: {e}"))
+        .ok(),
     };
     AgentSetup {
         agent: spec.name.clone(),
         runner_strategy: options.strategy,
-        speed: options.speed.or(spec
-            .fast_mode
-            .then_some(dominion_protocol::lobby::InferenceSpeed::Fast)),
+        speed: options
+            .speed
+            .or(Some(spec.speed()).filter(|s| *s != InferenceSpeed::Standard)),
         program: spec.program.label().into(),
         model: spec.model.clone(),
-        model_name: None,
+        model_name: spec.model_name.clone(),
         effort: spec.effort.clone(),
-        version: crate::commit(),
+        version: spec.model_version.clone().or_else(crate::commit),
         playbook,
+    }
+}
+
+fn permanent_harness_error(error: &str) -> bool {
+    error.contains("native harness attempted a forbidden tool")
+        || error.contains("native harness exposed forbidden tools")
+        || error.contains("is not recognized as a known model")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permanent_harness_error;
+
+    #[test]
+    fn stops_retrying_on_unrecognized_model_and_sandbox_violations() {
+        assert!(permanent_harness_error(
+            "Antigravity: Antigravity failed: {\"event\":\"result\",\"result\":{\"error\":\"invalid model selection (--model \\\"gemini-4-argon-high\\\" --effort \\\"\\\"): model gemini-4-argon-high is not recognized as a known model or custom model in settings\"}}"
+        ));
+        assert!(permanent_harness_error(
+            "native harness attempted a forbidden tool"
+        ));
+        assert!(permanent_harness_error(
+            "native harness exposed forbidden tools"
+        ));
+        assert!(!permanent_harness_error(
+            "Antigravity failed: Individual quota reached. Resets in 1h44m."
+        ));
     }
 }

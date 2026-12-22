@@ -25,3 +25,15 @@ all = { level = "warn", priority = -1 }
 # Unoptimized, the fuzz tests run about five times slower.
 [profile.test]
 opt-level = 1
+
+# Dedicated release profile for the WASM web client: optimize for size and
+# enable whole-program LTO without slowing down native server release builds.
+# Do not set `strip = true` here: wasm-bindgen reads custom sections from the
+# linked .wasm, and wasm-opt strips debug/custom sections afterwards.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+panic = "abort"

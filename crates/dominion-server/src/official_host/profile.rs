@@ -203,9 +203,8 @@ fn feature_symbols(feature: &str) -> &'static [(&'static str, &'static str)] {
         "extra-turn" => &[("ExtraTurnTypes", "OUTPOST")],
         "debt" => &[
             ("CounterNames", "DEBT"),
-            ("GameButtons", "PAY_OFF_DEBT"),
-            ("QuestionIds", "GAME_PAY_OFF_DEBT"),
-            ("QuestionTypes", "BUTTON"),
+            ("QuestionIds", "GAME_REPAY_HOW_MUCH"),
+            ("QuestionTypes", "HOW_MUCH_REPAY"),
         ],
         "vp-tokens" => &[("CounterNames", "VP_TOKENS")],
         "landscape" => &[("ZoneNames", "SingleLandscapeZone")],
@@ -293,9 +292,8 @@ fn card_coverage(card: Card, c: &WireCatalog) -> CardCoverage {
             .as_slice(),
             Card::Engineer => [
                 ("CounterNames", "DEBT"),
-                ("GameButtons", "PAY_OFF_DEBT"),
-                ("QuestionIds", "GAME_PAY_OFF_DEBT"),
-                ("QuestionTypes", "BUTTON"),
+                ("QuestionIds", "GAME_REPAY_HOW_MUCH"),
+                ("QuestionTypes", "HOW_MUCH_REPAY"),
             ]
             .as_slice(),
             Card::Torturer => [
@@ -470,8 +468,10 @@ pub(crate) fn assess_setup(
             .chain(related.artifacts)
             .chain(related.trash)
             .chain(related.states)
+            .chain(related.starting)
             .copied()
             .chain(related.heirloom)
+            .chain(related.study)
             .chain(card.def().pile);
         for dependency in closure {
             if !cards.contains(&dependency) {

@@ -3,6 +3,7 @@
 //! chat), My Table (the server's table you sit at), Tables (the lobby's tables and the
 //! games to watch), Cardlists (your Banned cards list), Leaderboard and Account.
 
+mod about;
 mod account;
 pub mod agent_picker;
 pub mod avatar;
@@ -16,8 +17,11 @@ mod online_board;
 pub mod rules;
 pub mod seat_link;
 mod selector;
+pub mod series;
+mod stats;
 pub mod store;
 pub mod tables;
+mod usage;
 pub mod who;
 
 use crate::account::{Account, use_account};
@@ -29,17 +33,21 @@ use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use dominion_protocol::api::SeatToken;
 use dominion_protocol::lobby::{
-    Lobby, LobbyChange, Me, NewTable, QueueState, SeatEdit, TableInfo, TableSpec, UserKind, UserRef,
+    AgentSelection, Lobby, LobbyChange, Me, NewTable, QueueState, SeatEdit, TableInfo, TableSpec,
+    UserKind, UserRef,
 };
 use futures_util::StreamExt;
 use rules::TableRules;
 
+pub use about::AboutTab;
 pub use account::AccountTab;
 pub use cardlists::CardlistsTab;
 pub use history::HistoryTab;
 pub use home::AutomatchTab;
 pub use leaderboard::{LeaderboardTab, OfficialPlayerPage, UserPage};
 pub use my_table::MyTableTab;
+pub use series::SeriesTab;
+pub use stats::StatsTab;
 pub use tables::TablesTab;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +57,30 @@ pub enum Tab {
     Tables,
     Cardlists,
     Leaderboard,
+    Stats,
+    Series,
     History,
     Account,
+    About,
+}
+
+impl Tab {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Automatch => "M20 20l-5-5 M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0Z",
+            Self::MyTable => "M5 3h14v18H5z M8.5 12h7 M12 8.5v7",
+            Self::Tables => "M3 4h7v6H3z M14 4h7v6h-7z M3 14h7v6H3z M14 14h7v6h-7z",
+            Self::Cardlists => "M8 4h12v16H8z M5 7l-3 1 3 11 M14 9l2 3-2 3-2-3z",
+            Self::Leaderboard => {
+                "M7 4h10v5a5 5 0 0 1-10 0z M7 6H3q0 6 5 6 M17 6h4q0 6-5 6 M12 14v6 M8 20h8"
+            }
+            Self::Stats => "M4 4v16h17 M9 16v-5 M14 16V5 M19 16V9",
+            Self::Series => "M4 4h6v7H4z M14 13h6v7h-6z M14 7h6 M17 4v6 M4 17h6",
+            Self::History => "M3 5v5h5 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2",
+            Self::Account => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z M4 21a8 6 0 0 1 16 0",
+            Self::About => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M12 11v6 M12 7.5v.5",
+        }
+    }
 }
 
 /// The lobby as the server last gave it, kept current over its change feed, and the
@@ -70,7 +100,7 @@ pub struct LobbyCtx {
     synced: Signal<Option<(String, TableSpec)>>,
     pushing: Signal<bool>,
     /// Every expansion, once the cards have loaded.
-    sets: Memo<Vec<String>>,
+    pub sets: Memo<Vec<String>>,
     account: Account,
 }
 
@@ -492,17 +522,12 @@ pub async fn create_table(
     if ctx.table_now().is_some() {
         return true;
     }
-    let sets = ctx.sets.peek().clone();
-    let fresh = TableRules::new(&sets).spec(&sets).unwrap_or_default();
-    let last = store::rules().and_then(|r| r.spec(&sets).ok());
-    let spec = last.unwrap_or_else(|| fresh.clone());
-    let mut made = api::new_table(&NewTable { spec, seats: None }).await;
-    // Rules remembered from another server may name what this one doesn't have.
-    if made.as_ref().is_err_and(|e| e.status == 400) {
-        let spec = fresh;
-        made = api::new_table(&NewTable { spec, seats: None }).await;
-    }
-    match made {
+    match new_table(ctx, |spec| NewTable {
+        spec,
+        ..NewTable::default()
+    })
+    .await
+    {
         Ok(_) => {
             ctx.refresh().await;
             true
@@ -511,6 +536,59 @@ pub async fn create_table(
             flash(toast, e.message);
             false
         }
+    }
+}
+
+/// A new table with the last rules hosted here, else fresh ones.
+async fn new_table(
+    ctx: LobbyCtx,
+    new: impl Fn(TableSpec) -> NewTable,
+) -> Result<TableInfo, ApiError> {
+    let sets = ctx.sets.peek().clone();
+    let fresh = TableRules::new(&sets).spec(&sets).unwrap_or_default();
+    let Some(last) = store::rules().and_then(|r| r.spec(&sets).ok()) else {
+        return api::new_table(&new(fresh)).await;
+    };
+    let made = api::new_table(&new(last)).await;
+    // Rules remembered from another server may name what this one doesn't have.
+    match made {
+        Err(e) if e.status == 400 => api::new_table(&new(fresh)).await,
+        made => made,
+    }
+}
+
+/// Seats the server's agents `agents` at a new table this account watches, and starts
+/// its game; [`LobbyWatcher`] takes the account to it.
+pub async fn watch_agents(
+    ctx: LobbyCtx,
+    account: Account,
+    toast: Signal<Option<String>>,
+    nav: Navigator,
+    agents: Vec<AgentSelection>,
+    rated: bool,
+) {
+    if !signed_in(account, toast, nav).await {
+        return;
+    }
+    let seats: Vec<SeatEdit> = agents.into_iter().map(SeatEdit::Agent).collect();
+    let made = new_table(ctx, |spec| NewTable {
+        spec: TableSpec {
+            rated,
+            watchable: true,
+            ..spec
+        },
+        seats: Some(seats.clone()),
+        watch: true,
+    })
+    .await;
+    let started = match made {
+        Ok(table) => api::ready(&table.id, true).await,
+        Err(e) => return flash(toast, e.message),
+    };
+    ctx.refresh().await;
+    if let Err(e) = started {
+        flash(toast, e.message);
+        nav.push(Route::MyTable {});
     }
 }
 
@@ -630,7 +708,7 @@ fn Who() -> Element {
     let mut sure = use_signal(|| false);
     let Some(me) = account.me.read().clone() else {
         return rsx! {
-            div { class: "lb-who",
+            li { class: "lb-who",
                 if *account.loaded.read() {
                     button {
                         class: "lb-oval lb-who-button",
@@ -644,7 +722,7 @@ fn Who() -> Element {
     };
     let guest = me.user.kind == UserKind::Guest;
     rsx! {
-        div { class: "lb-who", "data-me": "{me.user.name}",
+        li { class: "lb-who", "data-me": "{me.user.name}",
             avatar::ProfileCard { me: me.clone() }
             button {
                 class: "lb-oval lb-who-button",
@@ -670,7 +748,24 @@ fn Who() -> Element {
 }
 
 #[component]
+pub(crate) fn BrandBanner() -> Element {
+    rsx! {
+        li { class: "lb-brand",
+            img { src: asset!("/assets/castle.svg"), alt: "" }
+            span { "Dominion" }
+            span { class: "lb-brand-arena", "Arena" }
+        }
+    }
+}
+
+#[component]
 pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
+    use_effect(use_reactive!(|tab| {
+        let _ = tab;
+        document::eval(
+            "document.querySelector('.lb-tabs [aria-current=page]')?.scrollIntoView({block:'nearest',inline:'nearest'})",
+        );
+    }));
     let ctx = use_lobby();
     let account = use_account();
     let toast = use_toast();
@@ -682,8 +777,10 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
         Tab::Tables => "lb-window lb-tables",
         Tab::Cardlists => "lb-window lb-cardlists",
         Tab::Leaderboard => "lb-window lb-leaderboard",
-        Tab::History => "lb-window lb-history-window",
+        Tab::Stats => "lb-window lb-stats-window",
+        Tab::Series | Tab::History => "lb-window lb-history-window",
         Tab::Account => "lb-window lb-account",
+        Tab::About => "lb-window lb-about-window",
     };
     let tabs = [
         (Tab::Automatch, "automatch", "Automatch", Route::Lobby {}),
@@ -706,21 +803,27 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
             "Leaderboard",
             Route::Leaderboard {},
         ),
+        (Tab::Stats, "stats", "Stats", Route::Stats { player: None }),
+        (Tab::Series, "series", "Series", Route::SeriesList {}),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
+        (Tab::About, "about", "About", Route::About {}),
     ];
     rsx! {
         div { class: "lb-page",
-            div { class: "lb-spear lb-spear-left" }
-            div { class: "lb-spear lb-spear-right" }
-            div {
+            button {
                 class: "lb-fullscreen",
                 title: "Fullscreen",
+                "aria-label": "Toggle fullscreen",
                 onclick: move |_| crate::platform::run_js(
                     "document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()",
                 ),
+                svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2",
+                    path { d: "M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6" }
+                }
             }
             ul { class: "lb-tabs",
+                BrandBanner {}
                 for (t, name, label, to) in tabs {
                     li {
                         key: "{name}",
@@ -738,7 +841,15 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
                                 nav.push(to);
                             }
                         },
-                        button { class: "lb-tab-button", "{label}" }
+                        button { class: "lb-tab-button", "aria-current": (tab == t).then_some("page"),
+                            svg {
+                                view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
+                                stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round",
+                                "aria-hidden": "true",
+                                path { d: t.icon() }
+                            }
+                            "{label}"
+                        }
                     }
                 }
                 Who {}
@@ -767,7 +878,7 @@ pub fn Fieldset(
         div { class: "lb-fieldset {class}", ..attributes,
             div { class: "lb-fieldset-title",
                 if !title.is_empty() {
-                    span { "{title}" }
+                    span { class: "lb-fieldset-label", "{title}" }
                 }
                 {after_title}
             }
@@ -807,17 +918,18 @@ pub fn Oval(
     }
 }
 
-/// dominion.games' on/off switch.
+/// The surrounding label names the switch.
 #[component]
 pub fn Switch(on: bool, #[props(default)] fixed: bool, onclick: EventHandler<()>) -> Element {
     rsx! {
-        div {
+        button {
+            r#type: "button",
+            disabled: fixed,
             class: if on { "lb-switch active" } else { "lb-switch" },
             class: if fixed { "fixed" },
             role: "switch",
             "aria-checked": "{on}",
-            onclick: move |_| if !fixed { onclick.call(()) },
-            div { class: "lb-switch-knob" }
+            onclick: move |_| onclick.call(()),
         }
     }
 }

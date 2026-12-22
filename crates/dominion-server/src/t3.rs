@@ -53,7 +53,7 @@ impl Settings {
         Client::connect_authenticated(&self.url, Some(token.trim().to_string())).await
     }
 
-    fn scoped(&self, mut args: Value) -> Value {
+    pub(crate) fn scoped(&self, mut args: Value) -> Value {
         if let Some(id) = &self.environment_id {
             args["environmentId"] = json!(id);
         }
@@ -61,7 +61,7 @@ impl Settings {
     }
 }
 
-fn structured(reply: Reply) -> Result<Value, String> {
+pub(crate) fn structured(reply: Reply) -> Result<Value, String> {
     if !reply.ok {
         return Err(reply.text);
     }
@@ -108,7 +108,7 @@ pub async fn validate(
     if caps["runtimeMode"] != "full-access" {
         return Err("the T3 MCP credential must have Full access; run dominion t3-login".into());
     }
-    validate_catalog(&caps, provider, model, spec)?;
+    validate_catalog(&caps, provider, model, &spec.name, &spec.options)?;
     let driver = caps["providers"]
         .as_array()
         .and_then(|ps| ps.iter().find(|p| p["providerInstanceId"] == provider))
@@ -138,11 +138,12 @@ pub async fn validate(
     Ok(json!({"provider": driver, "instanceId": provider, "model": model, "options": options}))
 }
 
-fn validate_catalog(
+pub(crate) fn validate_catalog(
     caps: &Value,
     provider: &str,
     model: &str,
-    spec: &AgentSpec,
+    name: &str,
+    options: &std::collections::BTreeMap<String, OptionValue>,
 ) -> Result<(), String> {
     let providers = caps["providers"]
         .as_array()
@@ -170,7 +171,7 @@ fn validate_catalog(
         .iter()
         .find(|m| m["id"] == model)
         .ok_or_else(|| format!("T3 model {model:?} is unavailable on {provider:?}"))?;
-    for (id, value) in &spec.options {
+    for (id, value) in options {
         let value = serde_json::to_value(value).expect("serializable");
         let valid = model["options"]
             .as_array()
@@ -178,21 +179,22 @@ fn validate_catalog(
             .and_then(|o| o["values"].as_array())
             .is_some_and(|values| values.contains(&value));
         if !valid {
-            return Err(format!(
-                "{}: unsupported T3 model option {id}={value}",
-                spec.name
-            ));
+            return Err(format!("{name}: unsupported T3 model option {id}={value}"));
         }
     }
     Ok(())
 }
 
-const INSTRUCTIONS: &str = "You play one seat of Dominion. Play to win. The bridge supplies your legal view and executes one requested game tool per reply. Use only the observations supplied here for game information. Do not inspect files, run commands, delegate, or use other tools. Never resign or ask a person for help.
+const INSTRUCTIONS: &str = "You play one seat of Dominion. Play to win. The bridge supplies your legal view and executes one requested game tool per reply. Use only the observations supplied here for game information. Do not inspect files, run commands, delegate, or use other tools. Never ask a person for help. Resign only a two-player game you cannot win: when the VP you could still score before the game can end can't overcome the lead, or the opponent controls the ending from too far ahead for any plan of yours to catch up. Being behind is not enough, and never resign over a rejected request or a confusing position.
 Reply with exactly one JSON object (no prose), using one of these forms:
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"indices\":[0]}
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"name\":\"Copper\"}
+{\"tool\":\"step\",\"decision\":\"d1\",\"indices\":[0],\"expect\":[\"Village\"],\"then_play\":[\"Market\",\"Smithy\"]}
+{\"tool\":\"step\",\"decision\":\"d1\",\"indices\":[2],\"expect\":[\"Remodel\"],\"then\":[{\"action\":\"trash\",\"cards\":[\"Estate\"]},{\"action\":\"gain\",\"card\":\"Smithy\"}]}
 {\"tool\":\"play_treasures\",\"decision_id\":\"d1\"}
 {\"tool\":\"card\",\"name\":\"Village\"}
+{\"tool\":\"resign\",\"why\":\"the arithmetic that makes the game lost\"}
+Use step to queue up to six fixed answers after the first. Use then_play for Actions already in hand, or then for exact next decisions. Use cards for discard/trash/topdeck from hand, card for play/treasure/gain/buy/buy-landscape, labels for mode, phase for end-phase, value for spend-coffers/pay-debt, no field for spend-villager. Check Actions left. Never queue past a draw or reveal that could change your choice. A stopped batch keeps completed answers. Resume from the returned decision.
 An answer may also include \"way\":\"none\" or a Way's name. Use the actual decision id and option indices in your view; ordered choices are top first. A card lookup returns official card text, then you may answer. The conversation continues throughout the game. When a tool returns an error, correct your request.";
 
 #[derive(Debug, Deserialize)]
@@ -204,11 +206,22 @@ enum Action {
         name: Option<String>,
         way: Option<String>,
     },
+    Step {
+        decision: String,
+        indices: Vec<u32>,
+        expect: Vec<String>,
+        then_play: Option<Vec<String>>,
+        then: Option<Vec<crate::mcp::play::FollowUp>>,
+        way: Option<String>,
+    },
     PlayTreasures {
         decision_id: String,
     },
     Card {
         name: String,
+    },
+    Resign {
+        why: String,
     },
 }
 
@@ -421,8 +434,12 @@ pub async fn play(
     archive: &mut Archive,
     stop: CancellationToken,
 ) -> Result<(), String> {
-    if job.options.speed.is_some() {
-        return Err("T3 Code seats do not offer selectable inference speed".into());
+    if job
+        .options
+        .speed
+        .is_some_and(|s| s != dominion_protocol::lobby::InferenceSpeed::Standard)
+    {
+        return Err("T3 Code seats play only at standard speed".into());
     }
     if !job.options.strategy.is_classic() {
         return Err("T3 Code seats require the classic runner strategy".into());
@@ -509,8 +526,13 @@ async fn play_inner(
     }
     let mut errors = 0;
     let mut shown_prompts = 0;
+    let mut batch = None;
     loop {
-        let state = view.json.as_ref().ok_or("Dominion returned no game view")?;
+        let reply = view.json.as_ref().ok_or("Dominion returned no game view")?;
+        if let Some(result) = reply.get("batch") {
+            batch = Some(result.clone());
+        }
+        let state = reply.get("view").unwrap_or(reply);
         if state["game"]["running"] == false {
             return Ok(chat.thread.is_some());
         }
@@ -529,6 +551,9 @@ async fn play_inner(
             continue;
         }
         let mut guidance = String::new();
+        if let Some(result) = batch.take() {
+            guidance.push_str(&format!("Previous batch {result}\n"));
+        }
         for prompt in view.model_prompts.iter().skip(shown_prompts) {
             guidance.push_str(&format!(
                 "Gameplay instruction from the person directing this seat:\n{prompt}\n\n"
@@ -554,10 +579,22 @@ async fn play_inner(
                     "answer",
                     json!({"decision_id":decision_id,"indices":indices,"name":name,"way":way}),
                 ),
+                Ok(Action::Step {
+                    decision,
+                    indices,
+                    expect,
+                    then_play,
+                    then,
+                    way,
+                }) => (
+                    "step",
+                    json!({"decision":decision,"indices":indices,"expect":expect,"then_play":then_play,"then":then,"way":way,"timeout_s":0}),
+                ),
                 Ok(Action::PlayTreasures { decision_id }) => {
                     ("play_treasures", json!({"decision_id":decision_id}))
                 }
                 Ok(Action::Card { name }) => ("card", json!({"name":name})),
+                Ok(Action::Resign { why }) => ("resign", json!({"why":why})),
                 Err(e) => {
                     errors += 1;
                     if errors >= 3 {
@@ -605,6 +642,7 @@ pub async fn login(url: &str, show_url: impl FnOnce(&str)) -> Result<String, Str
         "http://{}/callback",
         listener.local_addr().map_err(|e| e.to_string())?
     );
+    crate::client::install_tls_provider();
     let mut manager = AuthorizationManager::new_allowing_private_addresses(url)
         .await
         .map_err(|e| e.to_string())?;

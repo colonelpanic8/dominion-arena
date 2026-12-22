@@ -5,9 +5,6 @@
 //! with only one meaningful answer are resolved automatically. Card data (official text,
 //! cost, types) is available through [`Card`] without a game.
 
-// Helpers for card scripts are used by whichever sets need them.
-#![allow(dead_code)]
-
 mod agent;
 mod card;
 mod cards;
@@ -19,6 +16,7 @@ mod game;
 mod ids;
 mod journal;
 mod knowledge;
+pub mod position;
 mod scribe;
 mod setup;
 mod trace;
@@ -45,10 +43,17 @@ pub use journal::{
     EffectEnd, EffectState, Gauge, PileProps, Spot, Step, TokenAt, TokenKind, TurnKind, TurnLimits,
     Verb, table_note,
 };
-pub use knowledge::{CardCount, GroupView, Knowledge, KnownCards, UncertainCards, ZoneKnowledge};
+pub use knowledge::{
+    CardCount, GroupView, Knowledge, KnowledgeGroup, KnownCards, UncertainCards, ZoneKnowledge,
+};
+pub use position::{
+    BasePosition, ExtraTurnPosition, LastingSpec, PilePosition, PlacedCards, PlacedPlayer,
+    PlayerMeta, PlayerPosition, PlayerZones, Position, PositionError, PositionTemplate,
+    SampledCards,
+};
 pub use setup::{
-    ANY_SLOT_KIND, DEFAULT_SLOTS, DealRules, GameConfig, KINGDOM_PILES, LandscapeSlot, SLOT_KINDS,
-    SetupError,
+    ANY_SLOT_KIND, DEFAULT_SLOTS, DealRules, FeaturedPool, GameConfig, KINGDOM_PILES,
+    LandscapeSlot, SLOT_KINDS, SetupError,
 };
 pub use trace::Trace;
 pub use trigger::{Occasion, Trigger};

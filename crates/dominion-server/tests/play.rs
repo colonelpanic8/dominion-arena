@@ -38,6 +38,67 @@ async fn game(client: &Client, turns: u32) -> Reply {
 }
 
 #[tokio::test]
+async fn new_game_and_deal_kingdom_take_a_preset_and_its_overrides() {
+    let (a, _b, stop) = server().await;
+    let arcana: Vec<String> = dominion_server::presets::Preset::find("Arcana Preview")
+        .unwrap()
+        .cards()
+        .iter()
+        .map(|c| c.name().to_string())
+        .collect();
+    let featured = |cards: &Value| {
+        (cards.as_array().unwrap().iter())
+            .filter(|c| arcana.iter().any(|a| a == c.as_str().unwrap()))
+            .count()
+    };
+    let preset = json!({"preset": "Arcana Preview"});
+    let created = call(
+        &a,
+        "new_game",
+        json!({"sets":["Base"], "seed":9, "featured":preset}),
+    )
+    .await;
+    assert!(created.ok, "{}", created.text);
+    assert_eq!(
+        featured(&created.json.unwrap()["view"]["game"]["kingdom"]),
+        3
+    );
+
+    let dealt = call(
+        &a,
+        "deal_kingdom",
+        json!({"players":2, "sets":["Base"], "seed":9, "featured":preset}),
+    )
+    .await;
+    assert!(dealt.ok, "{}", dealt.text);
+    let dealt = dealt.json.unwrap();
+    assert_eq!(
+        (featured(&dealt["kingdom"]), featured(&dealt["landscapes"])),
+        (3, 1)
+    );
+    let fewer = call(
+        &a,
+        "deal_kingdom",
+        json!({"players":2, "sets":["Base"], "seed":9,
+               "featured":{"preset":"Arcana Preview", "kingdom":5, "landscapes":0}}),
+    )
+    .await
+    .json
+    .unwrap();
+    assert_eq!(
+        (featured(&fewer["kingdom"]), featured(&fewer["landscapes"])),
+        (5, 0)
+    );
+    let unknown = call(&a, "new_game", json!({"featured":{"preset":"Nope"}})).await;
+    assert!(
+        !unknown.ok && unknown.text.contains("no featured-pool preset"),
+        "{}",
+        unknown.text
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
 async fn shared_startup_preserves_seat_secrets_and_legacy_tools() {
     let (a, b, stop) = server().await;
     let empty = call(&a, "state", json!({})).await;
@@ -175,6 +236,47 @@ async fn shared_step_rejects_stale_illegal_and_mismatched_choices_without_mutati
             .as_array()
             .unwrap()
             .is_empty()
+    );
+    a.close().await;
+    b.close().await;
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn mixed_step_returns_the_current_seat_after_every_accepted_answer() {
+    let (a, b, stop) = server().await;
+    let created = game(&a, 4).await.json.unwrap();
+    let d = &created["view"]["decision"];
+    let copper = d["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["action"] == "play" && o["card"] == "Copper")
+        .unwrap();
+    let reply = call(
+        &a,
+        "step",
+        json!({
+            "decision":d["id"], "indices":[copper["index"]], "expect":["Copper"],
+            "then":[{"action":"treasure","card":"Copper"},{"action":"buy","card":"Estate"}],
+            "timeout_s":0
+        }),
+    )
+    .await;
+    assert!(
+        reply.ok
+            && reply
+                .text
+                .contains("Play Copper → Play Copper → Buy Estate"),
+        "{}",
+        reply.text
+    );
+    let value = reply.json.unwrap();
+    assert!(value["batch"]["stopped"].is_null());
+    assert_eq!(value["batch"]["decisions"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        value["view"],
+        call(&a, "view", json!({})).await.json.unwrap()
     );
     a.close().await;
     b.close().await;

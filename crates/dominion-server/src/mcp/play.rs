@@ -55,8 +55,173 @@ pub struct AsideParams {
     /// What the answer offers to tell the model playing the seat; a person decides
     /// whether it is sent.
     pub suggest: Option<String>,
+    /// Wait for an open question with id greater than `after`.
+    pub after: Option<u32>,
+    /// Also wake up as soon as the seat has more than `after_prompt` prompts.
+    pub after_prompt: Option<usize>,
     /// Seconds to wait for a question with no answer (default 45, capped at 600).
     pub timeout_s: Option<u64>,
+}
+
+// Flat object schema (no anyOf/oneOf/const) so every MCP client—including Gemini/Antigravity,
+// which strips union item schemas down to `{}`—exposes all action tags and fields cleanly.
+impl schemars::JsonSchema for FollowUp {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("FollowUp")
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "play",
+                        "treasure",
+                        "buy",
+                        "buy-landscape",
+                        "spend-coffers",
+                        "spend-villager",
+                        "pay-debt",
+                        "end-phase",
+                        "discard",
+                        "trash",
+                        "topdeck",
+                        "gain",
+                        "mode",
+                        "choose"
+                    ],
+                    "description": "Follow-up decision kind: play/treasure/buy/buy-landscape/gain take card; discard/trash/topdeck take cards; spend-coffers/pay-debt take value; end-phase takes phase; mode takes labels; choose takes prompt and labels; spend-villager takes no extra fields."
+                },
+                "card": {
+                    "type": ["string", "null"],
+                    "description": "Exact card or landscape name (for play, treasure, buy, buy-landscape, gain); null or omit otherwise."
+                },
+                "cards": {
+                    "type": ["array", "null"],
+                    "items": { "type": "string" },
+                    "description": "Exact card names from hand in order, top first; repeat names for copies (for discard, trash, topdeck); null or omit otherwise."
+                },
+                "value": {
+                    "type": ["integer", "null"],
+                    "minimum": 0,
+                    "description": "Amount to spend or pay (for spend-coffers, pay-debt); null or omit otherwise."
+                },
+                "phase": {
+                    "type": ["string", "null"],
+                    "description": "Phase to end: action, buy, or night (for end-phase); null or omit otherwise."
+                },
+                "labels": {
+                    "type": ["array", "null"],
+                    "items": { "type": "string" },
+                    "description": "Exact full option labels (for mode, choose); null or omit otherwise."
+                },
+                "prompt": {
+                    "type": ["string", "null"],
+                    "description": "Exact full decision prompt (for choose); null or omit otherwise."
+                }
+            }
+        })
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum FollowUp {
+    Play {
+        card: String,
+    },
+    Treasure {
+        card: String,
+    },
+    Buy {
+        card: String,
+    },
+    BuyLandscape {
+        card: String,
+    },
+    SpendCoffers {
+        value: u32,
+    },
+    SpendVillager {},
+    PayDebt {
+        value: u32,
+    },
+    EndPhase {
+        phase: String,
+    },
+    Discard {
+        cards: Vec<String>,
+    },
+    Trash {
+        cards: Vec<String>,
+    },
+    Topdeck {
+        cards: Vec<String>,
+    },
+    Gain {
+        card: String,
+    },
+    Mode {
+        labels: Vec<String>,
+    },
+    /// Other card decisions only. Match the full prompt and full option labels exactly.
+    Choose {
+        prompt: String,
+        labels: Vec<String>,
+    },
+}
+
+// Flat object schemas sometimes cause models to send unused optional keys as `null`.
+// Drop `null`-valued keys before strict tagged deserialization; non-null wrong keys still fail.
+impl<'de> Deserialize<'de> for FollowUp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+        enum Raw {
+            Play { card: String },
+            Treasure { card: String },
+            Buy { card: String },
+            BuyLandscape { card: String },
+            SpendCoffers { value: u32 },
+            SpendVillager {},
+            PayDebt { value: u32 },
+            EndPhase { phase: String },
+            Discard { cards: Vec<String> },
+            Trash { cards: Vec<String> },
+            Topdeck { cards: Vec<String> },
+            Gain { card: String },
+            Mode { labels: Vec<String> },
+            Choose { prompt: String, labels: Vec<String> },
+        }
+        let mut map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        map.retain(|_, v| !v.is_null());
+        let raw: Raw = serde_json::from_value(serde_json::Value::Object(map))
+            .map_err(serde::de::Error::custom)?;
+        Ok(match raw {
+            Raw::Play { card } => Self::Play { card },
+            Raw::Treasure { card } => Self::Treasure { card },
+            Raw::Buy { card } => Self::Buy { card },
+            Raw::BuyLandscape { card } => Self::BuyLandscape { card },
+            Raw::SpendCoffers { value } => Self::SpendCoffers { value },
+            Raw::SpendVillager {} => Self::SpendVillager {},
+            Raw::PayDebt { value } => Self::PayDebt { value },
+            Raw::EndPhase { phase } => Self::EndPhase { phase },
+            Raw::Discard { cards } => Self::Discard { cards },
+            Raw::Trash { cards } => Self::Trash { cards },
+            Raw::Topdeck { cards } => Self::Topdeck { cards },
+            Raw::Gain { card } => Self::Gain { card },
+            Raw::Mode { labels } => Self::Mode { labels },
+            Raw::Choose { prompt, labels } => Self::Choose { prompt, labels },
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -69,6 +234,23 @@ pub struct StepParams {
     pub name: Option<String>,
     /// Give each selected option's label or card, in index order, to detect mistakes.
     pub expect: Option<Vec<String>>,
+    /// In a game with Ways: "none" or a Way's name, answering in advance the "play it as
+    /// itself, or use a Way" question for the first card (and its replays) only.
+    pub way: Option<String>,
+    /// Extra Actions already in hand, in order. Put only the first play in indices
+    /// and expect. For Village then Smithy use expect=["Village"], then_play=["Smithy"].
+    /// Check Actions left. Omit if draws could change your plan. Completed plays stand.
+    #[schemars(length(max = 6))]
+    pub then_play: Option<Vec<String>>,
+    /// Up to six explicit next decisions on your turn, instead of then_play.
+    /// Examples: after Remodel [{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}];
+    /// Buy phase after playing a Copper [{"action":"treasure","card":"Copper"},{"action":"buy","card":"Silver"}].
+    /// Card effects must come from the last play/buy or current source. Select from hand
+    /// in order (top first), repeat names for copies. Use full labels for modes.
+    /// play is for Actions, treasure for Treasures. end-phase requires action, buy or night.
+    /// Stops at a mismatch. Completed answers stand. Never queue choices that depend on draws.
+    #[schemars(length(max = 6))]
+    pub then: Option<Vec<FollowUp>>,
     pub timeout_s: Option<u64>,
     /// Why this answer, in at most 40 words, when it buys, gains, trashes or otherwise
     /// changes your deck for good, passes up a buy, or picks between branches: what the
@@ -228,6 +410,9 @@ pub struct NewGameParams {
     pub colonies: Option<bool>,
     pub shelters: Option<bool>,
     pub watchable: Option<bool>,
+    /// Cards the random kingdom features: `kingdom` of its piles and `landscapes` of its
+    /// landscapes are dealt from `cards` (names of cards or sets) first.
+    pub featured: Option<dominion_protocol::lobby::FeaturedPool>,
 }
 
 #[derive(Default)]
@@ -550,7 +735,20 @@ pub(crate) const GAMEPLAY_INSTRUCTION: &str =
     "GAMEPLAY INSTRUCTION from the person directing this seat:";
 
 /// What heads something said to a seat's model by the person holding the seat.
-const QUESTION: &str = "FROM THE PERSON PLAYING THIS SEAT:";
+pub(crate) const QUESTION: &str = "FROM THE PERSON PLAYING THIS SEAT:";
+
+pub(crate) fn format_prompts(prompts: &[String], advising: bool) -> String {
+    let heading = if advising {
+        QUESTION
+    } else {
+        GAMEPLAY_INSTRUCTION
+    };
+    prompts
+        .iter()
+        .map(|prompt| format!("{heading}\n{prompt}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 /// What a seat's model is told while a person holds the seat.
 const ADVISING: &str = "ADVISING: a person holds this seat and answers its decisions; you answer \
                         nothing. No note is wanted now: call wait (timeout_s 300).";
@@ -569,6 +767,11 @@ pub(crate) const CLOCK_CUES_META: &str = "dominion.arena/clockCues";
 /// position is wanted with its next step. For a harness that keeps what its model says.
 pub(crate) const NOTE_CUES_META: &str = "dominion.arena/noteCues";
 
+/// Request metadata telling the server how many prompts the runner has already delivered
+/// directly to the model (e.g. via a mid-turn steer), so the server neither repeats them
+/// nor rejects the steered call.
+pub(crate) const PROMPTS_SEEN_META: &str = "dominion.arena/promptsSeen";
+
 pub(crate) fn show_note_cues(meta: &rmcp::model::RequestMetaObject) -> bool {
     meta.get(NOTE_CUES_META)
         .and_then(serde_json::Value::as_bool)
@@ -581,10 +784,51 @@ pub(crate) fn show_clock_cues(meta: &rmcp::model::RequestMetaObject) -> bool {
         == Some(true)
 }
 
+pub(crate) fn prompts_seen(meta: &rmcp::model::RequestMetaObject) -> Option<usize> {
+    meta.get(PROMPTS_SEEN_META)
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+}
+
 /// Urgent low-time threshold (milliseconds of bank + free time remaining).
 pub(crate) const LOW_TIME_MS: u64 = 15_000;
 /// Fast-play clock-pressure threshold (milliseconds of bank + free time remaining).
 pub(crate) const CLOCK_PRESSURE_MS: u64 = 60_000;
+
+/// Whether the observing seat's own clock is credibly running at or below `LOW_TIME_MS`.
+pub(crate) fn is_low_time(
+    view: &AgentView,
+    clock: Option<&ClockView>,
+    clock_info: Option<&ClockInfo>,
+) -> bool {
+    if !view.game.running {
+        return false;
+    }
+    let Some(seat) = view.seat else {
+        return false;
+    };
+    if view
+        .decision
+        .as_ref()
+        .is_none_or(|d| d.player.is_some_and(|p| p != seat))
+    {
+        return false;
+    }
+    if clock_info.is_some_and(|info| info.status != ClockStatus::Available) {
+        return false;
+    }
+    let Some(clock) = clock else {
+        return false;
+    };
+    if clock.running != Some(seat) {
+        return false;
+    }
+    let Some(&left) = clock.left.get(usize::from(seat)) else {
+        return false;
+    };
+    let free = clock.free.get(usize::from(seat)).copied().unwrap_or(0);
+    left.saturating_add(free) <= LOW_TIME_MS
+}
 
 /// One-line urgency cue placed immediately before `DECISION` when the observing seat's
 /// own clock is credibly running and low.
@@ -632,6 +876,49 @@ pub(crate) fn clock_cue(
 }
 
 impl Presentation {
+    /// Returns prompts not yet shown to `seat` in this session (accounting for `seen_meta`
+    /// delivered directly by the runner) and advances `prompt_count`. Returns empty for a
+    /// session that has never observed `seat` unless `seen_meta` is provided.
+    pub(crate) fn take_unseen_prompts(
+        &mut self,
+        seat: &crate::hub::Seat,
+        prompts: &[String],
+        seen_meta: Option<usize>,
+    ) -> Vec<String> {
+        if self.seat.as_ref() == Some(seat) {
+            if let Some(seen) = seen_meta {
+                self.prompt_count = self.prompt_count.max(seen);
+            }
+            if prompts.len() > self.prompt_count {
+                let fresh = prompts[self.prompt_count..].to_vec();
+                self.prompt_count = prompts.len();
+                return fresh;
+            }
+            return vec![];
+        }
+        if let Some(seen) = seen_meta
+            && prompts.len() > seen
+        {
+            self.prompt_count = prompts.len();
+            return prompts[seen..].to_vec();
+        }
+        vec![]
+    }
+
+    /// How many prompts this session has shown `seat`, if it has observed `seat` (or
+    /// `seen_meta` says how many the runner already delivered).
+    pub(crate) fn seen_prompt_count(
+        &self,
+        seat: &crate::hub::Seat,
+        seen_meta: Option<usize>,
+    ) -> Option<usize> {
+        if self.seat.as_ref() == Some(seat) {
+            Some(seen_meta.map_or(self.prompt_count, |s| self.prompt_count.max(s)))
+        } else {
+            seen_meta
+        }
+    }
+
     /// Takes note of what an answer just given said of the seat's plan and position,
     /// `turn` being the seat's own turn if it answered in one.
     pub fn noted(&mut self, plan: bool, read: bool, turn: Option<u32>) {
@@ -642,12 +929,24 @@ impl Presentation {
         }
     }
 
+    #[cfg(test)]
     pub fn render(
         &mut self,
         seat: &crate::hub::Seat,
         observation: &crate::hub::PlayObservation,
         full: bool,
         clock_cues: bool,
+    ) -> (String, Vec<GlossaryEntry>) {
+        self.render_with_seen(seat, observation, full, clock_cues, None)
+    }
+
+    pub fn render_with_seen(
+        &mut self,
+        seat: &crate::hub::Seat,
+        observation: &crate::hub::PlayObservation,
+        full: bool,
+        clock_cues: bool,
+        seen_meta: Option<usize>,
     ) -> (String, Vec<GlossaryEntry>) {
         let crate::hub::PlayObservation {
             view,
@@ -680,6 +979,9 @@ impl Presentation {
             self.previous = None;
             self.last_log = None;
             self.undos = undos;
+        }
+        if let Some(seen) = seen_meta {
+            self.prompt_count = self.prompt_count.max(seen);
         }
         let full = full || self.previous.is_none();
         let note = note.as_ref().map(|n| format!("{n}\n")).unwrap_or_default();
@@ -1242,6 +1544,9 @@ mod tests {
                 indices: Some(vec![option.index.into()]),
                 name: None,
                 expect: Some(vec![expected]),
+                way: None,
+                then_play: None,
+                then: None,
                 timeout_s: None,
                 why: None,
                 plan: None,

@@ -42,8 +42,13 @@ impl GameSource for OfficialRecords {
         Venue::Official
     }
 
-    fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>> {
-        let records = self.db.games(Venue::Official, user, before, limit)?;
+    fn page(
+        &self,
+        user: Option<&str>,
+        cursor: &super::history::Cursor,
+        limit: usize,
+    ) -> Result<Vec<PastGame>> {
+        let records = self.db.games(Venue::Official, user, cursor, limit)?;
         let games = records.into_iter().map(|r| {
             let mut game = past_game(r, Venue::Official, &|name| recall(&self.db, name));
             game.official_id = game
@@ -93,6 +98,13 @@ impl Arena {
                 if let Some(job) = job.filter(|j| &j.game_id == game) {
                     entry.played_by = Some((game.clone(), job.agent, job.options));
                 }
+                if let Some(g) = info.game.as_mut() {
+                    g.started = entry
+                        .started
+                        .as_ref()
+                        .filter(|(s, _)| s == game)
+                        .map(|(_, at)| *at);
+                }
             }
             info.agent = None;
             let changed = entry.info != info;
@@ -123,7 +135,10 @@ impl Arena {
         };
         if let (Some((game, started, agent, owner)), Some(result)) = (finished, result) {
             match self.record_official(&game, result, started, agent, &owner, shared) {
-                Ok(true) => self.bump(),
+                Ok(true) => {
+                    self.invalidate_stats();
+                    self.bump();
+                }
                 Ok(false) => {}
                 Err(e) => eprintln!("dominion: recording an official game: {e}"),
             }
@@ -134,6 +149,17 @@ impl Arena {
     /// call counts.
     pub fn set_official_replays(&self, replayable: Replayable) {
         let _ = self.official_replays.set(replayable);
+    }
+
+    /// Lets the MCP tools read dominion.games' leaderboards and the hosted accounts'
+    /// ratings. Only the first call counts.
+    pub fn set_official_ratings(&self, ratings: crate::online::Ratings) {
+        let _ = self.official_ratings.set(ratings);
+    }
+
+    /// None when no official account is hosted.
+    pub fn official_ratings(&self) -> Option<&crate::online::Ratings> {
+        self.official_ratings.get()
     }
 
     /// Gives each recorded dominion.games game whose ending was never read from its
@@ -158,6 +184,7 @@ impl Arena {
             explained += 1;
         }
         if explained > 0 {
+            self.invalidate_stats();
             self.bump();
         }
         Ok(explained)
@@ -276,12 +303,14 @@ impl Arena {
                 started: started.unwrap_or(ended),
                 ended,
                 source: Source::Official,
+                series: None,
                 rated: game.rated,
                 voided: None,
                 reason: result.reason.clone().unwrap_or_default(),
                 kingdom: game.kingdom.clone(),
                 landscapes: game.landscapes.clone(),
                 others: game.others.clone(),
+                featured: None,
                 emptied: game.emptied.clone(),
                 players,
                 seed: None,
@@ -323,6 +352,7 @@ mod tests {
             others: vec!["Colony".into()],
             emptied: vec![],
             levels: vec![Some(41.25), None],
+            started: None,
         };
         let mut info = OfficialAccount {
             id: "main".into(),
@@ -334,7 +364,13 @@ mod tests {
             game: Some(game),
         };
         arena.set_official(info.clone(), None, Default::default());
-        assert_eq!(arena.lobby(None).official, [info.clone()]);
+        let listed = arena.lobby(None).official;
+        assert_eq!(listed.len(), 1);
+        let started = listed[0].game.as_ref().and_then(|g| g.started);
+        assert!(started.is_some());
+        let mut expected = info.clone();
+        expected.game.as_mut().unwrap().started = started;
+        assert_eq!(listed, [expected]);
 
         info.game.as_mut().unwrap().running = false;
         let player = |index: u8, name: &str, rank: u32| ResultPlayer {
@@ -407,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn official_player_keeps_recent_levels_by_player_count() {
+    fn official_player_keeps_every_level_by_player_count() {
         let arena = Arena::open(Arc::new(Hub::default()), Default::default()).unwrap();
         let add_game = |id: u64, started: u64, names: &[&str], level| {
             let game = OfficialGame {
@@ -447,8 +483,8 @@ mod tests {
         assert_eq!(profile.recorded_levels.len(), 2);
         let two = &profile.recorded_levels[0];
         assert_eq!(two.players, 2);
-        assert_eq!(two.points.len(), 30);
-        assert!(two.points.iter().map(|p| p.started).eq(3..=32));
+        assert_eq!(two.points.len(), 32);
+        assert!(two.points.iter().map(|p| p.started).eq(1..=32));
         assert_eq!(two.points.last().unwrap().level, 62.0);
         let three = &profile.recorded_levels[1];
         assert_eq!(three.players, 3);

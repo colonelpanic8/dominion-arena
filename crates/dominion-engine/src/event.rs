@@ -24,7 +24,8 @@ pub enum TrashedFrom {
 }
 
 /// Whether `replayed` is the log `saved` was, where `saved` may come from a build that
-/// kept less: a trash's source is compared only where it was saved.
+/// kept less: a trash's source, and a turn's number and extra turn, are compared only
+/// where they were saved.
 pub fn logs_agree(saved: &[Event], replayed: &[Event]) -> bool {
     saved.len() == replayed.len()
         && saved.iter().zip(replayed).all(|(s, r)| match (s, r) {
@@ -38,6 +39,17 @@ pub fn logs_agree(saved: &[Event], replayed: &[Event]) -> bool {
                     player: p, card: c, ..
                 },
             ) => player == p && card == c,
+            (
+                Event::TurnStart {
+                    player,
+                    turn,
+                    number: 0,
+                    extra: None,
+                },
+                Event::TurnStart {
+                    player: p, turn: t, ..
+                },
+            ) => player == p && turn == t,
             _ => s == r,
         })
 }
@@ -48,7 +60,16 @@ pub fn logs_agree(saved: &[Event], replayed: &[Event]) -> bool {
 pub enum Event {
     TurnStart {
         player: PlayerId,
+        /// Which of the player's turns it is, every kind counted.
         turn: u32,
+        /// The turn as dominion.games numbers it: the player's regular turns so far, so
+        /// an extra or Fleet turn has the number of the turn before it. 0 in a log saved
+        /// before it was kept.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        number: u32,
+        /// The card that gave it, for an extra turn or a turn of Fleet's round.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra: Option<Card>,
     },
     /// `player` skipped the turn they would have taken next (Lich): the extra turn from
     /// `extra`, if it was one.
@@ -301,4 +322,8 @@ pub enum Marker {
     MinusCoin,
     /// The Journey token; `on` is face up.
     Journey,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }

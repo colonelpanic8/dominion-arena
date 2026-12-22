@@ -1,6 +1,7 @@
 use dominion_agent::Answer;
 use dominion_protocol::lobby::UndoRule;
 use dominion_server::hub::{self, Hub, HubError, Meta, NewGame, Seat};
+use dominion_web::game::state::GameState;
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
@@ -93,6 +94,79 @@ fn games_survive_a_restart() {
     advance(&hub, &seats, 10);
     assert_ne!(views(&hub, &seats), before);
     assert_eq!(hub.create(&new_game(None)).unwrap().game_id, "g2");
+}
+
+#[test]
+fn a_reconnecting_viewer_sees_changes_across_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut page = GameState::default();
+    let tokens = {
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let (tokens, seats) = create(&hub, None);
+        advance(&hub, &seats, 5);
+        page.apply(hub.seat_view(&seats[0], Some(0)).unwrap());
+        tokens
+    };
+    for _ in 0..2 {
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats: Vec<_> = tokens.iter().map(|t| hub.find(t).unwrap()).collect();
+        let feed = hub.subscribe("g1").unwrap();
+        let first = *feed.version.borrow();
+        let held = page.version;
+        advance(&hub, &seats, 1);
+        let changed = *feed.version.borrow();
+        page.apply(hub.seat_view(&seats[0], Some(page.log_from())).unwrap());
+        assert_eq!(
+            page.version, changed,
+            "reconnected at {first} with {held} held"
+        );
+        assert!(first > held);
+        assert_eq!(changed, first + 1);
+    }
+}
+
+#[test]
+fn the_last_live_version_range_precedes_the_archive_and_never_wraps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tokens = {
+        let (hub, _) = Hub::open(dir, KEEP).unwrap();
+        create(&hub, None).0
+    };
+    let epoch = dir.join(".game-epoch.json");
+    std::fs::write(&epoch, ((1_u64 << 21) - 3).to_string()).unwrap();
+    {
+        let (hub, _) = Hub::open(dir, KEEP).unwrap();
+        let seat = hub.find(&tokens[0]).unwrap();
+        let first = hub.version(&seat.game).unwrap();
+        hub.retire(&seat.game).unwrap();
+        let archived = hub.version(&seat.game).unwrap();
+        assert!(first + u64::from(u32::MAX) < archived);
+        assert!(archived < 1 << 53);
+    }
+    let last = std::fs::read(&epoch).unwrap();
+    assert!(Hub::open(dir, KEEP).is_err());
+    assert_eq!(std::fs::read(&epoch).unwrap(), last);
+}
+
+#[test]
+fn a_reply_delayed_across_restart_cannot_replace_a_newer_view() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut page = GameState::default();
+    let (token, delayed) = {
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let (tokens, seats) = create(&hub, None);
+        page.apply(hub.seat_view(&seats[0], Some(0)).unwrap());
+        advance(&hub, &seats, 1);
+        (tokens[0].clone(), hub.seat_view(&seats[0], None).unwrap())
+    };
+    let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+    let seat = hub.find(&token).unwrap();
+    hub.resign(&seat, "resigned").unwrap();
+    page.apply(hub.seat_view(&seat, Some(0)).unwrap());
+    assert!(!page.view.as_ref().unwrap().game.running);
+    page.apply(delayed);
+    assert!(!page.view.unwrap().game.running);
 }
 
 #[test]

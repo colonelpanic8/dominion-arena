@@ -241,12 +241,14 @@ fn main() {
             format!("Card::{id}")
         };
         let mut relations = String::from("CardRelations {");
-        let heirloom = related["heirloom"]
-            .as_str()
-            .map(|name| format!("Some({})", card_ref(name)))
-            .unwrap_or_else(|| "None".into());
-        write!(relations, "heirloom: {heirloom},").unwrap();
-        for key in ["piles", "artifacts", "trash", "states"] {
+        for key in ["heirloom", "study"] {
+            let value = related[key]
+                .as_str()
+                .map(|name| format!("Some({})", card_ref(name)))
+                .unwrap_or_else(|| "None".into());
+            write!(relations, "{key}: {value},").unwrap();
+        }
+        for key in ["piles", "artifacts", "trash", "states", "starting"] {
             let values = related[key]
                 .as_array()
                 .into_iter()

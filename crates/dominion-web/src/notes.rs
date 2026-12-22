@@ -10,6 +10,7 @@ use dominion_protocol::transcript::{
     EvaluationStatus, TranscriptEntry, TranscriptKind as Kind, TranscriptPage,
 };
 use futures_util::StreamExt;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +162,9 @@ impl Said {
 struct Seat {
     /// What the model has written since its last move, by block.
     messages: Vec<(String, String)>,
+    /// The full reply before the first move, even when that move has its own why.
+    opening: Option<String>,
+    first_move: Option<usize>,
     /// The notes of the move being made.
     saying: Said,
     /// The last move's, waiting for a log line.
@@ -171,6 +175,22 @@ struct Seat {
     /// after the last the seat was shown. A seat hears of its turn's last move only
     /// once it is asked again, a turn of every other player's later.
     waiting: Vec<Note>,
+}
+
+impl Seat {
+    fn opening_move(&self) -> bool {
+        self.first_move.is_none() && self.moved.is_none()
+    }
+
+    fn written(&self) -> Option<String> {
+        let blocks: Vec<_> = self
+            .messages
+            .iter()
+            .map(|(_, text)| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect();
+        (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +244,8 @@ pub struct Notes {
     pub evaluations: Vec<AnalystReport>,
     pub next: u64,
     seats: BTreeMap<u8, Seat>,
+    /// Indices into `notes`, grouped by log `seq` for O(log N) range queries.
+    by_seq: BTreeMap<usize, Vec<usize>>,
 }
 
 fn put(text: &mut Option<String>, more: &str, append: bool) {
@@ -241,7 +263,28 @@ fn shortened(text: &str) -> String {
     }
 }
 
+/// Lookups and automatic treasure plays can come in the middle of a player's opening.
+pub fn preliminary(action: &str, has_notes: bool) -> bool {
+    action.starts_with("Look up ")
+        || (!has_notes && matches!(action, "Play Treasures" | "Autoplay Treasures"))
+}
+
 impl Notes {
+    /// Read the notes out of a full transcript without copying prompts and tool output.
+    pub fn merge_transcript(&mut self, page: &TranscriptPage) {
+        for entry in &page.entries {
+            let a = &entry.activity;
+            if entry.sequence > self.next
+                && (Kind::FOR_NOTES.contains(&a.kind)
+                    || (matches!(a.kind, Kind::Result | Kind::Observation)
+                        && legacy_report(&a.text).is_some()))
+            {
+                self.read(entry.clone());
+            }
+        }
+        self.next = self.next.max(page.next);
+    }
+
     /// Reads on: `page` follows what was merged before, and what was is skipped.
     pub fn merge(&mut self, page: TranscriptPage) {
         for entry in page.entries {
@@ -337,19 +380,20 @@ impl Notes {
             Kind::Action => {
                 // Looking a card up is no move, and what was written before the
                 // Treasures were played is about the buy after them.
-                let treasures = matches!(a.text.as_str(), "Play Treasures" | "Autoplay Treasures");
-                let passing =
-                    a.text.starts_with("Look up ") || (treasures && seat.saying.is_empty());
-                if passing {
+                if preliminary(&a.text, !seat.saying.is_empty()) {
                     return;
                 }
                 let mut said = std::mem::take(&mut seat.saying);
-                let written: Vec<&str> = (seat.messages.iter())
-                    .map(|(_, text)| text.trim())
-                    .filter(|text| !text.is_empty())
-                    .collect();
-                if said.why.is_none() && !written.is_empty() {
-                    said.prose = Some(shortened(&written.join("\n\n")));
+                let first = seat.opening_move();
+                if (first || said.why.is_none())
+                    && let Some(text) = seat.written()
+                {
+                    if said.why.is_none() {
+                        said.prose = Some(shortened(&text));
+                    }
+                    if first {
+                        seat.opening = Some(text);
+                    }
                 }
                 seat.messages.clear();
                 // A move refused made no log line: what it said of the plan and the
@@ -370,11 +414,27 @@ impl Notes {
                 };
                 seat.seen = seat.seen.max(Some(seq));
                 if let Some(said) = seat.moved.take() {
+                    seat.first_move.get_or_insert(seq);
                     seat.waiting.clear();
+                    let start = self.notes.len();
                     self.notes.extend(said.notes(at, &agent, seq));
+                    self.by_seq
+                        .entry(seq)
+                        .or_default()
+                        .extend(start..self.notes.len());
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The player's opening remarks, including a reply still being written live.
+    pub fn opening_reply(&self, seat: u8) -> Option<Cow<'_, str>> {
+        let seat = self.seats.get(&seat)?;
+        if seat.opening_move() {
+            seat.written().map(Cow::Owned)
+        } else {
+            seat.opening.as_deref().map(Cow::Borrowed)
         }
     }
 
@@ -423,6 +483,10 @@ impl Notes {
     pub fn before(&self, end: usize) -> Notes {
         let mut notes = self.clone();
         notes.notes.retain(|n| n.seq < end);
+        notes.by_seq.clear();
+        for (idx, n) in notes.notes.iter().enumerate() {
+            notes.by_seq.entry(n.seq).or_default().push(idx);
+        }
         notes
             .evaluations
             .retain(|n| n.arrived <= end && n.initial != EvaluationStatus::Writing);
@@ -430,16 +494,40 @@ impl Notes {
             n.changed = n.changed.filter(|(at, _)| *at <= end);
         }
         for seat in notes.seats.values_mut() {
+            seat.messages.clear();
             seat.waiting.retain(|n| n.seq <= end);
+            if seat
+                .first_move
+                .map_or(seat.waiting.is_empty(), |seq| seq >= end)
+            {
+                seat.opening = None;
+            }
         }
         notes
     }
 
     /// The notes placed at log entries `from..until`.
     pub fn within(&self, from: usize, until: usize) -> Vec<Note> {
-        (self.all().filter(|n| (from..until).contains(&n.seq)))
-            .cloned()
-            .collect()
+        if from >= until {
+            return vec![];
+        }
+        let mut indices: Vec<usize> = self
+            .by_seq
+            .range(from..until)
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        if indices.len() > 1 {
+            indices.sort_unstable();
+        }
+        let mut out: Vec<Note> = indices.into_iter().map(|i| self.notes[i].clone()).collect();
+        for seat in self.seats.values() {
+            for note in &seat.waiting {
+                if (from..until).contains(&note.seq) {
+                    out.push(note.clone());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -458,22 +546,17 @@ pub struct Turns(Vec<Turn>);
 impl Turns {
     pub fn of(log: &[LogEntry]) -> Turns {
         let turn = |e: &LogEntry| {
-            let number = e.text.rsplit(' ').next()?.trim_end_matches('.');
             Some(Turn {
                 seq: e.seq,
                 player: e.player,
-                number: number.parse().ok()?,
+                number: e.turn_number()?,
             })
         };
-        Turns(
-            (log.iter().filter(|e| e.kind == "turn-start"))
-                .filter_map(turn)
-                .collect(),
-        )
+        Turns(log.iter().filter_map(turn).collect())
     }
 
     fn index(&self, seq: usize) -> Option<usize> {
-        self.0.iter().rposition(|t| t.seq <= seq)
+        self.0.partition_point(|t| t.seq <= seq).checked_sub(1)
     }
 
     /// The turn a log entry was made in, as "turn 5" or, in another player's, "P2's turn 5".
@@ -487,8 +570,10 @@ impl Turns {
 
     /// How many turns `seat` has started since log entry `seq`.
     pub fn since(&self, seq: usize, seat: u8) -> usize {
-        (self.0.iter())
-            .filter(|t| t.seq > seq && t.player == Some(seat))
+        let start = self.0.partition_point(|t| t.seq <= seq);
+        self.0[start..]
+            .iter()
+            .filter(|t| t.player == Some(seat))
             .count()
     }
 
@@ -517,6 +602,7 @@ impl Turns {
 /// without one, or one the viewer may not read, has none.
 pub fn use_notes(game: Memo<Option<String>>) -> Signal<Notes> {
     let mut notes = use_signal(Notes::default);
+    let mut cursor = use_signal(|| 0);
     let mut loaded = use_signal(|| None::<String>);
     let account = crate::account::use_account();
     use_resource(move || {
@@ -524,6 +610,7 @@ pub fn use_notes(game: Memo<Option<String>>) -> Signal<Notes> {
         let game = game();
         async move {
             if loaded.peek().as_ref() != game.as_ref() {
+                cursor.set(0);
                 notes.set(Notes::default());
                 loaded.set(game.clone());
             }
@@ -533,10 +620,11 @@ pub fn use_notes(game: Memo<Option<String>>) -> Signal<Notes> {
                 .map(|s| s.token.clone());
             let refresh = |game: String, token: Option<String>| async move {
                 loop {
-                    let after = notes.peek().next;
+                    let after = *cursor.peek();
                     let page = api::transcript_notes(&game, token.as_deref(), after).await?;
                     let more = page.more;
-                    if !page.entries.is_empty() || page.next > after {
+                    cursor.set(page.next);
+                    if !page.entries.is_empty() {
                         notes.write().merge(page);
                     }
                     if !more {
@@ -580,7 +668,9 @@ mod tests {
                     seat,
                     agent: format!("Agent {seat}"),
                     activity: TranscriptInput {
+                        usage: Default::default(),
                         evaluation: None,
+                        batch: None,
                         attempt: "attempt".into(),
                         offset: sequence,
                         time: sequence,
@@ -819,6 +909,48 @@ mod tests {
             [(0.875, Some(Standing::SlightlyAhead), "Buy Gold ($6)")]
         );
         assert!(Notes::default().standings(&turns).is_empty());
+    }
+
+    #[test]
+    fn opening_replies_survive_explicit_move_notes_and_respect_the_replay_cursor() {
+        let long = "A".repeat(PROSE_CHARS + 1);
+        let all = page(&[
+            (0, Kind::Message, "m1", "draft", true),
+            (0, Kind::Message, "m1", "Open ", false),
+            (0, Kind::Message, "m1", "Silver.", true),
+            (0, Kind::Action, "lookup", "Look up Smithy", false),
+            (0, Kind::Action, "treasures", "Play Treasures", false),
+            (0, Kind::Game, "game/1", "Ada plays 3 Coppers", false),
+            (0, Kind::Message, "m2", &long, false),
+            (0, Kind::Why, "why", "For payload.", false),
+            (0, Kind::Action, "a1", "Buy Silver ($3)", false),
+            (0, Kind::Game, "game/2", "Ada buys a Silver", false),
+            (1, Kind::Action, "a2", "Buy Silver ($3)", false),
+            (1, Kind::Game, "game/3", "Bo buys a Silver", false),
+            (1, Kind::Message, "m3", "Later reply", false),
+            (1, Kind::Action, "a3", "Buy Gold ($6)", false),
+            (0, Kind::Message, "m4", "Changed my mind", false),
+            (0, Kind::Action, "a4", "Buy Gold ($6)", false),
+        ]);
+        let mut notes = Notes::default();
+        let mut start = all.clone();
+        start.entries.truncate(7);
+        start.next = 7;
+        notes.merge(start);
+        let expected = format!("Open Silver.\n\n{long}");
+        assert_eq!(notes.opening_reply(0).as_deref(), Some(expected.as_str()));
+        assert_eq!(notes.before(2).opening_reply(0), None);
+        notes.merge(all);
+        assert_eq!(
+            notes.of(0, NoteKind::Why).next().unwrap().text,
+            "For payload."
+        );
+        assert_eq!(notes.before(2).opening_reply(0), None);
+        assert_eq!(
+            notes.before(3).opening_reply(0).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(notes.opening_reply(1), None);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use dominion_protocol::lobby::{
 };
 use rand::seq::SliceRandom;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) struct Entry {
@@ -79,15 +80,19 @@ impl State {
         self.matched.len() != before
     }
 
-    /// Takes a group that can play together out of the queue, the longest waiting first.
-    fn take_group(&mut self) -> Option<Vec<Entry>> {
-        for first in 0..self.queue.len() {
+    /// Claim the searches in place. Cancelling one while the game is being set up
+    /// hides the result and a failed start never puts a cancelled entry back.
+    fn claim_group(&mut self) -> Option<Vec<Arc<Entry>>> {
+        let available = |i: usize| !self.launching.contains(&self.queue[i].user);
+        for first in (0..self.queue.len()).filter(|&i| available(i)) {
             let mut sizes = self.queue[first].request.players.clone();
             sizes.sort_unstable();
             for size in sizes {
                 let mut group = vec![first];
                 let mut others: Vec<usize> = (0..self.queue.len())
-                    .filter(|&i| i != first && self.queue[i].request.players.contains(&size))
+                    .filter(|&i| {
+                        i != first && available(i) && self.queue[i].request.players.contains(&size)
+                    })
                     .collect();
                 let rating = self.queue[first].rating;
                 others.sort_by(|&a, &b| {
@@ -98,7 +103,10 @@ impl State {
                     if group.len() == usize::from(size) {
                         break;
                     }
-                    let with = group.iter().chain([&other]).map(|&i| &self.queue[i]);
+                    let with = group
+                        .iter()
+                        .chain([&other])
+                        .map(|&i| self.queue[i].as_ref());
                     if group
                         .iter()
                         .all(|&g| fits(&self.queue[g], &self.queue[other]))
@@ -108,12 +116,39 @@ impl State {
                     }
                 }
                 if group.len() == usize::from(size) {
-                    group.sort_unstable();
-                    return Some(group.iter().rev().map(|&i| self.queue.remove(i)).collect());
+                    let entries: Vec<_> = group.iter().map(|&i| self.queue[i].clone()).collect();
+                    self.launching
+                        .extend(entries.iter().map(|e| e.user.clone()));
+                    return Some(entries);
                 }
             }
         }
         None
+    }
+
+    fn claim_house_match(&mut self, entry: &Arc<Entry>) -> bool {
+        self.queue.iter().any(|e| Arc::ptr_eq(e, entry))
+            && self.launching.insert(entry.user.clone())
+    }
+
+    fn finish_match(&mut self, group: &[Arc<Entry>], game: Option<&str>) {
+        for entry in group {
+            self.launching.remove(&entry.user);
+            if let Some(game) = game
+                && let Some(at) = self.queue.iter().position(|e| Arc::ptr_eq(e, entry))
+            {
+                self.queue.remove(at);
+                self.matched.insert(
+                    entry.user.clone(),
+                    Matched {
+                        game: game.into(),
+                        request: entry.request.clone(),
+                        since: entry.since,
+                        at: Instant::now(),
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -126,9 +161,6 @@ impl Arena {
         request.players.dedup();
         if request.players.is_empty() || request.players.iter().any(|n| !(2..=6).contains(n)) {
             return bad("`players` lists the player counts you accept, each 2 to 6");
-        }
-        if self.hub.in_timed_game(&ident.user) {
-            return conflict("finish or resign the game you are in first");
         }
         let user = self.user(&ident.user)?;
         if request.options != Default::default() && request.agent.is_none() {
@@ -149,6 +181,9 @@ impl Arena {
             request.agent = Some(agent.name.clone());
         }
         let mut state = lock(&self.state);
+        if state.launching.contains(&user.id) || self.hub.in_timed_game(&user.id) {
+            return conflict("finish or resign the game you are in first");
+        }
         state.leave_all(&self.db, &user.id);
         state.touch(&user.id);
         let entry = Entry {
@@ -161,7 +196,7 @@ impl Arena {
             request,
             since: now_ms(),
         };
-        state.queue.push(entry);
+        state.queue.push(Arc::new(entry));
         drop(state);
         self.run_matching();
         self.bump();
@@ -188,31 +223,17 @@ impl Arena {
     /// against the server's agents for each search of agents left that may have one.
     pub(super) fn run_matching(&self) {
         loop {
-            let Some(mut group) = lock(&self.state).take_group() else {
+            let Some(mut group) = lock(&self.state).claim_group() else {
                 break;
             };
             group.shuffle(&mut rand::rng());
-            match self.start_match(&group, None) {
-                Ok(game) => {
-                    let mut state = lock(&self.state);
-                    for e in group {
-                        let matched = Matched {
-                            game: game.clone(),
-                            request: e.request,
-                            since: e.since,
-                            at: Instant::now(),
-                        };
-                        state.matched.insert(e.user, matched);
-                    }
-                    drop(state);
-                    self.bump();
-                }
-                Err(e) => {
-                    eprintln!("dominion: starting a matched game: {e}");
-                    lock(&self.state).queue.extend(group);
-                    return;
-                }
+            let started = self.start_match(&group, None);
+            lock(&self.state).finish_match(&group, started.as_deref().ok());
+            if let Err(e) = started {
+                eprintln!("dominion: starting a matched game: {e}");
+                return;
             }
+            self.bump();
         }
         self.match_house();
     }
@@ -220,7 +241,7 @@ impl Arena {
     /// Pairs the searches of agents that the server's agents may answer, each with the
     /// agent it asks for, else the one closest in rating: two players, by an account that
     /// may seat them (a person, or an agent over MCP or a bot's key) within its day's agent
-    /// seats and games at once, while the runner has room. Searches that may not have one
+    /// seats and games at once. Searches that may not have one
     /// go on waiting for other agents.
     fn match_house(&self) {
         // With no agent's account made yet, a search for any of them gets the default one.
@@ -247,7 +268,8 @@ impl Arena {
                 let state = lock(&self.state);
                 let agents = state.house.agents().to_vec();
                 state.queue.iter().find_map(|e| {
-                    if tried.contains(&e.user)
+                    if state.launching.contains(&e.user)
+                        || tried.contains(&e.user)
                         || e.guest
                         || e.request.opponents != Opponents::Agents
                         || !e.request.players.contains(&2)
@@ -266,23 +288,19 @@ impl Arena {
                             (x - e.rating).abs().total_cmp(&(y - e.rating).abs())
                         }),
                     };
-                    pick.map(|(agent, rating)| (e.user.clone(), agent, rating))
+                    pick.map(|(agent, rating)| (e.clone(), agent, rating))
                 })
             };
-            let Some((user, agent, rating)) = found else {
+            let Some((entry, agent, rating)) = found else {
                 return;
             };
-            tried.push(user.clone());
-            let Ok(reservation) = self.reserve(&user, 1) else {
+            tried.push(entry.user.clone());
+            let Ok(reservation) = self.reserve(&entry.user, 1) else {
                 continue;
             };
-            let entry = {
-                let mut state = lock(&self.state);
-                let Some(at) = state.queue.iter().position(|e| e.user == user) else {
-                    continue;
-                };
-                state.queue.remove(at)
-            };
+            if !lock(&self.state).claim_house_match(&entry) {
+                continue;
+            }
             let house = Entry {
                 user: agent.user.clone(),
                 owner: agent.user.clone(),
@@ -293,39 +311,23 @@ impl Arena {
                 since: now_ms(),
                 excluded: BTreeSet::new(),
             };
-            let mut group = vec![entry, house];
+            let mut group = [entry.clone(), Arc::new(house)];
             group.shuffle(&mut rand::rng());
-            match self.start_match(&group, Some((&user, &agent.user))) {
-                Ok(game) => {
-                    reservation.keep();
-                    let mut state = lock(&self.state);
-                    for e in group.into_iter().filter(|e| e.user == user) {
-                        let matched = Matched {
-                            game: game.clone(),
-                            request: e.request,
-                            since: e.since,
-                            at: Instant::now(),
-                        };
-                        state.matched.insert(e.user, matched);
-                    }
-                    drop(state);
-                    self.bump();
-                }
-                Err(e) => {
-                    eprintln!("dominion: starting a game against {}: {e}", agent.name);
-                    let mut state = lock(&self.state);
-                    state
-                        .queue
-                        .extend(group.into_iter().filter(|e| e.user == user));
-                }
+            let started = self.start_match(&group, Some((&entry.user, &agent.user)));
+            lock(&self.state).finish_match(&[entry], started.as_deref().ok());
+            match started {
+                Ok(_) => reservation.keep(),
+                Err(e) => eprintln!("dominion: starting a game against {}: {e}", agent.name),
             }
         }
     }
 
-    fn start_match(&self, group: &[Entry], house: Option<(&str, &str)>) -> Result<String> {
+    fn start_match(&self, group: &[Arc<Entry>], house: Option<(&str, &str)>) -> Result<String> {
         let request = DealRequest {
             players: group.len() as u8,
-            banned: excluded(group).into_iter().collect(),
+            banned: excluded(group.iter().map(Arc::as_ref))
+                .into_iter()
+                .collect(),
             ..DealRequest::default()
         };
         let (config, _) = hub::deal_config(&request)?;
@@ -360,5 +362,54 @@ impl Arena {
             ..Meta::default()
         };
         Ok(self.hub.host(config, names, meta)?.game_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::{Error, Settings, tests::player};
+
+    #[test]
+    fn a_claimed_search_cannot_be_matched_twice_or_revived_after_cancel() {
+        let settings = Settings {
+            max_games: 0,
+            ..Settings::default()
+        };
+        let arena = Arena::open(Default::default(), settings).unwrap();
+        let ada = player(&arena, "Ada");
+        let bo = player(&arena, "Bo");
+        for result in [None, Some("g1")] {
+            arena.search(&ada, &MatchRequest::default()).unwrap();
+            arena.search(&bo, &MatchRequest::default()).unwrap();
+            let group = lock(&arena.state).claim_group().unwrap();
+            assert!(lock(&arena.state).claim_group().is_none());
+            assert!(matches!(
+                arena.search(&ada, &MatchRequest::default()),
+                Err(Error::Conflict(_))
+            ));
+            arena.cancel_search(&ada);
+            lock(&arena.state).finish_match(&group, result);
+            assert!(arena.queue_status(&ada).is_none());
+            let other = arena.queue_status(&bo).unwrap();
+            assert_eq!(other.game_id.as_deref(), result);
+            arena.cancel_search(&bo);
+        }
+    }
+
+    #[test]
+    fn an_agent_selected_for_a_replaced_search_cannot_take_the_new_one() {
+        let arena = Arena::open(Default::default(), Settings::default()).unwrap();
+        let ada = player(&arena, "Ada");
+        let mut request = MatchRequest {
+            opponents: Opponents::Agents,
+            ..MatchRequest::default()
+        };
+        arena.search(&ada, &request).unwrap();
+        let picked = lock(&arena.state).queue[0].clone();
+        request.opponents = Opponents::Humans;
+        arena.search(&ada, &request).unwrap();
+        assert!(!lock(&arena.state).claim_house_match(&picked));
+        assert_eq!(arena.queue_status(&ada).unwrap().request, request);
     }
 }

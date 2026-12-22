@@ -1,13 +1,16 @@
 //! The games a server hosts, and the seat tokens that let a client act for a seat.
 
 mod model;
+mod persistence;
+use persistence::{check_reconstructed, check_stream, load, stop_stream};
+pub(crate) use persistence::{recorded_state, stream_state};
 
 use crate::steps::Runner;
 use crate::store::Store;
 use dominion_agent::recording::{self, Encoding};
 use dominion_agent::{AgentView, Answer, AnswerError, Answered, Table, WayChoice};
 use dominion_engine::{
-    Card, DealRules, Game, GameConfig, LandscapeSlot, PlayerId, SLOT_KINDS, Set,
+    Card, DEFAULT_SLOTS, DealRules, Game, GameConfig, LandscapeSlot, PlayerId, SLOT_KINDS, Set,
 };
 pub use dominion_protocol::api::{
     Created, DealRequest, Dealt, GameSummary, NewGame, SeatToken, SeatView,
@@ -15,8 +18,8 @@ pub use dominion_protocol::api::{
 use dominion_protocol::api::{Progress, Replay, ReplayTurn, SeatProgress, UndoRequest, UndoState};
 use dominion_protocol::events::History;
 use dominion_protocol::lobby::{
-    AgentAttempt, AgentRun, AgentSetup, Clock, ClockInfo, ClockStatus, ClockView, GameMeta, MyGame,
-    RatingInfo, SeatAgent, Source, UndoRule, UserRef,
+    AgentAttempt, AgentRun, AgentSetup, Clock, ClockInfo, ClockStatus, ClockView, FeaturedPool,
+    GameMeta, MyGame, RatingInfo, SeatAgent, Source, UndoRule, UserRef,
 };
 use dominion_protocol::view::GameInfo;
 use rand::Rng;
@@ -37,6 +40,16 @@ use tokio::sync::watch;
 pub struct Stepped {
     pub log: Vec<String>,
     pub stopped: Option<(String, String)>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ActivityError {
+    #[error("snapshot missing")]
+    Missing,
+    #[error("reading snapshot: {0}")]
+    Read(std::io::Error),
+    #[error("invalid snapshot: {0}")]
+    Invalid(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +77,8 @@ pub enum HubError {
     /// The change couldn't be saved, so it wasn't made: the game is as it was.
     #[error("the game couldn't be saved ({0}); nothing was changed. Try again")]
     Unsaved(String),
+    #[error("game {0} changed but durability is uncertain. Refetch the game before continuing")]
+    Indeterminate(String),
 }
 
 /// What a caught panic said.
@@ -99,6 +114,9 @@ pub struct Meta {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub model_controls: Vec<crate::model_control::ModelControl>,
     pub source: Source,
+    /// The series it is a game of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<dominion_protocol::series::SeriesGame>,
     /// Per seat: the id of the account playing it.
     pub owners: Vec<Option<String>>,
     pub rated: bool,
@@ -141,6 +159,27 @@ pub struct Meta {
     pub debriefs: Vec<Option<String>>,
     /// Per seat: what played it for one of the server's agents, as its runner reported.
     pub runs: Vec<Option<AgentRun>>,
+}
+
+impl Meta {
+    fn uses_agents(&self) -> bool {
+        self.agents.contains(&true) || self.model_controls.iter().any(|c| c.attached.is_some())
+    }
+
+    /// Each account that created, joined or sponsored a seat in this game.
+    fn participants(&self) -> impl Iterator<Item = &String> {
+        self.host
+            .iter()
+            .chain(self.owners.iter().chain(&self.seated_by).flatten())
+    }
+
+    fn agent_participants(&self) -> Vec<String> {
+        if self.uses_agents() {
+            self.participants().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 /// The most of an agent's error kept with its game.
@@ -266,6 +305,8 @@ pub struct Report {
     pub names: Vec<String>,
     /// Per seat: the account playing it.
     pub users: Vec<Option<UserRef>>,
+    /// Per seat: the server's agent playing it, if one is.
+    pub agents: Vec<Option<SeatAgent>>,
     pub config: GameConfig,
     pub result: Option<dominion_protocol::view::GameResult>,
     /// Once it is over, per seat: every card the player owns, by name.
@@ -285,8 +326,12 @@ pub struct Ended {
     pub info: GameInfo,
     /// What it was set up with besides its Kingdom piles and landscapes.
     pub setup: Vec<String>,
+    /// The pool its kingdom featured.
+    pub featured: Option<FeaturedPool>,
     /// The Supply piles empty when it ended.
     pub emptied: Vec<String>,
+    /// Per-seat activity extracted from the game log for advanced statistics.
+    pub activity: Option<crate::stats::GameActivity>,
 }
 
 /// When the deciding seat of a timed game forfeits. Zero is never.
@@ -398,8 +443,27 @@ const AWAY_GRACE_MS: u64 = 30_000;
 /// A seat counts as connected this long after its last call.
 const CONNECTED_MS: u64 = 20_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Running,
+    Finished,
+    Archived,
+}
+
+impl Status {
+    fn of(table: &Table) -> Self {
+        if table.is_over() {
+            Self::Finished
+        } else {
+            Self::Running
+        }
+    }
+}
+
 struct Hosted {
     table: Mutex<Table>,
+    /// Set under the table lock until the published snapshot is durable.
+    pending_sync: AtomicBool,
     tokens: Vec<String>,
     /// Locked after `table`, never before.
     meta: Mutex<Meta>,
@@ -420,6 +484,8 @@ struct Hosted {
     since: AtomicU64,
     /// When the game last changed.
     changed: AtomicU64,
+    /// Changed under the table lock. The index can read it without taking that lock.
+    status: Mutex<Status>,
     /// Bumped after every answer, for waiters.
     version: watch::Sender<u64>,
     /// Bumped after every chat message.
@@ -500,6 +566,18 @@ impl std::fmt::Display for Unfit {
 }
 
 impl Hosted {
+    fn status(&self) -> Status {
+        *lock(&self.status)
+    }
+
+    /// A writer can have looked up the game before it was retired.
+    fn writable(&self, table: &Table) -> Result<(), HubError> {
+        if self.status() == Status::Archived {
+            return Err(HubError::UnknownGame(table.id().into()));
+        }
+        self.require_durable(table)
+    }
+
     /// Which of seat `seat`'s two its caller is. A seat nobody shares is its model's: the
     /// caller plays it unless someone takes it over.
     fn party(&self, seat: &Seat) -> crate::model_control::Party {
@@ -556,12 +634,21 @@ impl Hosted {
     }
 
     /// `stream` as [`stream_state`] found it for `table`.
-    fn new(table: Table, tokens: Vec<String>, meta: Meta, changed: u64, stream: Stream) -> Hosted {
+    fn new(
+        table: Table,
+        tokens: Vec<String>,
+        meta: Meta,
+        changed: u64,
+        stream: Stream,
+        version: u64,
+    ) -> Hosted {
         let now = now_ms();
         let seats = tokens.len();
         let built = matches!(stream, Stream::Reconstructed(..)).then(|| table.history());
+        let status = Status::of(&table);
         Hosted {
             table: Mutex::new(table),
+            pending_sync: AtomicBool::new(false),
             meta: Mutex::new(meta),
             undo: Mutex::new(Undoing {
                 request: None,
@@ -575,16 +662,24 @@ impl Hosted {
             told: Mutex::new((vec![true; seats], 0)),
             since: AtomicU64::new(now),
             changed: AtomicU64::new(changed),
+            status: Mutex::new(status),
             tokens,
-            version: watch::channel(0).0,
-            chat: watch::channel(0).0,
-            transcript: watch::channel(0).0,
+            version: watch::channel(version).0,
+            chat: watch::channel(version).0,
+            transcript: watch::channel(version).0,
             stream: Mutex::new(StreamFile {
                 at: stream,
                 failures: 0,
                 built,
             }),
         }
+    }
+
+    fn require_durable(&self, table: &Table) -> Result<(), HubError> {
+        if self.pending_sync.load(Ordering::Acquire) {
+            return Err(HubError::Indeterminate(table.id().into()));
+        }
+        Ok(())
     }
 
     /// Whether the model attached to seat `i` holds it: it is then who plays the seat.
@@ -613,6 +708,11 @@ impl Hosted {
     /// The game's clock as it stands at `now`.
     fn clock(&self, meta: &Meta, now: u64) -> Option<(Clock, ClockView)> {
         let clock = meta.clock.as_ref()?;
+        if self.pending_sync.load(Ordering::Acquire) {
+            let mut view = clock.view(0);
+            view.running = None;
+            return Some((clock.rule, view));
+        }
         let elapsed = now.saturating_sub(self.since.load(Ordering::Relaxed));
         Some((clock.rule, clock.view(elapsed)))
     }
@@ -629,6 +729,9 @@ impl Hosted {
 
     /// When `deciding` forfeits unless it answers.
     fn forfeit_at(&self, deciding: PlayerId, timing: Timing) -> Option<u64> {
+        if self.pending_sync.load(Ordering::Acquire) {
+            return None;
+        }
         let since = self.since.load(Ordering::Relaxed);
         let slow = (!timing.decision.is_zero()).then(|| since + timing.decision.as_millis() as u64);
         let seat = deciding.index();
@@ -651,21 +754,6 @@ pub struct Seat {
     pub seat: PlayerId,
     /// Claimed with the token of the model attached to the seat, not the seat's own.
     pub model: bool,
-}
-
-#[derive(Serialize)]
-struct SavedRef<'a> {
-    table: &'a Table,
-    tokens: &'a [String],
-    meta: &'a Meta,
-}
-
-#[derive(Deserialize)]
-struct Saved {
-    table: Table,
-    tokens: Vec<String>,
-    #[serde(default)]
-    meta: SavedMeta,
 }
 
 #[derive(Default, Deserialize)]
@@ -715,6 +803,9 @@ pub struct Loaded {
 #[derive(Default)]
 struct Index {
     games: BTreeMap<String, Arc<Hosted>>,
+    /// Games claiming capacity, with the accounts to charge for agent play.
+    starting: HashMap<String, Vec<String>>,
+    agent_limits: Vec<AgentGroup>,
     seats: HashMap<String, Seat>,
     /// The seats each account plays.
     owned: HashMap<String, Vec<Seat>>,
@@ -722,7 +813,75 @@ struct Index {
     next: u64,
 }
 
+/// An account and its bots share a limit on concurrent games with agents.
+pub(crate) struct AgentGroup {
+    pub users: HashSet<String>,
+    pub limit: u32,
+}
+
+enum Admission<'a> {
+    New,
+    Reopen(&'a str),
+    Attach(&'a str),
+}
+
+struct GameSlot<'a> {
+    index: &'a Mutex<Index>,
+    id: String,
+}
+
+impl Drop for GameSlot<'_> {
+    fn drop(&mut self) {
+        lock(self.index).starting.remove(&self.id);
+    }
+}
+
 impl Index {
+    fn running(&self) -> impl Iterator<Item = &Arc<Hosted>> {
+        self.games
+            .values()
+            .filter(|g| g.status() == Status::Running)
+    }
+
+    /// A slot and its published game overlap until the caller returns.
+    fn unreserved_running(&self) -> impl Iterator<Item = (&String, &Arc<Hosted>)> {
+        self.games
+            .iter()
+            .filter(|(id, g)| !self.starting.contains_key(*id) && g.status() == Status::Running)
+    }
+
+    fn check_agent_limits(&self, players: &[String], existing: Option<&str>) -> Result<(), String> {
+        for group in &self.agent_limits {
+            let counted = |user: &String| group.users.contains(user);
+            if !players.iter().any(counted) {
+                continue;
+            }
+            let starting = self
+                .starting
+                .values()
+                .filter(|p| p.iter().any(counted))
+                .count();
+            let running = self
+                .unreserved_running()
+                .filter(|(id, game)| {
+                    if Some(id.as_str()) == existing {
+                        return false;
+                    }
+                    let meta = lock(&game.meta);
+                    meta.uses_agents() && meta.participants().any(counted)
+                })
+                .count();
+            if starting + running >= group.limit as usize {
+                return Err(format!(
+                    "this account may have {} with the server's agents at once; \
+                     finish the one running first",
+                    dominion_engine::amount(group.limit, "game", "games"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn insert(&mut self, id: &str, hosted: Hosted) {
         for (i, token) in hosted.tokens.iter().enumerate() {
             let seat = Seat {
@@ -773,6 +932,7 @@ type OnEnd = Box<dyn Fn(Ended) + Send + Sync>;
 type Users = Box<dyn Fn(&[Option<String>]) -> Vec<Option<UserRef>> + Send + Sync>;
 type Ratings = Box<dyn Fn(&[Option<String>]) -> Vec<Option<RatingInfo>> + Send + Sync>;
 type Announce = Box<dyn Fn(&str, &str) + Send + Sync>;
+type CompleteAgents = Box<dyn Fn(Vec<&mut SeatAgent>) + Send + Sync>;
 
 /// How many games read from `expired/` are kept loaded.
 const ARCHIVE_CACHE: usize = 16;
@@ -800,6 +960,8 @@ pub struct Hub {
     ratings: OnceLock<Ratings>,
     /// Says a line in a game's chat (its id, the line), called with no lock held.
     announce: OnceLock<Announce>,
+    /// Enriches seat agents with model metadata, called with no lock held.
+    complete_agents: OnceLock<CompleteAgents>,
     /// What new games' event streams are written in.
     encoding: Mutex<Encoding>,
     /// Whether new games are recorded (where games are saved).
@@ -819,6 +981,7 @@ impl Default for Hub {
             users: OnceLock::new(),
             ratings: OnceLock::new(),
             announce: OnceLock::new(),
+            complete_agents: OnceLock::new(),
             encoding: Mutex::default(),
             record: AtomicBool::new(true),
         }
@@ -890,7 +1053,7 @@ fn card(name: &str, what: &str, want: impl Fn(Card) -> bool) -> Result<Card, Hub
 }
 
 /// The sets a random kingdom can be dealt from: the ones with Kingdom cards.
-fn dealable_sets() -> Vec<Set> {
+pub(crate) fn dealable_sets() -> Vec<Set> {
     let with_kingdom: BTreeSet<Set> = Card::ALL
         .iter()
         .filter(|c| c.def().kingdom && !c.def().removed)
@@ -960,6 +1123,18 @@ pub fn brief(req: &NewGame, meta: &mut Meta) -> Result<(), HubError> {
 
 pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
     let seed = req.seed.unwrap_or_else(|| rand::rng().random());
+    if req.featured.is_some() {
+        let (config, _) = deal_config(&DealRequest {
+            players: req.players,
+            sets: req.sets.clone(),
+            kingdom: req.kingdom.clone(),
+            landscapes: req.landscapes.clone(),
+            featured: req.featured.clone(),
+            seed: Some(seed),
+            ..DealRequest::default()
+        })?;
+        return finish_config(req, config);
+    }
     let sets: Vec<Set> = req.sets.iter().map(|n| set(n)).collect::<Result<_, _>>()?;
     let kingdom: Vec<Card> = req
         .kingdom
@@ -975,7 +1150,7 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
         .iter()
         .map(|n| card(n, "landscape", |c| c.kind().is_landscape()))
         .collect::<Result<_, _>>()?;
-    let mut config = if kingdom.is_empty() {
+    let config = if kingdom.is_empty() {
         let sets = if sets.is_empty() {
             dealable_sets()
         } else {
@@ -996,6 +1171,11 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
         config.landscapes = landscapes;
         config
     };
+    finish_config(req, config)
+}
+
+/// `config` with `req`'s rules besides its kingdom.
+fn finish_config(req: &NewGame, mut config: GameConfig) -> Result<GameConfig, HubError> {
     config.turn_limit = req.turn_limit;
     config.colonies = req.colonies;
     config.shelters = req.shelters;
@@ -1007,6 +1187,9 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
             .collect::<Result<_, _>>()?;
         config.setup_choices.insert(by, chosen);
     }
+    config.opening = (req.opening.as_ref())
+        .map(|cards| cards.iter().map(|n| card(n, "card", |_| true)).collect())
+        .transpose()?;
     Ok(config)
 }
 
@@ -1051,15 +1234,82 @@ pub fn deal_config(req: &DealRequest) -> Result<(GameConfig, u64), HubError> {
         sets: sets(&req.sets)?,
         kingdom: cards(&req.kingdom, "Kingdom pile", |c| c.def().kingdom)?,
         from_sets: sets(&req.from_sets)?,
+        removed_from: sets(&req.removed_from)?,
         landscapes: cards(&req.landscapes, "landscape", |c| c.kind().is_landscape())?,
         slots,
         banned: cards(&req.banned, "card", |_| true)?,
+        featured: req.featured.as_ref().map(featured_pool).transpose()?,
     };
     if rules.sets.is_empty() {
         rules.sets = dealable_sets();
     }
+    if let Some(featured) = &rules.featured {
+        let slots = rules.slots.as_ref().map_or(DEFAULT_SLOTS.len(), Vec::len);
+        if usize::from(featured.landscapes) > slots {
+            return Err(bad(format!(
+                "the deal has {slots} landscape slots, too few to deal {} from the featured pool",
+                featured.landscapes
+            )));
+        }
+    }
     let config = GameConfig::deal(req.players, &rules, seed);
     Ok((config, seed))
+}
+
+/// A featured pool by its preset's, cards' and sets' names.
+pub(crate) fn featured_pool(
+    pool: &FeaturedPool,
+) -> Result<dominion_engine::FeaturedPool, HubError> {
+    let preset = match &pool.preset {
+        Some(name) => Some(crate::presets::Preset::find(name).ok_or_else(|| {
+            let names: Vec<&str> = crate::presets::PRESETS.iter().map(|p| p.name).collect();
+            bad(format!(
+                "{name:?} is no featured-pool preset; the presets are {}",
+                names.join(", ")
+            ))
+        })?),
+        None => None,
+    };
+    let mut cards: Vec<Card> = preset.map(|p| p.cards()).unwrap_or_default();
+    for name in &pool.cards {
+        let named: Vec<Card> = match Card::from_name(name) {
+            Some(card) => vec![card],
+            None => dominion_engine::FeaturedPool::of_set(set(name).map_err(|_| {
+                bad(format!(
+                    "{name:?} is not a card or set a featured pool can hold"
+                ))
+            })?)
+            .collect(),
+        };
+        for card in named {
+            if !cards.contains(&card) {
+                cards.push(card);
+            }
+        }
+    }
+    let pool = dominion_engine::FeaturedPool {
+        cards,
+        kingdom: (pool.kingdom)
+            .or(preset.map(|p| p.kingdom))
+            .unwrap_or(FeaturedPool::KINGDOM),
+        landscapes: (pool.landscapes)
+            .or(preset.map(|p| p.landscapes))
+            .unwrap_or(FeaturedPool::LANDSCAPES),
+        preset: preset.map(|p| p.name.to_string()),
+    };
+    pool.check().map_err(|e| bad(e.to_string()))?;
+    Ok(pool)
+}
+
+/// The pool `config` was dealt around, as the protocol names it: every card, with the
+/// preset's name kept beside them.
+pub(crate) fn featured_names(config: &GameConfig) -> Option<FeaturedPool> {
+    config.featured.as_ref().map(|f| FeaturedPool {
+        preset: f.preset.clone(),
+        cards: f.cards.iter().map(|c| c.name().to_string()).collect(),
+        kingdom: Some(f.kingdom),
+        landscapes: Some(f.landscapes),
+    })
 }
 
 /// The kingdom `req`'s rules deal, checked by setting a game up with it.
@@ -1132,151 +1382,13 @@ pub(crate) fn names(req: &NewGame) -> Result<Vec<String>, HubError> {
     Ok(names)
 }
 
-fn token() -> String {
+pub(crate) fn token() -> String {
     format!("{:032x}", rand::rng().random::<u128>())
 }
 
 /// The number in a game id (`g<number>`).
 fn id_number(id: &str) -> Option<u64> {
     id.strip_prefix('g')?.parse().ok()
-}
-
-fn load(path: &Path, stem: &str) -> Result<(Table, Vec<String>, Meta), String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let saved: Saved = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let saved = (saved.table, saved.tokens, saved.meta.into_meta());
-    let (table, tokens, mut meta) = saved;
-    if table.id() != stem {
-        return Err(format!("holds game {}, not {stem}", table.id()));
-    }
-    let seats = table.names().len();
-    if tokens.len() != seats {
-        return Err(format!(
-            "has {} seat tokens for {seats} seats",
-            tokens.len()
-        ));
-    }
-    meta.owners.resize(seats, None);
-    meta.agents.resize(seats, false);
-    Ok((table, tokens, meta))
-}
-
-/// Where game `table`'s stream stands on disk in state directory `dir` (or its
-/// `expired/`), checked against the table.
-///
-/// The stream is kept in step with the table's snapshot by [`Hub::commit`]: whenever the
-/// server stopped, the stream's first [`Table::written`] events are the table's, and
-/// anything after them is cut off by the next write. A stream whose header says it was
-/// `reconstructed` is no recording's: it is checked as a whole ([`check_reconstructed`])
-/// whatever the table's recording says, and never written to.
-pub(crate) fn stream_state(dir: &Path, table: &Table) -> Result<Stream, StreamError> {
-    let file = crate::store::stream_file(dir, table.id());
-    if let Some((path, encoding)) = &file {
-        let at = |e: String| format!("{}: {e}", path.display());
-        let bytes = fs::read(path).map_err(|e| StreamError::Reconstructed(at(e.to_string())))?;
-        if recording::read(*encoding, &bytes, Some(0))
-            .is_ok_and(|r| r.header.reconstructed.is_some())
-        {
-            return check_reconstructed(*encoding, &bytes, table)
-                .map(|()| Stream::Reconstructed(*encoding, bytes.len() as u64))
-                .map_err(|e| match e {
-                    Unfit::Stale(e) => StreamError::Stale(at(e)),
-                    Unfit::Broken(e) => StreamError::Reconstructed(at(e)),
-                });
-        }
-    }
-    recorded_state(file, table).map_err(StreamError::Recorded)
-}
-
-/// [`stream_state`] of a stream the table recorded, in `file` if it has one.
-pub(crate) fn recorded_state(
-    file: Option<(PathBuf, Encoding)>,
-    table: &Table,
-) -> Result<Stream, String> {
-    if let Some(why) = table.recording_stopped() {
-        return Err(format!("its recording stopped: {why}"));
-    }
-    let Some(written) = table.written() else {
-        return Ok(Stream::Off);
-    };
-    let Some((path, encoding)) = file else {
-        return match written {
-            0 => Ok(Stream::New),
-            _ => Err(format!("its event stream, of {written} events, is missing")),
-        };
-    };
-    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let read = recording::read(encoding, &bytes, Some(written as usize))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if read.header.game.as_deref() != Some(table.id()) {
-        return Err(format!("{} is not its stream", path.display()));
-    }
-    let len = read.len_of(written as usize).ok_or_else(|| {
-        format!(
-            "{} holds {} of the {written} events written",
-            path.display(),
-            read.events.len()
-        )
-    })?;
-    // Its events and those still to write must be the stream the table recorded.
-    if !folds_to(read.events.iter().chain(table.unwritten()), table) {
-        return Err(format!(
-            "{}'s first {written} events are not the game's",
-            path.display()
-        ));
-    }
-    Ok(Stream::File(encoding, len as u64))
-}
-
-/// Whether `events` are a whole stream that folds to the table `table` recorded.
-fn folds_to<'a>(
-    events: impl Iterator<Item = &'a dominion_protocol::events::Event>,
-    table: &Table,
-) -> bool {
-    let mut folded = dominion_protocol::events::Table::default();
-    for event in events {
-        if folded.apply(event).is_err() {
-            return false;
-        }
-    }
-    table.recorded_table() == Some(&folded)
-}
-
-/// Stops recording `table`'s stream at load, for `why`, and marks its file, if any,
-/// incomplete. Its snapshot says so from its next change; until then loading it again
-/// finds the same.
-fn stop_stream(store: &Store, table: &mut Table, why: &str) {
-    table.stop_recording(why);
-    if let Err(e) = store.mark_incomplete(table.id()) {
-        eprintln!(
-            "dominion: marking game {}'s stream incomplete: {e}",
-            table.id()
-        );
-    }
-}
-
-/// The snapshot of `table`: when its recording state can't be written, without it (its
-/// recording stops), so that recording never keeps a game from being saved.
-fn snapshot(table: &mut Table, tokens: &[String], meta: &Meta) -> Result<Vec<u8>, String> {
-    let write = |table: &Table| {
-        serde_json::to_vec(&SavedRef {
-            table,
-            tokens,
-            meta,
-        })
-    };
-    match write(table) {
-        Ok(bytes) => Ok(bytes),
-        Err(e) if table.records() => {
-            eprintln!(
-                "dominion: game {}'s recording can't be saved, so it stops: {e}",
-                table.id()
-            );
-            table.stop_recording(format!("its recording can't be saved: {e}"));
-            write(table).map_err(|e| e.to_string())
-        }
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 fn result_summary(table: &Table, meta: &Meta, joined: Vec<bool>) -> GameSummary {
@@ -1304,25 +1416,31 @@ fn result_summary(table: &Table, meta: &Meta, joined: Vec<bool>) -> GameSummary 
         rated: meta.rated,
         watchable,
         users: vec![],
-        agents: (0..table.names().len())
-            .map(|i| match meta.runs.get(i) {
-                Some(Some(run)) => Some(SeatAgent::from(&run.setup)),
-                _ if meta.agents.get(i).copied().unwrap_or(false) => Some(SeatAgent {
-                    runner_strategy: meta
-                        .launch_options
-                        .get(i)
-                        .copied()
-                        .unwrap_or_default()
-                        .strategy,
-                    speed: meta.launch_options.get(i).and_then(|o| o.speed),
-                    agent: table.names()[i].clone(),
-                    ..SeatAgent::default()
-                }),
-                _ => None,
-            })
-            .collect(),
+        agents: seat_agents(table.names(), meta),
+        started: (meta.started > 0).then_some(meta.started),
         progress: progress(table, watchable),
     }
+}
+
+/// Per-seat server agent metadata known on the game itself.
+fn seat_agents(names: &[String], meta: &Meta) -> Vec<Option<SeatAgent>> {
+    (0..names.len())
+        .map(|i| match meta.runs.get(i) {
+            Some(Some(run)) => Some(SeatAgent::from(&run.setup)),
+            _ if meta.agents.get(i).copied().unwrap_or(false) => Some(SeatAgent {
+                runner_strategy: meta
+                    .launch_options
+                    .get(i)
+                    .copied()
+                    .unwrap_or_default()
+                    .strategy,
+                speed: meta.launch_options.get(i).and_then(|o| o.speed),
+                agent: names[i].clone(),
+                ..SeatAgent::default()
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Where `table`'s game stands while it runs; what each seat owns and would score only
@@ -1352,7 +1470,8 @@ fn progress(table: &Table, watchable: bool) -> Option<Progress> {
     };
     Some(Progress {
         player: t.player.0,
-        turn: g.player(t.player).turns_taken,
+        turn: g.player(t.player).turns_taken - g.player(t.player).extra_turns_taken,
+        extra: g.turn_given_by().map(|c| c.name().to_string()),
         phase: format!("{:?}", t.phase).to_lowercase(),
         seats,
     })
@@ -1374,6 +1493,7 @@ impl Hub {
         share: bool,
     ) -> io::Result<(Hub, Loaded)> {
         let mut store = Store::open(dir)?;
+        let version = store.next_game_version()?;
         if share {
             store.share_with_group()?;
         }
@@ -1465,7 +1585,10 @@ impl Hub {
                     Stream::Off
                 }
             };
-            index.insert(stem, Hosted::new(table, tokens, meta, changed, stream));
+            index.insert(
+                stem,
+                Hosted::new(table, tokens, meta, changed, stream, version),
+            );
         }
         loaded.games = index.games.len();
         let hub = Hub {
@@ -1511,6 +1634,22 @@ impl Hub {
         let _ = self.announce.set(Box::new(announce));
     }
 
+    pub fn set_agent_completer(
+        &self,
+        complete: impl Fn(Vec<&mut SeatAgent>) + Send + Sync + 'static,
+    ) {
+        let _ = self.complete_agents.set(Box::new(complete));
+    }
+
+    fn complete_agents<'a>(&self, agents: impl Iterator<Item = &'a mut Option<SeatAgent>>) {
+        let agents: Vec<_> = agents.flatten().collect();
+        if let Some(complete) = self.complete_agents.get()
+            && !agents.is_empty()
+        {
+            complete(agents);
+        }
+    }
+
     fn ratings(&self, owners: &[Option<String>]) -> Vec<Option<RatingInfo>> {
         match self.ratings.get() {
             Some(ratings) if owners.iter().any(Option::is_some) => ratings(owners),
@@ -1536,144 +1675,6 @@ impl Hub {
         self.record.store(record, Ordering::Relaxed);
     }
 
-    /// Commits a change to `game`, made with `table` locked: `next`, the table changed
-    /// (none: the same table), with `edit` made to its meta given the table it goes with.
-    ///
-    /// The snapshot is the commit: the change takes effect only once it is saved, and when
-    /// it can't be, nothing changes and the change is refused ([`HubError::Unsaved`]), so
-    /// a change is never acknowledged that a restart would lose. Then the events the table
-    /// recorded go to its stream ([`Hub::write_events`]).
-    fn commit(
-        &self,
-        game: &Hosted,
-        table: &mut Table,
-        next: Option<Table>,
-        edit: impl FnOnce(&mut Meta, &Table),
-    ) -> Result<(), HubError> {
-        self.commit_meta(game, table, next, edit, false)
-    }
-
-    /// [`Hub::commit`]; with `noted`, an edit to the meta that can't be saved is still made
-    /// in memory.
-    fn commit_meta(
-        &self,
-        game: &Hosted,
-        table: &mut Table,
-        mut next: Option<Table>,
-        edit: impl FnOnce(&mut Meta, &Table),
-        noted: bool,
-    ) -> Result<(), HubError> {
-        let mut meta = lock(&game.meta);
-        let mut edited = meta.clone();
-        let target = next.as_mut().unwrap_or(&mut *table);
-        edit(&mut edited, target);
-        if let Some(store) = &self.store {
-            let id = target.id().to_string();
-            let saved = snapshot(target, &game.tokens, &edited)
-                .and_then(|bytes| store.save_bytes(&id, &bytes).map_err(|e| e.to_string()));
-            if let Err(e) = saved {
-                eprintln!("dominion: saving game {id}: {e}");
-                if noted {
-                    *meta = edited;
-                }
-                return Err(HubError::Unsaved(e));
-            }
-        }
-        *meta = edited;
-        drop(meta);
-        if let Some(next) = next {
-            *table = next;
-        }
-        game.changed.store(now_ms(), Ordering::Relaxed);
-        self.write_events(game, table);
-        Ok(())
-    }
-
-    /// Writes the events `table` recorded since its last snapshot to its stream.
-    ///
-    /// The snapshot has gone first and carries those events ([`Table::unwritten`]); they
-    /// are marked written only once the stream holding them is synced. So however the
-    /// server stops, the stream on disk holds at least the events the last snapshot says
-    /// were written, and they are the snapshot's: [`stream_state`] cuts it back to them,
-    /// and the snapshot's unwritten events follow at the next write. After an undo the
-    /// table's unwritten events are its whole stream again, which replaces the file. A
-    /// write that fails is tried again with the next; after [`STREAM_FAILURES`] running,
-    /// or once the table's recording has stopped, the stream stops for good: the file is
-    /// marked incomplete and nothing more is written.
-    fn write_events(&self, game: &Hosted, table: &mut Table) {
-        let Some(store) = &self.store else {
-            table.mark_written();
-            return;
-        };
-        let mut stream = lock(&game.stream);
-        if let Stream::Reconstructed(..) = stream.at {
-            if stream.built.as_ref() == Some(&table.history()) {
-                return;
-            }
-            // Undone: the file is no longer the game's history. It is never written to;
-            // set aside, it leaves the game unrecorded, for a backfill to write afresh once
-            // the game is over again. Until it is, a restart finds it stale.
-            stream.at = Stream::Off;
-            stream.built = None;
-            if let Err(e) = store.mark_stale(table.id()) {
-                eprintln!(
-                    "dominion: setting game {}'s stale reconstructed stream aside: {e}",
-                    table.id()
-                );
-            }
-        }
-        if let Some(why) = table.recording_stopped() {
-            if stream.at != Stream::Off {
-                eprintln!("dominion: game {}'s recording stopped: {why}", table.id());
-                stream.at = Stream::Off;
-                if let Err(e) = store.mark_incomplete(table.id()) {
-                    eprintln!(
-                        "dominion: marking game {}'s stream incomplete: {e}",
-                        table.id()
-                    );
-                }
-            }
-            return;
-        }
-        if table.unwritten().is_empty() {
-            return;
-        }
-        let (encoding, len) = match stream.at {
-            Stream::Off | Stream::Reconstructed(..) => {
-                table.mark_written();
-                return;
-            }
-            Stream::New => (*lock(&self.encoding), 0),
-            Stream::File(encoding, len) => (encoding, len),
-        };
-        match store.write_stream(table.id(), encoding, len, table.unwritten()) {
-            Ok(len) => {
-                stream.at = Stream::File(encoding, len);
-                stream.failures = 0;
-                table.mark_written();
-            }
-            Err(e) => {
-                stream.failures += 1;
-                eprintln!("dominion: writing game {}'s events: {e}", table.id());
-                if stream.failures < STREAM_FAILURES {
-                    return;
-                }
-                drop(stream);
-                table.stop_recording(format!(
-                    "its stream couldn't be written {STREAM_FAILURES} times running: {e}"
-                ));
-                let meta = lock(&game.meta);
-                let saved = snapshot(table, &game.tokens, &meta)
-                    .and_then(|b| store.save_bytes(table.id(), &b).map_err(|e| e.to_string()));
-                if let Err(e) = saved {
-                    eprintln!("dominion: saving game {}: {e}", table.id());
-                }
-                drop(meta);
-                self.write_events(game, table);
-            }
-        }
-    }
-
     pub fn create(&self, req: &NewGame) -> Result<Created, HubError> {
         if req.agents.iter().any(Option::is_some) {
             return Err(bad("agent seats must be assigned through the arena".into()));
@@ -1689,6 +1690,60 @@ impl Hub {
         self.host(config, names, meta)
     }
 
+    pub(crate) fn set_agent_limits(&self, groups: Vec<AgentGroup>) {
+        lock(&self.index).agent_limits = groups;
+    }
+
+    pub(crate) fn check_agent_limit(
+        &self,
+        user: &str,
+        existing: Option<&str>,
+    ) -> Result<(), String> {
+        lock(&self.index).check_agent_limits(&[user.into()], existing)
+    }
+
+    fn reserve_slot(
+        &self,
+        admission: Admission<'_>,
+        players: Vec<String>,
+    ) -> Result<GameSlot<'_>, HubError> {
+        let mut index = lock(&self.index);
+        let max = self.max_games.load(Ordering::Relaxed) as usize;
+        let starting = index.starting.len();
+        if !matches!(admission, Admission::Attach(_))
+            && starting + index.games.len() >= max
+            && starting + index.unreserved_running().count() >= max
+        {
+            return Err(HubError::Busy(format!(
+                "this server is hosting {max} games, as many as it will; try again later"
+            )));
+        }
+        let existing = match admission {
+            Admission::New => None,
+            Admission::Reopen(id) | Admission::Attach(id) => Some(id),
+        };
+        if let Some(id) = existing
+            && index.starting.contains_key(id)
+        {
+            return Err(HubError::Busy(format!("game {id} is still starting")));
+        }
+        index
+            .check_agent_limits(&players, existing)
+            .map_err(HubError::Conflict)?;
+        let id = match existing {
+            Some(id) => id.to_string(),
+            None => {
+                index.next += 1;
+                format!("g{}", index.next)
+            }
+        };
+        index.starting.insert(id.clone(), players);
+        Ok(GameSlot {
+            index: &self.index,
+            id,
+        })
+    }
+
     /// Starts a game of `config` with a seat per name.
     pub fn host(
         &self,
@@ -1696,28 +1751,12 @@ impl Hub {
         names: Vec<String>,
         mut meta: Meta,
     ) -> Result<Created, HubError> {
-        let id = {
-            let mut index = lock(&self.index);
-            let max = self.max_games.load(Ordering::Relaxed) as usize;
-            if index.games.len() >= max
-                && index
-                    .games
-                    .values()
-                    .filter(|g| !lock(&g.table).is_over())
-                    .count()
-                    >= max
-            {
-                return Err(HubError::Busy(format!(
-                    "this server is hosting {max} games, as many as it will; try again later"
-                )));
-            }
-            index.next += 1;
-            format!("g{}", index.next)
-        };
+        let slot = self.reserve_slot(Admission::New, meta.agent_participants())?;
+        let id = &slot.id;
         let recorded = self.store.is_some() && self.record.load(Ordering::Relaxed);
         let table = engine(|| match recorded {
-            true => Table::new_recorded(&id, config, names),
-            false => Table::new(&id, config, names),
+            true => Table::new_recorded(id, config, names),
+            false => Table::new(id, config, names),
         })?
         .map_err(|e| bad(e.to_string()))?;
         let seats = table.names().len();
@@ -1744,9 +1783,18 @@ impl Hub {
                 .collect(),
         };
         let stream = if recorded { Stream::New } else { Stream::Off };
-        let hosted = Hosted::new(table, tokens, meta, now_ms(), stream);
-        self.commit(&hosted, &mut lock(&hosted.table), None, |_, _| {})?;
-        lock(&self.index).insert(&id, hosted);
+        let hosted = Hosted::new(table, tokens, meta, now_ms(), stream, 0);
+        let result = self.commit(&hosted, &mut lock(&hosted.table), None, |_, _| {});
+        // No caller has received the tokens or reserved this game's seats yet.
+        // A failed creation must not start agents or run a clock in the lobby.
+        if matches!(result, Err(HubError::Indeterminate(_)))
+            && let Some(store) = &self.store
+            && let Err(error) = store.retire(id)
+        {
+            eprintln!("dominion: retiring unissued game {id}: {error}");
+        }
+        result?;
+        lock(&self.index).insert(id, hosted);
         Ok(created)
     }
 
@@ -1788,7 +1836,16 @@ impl Hub {
         let stream = stream_state(store.dir(), &table)
             .inspect_err(|e| eprintln!("dominion: game {id}: {e}"))
             .unwrap_or(Stream::Off);
-        let game = Arc::new(Hosted::new(table, tokens, meta, changed, stream));
+        // An archived game is immutable and follows every live version.
+        let game = Arc::new(Hosted::new(
+            table,
+            tokens,
+            meta,
+            changed,
+            stream,
+            crate::store::ARCHIVED_VERSION,
+        ));
+        *lock(&game.status) = Status::Archived;
         archive.push_front((id.into(), game.clone()));
         archive.truncate(ARCHIVE_CACHE);
         Some(game)
@@ -1798,6 +1855,72 @@ impl Hub {
         self.game(id)
             .ok()
             .map(|game| lock(&game.table).game().config().clone())
+    }
+
+    /// Extracts [`crate::stats::GameActivity`] for game `id` from memory or its saved
+    /// snapshot (`<id>.json` or `expired/<id>.json`), without polluting the archive cache.
+    pub fn game_activity(&self, id: &str) -> Result<crate::stats::GameActivity, ActivityError> {
+        if let Ok(game) = self.game(id) {
+            let table = lock(&game.table);
+            let watchable = lock(&game.meta).watchable;
+            return Ok(self.activity(&table, watchable, true));
+        }
+        let store = self.store.as_ref().ok_or(ActivityError::Missing)?;
+        if id_number(id).is_none_or(|n| format!("g{n}") != id) {
+            return Err(ActivityError::Missing);
+        }
+        for dir in [store.dir(), &store.expired_dir()] {
+            let bytes = match fs::read(dir.join(format!("{id}.json"))) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(ActivityError::Read(e)),
+            };
+            let (table, _, meta) =
+                persistence::decode(&bytes, id).map_err(ActivityError::Invalid)?;
+            return Ok(self.activity(&table, meta.watchable, true));
+        }
+        Err(ActivityError::Missing)
+    }
+
+    fn activity(
+        &self,
+        table: &Table,
+        watchable: bool,
+        backfill: bool,
+    ) -> crate::stats::GameActivity {
+        let mut activity = crate::stats::extract(table.game());
+        activity.watchable = watchable;
+        let supply = table
+            .game()
+            .piles()
+            .iter()
+            .filter(|p| p.in_supply)
+            .map(|p| p.card.name())
+            .collect();
+        let file = self.store.as_ref().and_then(|s| s.stream_file(table.id()));
+        if table.written().is_none()
+            && let Some((path, encoding)) = &file
+            && let Ok(bytes) = fs::read(path)
+            && let Ok(events) = check_reconstructed(*encoding, &bytes, table)
+        {
+            crate::stats::flow::enrich(&mut activity, &events, &supply);
+        } else if let Ok((stream, mut events)) = persistence::recorded_events(file, table)
+            && !matches!(stream, Stream::Off)
+        {
+            events.extend_from_slice(table.unwritten());
+            crate::stats::flow::enrich(&mut activity, &events, &supply);
+        } else if backfill {
+            // Only replay old answer histories on the background indexer.
+            if let Ok(Ok(copy)) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.rerecorded()))
+                && copy.recording_stopped().is_none()
+                && dominion_engine::logs_agree(table.game().log(), copy.game().log())
+                && copy.game().outcome() == table.game().outcome()
+            {
+                crate::stats::flow::enrich(&mut activity, copy.unwritten(), &supply);
+            }
+        }
+        activity
     }
 
     /// The seat `token` claims in game `id`.
@@ -1899,6 +2022,23 @@ impl Hub {
             .collect()
     }
 
+    /// A game awaiting a durable ending still owes the table its end callback.
+    pub(crate) fn holds_table(&self, id: &str) -> bool {
+        self.game(id).is_ok_and(|game| {
+            game.status() == Status::Running || game.pending_sync.load(Ordering::Acquire)
+        })
+    }
+
+    /// The hosted games of series, with which each is.
+    pub(crate) fn series_games(&self) -> Vec<(String, dominion_protocol::series::SeriesGame)> {
+        let games: Vec<_> = (lock(&self.index).games.iter())
+            .map(|(id, game)| (id.clone(), game.clone()))
+            .collect();
+        (games.into_iter())
+            .filter_map(|(id, game)| Some((id, lock(&game.meta).series.clone()?)))
+            .collect()
+    }
+
     /// Whether account `user` plays in a timed or clocked game that is still running.
     pub fn in_timed_game(&self, user: &str) -> bool {
         let games: Vec<Arc<Hosted>> = {
@@ -1927,6 +2067,7 @@ impl Hub {
             let index = lock(&self.index);
             match id {
                 Some(id) => index.games.get(id).cloned().into_iter().collect(),
+                None if running => index.running().cloned().collect(),
                 None => index.games.values().cloned().collect(),
             }
         };
@@ -1942,13 +2083,15 @@ impl Hub {
                 Some((result_summary(&t, &meta, joined), meta.owners.clone()))
             })
             .collect();
-        listed
+        let mut summaries: Vec<GameSummary> = listed
             .into_iter()
             .map(|(mut summary, owners)| {
                 summary.users = self.users(&owners);
                 summary
             })
-            .collect()
+            .collect();
+        self.complete_agents(summaries.iter_mut().flat_map(|s| &mut s.agents));
+        summaries
     }
 
     /// The brief `seat`'s player is shown on joining: none for a server agent's seat,
@@ -2031,6 +2174,7 @@ impl Hub {
                 settled,
                 names: table.names().to_vec(),
                 users: vec![],
+                agents: seat_agents(table.names(), &meta),
                 config: g.config().clone(),
                 result: view.as_ref().and_then(|v| v.game.result.clone()),
                 decks,
@@ -2041,6 +2185,7 @@ impl Hub {
             (report, owners)
         };
         report.users = self.users(&owners);
+        self.complete_agents(report.agents.iter_mut());
         Ok(report)
     }
 
@@ -2279,6 +2424,7 @@ impl Hub {
         };
         let shown = GameMeta {
             source: meta.source,
+            series: meta.series.clone(),
             rated: meta.rated,
             voided: meta.voided.is_some(),
             watchable: meta.watchable && table.watchable(),
@@ -2305,6 +2451,14 @@ impl Hub {
                     })
                     .collect(),
                 false => vec![],
+            },
+            agents: {
+                let agents = seat_agents(table.names(), &meta);
+                if agents.iter().any(Option::is_some) {
+                    agents
+                } else {
+                    vec![]
+                }
             },
         };
         (shown, meta.owners.clone())
@@ -2337,6 +2491,7 @@ impl Hub {
         };
         seat_view.meta.users = self.users(&owners);
         seat_view.meta.ratings = self.ratings(&owners);
+        self.complete_agents(seat_view.meta.agents.iter_mut());
         Ok(seat_view)
     }
 
@@ -2411,10 +2566,11 @@ impl Hub {
                     step,
                     steps: real.answers(),
                     turns: (real.turn_starts().into_iter())
-                        .map(|(step, player, turn)| ReplayTurn {
+                        .map(|(step, player, turn, extra)| ReplayTurn {
                             step,
                             player: player.0,
                             turn,
+                            extra: extra.map(|c| c.name().to_string()),
                         })
                         .collect(),
                     seat: None,
@@ -2457,6 +2613,7 @@ impl Hub {
         };
         seat_view.meta.users = self.users(&owners);
         seat_view.meta.ratings = self.ratings(&owners);
+        self.complete_agents(seat_view.meta.agents.iter_mut());
         Ok(seat_view)
     }
 
@@ -2571,7 +2728,8 @@ impl Hub {
     ) -> Result<Option<Ended>, HubError> {
         let now = now_ms();
         let elapsed = now.saturating_sub(game.since.load(Ordering::Relaxed));
-        self.commit(game, table, Some(next), |meta, next| {
+        game.writable(table)?;
+        let committed = self.commit(game, table, Some(next), |meta, next| {
             edit(meta);
             if let Some(clock) = &mut meta.clock {
                 clock.advance(next, elapsed);
@@ -2579,21 +2737,40 @@ impl Hub {
             if next.is_over() {
                 meta.ended_at = Some(now);
             }
-        })?;
-        let ended = table.is_over().then(|| {
-            let view = table.view(PlayerId(0));
-            Ended {
-                id: table.id().into(),
-                meta: lock(&game.meta).clone(),
-                seed: table.game().config().seed,
-                setup: crate::setup_cards::setup_cards(&view),
-                emptied: crate::setup_cards::emptied(&view),
-                info: view.game,
-            }
         });
+        if matches!(committed, Err(HubError::Indeterminate(_))) {
+            let mut undo = lock(&game.undo);
+            undo.request = None;
+            undo.refused.fill(None);
+        }
+        committed?;
         game.since.store(now, Ordering::Relaxed);
         game.version.send_modify(|v| *v += 1);
-        Ok(ended)
+        Ok(self.end_record(game, table))
+    }
+
+    fn end_record(&self, game: &Hosted, table: &Table) -> Option<Ended> {
+        if !table.is_over() {
+            return None;
+        }
+        let meta = {
+            let meta = lock(&game.meta);
+            if meta.recorded {
+                return None;
+            }
+            meta.clone()
+        };
+        let view = table.view(PlayerId(0));
+        Some(Ended {
+            id: table.id().into(),
+            activity: Some(self.activity(table, meta.watchable, false)),
+            meta,
+            seed: table.game().config().seed,
+            setup: crate::setup_cards::setup_cards(&view),
+            featured: featured_names(table.game().config()),
+            emptied: crate::setup_cards::emptied(&view),
+            info: view.game,
+        })
     }
 
     /// Runs `apply` on a copy of `table`. Should the engine fail while journaling, it
@@ -2604,20 +2781,31 @@ impl Hub {
         table: &Table,
         apply: impl Fn(&mut Table) -> Result<T, AnswerError>,
     ) -> Result<(Table, T), HubError> {
-        let mut next = table.clone();
-        match engine(|| apply(&mut next)) {
+        self.try_copy(table, |mut next| {
+            let output = apply(&mut next)?;
+            Ok((next, output))
+        })
+    }
+
+    fn try_copy<T>(
+        &self,
+        table: &Table,
+        run: impl Fn(Table) -> Result<T, HubError>,
+    ) -> Result<T, HubError> {
+        #[cfg(test)]
+        let _execute = crate::blocking::cost::Timer::start(|c| &mut c.execute);
+        match engine(|| run(table.clone())) {
             Err(HubError::Engine(e)) if table.records() => {
                 let mut next = table.clone();
                 next.stop_recording(format!("the engine failed while journaling: {e}"));
-                let done = engine(|| apply(&mut next))??;
+                let done = engine(|| run(next))??;
                 eprintln!(
-                    "dominion: game {}'s recording stopped: the engine failed while \
-                     journaling ({e}), and not without",
+                    "dominion: game {} stopped recording after a journaling failure: {e}",
                     table.id()
                 );
-                Ok((next, done))
+                Ok(done)
             }
-            done => Ok((next, done??)),
+            result => result?,
         }
     }
 
@@ -2629,6 +2817,25 @@ impl Hub {
 
     pub fn answer(&self, seat: &Seat, answer: &Answer) -> Result<(), HubError> {
         self.answer_with(seat, answer, None).map(|_| ())
+    }
+
+    /// Capture the successor under the same lock. A fast opponent may already have
+    /// answered by the time the caller observes the table again.
+    pub(crate) fn answer_and_next(
+        &self,
+        seat: &Seat,
+        answer: &Answer,
+        way: Option<WayChoice>,
+    ) -> Result<(Answered, Option<String>), HubError> {
+        self.mutate(seat, |table| {
+            let answered = table.answer_with(seat.seat, answer, way)?;
+            let next = if table.deciding() == Some(seat.seat) {
+                table.decision_id()
+            } else {
+                None
+            };
+            Ok((answered, next))
+        })
     }
 
     /// Answers, then answers the Way questions that follow with `way` (`Table::answer_with`).
@@ -2730,21 +2937,24 @@ impl Hub {
         Ok(())
     }
 
-    /// Ends game `id` if a seat's clock has run out, which nothing may then change.
-    fn in_time(&self, game: &Hosted, id: &str) -> Result<(), HubError> {
-        let Some(flagged) = game.flagged(now_ms()) else {
-            return Ok(());
-        };
-        let seat = Seat {
-            game: id.into(),
-            seat: flagged,
-            model: false,
-        };
-        self.resign(&seat, "timeout")?;
-        Err(HubError::Conflict(format!(
-            "{}'s time ran out: the game is over",
-            self.seat_name(&seat)?
-        )))
+    /// Check the running clock under the same lock that admits the command.
+    fn timely_table<'a>(&self, game: &'a Hosted) -> Result<MutexGuard<'a, Table>, HubError> {
+        #[cfg(test)]
+        let wait = crate::blocking::cost::Timer::start(|c| &mut c.lock);
+        let mut table = lock(&game.table);
+        #[cfg(test)]
+        drop(wait);
+        game.writable(&table)?;
+        if let Some(flagged) = game.flagged(now_ms()) {
+            let name = table.names()[flagged.index()].clone();
+            let ended = self.resign_locked(game, &mut table, flagged, "timeout")?;
+            drop(table);
+            self.ended(ended);
+            return Err(HubError::Conflict(format!(
+                "{name}'s time ran out: the game is over"
+            )));
+        }
+        Ok(table)
     }
 
     fn mutate<T>(
@@ -2753,9 +2963,8 @@ impl Hub {
         apply: impl Fn(&mut Table) -> Result<T, AnswerError>,
     ) -> Result<T, HubError> {
         let game = self.game(&seat.game)?;
-        self.in_time(&game, &seat.game)?;
         let (answered, ended) = {
-            let mut table = lock(&game.table);
+            let mut table = self.timely_table(&game)?;
             game.turn_of(seat)?;
             let (next, answered) = self.attempt(&table, &apply)?;
             let ended = self.changed(&game, &mut table, next, |_| {})?;
@@ -2770,7 +2979,7 @@ impl Hub {
     /// once someone resigned, and never once a game between accounts is over, as it has
     /// been recorded.
     fn may_undo(&self, game: &Hosted, table: &Table) -> bool {
-        may_undo(&lock(&game.meta), table)
+        game.status() != Status::Archived && may_undo(&lock(&game.meta), table)
     }
 
     /// Whether `seat` may ask to take back its last answer now.
@@ -2801,9 +3010,8 @@ impl Hub {
     /// now. Whether it happened.
     pub fn undo(&self, seat: &Seat, log_seq: Option<usize>) -> Result<bool, HubError> {
         let game = self.game(&seat.game)?;
-        self.in_time(&game, &seat.game)?;
         let ended = {
-            let mut table = lock(&game.table);
+            let mut table = self.timely_table(&game)?;
             game.turn_of(seat)?;
             if !self.may_undo(&game, &table) {
                 return Err(HubError::Forbidden(
@@ -2869,6 +3077,12 @@ impl Hub {
         by: PlayerId,
         answer: usize,
     ) -> Result<Option<Ended>, HubError> {
+        let _slot = if table.is_over() {
+            let players = lock(&game.meta).agent_participants();
+            Some(self.reserve_slot(Admission::Reopen(table.id()), players)?)
+        } else {
+            None
+        };
         let (next, ()) = self.attempt(table, |next| next.rewind(by, answer))?;
         self.changed(game, table, next, |_| {})
     }
@@ -2877,9 +3091,8 @@ impl Hub {
     /// allowed it, it happens. Whether it happened.
     pub fn answer_undo(&self, seat: &Seat, allow: bool) -> Result<bool, HubError> {
         let game = self.game(&seat.game)?;
-        self.in_time(&game, &seat.game)?;
         let ended = {
-            let mut table = lock(&game.table);
+            let mut table = self.timely_table(&game)?;
             game.turn_of(seat)?;
             let allowed = self.may_undo(&game, &table);
             let mut undo = lock(&game.undo);
@@ -2888,9 +3101,11 @@ impl Hub {
                     "no undo is waiting for you to allow it".into(),
                 ));
             }
-            let mut request = undo.request.take().expect("a request waits");
+            let request = undo.request.as_mut().expect("a request waits");
+            let by = request.by;
             if !allow {
-                if let Some(r) = undo.refused.get_mut(request.by.index()) {
+                undo.request = None;
+                if let Some(r) = undo.refused.get_mut(by.index()) {
                     *r = Some(seat.seat);
                 }
                 drop(undo);
@@ -2898,7 +3113,7 @@ impl Hub {
                 let line = format!(
                     "{} refused {}'s undo.",
                     names[seat.seat.index()],
-                    names[request.by.index()]
+                    names[by.index()]
                 );
                 drop(table);
                 game.version.send_modify(|v| *v += 1);
@@ -2908,21 +3123,24 @@ impl Hub {
                 return Ok(false);
             }
             if !allowed {
+                undo.request = None;
                 drop(undo);
                 game.version.send_modify(|v| *v += 1);
                 return Err(HubError::Forbidden(
                     "answers can't be taken back in this game any more".into(),
                 ));
             }
-            request.waiting.retain(|&p| p != seat.seat);
-            if !request.waiting.is_empty() {
-                undo.request = Some(request);
+            if request.waiting.len() > 1 {
+                request.waiting.retain(|&p| p != seat.seat);
                 drop(undo);
                 game.version.send_modify(|v| *v += 1);
                 return Ok(false);
             }
+            let answer = request.answer;
             drop(undo);
-            self.rewind(&game, &mut table, request.by, request.answer)?
+            let ended = self.rewind(&game, &mut table, by, answer)?;
+            lock(&game.undo).request = None;
+            ended
         };
         self.ended(ended);
         Ok(true)
@@ -2931,7 +3149,8 @@ impl Hub {
     /// Withdraws `seat`'s undo request.
     pub fn cancel_undo(&self, seat: &Seat) -> Result<(), HubError> {
         let game = self.game(&seat.game)?;
-        let _table = lock(&game.table);
+        let table = lock(&game.table);
+        game.writable(&table)?;
         game.turn_of(seat)?;
         let mut undo = lock(&game.undo);
         if !undo.request.as_ref().is_some_and(|r| r.by == seat.seat) {
@@ -2948,19 +3167,7 @@ impl Hub {
     /// Plays the Treasures `seat` could play in its open Buy phase decision `decision`
     /// ([`Table::play_treasures`]). How many it played.
     pub fn play_treasures(&self, seat: &Seat, decision: &str) -> Result<u32, HubError> {
-        let game = self.game(&seat.game)?;
-        self.in_time(&game, &seat.game)?;
-        let (played, ended) = {
-            let mut table = lock(&game.table);
-            game.turn_of(seat)?;
-            let (next, played) =
-                self.attempt(&table, |next| next.play_treasures(seat.seat, decision))?;
-            let ended = self.changed(&game, &mut table, next, |_| {})?;
-            self.answered(&game, &table, seat.seat);
-            (played, ended)
-        };
-        self.ended(ended);
-        Ok(played)
+        self.mutate(seat, |next| next.play_treasures(seat.seat, decision))
     }
 
     /// Ends the game with `seat` out of it: `cause` is `resigned`, `abandoned` or
@@ -2969,35 +3176,73 @@ impl Hub {
     pub fn resign(&self, seat: &Seat, cause: &str) -> Result<(), HubError> {
         let game = self.game(&seat.game)?;
         let ended = {
-            let mut table = lock(&game.table);
-            if cause == "resigned" {
+            let mut table = if cause == "resigned" {
+                let table = self.timely_table(&game)?;
                 game.turn_of(seat)?;
-            }
-            let (next, ()) = self.attempt(&table, |next| next.resign(seat.seat))?;
-            let ended = self.changed(&game, &mut table, next, |meta| {
-                meta.ended = Some(cause.into());
-                let agent = meta.agents.get(seat.seat.index()) == Some(&true);
-                if cause == "abandoned" && agent && meta.rated {
-                    meta.rated = false;
-                    meta.voided = Some(now_ms());
-                }
-            })?;
-            lock(&game.undo).request = None;
-            ended
+                table
+            } else {
+                let table = lock(&game.table);
+                game.writable(&table)?;
+                table
+            };
+            self.resign_locked(&game, &mut table, seat.seat, cause)?
         };
         self.ended(ended);
         Ok(())
     }
 
+    fn resign_locked(
+        &self,
+        game: &Hosted,
+        table: &mut Table,
+        seat: PlayerId,
+        cause: &str,
+    ) -> Result<Option<Ended>, HubError> {
+        let (next, ()) = self.attempt(table, |next| next.resign(seat))?;
+        let ended = self.changed(game, table, next, |meta| {
+            meta.ended = Some(cause.into());
+            let agent = meta.agents.get(seat.index()) == Some(&true);
+            if cause == "abandoned" && agent && meta.rated {
+                meta.rated = false;
+                meta.voided = Some(now_ms());
+            }
+        })?;
+        lock(&game.undo).request = None;
+        Ok(ended)
+    }
+
+    /// `seat`'s player resigning through a game tool, refused where an agent may not: a
+    /// model attached to a person's seat never resigns it, and the server's agents
+    /// resign only a two-player game (resigning ends it for everyone) and say why.
+    pub fn resign_seat(&self, seat: &Seat, why: Option<&str>) -> Result<(), HubError> {
+        if seat.model {
+            return Err(HubError::Forbidden(
+                "the seat is a person's: only they resign it".into(),
+            ));
+        }
+        let game = self.game(&seat.game)?;
+        let agent = lock(&game.meta).agents.get(seat.seat.index()) == Some(&true);
+        if agent {
+            if game.tokens.len() > 2 {
+                return Err(HubError::Forbidden(
+                    "the server's agents resign only a two-player game".into(),
+                ));
+            }
+            if why.is_none_or(|w| w.trim().is_empty()) {
+                return Err(HubError::BadRequest(
+                    "give why: what makes the game lost".into(),
+                ));
+            }
+        }
+        self.resign(seat, "resigned")
+    }
+
     /// Wakes the followers of every running game in which a seat has come or gone, or
     /// the number watching has changed: neither changes the game, so nothing else says.
     pub fn notice_presence(&self) {
-        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
         let now = now_ms();
         for game in games {
-            if lock(&game.table).is_over() {
-                continue;
-            }
             let connected: Vec<bool> = (0..game.tokens.len())
                 .map(|s| game.connected(s, now))
                 .collect();
@@ -3014,29 +3259,51 @@ impl Hub {
     /// `abandoned` (the deciding seat of a timed game was away or too slow).
     pub fn overdue(&self) -> Vec<(Seat, &'static str)> {
         let timing = *lock(&self.timing);
-        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
-        let now = now_ms();
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
         games
             .iter()
             .filter_map(|g| {
                 let table = lock(&g.table);
-                if table.is_over() {
-                    return None;
-                }
-                let seat = |seat| Seat {
-                    game: table.id().into(),
-                    seat,
-                    model: false,
-                };
-                if let Some(flagged) = g.flagged(now) {
-                    return Some((seat(flagged), "timeout"));
-                }
-                let deciding = table.deciding()?;
-                let timed = lock(&g.meta).timed;
-                (timed && g.forfeit_at(deciding, timing)? <= now)
-                    .then(|| (seat(deciding), "abandoned"))
+                let (seat, cause) = Self::due(g, &table, timing)?;
+                Some((
+                    Seat {
+                        game: table.id().into(),
+                        seat,
+                        model: false,
+                    },
+                    cause,
+                ))
             })
             .collect()
+    }
+
+    fn due(game: &Hosted, table: &Table, timing: Timing) -> Option<(PlayerId, &'static str)> {
+        if table.is_over() || game.writable(table).is_err() {
+            return None;
+        }
+        let now = now_ms();
+        if let Some(flagged) = game.flagged(now) {
+            return Some((flagged, "timeout"));
+        }
+        let deciding = table.deciding()?;
+        let timed = lock(&game.meta).timed;
+        (timed && game.forfeit_at(deciding, timing)? <= now).then_some((deciding, "abandoned"))
+    }
+
+    pub(crate) fn forfeit_overdue(&self) {
+        let timing = *lock(&self.timing);
+        let games: Vec<_> = lock(&self.index).running().cloned().collect();
+        for game in games {
+            let mut table = lock(&game.table);
+            if let Some((seat, cause)) = Self::due(&game, &table, timing) {
+                let result = self.resign_locked(&game, &mut table, seat, cause);
+                drop(table);
+                match result {
+                    Ok(ended) => self.ended(ended),
+                    Err(e) => eprintln!("dominion: forfeiting overdue seat: {e}"),
+                }
+            }
+        }
     }
 
     /// The games that ended and have no record yet.
@@ -3046,18 +3313,8 @@ impl Hub {
             .iter()
             .filter_map(|g| {
                 let table = lock(&g.table);
-                let meta = lock(&g.meta);
-                (table.is_over() && !meta.recorded).then(|| {
-                    let view = table.view(PlayerId(0));
-                    Ended {
-                        id: table.id().into(),
-                        meta: meta.clone(),
-                        seed: table.game().config().seed,
-                        setup: crate::setup_cards::setup_cards(&view),
-                        emptied: crate::setup_cards::emptied(&view),
-                        info: view.game,
-                    }
-                })
+                g.writable(&table).ok()?;
+                self.end_record(g, &table)
             })
             .collect()
     }
@@ -3175,23 +3432,23 @@ impl Hub {
     /// and the unfinished ones nobody has touched for `keep_idle`, moving their files to
     /// `expired/`. How many.
     pub fn expire(&self, keep_finished: Duration, keep_idle: Duration) -> usize {
-        let games: Vec<(String, Arc<Hosted>)> = {
-            let index = lock(&self.index);
-            let games = index.games.iter();
-            games.map(|(id, g)| (id.clone(), g.clone())).collect()
-        };
+        let games: Vec<_> = lock(&self.index).games.values().cloned().collect();
         let now = now_ms();
         let mut expired = 0;
-        for (id, game) in games {
-            let over = lock(&game.table).is_over();
+        for game in games {
+            let table = lock(&game.table);
+            if game.writable(&table).is_err() {
+                continue;
+            }
+            let over = table.is_over();
             let keep = if over { keep_finished } else { keep_idle };
             if (over || !game.waited_on())
                 && u128::from(now.saturating_sub(game.last_active())) >= keep.as_millis()
             {
-                if let Err(e) = self.unhost(&id) {
+                if let Err(e) = self.unhost(&game, &table) {
                     eprintln!("dominion: {e}");
                 }
-                expired += 1;
+                expired += usize::from(game.status() == Status::Archived);
             }
         }
         expired
@@ -3225,20 +3482,12 @@ impl Hub {
     /// How many running games the server's agents play in (a seat, or a model attached
     /// to one) that one of `users` created, plays a seat of or seated an agent in.
     pub fn agent_games_of(&self, users: &HashSet<String>) -> usize {
-        let games: Vec<Arc<Hosted>> = lock(&self.index).games.values().cloned().collect();
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
         games
             .iter()
             .filter(|g| {
-                if lock(&g.table).is_over() {
-                    return false;
-                }
                 let meta = lock(&g.meta);
-                let agents = meta.agents.iter().any(|a| *a)
-                    || meta.model_controls.iter().any(|c| c.attached.is_some());
-                let theirs = meta.host.as_ref().is_some_and(|h| users.contains(h))
-                    || meta.owners.iter().flatten().any(|o| users.contains(o))
-                    || meta.seated_by.iter().flatten().any(|o| users.contains(o));
-                agents && theirs
+                meta.uses_agents() && meta.participants().any(|u| users.contains(u))
             })
             .count()
     }
@@ -3248,8 +3497,9 @@ impl Hub {
     /// ends by resigning, which tells the table, the agents and the records.
     pub fn retire(&self, id: &str) -> Result<(), HubError> {
         let game = self.game(id)?;
+        let table = lock(&game.table);
+        game.writable(&table)?;
         {
-            let table = lock(&game.table);
             let meta = lock(&game.meta);
             if !table.is_over() && (meta.table.is_some() || meta.agents.iter().any(|a| *a)) {
                 return Err(HubError::Conflict(format!(
@@ -3257,18 +3507,23 @@ impl Hub {
                 )));
             }
         }
-        self.unhost(id).map_err(HubError::Conflict)
+        self.unhost(&game, &table)
     }
 
-    fn unhost(&self, id: &str) -> Result<(), String> {
-        lock(&self.index).remove(id);
-        lock(&self.archive).retain(|(k, _)| k != id);
-        match &self.store {
-            Some(store) => {
-                (store.retire(id)).map_err(|e| format!("moving game {id} to expired: {e}"))
-            }
-            None => Ok(()),
+    /// Hold the table lock from the eligibility check through removal. A failure
+    /// before moving the snapshot leaves the game where it was, still writable.
+    fn unhost(&self, game: &Hosted, table: &Table) -> Result<(), HubError> {
+        let id = table.id();
+        let moving = |e| HubError::Conflict(format!("moving game {id} to expired: {e}"));
+        if let Some(store) = &self.store {
+            store.retire_snapshot(id).map_err(moving)?;
         }
+        *lock(&game.status) = Status::Archived;
+        let streams = self.store.as_ref().map(|s| s.retire_streams(id));
+        lock(&self.archive).retain(|(k, _)| k != id);
+        lock(&self.index).remove(id);
+        streams.transpose().map_err(moving)?;
+        Ok(())
     }
 
     /// Plays `steps` for `seat` (see [`crate::steps`]) until one can't be done or the seat
@@ -3276,8 +3531,7 @@ impl Hub {
     /// stopped them, with why.
     pub fn steps(&self, seat: &Seat, steps: &str) -> Result<Stepped, HubError> {
         let game = self.game(&seat.game)?;
-        self.in_time(&game, &seat.game)?;
-        let mut table = lock(&game.table);
+        let mut table = self.timely_table(&game)?;
         game.turn_of(seat)?;
         let seen = table
             .view(seat.seat)
@@ -3285,20 +3539,11 @@ impl Hub {
             .iter()
             .map(|e| e.seq)
             .max();
-        let run = |table: Table| {
-            let mut runner = Runner::new(table, seat.seat, false, seen);
-            engine(|| runner.run(steps)).map(|stopped| (runner, stopped))
-        };
-        let (runner, stopped) = match run(table.clone()) {
-            // As `attempt`: the engine failing while journaling stops the recording.
-            Err(HubError::Engine(e)) if table.records() => {
-                let mut unrecorded = table.clone();
-                unrecorded.stop_recording(format!("the engine failed while journaling: {e}"));
-                run(unrecorded)?
-            }
-            run => run?,
-        };
-        let stopped = stopped.map_err(bad)?;
+        let (runner, stopped) = self.try_copy(&table, |copy| {
+            let mut runner = Runner::new(copy, seat.seat, false, seen);
+            let stopped = runner.run(steps).map_err(bad)?;
+            Ok((runner, stopped))
+        })?;
         let ended = if table.decision_id() != runner.table.decision_id()
             || table.is_over() != runner.table.is_over()
         {
@@ -3350,19 +3595,16 @@ impl Hub {
     /// Before that it would show what is yet to come, or what an undo would let a seat
     /// play again knowing.
     pub fn recording(&self, id: &str) -> Result<(Encoding, Vec<u8>), HubError> {
-        let hosted = self.game(id).ok();
-        let game = match &hosted {
-            Some(game) => game.clone(),
-            None => self.read(id)?,
-        };
+        let game = self.read(id)?;
         let table = lock(&game.table);
+        game.require_durable(&table)?;
         if !table.is_over() {
             return Err(HubError::Conflict(format!(
                 "game {id} is in progress: its recorded stream shows every hidden card and \
                  every shuffle's order, so it is served once the game is over"
             )));
         }
-        if hosted.is_some() && self.may_undo(&game, &table) {
+        if self.may_undo(&game, &table) {
             return Err(HubError::Conflict(format!(
                 "game {id} can still be undone: its recorded stream shows every hidden card \
                  and every shuffle's order, so it is served once the game can't go back \
@@ -3428,116 +3670,6 @@ impl Hub {
             .map_err(|e| HubError::Engine(format!("game {id}'s recorded stream: {e}")))?;
         Ok((encoding, bytes))
     }
-}
-
-/// Checks that `bytes` are exactly the stream `table` recorded: its header, every event in
-/// order and nothing after them, folding to the table its recorder keeps.
-fn check_stream(encoding: Encoding, bytes: &[u8], table: &Table) -> Result<(), String> {
-    let read = recording::read(encoding, bytes, None)?;
-    if read.header.game.as_deref() != Some(table.id()) {
-        return Err("its header names another game".into());
-    }
-    let n = read.events.len();
-    if Some(n as u64) != table.recorded() || read.len_of(n) != Some(bytes.len()) {
-        return Err(format!(
-            "it holds {n} events in {} bytes, not the {:?} recorded",
-            bytes.len(),
-            table.recorded()
-        ));
-    }
-    if !folds_to(read.events.iter(), table) {
-        return Err("its events are not the game's".into());
-    }
-    Ok(())
-}
-
-/// Checks that `bytes` are a whole stream `dominion games backfill` rebuilt for `table` as
-/// it stands: its header says so, names the game and the history it was built from, which
-/// is exactly the table's ([`Table::history`]: its answers and undos), every event folds in
-/// order with nothing after them, its setup has the game's seats and seed, and it ends as
-/// the game stands (its `game-end` the game's outcome, or none while the game is in
-/// progress). The backfill checked it against the game event for event, and a game is
-/// determined by its config and answers, so this needs no engine: it holds the file to
-/// being that stream still. A stream of another history is [`Unfit::Stale`].
-fn check_reconstructed(encoding: Encoding, bytes: &[u8], table: &Table) -> Result<(), Unfit> {
-    use dominion_protocol::events::What;
-    let read = recording::read(encoding, bytes, None).map_err(Unfit::Broken)?;
-    if read.header.game.as_deref() != Some(table.id()) {
-        return Err(Unfit::Broken("its header names another game".into()));
-    }
-    let Some(reconstructed) = &read.header.reconstructed else {
-        return Err(Unfit::Broken(
-            "its header doesn't say it was reconstructed".into(),
-        ));
-    };
-    let history = table.history();
-    match &reconstructed.history {
-        None => {
-            return Err(Unfit::Stale(
-                "its header doesn't say which history of the game it was built from".into(),
-            ));
-        }
-        Some(built) if *built != history => {
-            let counts = |h: &History| {
-                format!(
-                    "{} after {}",
-                    dominion_engine::amount(h.answers as i64, "answer", "answers"),
-                    dominion_engine::amount(h.undos as i64, "undo", "undos"),
-                )
-            };
-            return Err(Unfit::Stale(match counts(built) == counts(&history) {
-                true => format!(
-                    "it was built from {}, as many as the game has, but other ones",
-                    counts(built)
-                ),
-                false => format!(
-                    "it was built from {}, and the game now has {}",
-                    counts(built),
-                    counts(&history)
-                ),
-            }));
-        }
-        Some(_) => {}
-    }
-    let broken = |why: &str| Err(Unfit::Broken(why.into()));
-    if read.len_of(read.events.len()) != Some(bytes.len()) {
-        return broken("its last record is cut short");
-    }
-    let mut folded = dominion_protocol::events::Table::default();
-    for event in &read.events {
-        folded
-            .apply(event)
-            .map_err(|e| Unfit::Broken(format!("event {}: {e}", event.seq)))?;
-    }
-    let config = table.game().config();
-    match read.events.first().map(|e| &e.what) {
-        Some(What::Setup(setup))
-            if setup.seats == table.names()
-                && setup.config.as_ref().and_then(|c| c.seed) == Some(config.seed) => {}
-        _ => return broken("its setup is not the game's"),
-    }
-    let end = match read.events.last().map(|e| &e.what) {
-        Some(What::GameEnd(end)) => Some(end),
-        _ => None,
-    };
-    let same = match (table.game().outcome(), end) {
-        (None, None) => true,
-        (Some(o), Some(end)) => {
-            (end.reason == "resigned") == (o.reason == dominion_engine::EndReason::Resigned)
-                && end.result.len() == o.scores.len()
-                && end.result.iter().all(|r| {
-                    let i = r.seat as usize;
-                    o.scores.get(i) == Some(&r.vp)
-                        && o.turns.get(i) == Some(&r.turns)
-                        && o.resigned.contains(&PlayerId(r.seat)) == r.resigned
-                })
-        }
-        _ => false,
-    };
-    if !same {
-        return broken("it doesn't end as the game stands");
-    }
-    Ok(())
 }
 
 /// Whether game `table` may still be taken back: its rules allow undo, it kept every
@@ -3837,6 +3969,43 @@ mod archive_tests {
     }
 
     #[test]
+    fn the_servers_agents_resign_only_two_player_games_and_say_why() {
+        let hub = Hub::default();
+        let resign = |players: u8, agent: bool, why: Option<&str>| {
+            let req = NewGame {
+                players,
+                kingdom: vec!["Village".into()],
+                seed: Some(1),
+                ..NewGame::default()
+            };
+            let meta = Meta {
+                agents: vec![agent; usize::from(players)],
+                ..Meta::default()
+            };
+            let game = (hub.host(config(&req).unwrap(), names(&req).unwrap(), meta)).unwrap();
+            let seat = hub.claim(&game.game_id, &game.seats[0].token).unwrap();
+            let result = hub.resign_seat(&seat, why);
+            let over = !hub.seat_view(&seat, Some(0)).unwrap().view.game.running;
+            assert_eq!(result.is_ok(), over);
+            result
+        };
+        assert!(resign(2, true, Some("down 30 VP, one Province left")).is_ok());
+        assert!(matches!(
+            resign(2, true, None),
+            Err(HubError::BadRequest(_))
+        ));
+        assert!(matches!(
+            resign(2, true, Some(" ")),
+            Err(HubError::BadRequest(_))
+        ));
+        assert!(matches!(
+            resign(3, true, Some("lost")),
+            Err(HubError::Forbidden(_))
+        ));
+        assert!(resign(3, false, None).is_ok());
+    }
+
+    #[test]
     fn expired_games_can_be_viewed_but_not_played() {
         let dir = tempfile::tempdir().unwrap();
         let (hub, _) = Hub::open(dir.path(), Duration::from_secs(3600)).unwrap();
@@ -4033,6 +4202,465 @@ mod recording_safety_tests {
             advance(&twin, &twin_seats, 10_000);
             assert_eq!(table(&hub).game().log(), table(&twin).game().log());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_published_snapshot_blocks_changes_until_reconciled() {
+        for rewind in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, _) = Hub::open(dir.path(), KEEP).unwrap();
+            let seats = host(&hub, Meta::default());
+            advance(&hub, &seats, 6);
+            let old = table(&hub);
+            let stream = fs::read(dir.path().join("g1.events.jsonl")).unwrap();
+            store(&hub).fail_syncs.store(2, SeqCst);
+            let result = if rewind {
+                hub.undo(&seats[0], None).map(drop)
+            } else {
+                let (seat, answer) = next_answer(&hub, &seats, false).unwrap();
+                hub.answer(&seat, &answer)
+            };
+            assert!(matches!(result, Err(HubError::Indeterminate(_))));
+            assert_eq!(hub.expire(Duration::ZERO, Duration::ZERO), 0);
+            assert!(matches!(hub.retire("g1"), Err(HubError::Indeterminate(_))));
+            let published = table(&hub);
+            assert_ne!(old.answers(), published.answers());
+            assert_eq!(published.history(), saved(dir.path()).history());
+            assert_eq!(
+                fs::read(dir.path().join("g1.events.jsonl")).unwrap(),
+                stream
+            );
+            let (seat, answer) = next_answer(&hub, &seats, false).unwrap();
+            assert!(matches!(
+                hub.answer(&seat, &answer),
+                Err(HubError::Indeterminate(_))
+            ));
+            store(&hub).fail_saves.store(1, SeqCst);
+            hub.retry_snapshots();
+            assert!(matches!(
+                hub.answer(&seat, &answer),
+                Err(HubError::Indeterminate(_))
+            ));
+            hub.retry_snapshots();
+            agree(&hub, dir.path());
+            drop(hub);
+            let (hub, loaded) = Hub::open(dir.path(), KEEP).unwrap();
+            assert!(loaded.unrecorded.is_empty());
+            assert_eq!(table(&hub).history(), published.history());
+            hub.answer(&seat, &answer).unwrap();
+            agree(&hub, dir.path());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restarting_before_reconciliation_uses_the_published_position() {
+        for rewind in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, _) = Hub::open(dir.path(), KEEP).unwrap();
+            let seats = host(&hub, Meta::default());
+            advance(&hub, &seats, 6);
+            store(&hub).fail_syncs.store(2, SeqCst);
+            let result = if rewind {
+                hub.undo(&seats[0], None).map(drop)
+            } else {
+                let (seat, answer) = next_answer(&hub, &seats, false).unwrap();
+                hub.answer(&seat, &answer)
+            };
+            assert!(matches!(result, Err(HubError::Indeterminate(_))));
+            let published = table(&hub);
+            drop(hub);
+            let (hub, loaded) = Hub::open(dir.path(), KEEP).unwrap();
+            assert!(loaded.unrecorded.is_empty());
+            let reopened = table(&hub);
+            assert_eq!(reopened.decision_id(), published.decision_id());
+            assert_eq!(reopened.game().log(), published.game().log());
+            assert_eq!(reopened.history(), published.history());
+            advance(&hub, &seats, 1);
+            agree(&hub, dir.path());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pending_resignation_reports_the_end_once_after_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(dir.path(), KEEP).unwrap();
+        let ends = Arc::new(AtomicU32::new(0));
+        let called = ends.clone();
+        hub.set_hooks(
+            move |_| {
+                called.fetch_add(1, SeqCst);
+            },
+            |_| vec![],
+            |_| vec![],
+            |_, _| {},
+        );
+        let seats = host(&hub, Meta::default());
+        store(&hub).fail_syncs.store(2, SeqCst);
+        assert!(matches!(
+            hub.resign(&seats[0], "resigned"),
+            Err(HubError::Indeterminate(_))
+        ));
+        assert!(hub.unrecorded().is_empty());
+        assert_eq!(ends.load(SeqCst), 0);
+        hub.retry_snapshots();
+        hub.retry_snapshots();
+        assert_eq!(ends.load(SeqCst), 1);
+        agree(&hub, dir.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initial_snapshot_distinguishes_rename_from_directory_sync_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(dir.path(), KEEP).unwrap();
+        let req = NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            ..NewGame::default()
+        };
+        store(&hub).fail_saves.store(1, SeqCst);
+        assert!(matches!(hub.create(&req), Err(HubError::Unsaved(_))));
+        assert!(!dir.path().join("g1.json").exists());
+        assert!(hub.list().is_empty());
+        store(&hub).fail_syncs.store(2, SeqCst);
+        assert!(matches!(hub.create(&req), Err(HubError::Indeterminate(id)) if id == "g2"));
+        assert!(hub.list().is_empty());
+        assert!(!dir.path().join("g2.json").exists());
+        assert!(dir.path().join("expired/g2.json").exists());
+        assert!(!dir.path().join("g2.events.jsonl").exists());
+        hub.retry_snapshots();
+        assert!(hub.list().is_empty());
+        store(&hub).fail_syncs.store(1, SeqCst);
+        assert!(hub.create(&req).is_ok());
+        drop(hub);
+        let (_, loaded) = Hub::open(dir.path(), KEEP).unwrap();
+        assert_eq!(loaded.games, 1);
+        assert!(loaded.unrecorded.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stalled_save_allows_updates_to_another_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::open(dir.path(), KEEP).unwrap().0);
+        let slow = host(&hub, Meta::default());
+        let fast = host(&hub, Meta::default());
+        let (seat, answer) = next_answer(&hub, &slow, false).unwrap();
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        *store(&hub).pause_save.lock().unwrap() = Some((entered, resume));
+        let other = hub.clone();
+        let task = tokio::spawn(crate::blocking::drive(async move {
+            other.answer(&seat, &answer).unwrap();
+        }));
+        paused.await.unwrap();
+        let (seat, answer) = next_answer(&hub, &fast, false).unwrap();
+        let mut changes = hub.subscribe(&seat.game).unwrap().version;
+        let updated = async {
+            crate::blocking::run(move || hub.answer(&seat, &answer))
+                .await
+                .unwrap()
+                .unwrap();
+            changes.changed().await.unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(5), updated)
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "benchmark real snapshot and event writes"]
+    async fn store_cost() {
+        use crate::blocking::{cost, run};
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::open(dir.path(), KEEP).unwrap().0);
+        println!(
+            "game,answer,queue_us,table_lock_us,execute_us,serialize_us,snapshot_sync_us,total_us"
+        );
+        for _ in 0..5 {
+            let seats = host(&hub, Meta::default());
+            for n in 1..=100 {
+                let Some((seat, answer)) = next_answer(&hub, &seats, false) else {
+                    break;
+                };
+                let hub = hub.clone();
+                let start = Instant::now();
+                let (queue, c) = run(move || {
+                    let queue = start.elapsed();
+                    cost::take();
+                    hub.answer(&seat, &answer).unwrap();
+                    (queue, cost::take())
+                })
+                .await
+                .unwrap();
+                println!(
+                    "{},{n},{},{},{},{},{},{}",
+                    seats[0].game,
+                    queue.as_micros(),
+                    c.lock.as_micros(),
+                    c.execute.as_micros(),
+                    c.serialize.as_micros(),
+                    c.sync.as_micros(),
+                    start.elapsed().as_micros()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_resignation_after_the_other_clock_expired_cannot_reverse_the_result() {
+        let hub = Hub::default();
+        let seats = host(
+            &hub,
+            Meta {
+                clock: Some(ClockState::new(Clock::new(60, 0))),
+                ..Meta::default()
+            },
+        );
+        let game = hub.game("g1").unwrap();
+        game.since.store(now_ms() - 120_000, SeqCst);
+        assert!(matches!(
+            hub.resign(&seats[1], "resigned"),
+            Err(HubError::Conflict(_))
+        ));
+        assert_eq!(hub.meta("g1").unwrap().ended.as_deref(), Some("timeout"));
+        assert_eq!(
+            table(&hub).game().outcome().unwrap().resigned,
+            [seats[0].seat]
+        );
+    }
+
+    #[test]
+    fn a_failed_final_vote_keeps_the_undo_and_earlier_votes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let req = NewGame {
+            players: 4,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..NewGame::default()
+        };
+        let meta = Meta {
+            undo: UndoRule::Ask,
+            agents: vec![false, false, false, true],
+            ..Meta::default()
+        };
+        hub.host(config(&req).unwrap(), vec![], meta).unwrap();
+        let seats = seats_of(&hub, &table(&hub));
+        advance(&hub, &seats, 1);
+        assert!(!hub.undo(&seats[0], None).unwrap());
+        assert!(!hub.answer_undo(&seats[1], true).unwrap());
+        let view = || hub.seat_view(&seats[2], None).unwrap();
+        let before = view();
+        assert_eq!(before.undo.request.as_ref().unwrap().waiting, [2]);
+
+        store(&hub).fail_saves.store(1, SeqCst);
+        assert!(matches!(
+            hub.answer_undo(&seats[2], true),
+            Err(HubError::Unsaved(_))
+        ));
+        assert_eq!(view().version, before.version);
+        assert_eq!(view().undo, before.undo);
+        agree(&hub, tmp.path());
+        assert!(hub.answer_undo(&seats[2], true).unwrap());
+        assert_eq!((view().undos, view().undo.request), (1, None));
+        agree(&hub, tmp.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_published_rewind_clears_the_vote_even_if_sync_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(
+            &hub,
+            Meta {
+                undo: UndoRule::Ask,
+                ..Meta::default()
+            },
+        );
+        advance(&hub, &seats, 1);
+        assert!(!hub.undo(&seats[0], None).unwrap());
+        store(&hub).fail_syncs.store(2, SeqCst);
+        assert!(matches!(
+            hub.answer_undo(&seats[1], true),
+            Err(HubError::Indeterminate(_))
+        ));
+        let view = hub.seat_view(&seats[1], None).unwrap();
+        assert_eq!((view.undos, view.undo.request), (1, None));
+        hub.retry_snapshots();
+        agree(&hub, tmp.path());
+        assert!(matches!(
+            hub.answer_undo(&seats[1], true),
+            Err(HubError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn retiring_a_game_fences_writers_that_already_found_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(&hub, Meta::default());
+        let game = hub.game("g1").unwrap();
+        hub.retire("g1").unwrap();
+
+        // The caller fetched its Arc before retire, then acquired the table lock.
+        let result = hub.resign_locked(&game, &mut lock(&game.table), seats[0].seat, "resigned");
+        assert!(matches!(result, Err(HubError::UnknownGame(_))));
+        assert!(!tmp.path().join("g1.json").exists());
+        assert!(store(&hub).expired_dir().join("g1.json").is_file());
+        assert!(!lock(&game.table).is_over());
+        drop(hub);
+        let (_, loaded) = Hub::open(tmp.path(), KEEP).unwrap();
+        assert_eq!(loaded.games, 0);
+    }
+
+    #[test]
+    fn a_failed_snapshot_move_keeps_the_game_hosted_and_retryable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(&hub, Meta::default());
+        let blocked = store(&hub).expired_dir().join("g1.json");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(hub.retire("g1").is_err());
+        assert_eq!(hub.expire(KEEP, Duration::ZERO), 0);
+        hub.steps(&seats[0], "next").unwrap();
+        assert!(hub.seat_view(&seats[0], None).unwrap().can_undo);
+        fs::remove_dir(&blocked).unwrap();
+        assert_eq!(hub.expire(KEEP, Duration::ZERO), 1);
+        assert!(blocked.is_file());
+        assert!(hub.game("g1").is_err());
+        assert!(!hub.seat_view(&seats[0], None).unwrap().can_undo);
+    }
+
+    #[test]
+    fn a_failed_stream_move_cannot_make_an_archived_snapshot_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        let seats = host(&hub, Meta::default());
+        let before = hub.seat_view(&seats[0], None).unwrap().view;
+        let expired = store(&hub).expired_dir();
+        fs::create_dir_all(expired.join("g1.events.jsonl")).unwrap();
+        assert!(hub.retire("g1").is_err());
+        assert!(expired.join("g1.json").is_file());
+        assert!(!tmp.path().join("g1.json").exists());
+        assert!(hub.game("g1").is_err());
+        assert_eq!(hub.seat_view(&seats[0], None).unwrap().view, before);
+    }
+
+    #[test]
+    fn a_game_being_saved_already_occupies_a_slot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, _) = Hub::open(tmp.path(), KEEP).unwrap();
+        hub.set_max_games(1);
+        let req = NewGame {
+            players: 2,
+            kingdom: vec!["Village".into()],
+            seed: Some(1),
+            ..NewGame::default()
+        };
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        *store(&hub).pause_save.lock().unwrap() = Some((entered, resume));
+        let issued = std::thread::scope(|scope| {
+            let first = scope.spawn(|| hub.create(&req));
+            paused.blocking_recv().unwrap();
+            let second = hub.create(&req);
+            release.send(()).unwrap();
+            assert!(matches!(second, Err(HubError::Busy(_))));
+            first.join().unwrap().unwrap()
+        });
+        hub.retire(&issued.game_id).unwrap();
+        store(&hub).fail_saves.store(1, SeqCst);
+        assert!(matches!(hub.create(&req), Err(HubError::Unsaved(_))));
+        hub.create(&req).unwrap();
+    }
+
+    #[test]
+    fn a_pending_game_for_a_bot_holds_its_owners_slot() {
+        let hub = Hub::default();
+        hub.set_agent_limits(vec![AgentGroup {
+            users: HashSet::from(["owner".into(), "bot".into()]),
+            limit: 1,
+        }]);
+        let held = hub
+            .reserve_slot(Admission::New, vec!["bot".into()])
+            .unwrap();
+        let claim = || hub.reserve_slot(Admission::New, vec!["owner".into()]);
+        assert!(matches!(claim(), Err(HubError::Conflict(_))));
+        hub.reserve_slot(Admission::New, vec!["other".into()])
+            .unwrap();
+        drop(held);
+        claim().unwrap();
+    }
+
+    #[test]
+    fn reopening_a_finished_game_needs_a_free_slot() {
+        let hub = Hub::default();
+        hub.set_max_games(1);
+        let first = host(&hub, Meta::default());
+        advance(&hub, &first, 10_000);
+        assert!(table(&hub).is_over());
+        let second = host(&hub, Meta::default());
+        assert!(matches!(hub.undo(&first[0], None), Err(HubError::Busy(_))));
+        assert!(table(&hub).is_over());
+        hub.resign(&second[0], "resigned").unwrap();
+        assert!(hub.undo(&first[0], None).unwrap());
+        assert!(!table(&hub).is_over());
+    }
+
+    #[test]
+    fn a_reconnected_or_advanced_seat_is_not_forfeited() {
+        let hub = Hub::default();
+        let ends = Arc::new(AtomicU32::new(0));
+        let called = ends.clone();
+        hub.set_hooks(
+            move |_| {
+                called.fetch_add(1, SeqCst);
+            },
+            |_| vec![],
+            |_| vec![],
+            |_, _| {},
+        );
+        hub.set_timing(Timing {
+            away: Duration::from_secs(1),
+            decision: Duration::ZERO,
+        });
+        let seats = host(
+            &hub,
+            Meta {
+                timed: true,
+                ..Meta::default()
+            },
+        );
+        let game = hub.game("g1").unwrap();
+        let (seat, answer) = next_answer(&hub, &seats, false).unwrap();
+        let age = |seat: &Seat| {
+            game.since.store(now_ms() - AWAY_GRACE_MS - 1, SeqCst);
+            hub.forget_last_call(seat);
+        };
+        age(&seat);
+        assert_eq!(hub.overdue().len(), 1);
+        let connection = hub.connect(&seat).unwrap();
+        hub.forfeit_overdue();
+        assert!(!table(&hub).is_over());
+        drop(connection);
+        age(&seat);
+        assert_eq!(hub.overdue().len(), 1);
+        hub.answer(&seat, &answer).unwrap();
+        hub.forfeit_overdue();
+        assert!(!table(&hub).is_over());
+        let (next, _) = next_answer(&hub, &seats, false).unwrap();
+        age(&next);
+        hub.forfeit_overdue();
+        hub.forfeit_overdue();
+        assert!(table(&hub).is_over());
+        assert_eq!(ends.load(SeqCst), 1);
     }
 
     #[test]

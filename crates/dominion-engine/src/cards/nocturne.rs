@@ -11,7 +11,7 @@
 //! lasting of that State when returned at the start of the Buy phase. Night-Durations
 //! follow the Seaside pattern ([`START`]).
 
-use super::{Bonus, CardFrame, Hook, SetRules, due_durations, duration_trigger, looking, put_back};
+use super::{CardFrame, Hook, SetRules, due_durations, duration_trigger, looking, put_back};
 use crate::Note;
 use crate::chance::Site;
 use crate::decision::{Opt, Purpose};
@@ -106,6 +106,34 @@ impl SetRules for Rules {
         match l.card {
             Card::Crypt => Some(Until::Removed),
             Card::FaithfulHound => Some(Until::EndOfTurn),
+            _ => None,
+        }
+    }
+
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        _source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Cobbler | Card::DenOfSin | Card::GhostTown | Card::Guardian | Card::Raider
+                if set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::duration(Scratch::default()))
+            }
+            Card::Crypt if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => Some(
+                super::ReconstructedLasting::duration_cards(set_aside.to_vec(), Scratch::default()),
+            ),
+            Card::Ghost if set_aside.len() == 1 && spec.until != Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::duration_pick_face_up(
+                    set_aside[0],
+                    Scratch::default(),
+                ))
+            }
             _ => None,
         }
     }
@@ -398,10 +426,9 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_bonus(g: &Game, p: PlayerId, id: CardId, bonus: &mut Bonus) {
-        if matches!(g.card(id), Card::Silver | Card::Gold) && returned_state(g, p, Card::Envious) {
-            bonus.coins = 1;
-        }
+    fn coin_value(g: &Game, p: PlayerId, card: Card) -> Option<u32> {
+        (matches!(card, Card::Silver | Card::Gold) && returned_state(g, p, Card::Envious))
+            .then_some(1)
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {

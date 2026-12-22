@@ -899,7 +899,11 @@ pub fn extract_case(
                     }
                     if let Some(view) = view_of(json) {
                         latest = view.clone();
-                        for entry in (view["sinceLastDecision"].as_array().into_iter().flatten())
+                        for entry in json["batch"]["log"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .chain(view["sinceLastDecision"].as_array().into_iter().flatten())
                             .chain(view["log"].as_array().into_iter().flatten())
                         {
                             if let Some(seq) = entry["seq"].as_i64() {

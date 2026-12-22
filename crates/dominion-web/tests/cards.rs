@@ -35,5 +35,11 @@ fn every_pile_member_finds_the_whole_pile_without_its_randomizer() {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(actual, expected, "{}", card.name());
+        assert_eq!(
+            cards.has_multiple_pile_members(card.name()),
+            expected.len() > 1,
+            "{}",
+            card.name()
+        );
     }
 }

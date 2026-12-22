@@ -5,23 +5,45 @@
 
 use super::Result;
 use dominion_protocol::lobby::{History, Matchup, PastGame, PastPlayer, PlayedBy, Venue};
+use std::cmp::Reverse;
 use std::collections::HashMap;
+
+/// A timestamp alone excludes all games at that time. A page cursor resumes
+/// within ties in ascending game ID order.
+#[derive(Clone, Debug)]
+pub struct Cursor {
+    pub before: u64,
+    pub after_id: Option<String>,
+}
+impl From<u64> for Cursor {
+    fn from(before: u64) -> Self {
+        Self {
+            before,
+            after_id: None,
+        }
+    }
+}
+
+fn key_of(game: &PastGame) -> (Reverse<u64>, &str) {
+    (Reverse(game.ended), &game.id)
+}
 
 /// One place finished games are kept.
 pub trait GameSource: Send + Sync {
     /// Where its games were played.
     fn venue(&self) -> Venue;
 
-    /// Up to `limit` of its games that ended before `before`, newest first: account
-    /// `user`'s, or everyone's.
-    fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>>;
+    /// Up to `limit` games after the cursor, ordered by end time descending then ID ascending.
+    fn page(&self, user: Option<&str>, cursor: &Cursor, limit: usize) -> Result<Vec<PastGame>>;
 
     /// How many games account `user` played.
     fn count(&self, user: &str) -> Result<u32>;
 }
 
+type Enrich<'a> = &'a dyn Fn(&mut [PastGame]) -> Result<()>;
+
 /// Which games to list.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Ask<'a> {
     /// Played by this account (its id).
     pub user: Option<&'a str>,
@@ -35,6 +57,13 @@ pub struct Ask<'a> {
     pub text: Option<&'a str>,
     /// With this opponent: a `Matchup::key`.
     pub vs: Option<&'a str>,
+    /// With `vs` played by this model: a `Matchup::model`, empty for a seat with none.
+    pub vs_model: Option<&'a str>,
+    /// Load cached turn data for a page before filtering it.
+    pub enrich: Option<Enrich<'a>>,
+    pub accept: Option<&'a dyn Fn(&PastGame) -> bool>,
+    /// Resolve what played each seat.
+    pub complete: Option<&'a dyn Fn(&mut PastGame)>,
     /// With a seat of this name in the game.
     pub player: Option<&'a str>,
 }
@@ -48,7 +77,12 @@ impl Ask<'_> {
             return false;
         }
         if let Some(vs) = self.vs
-            && !game.players.iter().any(|p| key(p).eq_ignore_ascii_case(vs))
+            && !game.players.iter().any(|p| {
+                key(p).eq_ignore_ascii_case(vs)
+                    && self.vs_model.is_none_or(|m| {
+                        p.model_key().unwrap_or_default() == m.trim().to_lowercase()
+                    })
+            })
         {
             return false;
         }
@@ -58,6 +92,9 @@ impl Ask<'_> {
                 .iter()
                 .any(|p| p.name.eq_ignore_ascii_case(name))
         {
+            return false;
+        }
+        if self.accept.is_some_and(|accept| !accept(game)) {
             return false;
         }
         let Some(text) = text else {
@@ -90,28 +127,35 @@ impl HistoryModel {
         HistoryModel { sources }
     }
 
-    /// Up to `limit` games `ask` admits that ended before `before`, newest first, and
-    /// where to go on from.
-    pub fn find(&self, ask: &Ask<'_>, before: u64, limit: usize) -> Result<History> {
+    /// Up to `limit` matches beyond the cursor, and where to resume the scan.
+    pub fn find(&self, ask: &Ask<'_>, before: impl Into<Cursor>, limit: usize) -> Result<History> {
+        let before = before.into();
         let text = ask
             .text
             .map(|t| t.trim().to_lowercase())
             .filter(|t| !t.is_empty());
         let mut found = vec![];
-        // The oldest moment every source has been read back to.
-        let mut frontier: Option<u64> = None;
+        // The last key reached by every source that still has unread games.
+        let mut frontier: Option<(Reverse<u64>, String)> = None;
         for source in &self.sources {
             if ask.venue.is_some_and(|v| v != source.venue()) {
                 continue;
             }
-            let mut cursor = before;
+            let mut cursor = before.clone();
             let (mut read, mut matched) = (0, 0);
             let complete = loop {
-                let page = source.page(ask.user, cursor, PAGE.min(SCAN - read))?;
+                let mut page = source.page(ask.user, &cursor, PAGE.min(SCAN - read))?;
+                if let Some(enrich) = ask.enrich {
+                    enrich(&mut page)?;
+                }
                 let full = page.len() == PAGE.min(SCAN - read);
                 read += page.len();
-                for game in page {
-                    cursor = game.ended;
+                for mut game in page {
+                    cursor.before = game.ended;
+                    cursor.after_id = Some(game.id.clone());
+                    if let Some(complete) = ask.complete {
+                        complete(&mut game);
+                    }
                     if ask.admits(&game, text.as_deref()) {
                         found.push(game);
                         matched += 1;
@@ -128,28 +172,46 @@ impl HistoryModel {
                 }
             };
             if !complete {
-                frontier = Some(frontier.map_or(cursor, |f| f.max(cursor)));
+                let end = (Reverse(cursor.before), cursor.after_id.unwrap());
+                if frontier.as_ref().is_none_or(|f| end < *f) {
+                    frontier = Some(end);
+                }
             }
         }
-        found.retain(|g| frontier.is_none_or(|f| g.ended >= f));
-        found.sort_by(|a, b| b.ended.cmp(&a.ended).then_with(|| a.id.cmp(&b.id)));
+        if let Some((time, id)) = &frontier {
+            found.retain(|g| key_of(g) <= (*time, id.as_str()));
+        }
+        found.sort_by(|a, b| key_of(a).cmp(&key_of(b)));
         let next = if found.len() >= limit {
             found.truncate(limit);
-            found.last().map(|g| g.ended)
+            found.last().map(|g| (Reverse(g.ended), g.id.clone()))
         } else {
             frontier
         };
-        Ok(History { games: found, next })
+        let (next, next_id) = next
+            .map(|(Reverse(t), id)| (Some(t), Some(id)))
+            .unwrap_or_default();
+        Ok(History {
+            games: found,
+            next,
+            next_id,
+        })
     }
 
     /// Every game `ask` admits, newest first.
     pub fn all(&self, ask: &Ask<'_>) -> Result<Vec<PastGame>> {
-        let (mut games, mut before) = (vec![], u64::MAX);
+        let mut games = vec![];
+        let mut cursor = Cursor::from(u64::MAX);
         loop {
-            let page = self.find(ask, before, PAGE)?;
+            let page = self.find(ask, cursor, PAGE)?;
             games.extend(page.games);
             match page.next {
-                Some(next) => before = next,
+                Some(before) => {
+                    cursor = Cursor {
+                        before,
+                        after_id: page.next_id,
+                    }
+                }
                 None => return Ok(games),
             }
         }
@@ -168,6 +230,13 @@ fn key(p: &PastPlayer) -> &str {
     p.account.as_deref().unwrap_or(&p.name)
 }
 
+/// Who played a seat, told apart wherever a record is kept per player: its account (else
+/// its name in the game) in lowercase, and for one of the server's agents the model, as an
+/// agent account may have played under more than one.
+pub(super) fn player_key(p: &PastPlayer) -> (String, Option<String>) {
+    (key(p).to_lowercase(), p.model_key())
+}
+
 /// Account `name`'s record against each opponent in `games` (newest first), most games
 /// together first, then the latest met. A game where they sat more than once counts
 /// their first seat, and none against themselves; a voided game counts for no one.
@@ -182,26 +251,25 @@ pub fn head_to_head(games: &[PastGame], name: &str) -> Vec<Matchup> {
 /// The record of the seats `mine` picks against each opponent in `games`, as
 /// [`head_to_head`] counts it.
 pub fn head_to_head_of(games: &[PastGame], mine: impl Fn(&PastPlayer) -> bool) -> Vec<Matchup> {
-    let mut by_key: HashMap<String, Matchup> = HashMap::new();
+    let mut by_key: HashMap<(String, Option<String>), Matchup> = HashMap::new();
     for game in games.iter().filter(|g| g.voided.is_none()) {
         let Some(me) = game.players.iter().find(|p| mine(p)) else {
             continue;
         };
         for them in game.players.iter().filter(|p| !mine(p)) {
-            let m = by_key
-                .entry(key(them).to_lowercase())
-                .or_insert_with(|| Matchup {
-                    key: key(them).to_string(),
-                    seat: PastPlayer {
-                        agent: None,
-                        ..them.clone()
-                    },
-                    games: 0,
-                    wins: 0,
-                    losses: 0,
-                    ties: 0,
-                    last: game.ended,
-                });
+            let m = by_key.entry(player_key(them)).or_insert_with(|| Matchup {
+                key: key(them).to_string(),
+                seat: PastPlayer {
+                    agent: None,
+                    ..them.clone()
+                },
+                model: them.model_key(),
+                games: 0,
+                wins: 0,
+                losses: 0,
+                ties: 0,
+                last: game.ended,
+            });
             m.games += 1;
             match me.rank.cmp(&them.rank) {
                 std::cmp::Ordering::Less => m.wins += 1,
@@ -215,6 +283,7 @@ pub fn head_to_head_of(games: &[PastGame], mine: impl Fn(&PastPlayer) -> bool) -
         (b.games.cmp(&a.games))
             .then(b.last.cmp(&a.last))
             .then(a.key.cmp(&b.key))
+            .then(a.model.cmp(&b.model))
     });
     all
 }
@@ -235,28 +304,31 @@ mod tests {
             self.venue
         }
 
-        fn page(&self, user: Option<&str>, before: u64, limit: usize) -> Result<Vec<PastGame>> {
+        fn page(&self, user: Option<&str>, cursor: &Cursor, limit: usize) -> Result<Vec<PastGame>> {
             let theirs = |g: &&PastGame| {
                 user.is_none_or(|u| g.players.iter().any(|p| p.account.as_deref() == Some(u)))
             };
-            let games = self
-                .games
-                .iter()
-                .filter(theirs)
-                .filter(|g| g.ended < before);
+            let games = self.games.iter().filter(theirs).filter(|g| {
+                g.ended < cursor.before
+                    || (g.ended == cursor.before
+                        && cursor.after_id.as_ref().is_some_and(|id| g.id > *id))
+            });
             Ok(games.take(limit).cloned().collect())
         }
 
         fn count(&self, user: &str) -> Result<u32> {
-            Ok(self.page(Some(user), u64::MAX, usize::MAX)?.len() as u32)
+            Ok(self.page(Some(user), &u64::MAX.into(), usize::MAX)?.len() as u32)
         }
     }
 
     fn game(venue: Venue, ended: u64, players: &[&str], card: &str, rated: bool) -> PastGame {
         PastGame {
+            flow: None,
+            usage: vec![],
             id: format!("{venue:?}{ended}"),
             venue,
             arranged: None,
+            series: None,
             official_id: None,
             open: false,
             replayable: false,
@@ -268,6 +340,7 @@ mod tests {
             kingdom: vec![card.into()],
             landscapes: vec![],
             others: vec![],
+            featured: None,
             emptied: vec![],
             players: (players.iter().enumerate())
                 .map(|(i, name)| PastPlayer {
@@ -363,6 +436,63 @@ mod tests {
             .collect();
         all.sort_by(|a, b| b.cmp(a));
         assert_eq!(seen, all);
+    }
+
+    #[test]
+    fn equal_end_times_survive_source_pages_merge_and_empty_scan_pages() {
+        let source = |venue, start| Fake {
+            venue,
+            games: (start..=2100)
+                .step_by(2)
+                .map(|i| {
+                    let mut row = game(
+                        venue,
+                        555,
+                        &["Ada"],
+                        if i >= 2050 { "Witch" } else { "Village" },
+                        false,
+                    );
+                    row.id = format!("g{i:04}");
+                    row
+                })
+                .collect(),
+        };
+        let model = HistoryModel::new(vec![
+            Box::new(source(Venue::Arena, 0)),
+            Box::new(source(Venue::Official, 1)),
+        ]);
+        for user in [None, Some("ada")] {
+            let ask = Ask {
+                user,
+                ..Ask::default()
+            };
+            let ids = |ask: &Ask<'_>| {
+                model
+                    .all(ask)
+                    .unwrap()
+                    .into_iter()
+                    .map(|g| g.id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                ids(&ask),
+                (0..=2100).map(|i| format!("g{i:04}")).collect::<Vec<_>>()
+            );
+            assert!(model.find(&ask, 555, 1).unwrap().games.is_empty());
+            let rare = Ask {
+                text: Some("Witch"),
+                ..ask
+            };
+            let first = model.find(&rare, u64::MAX, 1).unwrap();
+            assert!(first.games.is_empty());
+            assert_eq!(first.next_id.as_deref(), Some("g1998"));
+            assert_eq!(
+                ids(&rare),
+                (2050..=2100)
+                    .map(|i| format!("g{i:04}"))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
@@ -485,5 +615,64 @@ mod tests {
         assert!(!Ask::default().admits(&games[5], None));
         assert!(with_voided.admits(&games[5], None));
         assert!(!rated.admits(&rated_voided, None));
+    }
+
+    #[test]
+    fn an_agent_account_moved_to_another_model_is_an_opponent_for_each() {
+        let on = |ended: u64, program: &str, model: Option<&str>, rank: u32| {
+            let mut g = game(
+                Venue::Arena,
+                ended,
+                &["Ada", "Astra High"],
+                "Village",
+                false,
+            );
+            g.players[0].rank = 3 - rank;
+            g.players[1].rank = rank;
+            g.players[1].played_by = PlayedBy::Agent(SeatAgent {
+                agent: "Astra High".into(),
+                program: Some(program.into()),
+                model: model.map(String::from),
+                ..SeatAgent::default()
+            });
+            g
+        };
+        let games = [
+            on(5, "OpenAI", Some("gpt-6.2-astra"), 1),
+            on(4, "Antigravity", Some("gpt-6.2-astra-high"), 1),
+            on(3, "OpenAI", Some("gpt-6-astra"), 2),
+            on(2, "OpenAI", Some("gpt-6-astra-max"), 2),
+            on(1, "OpenAI", None, 2),
+        ];
+        let rows: Vec<_> = head_to_head(&games, "Ada")
+            .into_iter()
+            .map(|m| (m.model, m.games, m.wins, m.losses))
+            .collect();
+        let row = |model: Option<&str>, games, wins, losses| {
+            (model.map(String::from), games, wins, losses)
+        };
+        assert_eq!(
+            rows,
+            [
+                row(Some("gpt-6.2-astra"), 2, 0, 2),
+                row(Some("gpt-6-astra"), 1, 1, 0),
+                row(Some("gpt-6-astra-max"), 1, 1, 0),
+                row(None, 1, 1, 0),
+            ]
+        );
+        let vs = |model| Ask {
+            vs: Some("Astra High"),
+            vs_model: Some(model),
+            ..Ask::default()
+        };
+        let admitted = |model| {
+            (games.iter())
+                .filter(|g| vs(model).admits(g, None))
+                .map(|g| g.ended)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(admitted("GPT-6-Astra"), [3]);
+        assert_eq!(admitted("gpt-6.2-astra"), [5, 4]);
+        assert_eq!(admitted(""), [1]);
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::house::{Offer, OfferedModel};
 use crate::runner::{AgentSpec, Program};
+use dominion_protocol::lobby::InferenceSpeed;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -47,6 +48,8 @@ pub struct Found {
     /// The model of each effort whose id names it (Antigravity's "gemini-4-argon-high"),
     /// run with no effort of its own.
     pub ids: Vec<(String, String)>,
+    /// The speeds it may be run at beyond standard.
+    pub speeds: Vec<InferenceSpeed>,
 }
 
 impl Found {
@@ -129,8 +132,10 @@ impl CatalogSpec {
                     .into(),
             );
         }
-        if self.program != Program::Antigravity && self.conversations_dir.is_some() {
-            return Err("conversations_dir requires program = \"antigravity\"".into());
+        if !self.program.keeps_conversations() && self.conversations_dir.is_some() {
+            return Err(
+                "conversations_dir requires program = \"claude\" or \"antigravity\"".into(),
+            );
         }
         Ok(())
     }
@@ -156,27 +161,43 @@ impl CatalogSpec {
         (!model.ids.is_empty()).then_some(model)
     }
 
-    /// The models the provider lists now. Antigravity's are asked of its CLI, so this
-    /// blocks.
-    pub fn discover(&self) -> Result<Vec<Found>, String> {
+    /// Every model the provider lists now, before this catalog's `models`/`exclude`
+    /// filters. Antigravity's are asked of its CLI, so this blocks.
+    pub fn discover_all(&self) -> Result<Vec<Found>, String> {
         let dir = (self.auth_dir.clone())
             .or_else(|| self.program.native_dir())
             .ok_or("no provider directory: set auth_dir (or HOME)")?;
-        let found = match self.program {
-            Program::Claude => claude_catalog(&dir)?,
-            Program::Codex => codex_catalog(&read(&dir.join("models_cache.json"))?, false)?,
-            Program::OpenAi => codex_catalog(&read(&dir.join("models_cache.json"))?, true)?,
+        match self.program {
+            Program::Claude => claude_catalog(&dir),
+            Program::Codex => codex_catalog(&read(&dir.join("models_cache.json"))?, false),
+            Program::OpenAi => codex_catalog(
+                &read(&dir.join("models_cache.json"))?,
+                self.api_key_env.is_some(),
+            ),
             Program::Antigravity => {
                 let mut cmd = std::process::Command::new(self.command.as_deref().unwrap_or("agy"));
                 cmd.arg("models");
                 if self.auth_dir.is_some() {
                     cmd.env("GEMINI_HOME", &dir);
                 }
-                antigravity_models(&run(cmd, LIST_TIMEOUT).map_err(|e| format!("agy models: {e}"))?)
+                Ok(antigravity_models(
+                    &run(cmd, LIST_TIMEOUT).map_err(|e| format!("agy models: {e}"))?,
+                ))
             }
-            Program::T3Code | Program::Anthropic | Program::External => vec![],
-        };
-        Ok(found.into_iter().filter_map(|m| self.allowed(m)).collect())
+            Program::T3Code | Program::Anthropic | Program::External => Ok(vec![]),
+        }
+    }
+
+    /// The models the provider lists now that this catalog's patterns allow. Antigravity's
+    /// are asked of its CLI, so this blocks.
+    pub fn discover(&self) -> Result<Vec<Found>, String> {
+        let found = self.discover_all()?;
+        Ok(self.filter(found))
+    }
+
+    /// Filters a raw discovery list through this catalog's `models` and `exclude` globs.
+    pub fn filter(&self, found: Vec<Found>) -> Vec<Found> {
+        found.into_iter().filter_map(|m| self.allowed(m)).collect()
     }
 
     /// The agent playing `model` at `effort`.
@@ -188,15 +209,21 @@ impl CatalogSpec {
             model: Some(id),
             command: self.command.clone(),
             args: vec![],
+            metadata_file: None,
+            model_name: None,
+            model_version: None,
             about: None,
             instructions: self.instructions.clone(),
             effort: own_effort,
             opening_analyst: None,
             fast_mode: false,
+            speed: None,
+            speeds: model.speeds.clone(),
             response_seconds: self.response_seconds,
             history_turns: None,
             auth_dir: self.auth_dir.clone(),
             playbook_dir: None,
+            playbook_supplements: vec![],
             conversations_dir: self.conversations_dir.clone(),
             provider_instance: None,
             options: BTreeMap::new(),
@@ -316,11 +343,15 @@ fn claude_models(catalog: &Value) -> Result<Vec<Found>, String> {
                     .filter_map(|o| o["id"].as_str())
                     .collect::<Vec<_>>(),
             };
+            let fast = (m["fast_mode"]["options"].as_array().into_iter())
+                .flatten()
+                .any(|o| o["id"] == "fast");
             Some(Found {
                 id: m["id"].as_str()?.into(),
                 name: m["name"].as_str().or(m["id"].as_str())?.into(),
                 efforts: levels.into_iter().map(String::from).collect(),
                 ids: vec![],
+                speeds: fast.then_some(InferenceSpeed::Fast).into_iter().collect(),
             })
         })
         .collect())
@@ -347,9 +378,50 @@ fn codex_catalog(text: &str, api: bool) -> Result<Vec<Found>, String> {
                     .filter_map(|l| l["effort"].as_str().map(String::from))
                     .collect(),
                 ids: vec![],
+                speeds: codex_speeds(m),
             })
         })
         .collect())
+}
+
+/// The speeds a Codex catalog model lists among its `service_tiers`, which Codex and the
+/// Responses API take as `service_tier`.
+fn codex_speeds(model: &Value) -> Vec<InferenceSpeed> {
+    let mut speeds: Vec<InferenceSpeed> = (model["service_tiers"].as_array().into_iter())
+        .flatten()
+        .filter_map(|t| codex_speed(t["id"].as_str()?))
+        .collect();
+    speeds.sort();
+    speeds.dedup();
+    speeds
+}
+
+fn codex_speed(tier: &str) -> Option<InferenceSpeed> {
+    match tier {
+        "priority" => Some(InferenceSpeed::Fast),
+        "ultrafast" => Some(InferenceSpeed::Ultrafast),
+        _ => None,
+    }
+}
+
+/// The `service_tier` Codex and the Responses API are asked for at `speed`.
+pub fn openai_service_tier(speed: InferenceSpeed) -> Option<&'static str> {
+    match speed {
+        InferenceSpeed::Standard => None,
+        InferenceSpeed::Fast => Some("priority"),
+        InferenceSpeed::Ultrafast => Some("ultrafast"),
+    }
+}
+
+/// The speeds the Messages API serves `model` at: fast mode (`speed: "fast"`) on these
+/// models without a beta or a waitlist.
+pub fn anthropic_speeds(model: &str) -> Vec<InferenceSpeed> {
+    match model {
+        "claude-opus-5-5" | "claude-fable-5-2" | "claude-mythos-5-2" => {
+            vec![InferenceSpeed::Fast]
+        }
+        _ => vec![],
+    }
 }
 
 /// `agy models`: an id and a name a line, the effort in both.
@@ -379,6 +451,7 @@ fn antigravity_models(out: &str) -> Vec<Found> {
                 name: name.into(),
                 efforts: vec![],
                 ids: vec![],
+                speeds: vec![],
             });
             continue;
         };
@@ -393,6 +466,7 @@ fn antigravity_models(out: &str) -> Vec<Found> {
                     name: base_name.into(),
                     efforts: vec![],
                     ids: vec![],
+                    speeds: vec![],
                 });
                 models.len() - 1
             }
@@ -450,6 +524,38 @@ fn effort_label(effort: &str) -> String {
     }
 }
 
+/// Drops static Antigravity profiles whose model is absent from a live, non-empty
+/// `agy models` listing for the same `auth_dir`, returning `(kept, dropped)` where each
+/// dropped entry is `(agent_name, model_id)`. When no Antigravity catalog succeeded yet
+/// (or it returned nothing), every profile is kept so transient discovery failures don't
+/// withdraw working agents.
+pub fn available_profiles(
+    profiles: Vec<AgentSpec>,
+    raw_catalogs: &[(CatalogSpec, Option<&[Found]>)],
+) -> (Vec<AgentSpec>, Vec<(String, String)>) {
+    let mut kept = Vec::with_capacity(profiles.len());
+    let mut dropped = vec![];
+    for profile in profiles {
+        if profile.program == Program::Antigravity
+            && let Some(model) = profile.model.as_deref()
+        {
+            let matching: Vec<&[Found]> = raw_catalogs
+                .iter()
+                .filter(|(c, _)| {
+                    c.program == Program::Antigravity && c.auth_dir == profile.auth_dir
+                })
+                .filter_map(|(_, found)| found.filter(|f| !f.is_empty()))
+                .collect();
+            if !matching.is_empty() && !matching.iter().any(|f| f.iter().any(|m| m.runs(model))) {
+                dropped.push((profile.name.clone(), model.to_string()));
+                continue;
+            }
+        }
+        kept.push(profile);
+    }
+    (kept, dropped)
+}
+
 /// What the runner offers: every catalog's models at each effort they and it allow,
 /// a profile in place of the one of the same program, model and effort, then the other
 /// profiles. Names repeated (ignoring case) are offered once, first come.
@@ -458,13 +564,38 @@ pub fn offers(
     catalogs: &[(CatalogSpec, Vec<Found>)],
 ) -> Vec<(AgentSpec, Offer)> {
     let same = |p: &AgentSpec, s: &AgentSpec| {
-        (p.program, &p.model, &p.effort, p.fast_mode)
-            == (s.program, &s.model, &s.effort, s.fast_mode)
+        (p.program, &p.model, &p.effort, p.speed()) == (s.program, &s.model, &s.effort, s.speed())
     };
     let mut used = vec![false; profiles.len()];
     let mut out: Vec<(AgentSpec, Offer)> = vec![];
-    let mut push = |spec: AgentSpec, mut model: OfferedModel, on_demand: bool| {
-        model.fast_mode = spec.fast_mode;
+    let mut push = |mut spec: AgentSpec, mut model: OfferedModel, on_demand: bool| {
+        spec.speeds = model.speeds.clone();
+        if !spec.speed().offered(&spec.speeds) {
+            eprintln!(
+                "dominion agents: {} plays at standard speed: its model offers no {} inference",
+                spec.name,
+                spec.speed().label()
+            );
+            spec.speed = None;
+            spec.fast_mode = false;
+        }
+        model.fast_mode = spec.speed() != InferenceSpeed::Standard;
+        model.supplements = spec.playbook_supplements.clone();
+        let canonical = dominion_protocol::lobby::SeatAgent {
+            agent: spec.name.clone(),
+            program: Some(model.program.clone()),
+            model: Some(model.id.clone()),
+            name: Some(model.name.clone()),
+            effort: model.effort.clone(),
+            ..Default::default()
+        }
+        .model_title();
+        if !canonical.is_empty() {
+            model.name = canonical;
+        }
+        if spec.model_name.is_none() && !model.name.is_empty() {
+            spec.model_name = Some(model.name.clone());
+        }
         let offer = Offer {
             name: spec.name.clone(),
             about: spec.about(),
@@ -479,8 +610,9 @@ pub fn offers(
         name: model.name.clone(),
         effort: effort.map(String::from),
         fast_mode: false,
+        supplements: vec![],
         supports_clock_aware: program.supports_clock_aware(),
-        supports_speed: program.supports_speed(),
+        speeds: model.speeds.clone(),
     };
     for (catalog, found) in catalogs {
         for model in found {
@@ -527,12 +659,23 @@ pub fn offers(
             }
             None => OfferedModel {
                 program: profile.program.label().into(),
-                id: id.unwrap_or_default().into(),
-                name: id.unwrap_or(&profile.name).into(),
+                id: id.unwrap_or(&profile.name).into(),
+                name: profile
+                    .model_name
+                    .as_deref()
+                    .or(id)
+                    .unwrap_or(&profile.name)
+                    .into(),
                 effort: profile.effort.clone(),
-                fast_mode: profile.fast_mode,
+                fast_mode: false,
+                supplements: vec![],
                 supports_clock_aware: profile.program.supports_clock_aware(),
-                supports_speed: profile.program.supports_speed(),
+                speeds: match (profile.program, id) {
+                    (Program::Anthropic, Some(id)) if profile.speeds.is_empty() => {
+                        anthropic_speeds(id)
+                    }
+                    _ => profile.speeds.clone(),
+                },
             },
         };
         push(profile.clone(), group, false);
@@ -593,6 +736,7 @@ mod tests {
             name: name.into(),
             efforts: efforts.iter().map(|e| e.to_string()).collect(),
             ids: vec![],
+            speeds: vec![],
         }
     }
 
@@ -635,14 +779,18 @@ mod tests {
     fn reads_claude_codes_catalog() {
         let cache = json!({"fetchedAt": 1, "catalog": {"config": {"models": [
             {"id": "claude-opus-5-5", "name": "Opus 5.5",
-             "runtime": {"effort_levels": ["low", "high", "max"]}},
+             "runtime": {"effort_levels": ["low", "high", "max"]},
+             "fast_mode": {"type": "toggle", "options": [{"id": "fast"}, {"id": "off"}]}},
             {"id": "claude-haiku-5-5", "name": "Haiku 5.5",
              "thinking": {"effort_options": [{"id": "low"}, {"id": "medium"}]}},
         ]}}});
         assert_eq!(
             claude_models(&cache).unwrap(),
             [
-                found("claude-opus-5-5", "Opus 5.5", &["low", "high", "max"]),
+                Found {
+                    speeds: vec![InferenceSpeed::Fast],
+                    ..found("claude-opus-5-5", "Opus 5.5", &["low", "high", "max"])
+                },
                 found("claude-haiku-5-5", "Haiku 5.5", &["low", "medium"]),
             ]
         );
@@ -657,7 +805,8 @@ mod tests {
             {"slug": "gpt-hidden", "visibility": "hide", "priority": 0},
             {"slug": "gpt-a", "display_name": "A", "visibility": "list", "priority": 1,
              "supported_in_api": true,
-             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}]},
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}],
+             "service_tiers": [{"id": "ultrafast"}, {"id": "priority"}, {"id": "flex"}]},
         ]})
         .to_string();
         let ids = |api| -> Vec<String> {
@@ -667,6 +816,12 @@ mod tests {
         };
         assert_eq!(ids(false), ["gpt-a", "gpt-b"]);
         assert_eq!(ids(true), ["gpt-a"]);
+        let speeds: Vec<Vec<InferenceSpeed>> = (codex_catalog(&cache, false).unwrap())
+            .into_iter()
+            .map(|m| m.speeds)
+            .collect();
+        use InferenceSpeed::{Fast, Ultrafast};
+        assert_eq!(speeds, [vec![Fast, Ultrafast], vec![]]);
     }
 
     #[test]
@@ -781,58 +936,96 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_profile_and_the_standard_catalog_choice_are_both_selectable() {
+    fn a_seat_plays_at_the_speeds_its_model_offers() {
+        use dominion_protocol::lobby::{AgentSelection, InferenceSpeed::*, LaunchOptions};
         let provider = catalog(Program::OpenAi);
-        let model = found("gpt-6.2-astra", "Astra", &["high"]);
-        let profile = AgentSpec {
+        let astra = Found {
+            speeds: vec![Fast],
+            ..found("gpt-6.2-astra", "Astra", &["high"])
+        };
+        let terra = found("gpt-6.1-terra", "Terra", &["high"]);
+        let legacy = AgentSpec {
             name: "Astra High Fast".into(),
             fast_mode: true,
-            ..provider.agent(&model, Some("high"))
+            ..provider.agent(&astra, Some("high"))
         };
-        let variants = offers(&[profile], &[(provider, vec![model])]);
-        use dominion_protocol::lobby::{
-            AgentSelection, InferenceSpeed, LaunchOptions, RunnerStrategy,
+        let stale = AgentSpec {
+            name: "Terra High Fast".into(),
+            fast_mode: true,
+            ..provider.agent(&terra, Some("high"))
         };
-        let regular = &variants[0].0;
-        let fast_alias = &variants[1].0;
-        let selection: AgentSelection =
-            serde_json::from_str(r#"{"agent":"Astra High","speed":"fast"}"#).unwrap();
-        let fast = regular.for_launch(selection.options()).unwrap();
-        assert!(fast.fast_mode && !regular.fast_mode);
-        assert_eq!((&fast.name, &fast.effort), (&regular.name, &regular.effort));
-        assert!(selection.options().strategy.is_classic());
-        assert!(
-            fast_alias
-                .for_launch(LaunchOptions::default())
-                .unwrap()
-                .fast_mode
-        );
-        assert!(
-            !fast_alias
-                .for_launch(LaunchOptions {
-                    strategy: RunnerStrategy::ClockAware,
-                    speed: Some(InferenceSpeed::Standard)
-                })
-                .unwrap()
-                .fast_mode
-        );
-        let choices: Vec<_> = variants
-            .iter()
+        let offered = offers(&[legacy, stale], &[(provider, vec![astra, terra])]);
+        let choices: Vec<_> = (offered.iter())
             .map(|(spec, offer)| {
-                let offered = offer.model.as_ref().unwrap();
+                let m = offer.model.as_ref().unwrap();
                 (
                     spec.name.as_str(),
-                    spec.fast_mode,
-                    offered.fast_mode,
-                    offered.effort.as_deref(),
+                    spec.speed(),
+                    m.fast_mode,
+                    m.speeds.clone(),
                 )
             })
             .collect();
         assert_eq!(
             choices,
             [
-                ("Astra High", false, false, Some("high")),
-                ("Astra High Fast", true, true, Some("high")),
+                ("Astra High", Standard, false, vec![Fast]),
+                ("Terra High", Standard, false, vec![]),
+                ("Astra High Fast", Fast, true, vec![Fast]),
+                // Its model offers no fast inference: it plays at standard.
+                ("Terra High Fast", Standard, false, vec![]),
+            ]
+        );
+        let launch = |i: usize, json: &str| {
+            let selection: AgentSelection = serde_json::from_str(json).unwrap();
+            offered[i]
+                .0
+                .for_launch(selection.options())
+                .map(|s| s.speed())
+        };
+        assert_eq!(
+            launch(0, r#"{"agent":"Astra High","speed":"fast"}"#),
+            Ok(Fast)
+        );
+        assert!(launch(0, r#"{"agent":"Astra High","speed":"ultrafast"}"#).is_err());
+        assert!(launch(1, r#"{"agent":"Terra High","speed":"fast"}"#).is_err());
+        assert_eq!(
+            launch(1, r#"{"agent":"Terra High","speed":"standard"}"#),
+            Ok(Standard)
+        );
+        assert_eq!(
+            offered[2]
+                .0
+                .for_launch(LaunchOptions::default())
+                .map(|s| s.speed()),
+            Ok(Fast)
+        );
+        assert_eq!(
+            launch(2, r#"{"agent":"Astra High Fast","speed":"standard"}"#),
+            Ok(Standard)
+        );
+    }
+
+    #[test]
+    fn a_direct_anthropic_profile_offers_fast_mode_where_the_api_has_it() {
+        let profile = |model: &str| AgentSpec {
+            name: model.into(),
+            program: Program::Anthropic,
+            model: Some(model.into()),
+            ..catalog(Program::Claude).agent(&found(model, "", &[]), None)
+        };
+        let offered = offers(
+            &[profile("claude-opus-5-5"), profile("claude-sonnet-5-5")],
+            &[],
+        );
+        let speeds: Vec<_> = (offered.iter())
+            .map(|(s, o)| (s.speeds.clone(), o.model.as_ref().unwrap().speeds.clone()))
+            .collect();
+        assert_eq!(
+            speeds,
+            [
+                (vec![InferenceSpeed::Fast], vec![InferenceSpeed::Fast]),
+                (vec![], vec![])
             ]
         );
     }
@@ -906,5 +1099,257 @@ mod tests {
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", "echo listed"]);
         assert_eq!(run(cmd, LIST_TIMEOUT).unwrap(), "listed\n");
+    }
+
+    #[test]
+    fn external_agents_keep_distinct_ids_and_read_live_metadata_file() {
+        let dir =
+            std::env::temp_dir().join(format!("dominion-arena-ext-meta-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let meta_path = dir.join("model.json");
+        std::fs::write(
+            &meta_path,
+            r#"{"model":"tactician/all_ppo_v2/iter_0110","modelName":"Tactician · all_ppo_v2 iter 110","version":"0eaecdd1"}"#,
+        )
+        .unwrap();
+
+        let base = AgentSpec {
+            program: Program::External,
+            model: None,
+            command: Some("/bin/true".into()),
+            ..catalog(Program::External).agent(&found("", "", &[]), None)
+        };
+        let tgg_search = AgentSpec {
+            name: "TGG Search".into(),
+            about: Some("TGG with search".into()),
+            ..base.clone()
+        };
+        let tgg_policy = AgentSpec {
+            name: "TGG Policy".into(),
+            about: Some("TGG alone".into()),
+            ..base.clone()
+        };
+        let tac_search = AgentSpec {
+            name: "Tactician Search".into(),
+            about: Some("Tactician with MCTS".into()),
+            metadata_file: Some(meta_path.clone()),
+            ..base.clone()
+        };
+        let tac_policy = AgentSpec {
+            name: "Tactician Policy".into(),
+            about: Some("Tactician alone".into()),
+            metadata_file: Some(meta_path.clone()),
+            ..base
+        };
+
+        assert!(tac_search.validate().is_ok());
+
+        let resolved: Vec<AgentSpec> = [tgg_search, tgg_policy, tac_search, tac_policy]
+            .iter()
+            .map(AgentSpec::with_external_metadata)
+            .collect();
+        let offered = offers(&resolved, &[]);
+
+        // External profiles without a model keep distinct model ids instead of collapsing.
+        let m0 = offered[0].1.model.as_ref().unwrap();
+        let m1 = offered[1].1.model.as_ref().unwrap();
+        assert_eq!(m0.id, "TGG Search");
+        assert_eq!(m1.id, "TGG Policy");
+
+        // External profiles sharing metadata_file pick up its model, display name, version,
+        // and append the checkpoint label to each profile's own `about`.
+        let m2 = offered[2].1.model.as_ref().unwrap();
+        let m3 = offered[3].1.model.as_ref().unwrap();
+        assert_eq!(m2.id, "tactician/all_ppo_v2/iter_0110");
+        assert_eq!(m2.name, "Tactician · all_ppo_v2 iter 110");
+        assert_eq!(m3.id, m2.id);
+        assert_eq!(m3.name, m2.name);
+        assert_eq!(
+            offered[2].1.about,
+            "Tactician with MCTS · Tactician · all_ppo_v2 iter 110 (0eaecdd1)"
+        );
+        assert_eq!(
+            offered[3].1.about,
+            "Tactician alone · Tactician · all_ppo_v2 iter 110 (0eaecdd1)"
+        );
+        assert_eq!(offered[2].0.model_version.as_deref(), Some("0eaecdd1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openai_catalog_only_requires_api_support_with_an_api_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            json!({"models": [
+                {"slug": "gpt-7-preview", "display_name": "GPT-7-Preview", "visibility": "list",
+                 "priority": 1, "supported_in_api": false,
+                 "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list",
+                 "priority": 2, "supported_in_api": true,
+                 "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-5.6-luna", "display_name": "GPT-5.6-Luna", "visibility": "list",
+                 "priority": 3, "supported_in_api": true,
+                 "supported_reasoning_levels": [{"effort": "high"}]},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut chatgpt = catalog(Program::OpenAi);
+        chatgpt.auth_dir = Some(dir.path().to_path_buf());
+        chatgpt.exclude = vec!["gpt-5*".into()];
+        let chatgpt_ids: Vec<String> = chatgpt
+            .discover()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(chatgpt_ids, ["gpt-7-preview", "gpt-6.3-astra"]);
+
+        let mut api = chatgpt;
+        api.api_key_env = Some("OPENAI_API_KEY".into());
+        let api_ids: Vec<String> = api.discover().unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(api_ids, ["gpt-6.3-astra"]);
+    }
+
+    #[test]
+    fn new_model_version_gets_separate_on_demand_agents() {
+        use dominion_protocol::lobby::InferenceSpeed::Fast;
+        let provider = catalog(Program::OpenAi);
+        let astra_63 = Found {
+            speeds: vec![Fast],
+            ..found(
+                "gpt-6.3-astra",
+                "GPT-6.3-Astra",
+                &[
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "ultra",
+                    "persistent",
+                ],
+            )
+        };
+        let astra_62 = Found {
+            speeds: vec![Fast],
+            ..found("gpt-6.2-astra", "GPT-6.2-Astra", &["high"])
+        };
+        let pinned_62 = AgentSpec {
+            name: "Astra High".into(),
+            ..provider.agent(&astra_62, Some("high"))
+        };
+        let offered = offers(&[pinned_62], &[(provider, vec![astra_63, astra_62])]);
+        let entries: Vec<_> = offered
+            .iter()
+            .map(|(spec, offer)| {
+                (
+                    spec.name.as_str(),
+                    spec.model.as_deref(),
+                    spec.effort.as_deref(),
+                    offer.on_demand,
+                    offer.model.as_ref().unwrap().speeds.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (
+                    "GPT-6.3-Astra Low",
+                    Some("gpt-6.3-astra"),
+                    Some("low"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "GPT-6.3-Astra Medium",
+                    Some("gpt-6.3-astra"),
+                    Some("medium"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "GPT-6.3-Astra High",
+                    Some("gpt-6.3-astra"),
+                    Some("high"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "GPT-6.3-Astra XHigh",
+                    Some("gpt-6.3-astra"),
+                    Some("xhigh"),
+                    true,
+                    vec![Fast]
+                ),
+                (
+                    "Astra High",
+                    Some("gpt-6.2-astra"),
+                    Some("high"),
+                    false,
+                    vec![Fast]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn retired_antigravity_profiles_are_dropped_when_live_catalog_omits_them() {
+        let mut agy = catalog(Program::Antigravity);
+        agy.exclude = vec!["gemini-pro-*".into()];
+        let neon = Found {
+            ids: vec![("high".into(), "gemini-4-neon-high".into())],
+            ..found("gemini-4-neon", "Gemini Neon", &["high"])
+        };
+        let orchestrator = found("gemini-pro-orchestrator", "Orchestrator (Carbon)", &[]);
+        let live = vec![neon.clone(), orchestrator];
+
+        let neon_profile = AgentSpec {
+            name: "Neon High".into(),
+            model: Some("gemini-4-neon-high".into()),
+            ..agy.agent(&neon, None)
+        };
+        let retired_profile = AgentSpec {
+            name: "Argon High".into(),
+            model: Some("gemini-4-argon-high".into()),
+            ..agy.agent(&neon, None)
+        };
+        let excluded_but_live = AgentSpec {
+            name: "Orchestrator".into(),
+            model: Some("gemini-pro-orchestrator".into()),
+            ..agy.agent(&neon, None)
+        };
+        let claude_profile = AgentSpec {
+            name: "Opus High".into(),
+            program: Program::Claude,
+            model: Some("claude-opus-5-5".into()),
+            ..agy.agent(&neon, None)
+        };
+
+        let profiles = vec![
+            neon_profile,
+            retired_profile,
+            excluded_but_live,
+            claude_profile,
+        ];
+
+        // While discovery has not succeeded yet, profiles stay offered.
+        let (kept, dropped) = available_profiles(profiles.clone(), &[(agy.clone(), None)]);
+        assert_eq!(kept.len(), 4);
+        assert!(dropped.is_empty());
+
+        // Once live discovery succeeds, retired models are dropped while models present
+        // in the raw listing (even if excluded by catalog globs) and other programs stay.
+        let (kept, dropped) = available_profiles(profiles, &[(agy, Some(live.as_slice()))]);
+        let kept_names: Vec<&str> = kept.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(kept_names, ["Neon High", "Orchestrator", "Opus High"]);
+        assert_eq!(
+            dropped,
+            [("Argon High".into(), "gemini-4-argon-high".into())]
+        );
     }
 }

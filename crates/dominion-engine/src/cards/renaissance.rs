@@ -47,6 +47,56 @@ const IMPROVE_TRASH: u8 = 3;
 const PRIEST_COINS: u8 = 3;
 
 impl SetRules for Rules {
+    fn reconstruct_lasting(
+        _g: &Game,
+        spec: &crate::position::LastingSpec,
+        source: Option<CardId>,
+        set_aside: &[CardId],
+    ) -> Option<super::ReconstructedLasting> {
+        if spec.count.is_some() {
+            return None;
+        }
+        match spec.card {
+            Card::Improve | Card::Inventor | Card::Priest
+                if set_aside.is_empty() && spec.until == Some(Until::EndOfTurn) =>
+            {
+                Some(super::ReconstructedLasting::end_of_turn(Scratch::default()))
+            }
+            Card::CargoShip => {
+                if set_aside.len() == 1 && spec.until != Some(Until::EndOfTurn) {
+                    Some(super::ReconstructedLasting::duration_pick_face_up(
+                        set_aside[0],
+                        Scratch::default(),
+                    ))
+                } else if set_aside.is_empty() && spec.until == Some(Until::EndOfTurn) {
+                    Some(super::ReconstructedLasting::end_of_turn(Scratch {
+                        cards: source.into_iter().collect(),
+                        ..Scratch::default()
+                    }))
+                } else {
+                    None
+                }
+            }
+            Card::Research if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) => {
+                Some(super::ReconstructedLasting::duration_cards(
+                    set_aside.to_vec(),
+                    Scratch::default(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn infer_turn_lasting(
+        _g: &Game,
+        card: Card,
+        _owner: PlayerId,
+        _source: CardId,
+    ) -> Option<super::ReconstructedLasting> {
+        (card == Card::Inventor)
+            .then(|| super::ReconstructedLasting::end_of_turn(Scratch::default()))
+    }
+
     fn notes(g: &Game, out: &mut Vec<Note>) {
         for (i, &n) in g.ext.renaissance.plot.iter().enumerate() {
             let p = PlayerId(i as u8);
@@ -241,9 +291,9 @@ impl SetRules for Rules {
         }
     }
 
-    fn modify_cost(g: &Game, card: Card, _id: Option<CardId>, cost: &mut Cost) {
+    fn discount(g: &Game, card: Card, _id: Option<CardId>) -> usize {
         if card.kind() != Kind::Card {
-            return;
+            return 0;
         }
         let canal = g.turn_player().is_some_and(|p| has(g, p, Card::Canal)) as usize;
         let inventors = g
@@ -251,21 +301,22 @@ impl SetRules for Rules {
             .iter()
             .filter(|l| l.card == Card::Inventor && l.until == Until::EndOfTurn)
             .count();
-        *cost = cost.minus_coins((canal + inventors).min(u8::MAX as usize) as u8);
+        canal + inventors
     }
 
-    fn modify_types(g: &Game, card: Card, types: &mut Types) {
+    fn grant_types(g: &Game, card: Card, types: Types) -> Types {
         if types.contains(Types::ACTION)
             && g.turn_player().is_some_and(|p| has(g, p, Card::Capitalism))
             && card.text().contains("+$")
         {
-            *types |= Types::TREASURE;
+            Types::TREASURE
+        } else {
+            Types::empty()
         }
     }
 
     fn can_buy(g: &Game, p: PlayerId, card: Card) -> bool {
-        let projects = &g.player(p).projects;
-        card.kind() != Kind::Project || (projects.len() < 2 && !projects.contains(&card))
+        card.kind() != Kind::Project || g.player(p).can_place_cube(card)
     }
 
     fn ensure(g: &mut Game, _s: &mut Setup) {

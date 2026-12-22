@@ -1,10 +1,11 @@
 //! The graphical table, laid out and behaving like dominion.games' game screen: player
 //! bars and basic piles on the left, the kingdom with the play row under it, the status
-//! bar and buttons, your hand at the bottom and the log on the right, every zone a box
+//! bar and buttons, your hand at the bottom and the log beside or below the board. Each zone is a box
 //! measured from the window ([`layout`]). It draws the [`board`](super::board) model and
 //! answers through the [`interaction`](super::interaction) model: every target of the
 //! open decision has one [`Spot`] where it is clicked.
 
+mod fates;
 pub mod layout;
 pub mod model;
 mod motion;
@@ -24,12 +25,12 @@ use super::interaction::{
 use super::state::{Selection, answers_on_click};
 use super::{use_game, wording};
 use crate::app::{Cards, Settings};
-use crate::assets::use_assets;
+use crate::assets::Assets;
 use crate::platform;
 use dioxus::prelude::*;
 use dominion_protocol::{AgentDecision, Answer, Cost};
 pub use model::Spot;
-pub use motion::{before_change, reset_motion};
+pub use motion::{before_change, reset_motion, wait_for_motion};
 pub use pieces::seat_class;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -191,6 +192,23 @@ pub enum DecksView {
     Counts,
 }
 
+/// How long the pointer must rest on a card name before its preview opens.
+const HOVER_DELAY_MS: u32 = 400;
+
+/// A card preview opened by an extended hover on a card name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoveredCard {
+    pub name: String,
+    pub at: (f64, f64),
+}
+
+#[derive(Clone, Debug, Default)]
+struct HoverPending {
+    token: u64,
+    card: Option<HoveredCard>,
+    task: Option<dioxus::core::Task>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Run {
     run: TreasureRun,
@@ -201,8 +219,14 @@ struct Run {
 pub struct TableCtx {
     pub ui: Memo<Option<Rc<Ui>>>,
     pub sel: Signal<Sel>,
+    /// The selection for the open decision, memoized so non-selection updates don't
+    /// re-render selection subscribers.
+    pub selection: Memo<Selection>,
     /// The card shown in the study view.
     pub studied: Signal<Option<String>>,
+    /// The card preview shown from an extended hover on a card name.
+    pub hovered: Signal<Option<HoveredCard>>,
+    hover_pending: Signal<HoverPending>,
     /// The window a tab or pile opened, and whether a click keeps it open.
     pub popup: Signal<Option<(Popup, bool)>>,
     /// The opponent whose hand, deck and discard peek in from the top, when chosen.
@@ -223,12 +247,7 @@ pub fn use_table() -> TableCtx {
 impl TableCtx {
     /// The selection for the open decision.
     pub fn selection(&self) -> Selection {
-        let ui = self.ui.read();
-        let s = self.sel.read();
-        match ui.as_ref() {
-            Some(u) if u.decision.id == s.id => s.sel.clone(),
-            _ => Selection::default(),
-        }
+        self.selection.read().clone()
     }
 
     fn busy(&self) -> bool {
@@ -402,6 +421,27 @@ impl TableCtx {
         self.game.undo.call(());
     }
 
+    /// Takes back the answer that led to log entry `log_seq` and every answer after it,
+    /// stopping an Autoplay Treasures run.
+    pub fn undo_to(&self, log_seq: usize) {
+        let Some(undo_to) = self.game.undo_to else {
+            return;
+        };
+        let st = self.game.state.peek();
+        if st.answering
+            || st.view.as_ref().is_none_or(|v| {
+                !super::can_undo_to_log(self.game.seat.peek().is_some(), v, st.can_undo, &st.undo)
+            })
+        {
+            return;
+        }
+        drop(st);
+        let mut run = self.run;
+        run.set(None);
+        self.clear();
+        undo_to.call(log_seq);
+    }
+
     /// Picks every option a target in `places` stands for ("Select All").
     pub fn select_all(&self) {
         let Some(ui) = self.ui.peek().clone() else {
@@ -511,6 +551,7 @@ impl TableCtx {
     }
 
     pub fn study(&self, name: &str) {
+        self.hover_clear();
         let mut s = self.studied;
         s.set(Some(name.to_string()));
     }
@@ -522,8 +563,103 @@ impl TableCtx {
         }
     }
 
+    /// Starts waiting to preview `name` after an extended hover at `(x, y)`. Returns a
+    /// token for `hover_move` and `hover_leave` (0 if suppressed).
+    pub fn hover_enter(&self, name: &str, x: f64, y: f64) -> u64 {
+        if self.studied.peek().is_some() {
+            return 0;
+        }
+        let mut pending = self.hover_pending;
+        let mut hovered = self.hovered;
+        let studied = self.studied;
+        let token = {
+            let mut p = pending.write();
+            if let Some(t) = p.task.take() {
+                t.cancel();
+            }
+            p.token = p.token.wrapping_add(1).max(1);
+            p.card = Some(HoveredCard {
+                name: name.to_string(),
+                at: (x.round(), y.round()),
+            });
+            p.token
+        };
+        if hovered.peek().is_some() {
+            hovered.set(None);
+        }
+        let task = spawn(async move {
+            platform::sleep(HOVER_DELAY_MS).await;
+            if studied.try_peek().is_ok_and(|s| s.is_some()) {
+                return;
+            }
+            let card = pending
+                .try_peek()
+                .ok()
+                .and_then(|p| (p.token == token).then(|| p.card.clone()).flatten());
+            if let Some(card) = card
+                && let Ok(mut h) = hovered.try_write()
+            {
+                *h = Some(card);
+            }
+        });
+        if let Ok(mut p) = pending.try_write()
+            && p.token == token
+        {
+            p.task = Some(task);
+        }
+        token
+    }
+
+    /// Updates the pointer position while waiting for a hovered card preview to open.
+    pub fn hover_move(&self, token: u64, x: f64, y: f64) {
+        if self.hovered.peek().is_some() {
+            return;
+        }
+        let mut pending = self.hover_pending;
+        let mut p = pending.write();
+        if p.token == token
+            && let Some(card) = p.card.as_mut()
+        {
+            card.at = (x.round(), y.round());
+        }
+    }
+
+    /// Ends the hover identified by `token`, cancelling its delay or hiding its preview.
+    pub fn hover_leave(&self, token: u64) {
+        if self
+            .hover_pending
+            .try_peek()
+            .is_ok_and(|p| p.token == token)
+        {
+            self.hover_clear();
+        }
+    }
+
+    /// Cancels any pending card-name hover and hides its preview.
+    pub fn hover_clear(&self) {
+        let mut pending = self.hover_pending;
+        let mut hovered = self.hovered;
+        let Ok(mut p) = pending.try_write() else {
+            return;
+        };
+        let shown = hovered.try_peek().is_ok_and(|h| h.is_some());
+        if !shown && p.card.is_none() && p.task.is_none() {
+            return;
+        }
+        if let Some(t) = p.task.take() {
+            t.cancel();
+        }
+        p.token = p.token.wrapping_add(1).max(1);
+        p.card = None;
+        drop(p);
+        if shown && let Ok(mut h) = hovered.try_write() {
+            *h = None;
+        }
+    }
+
     /// Opens a window; a click on what is already open closes it.
     pub fn open(&self, p: Popup) {
+        self.hover_clear();
         let mut popup = self.popup;
         let same = popup
             .peek()
@@ -548,6 +684,7 @@ impl TableCtx {
     }
 
     pub fn close(&self) {
+        self.hover_clear();
         let mut popup = self.popup;
         popup.set(None);
     }
@@ -558,6 +695,7 @@ impl TableCtx {
     }
 
     fn key(&self, key: &str) {
+        self.hover_clear();
         match key {
             "Enter" => self.confirm(),
             "Escape" => {
@@ -583,7 +721,7 @@ window.__dtViewport();
 const KEYS_JS: &str = r#"
 if (window.__dtKeys) document.removeEventListener('keydown', window.__dtKeys);
 window.__dtKeys = (e) => {
-  if (document.querySelector("dialog.transcript-full[open]")) return;
+  if (document.querySelector("dialog.transcript-full[open], dialog.kingdom-analysis[open]")) return;
   const t = e.target;
   const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
@@ -609,15 +747,9 @@ fn table_css(assets: &crate::assets::AssetDb, background: &str) -> String {
     let bg = format!("images/large/{background}.webp");
     for (name, path) in [
         ("bg", bg.as_str()),
-        ("btn-copper", "images/materials/copper_button.jpg"),
-        ("btn-gold", "images/materials/gold_button.jpg"),
-        ("btn-stone", "images/materials/stone_button.png"),
-        ("tab", "images/elements/tab-bg.png"),
-        ("tab-active", "images/elements/active-tab-bg.png"),
         ("trash-mat", "images/mats/trash_mat.png"),
         ("tavern-mat", "images/mats/tavern_mat.png"),
         ("exile-mat", "images/mats/exile_mat.png"),
-        ("counter", "images/elements/card-counter.png"),
         ("coin", "images/elements/coin.png"),
         ("potion", "images/elements/potion-square.png"),
         ("debt", "images/elements/debt_130.png"),
@@ -771,18 +903,31 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         }))
     });
     let costs = use_memo(move || {
+        let cards = cards.read();
         Rc::new(
             board_memo
                 .read()
                 .as_ref()
-                .map(|b| b.current_costs())
+                .map(|b| b.changed_costs(&cards))
                 .unwrap_or_default(),
         )
     });
+    let sel_sig = use_signal(Sel::default);
+    let selection = use_memo(move || {
+        let ui = ui.read();
+        let s = sel_sig.read();
+        match ui.as_ref() {
+            Some(u) if u.decision.id == s.id => s.sel.clone(),
+            _ => Selection::default(),
+        }
+    });
     let ctx = use_context_provider(|| TableCtx {
         ui,
-        sel: Signal::new(Sel::default()),
+        sel: sel_sig,
+        selection,
         studied: Signal::new(None),
+        hovered: Signal::new(None),
+        hover_pending: Signal::new(HoverPending::default()),
         popup: Signal::new(None),
         chosen_opponent: Signal::new(None),
         decks_view: Signal::new(DecksView::default()),
@@ -828,6 +973,7 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
     let side_tab = use_signal(side::Tab::default);
     let mut started = use_signal(|| false);
     sound::use_sound(board_memo, game, muted);
+    let fate_flash = fates::use_flash(game);
     let mut viewport = use_signal(platform::viewport);
     use_future(move || async move {
         let mut eval = document::eval(VIEWPORT_JS);
@@ -865,27 +1011,30 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
         }
     });
 
-    let assets = use_assets();
-    let extra_css = table_css(&assets, &settings.read().web_background);
-    let st = game.state.read();
-    let error = st.error.clone();
-    let answering = st.answering || run.read().is_some();
-    let log = st.log.clone();
-    let names = st
-        .view
-        .as_ref()
-        .map(super::logfmt::names)
-        .unwrap_or_default();
-    let seat = st.view.as_ref().and_then(|v| v.seat);
-    let game_id = st.view.as_ref().and_then(|v| v.game.id.clone());
-    drop(st);
+    let assets = use_context::<Assets>().0;
+    let extra_css = use_memo(move || table_css(&assets.read(), &settings.read().web_background));
+    let error = use_memo(move || game.state.read().error.clone());
+    let answering = use_memo(move || game.state.read().answering || run.read().is_some());
+    let seat = use_memo(move || game.state.read().view.as_ref().and_then(|v| v.seat));
+    let game_id = use_memo(move || {
+        game.state
+            .read()
+            .view
+            .as_ref()
+            .and_then(|v| v.game.id.clone())
+    });
+    let error = error();
+    let answering = answering();
+    let seat = seat();
+    let game_id = game_id();
     let b = board_memo.read().clone();
     let Some(b) = b else {
         return rsx! {
             document::Style { "{CSS}" }
             div { class: "dt-root dt-loading",
-                p { class: "dt-loading-text",
-                    if let Some(e) = error { "{e}" } else { "Loading the game…" }
+                div { class: "dt-loading-text", role: "status",
+                    crate::app::Wordmark {}
+                    p { if let Some(e) = error { "{e}" } else { "Loading the game…" } }
                 }
                 div { class: "dt-side dt-side-loading",
                     div { class: "dt-side-pane dt-side-game dt-controls",
@@ -908,14 +1057,13 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
     } else {
         b
     };
-    let sel = ctx.selection();
     let ui_now = if starting { None } else { ui.read().clone() };
     let g = geometry();
-    let active = active_opponent(&b, *ctx.chosen_opponent.read());
     let can_treasures = ui_now
         .as_ref()
         .is_some_and(|u| !u.inter.treasures.is_empty());
     let looking = Rc::new(looked_at(&b, ui_now.as_deref()));
+    let extra_css = extra_css.read();
     rsx! {
         document::Style { "{CSS}" }
         style { "{extra_css}" }
@@ -929,16 +1077,18 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
             "data-decision": ui_now.as_ref().map(|u| u.decision.id.clone()).unwrap_or_default(),
             "data-seat": seat.map(|s| s.to_string()).unwrap_or_default(),
             onclick: move |_| {
+                ctx.hover_clear();
                 let locked = ctx.popup.peek().as_ref().is_some_and(|(_, l)| *l);
                 if locked {
                     ctx.close();
                 }
             },
+            onmouseleave: move |_| ctx.hover_clear(),
             div { class: "dt-bg" }
-            supply::SupplyArea { board: b.clone(), g: g.clone(), ui: ui_now.clone(), sel: sel.clone() }
-            players::Opponents { board: b.clone(), g: g.clone(), active }
-            players::PlayArea { board: b.clone(), g: g.clone(), ui: ui_now.clone(), sel: sel.clone() }
-            players::YourArea { board: b.clone(), g: g.clone(), ui: ui_now.clone(), sel: sel.clone() }
+            supply::SupplyArea { board: b.clone(), g: g.clone(), ui: ui_now.clone() }
+            players::Opponents { board: b.clone(), g: g.clone() }
+            players::PlayArea { board: b.clone(), g: g.clone(), ui: ui_now.clone() }
+            players::YourArea { board: b.clone(), g: g.clone(), ui: ui_now.clone() }
             prompt::StatusBar {
                 board: b.clone(),
                 g: g.clone(),
@@ -961,12 +1111,18 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
             prompt::Buttons {
                 g: g.clone(),
                 ui: ui_now.clone(),
-                sel: sel.clone(),
                 busy: answering,
                 can_treasures,
                 looking: !looking.is_empty(),
             }
-            prompt::DecisionWindow { g: g.clone(), ui: ui_now.clone(), sel: sel.clone(), looking }
+            fates::FateWindow {
+                board: b.clone(),
+                g: g.clone(),
+                flash: fate_flash.read().clone(),
+                ui: ui_now.clone(),
+                looking: !looking.is_empty(),
+            }
+            prompt::DecisionWindow { g: g.clone(), ui: ui_now.clone(), looking }
             if !starting {
                 super::WaitingNotice {
                     style: format!(
@@ -993,14 +1149,10 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                     ),
                 }
             }
-            if let Some((p, _)) = ctx.popup.read().clone() {
-                PopupView { popup: p, g: g.clone(), board: b.clone() }
-            }
+            PopupLayer { g: g.clone(), board: b.clone() }
             side::Column {
                 g: g.clone(),
                 tab: side_tab,
-                entries: log,
-                names,
                 game_id,
                 board: b.clone(),
                 muted,
@@ -1011,10 +1163,22 @@ pub fn TableGame(about: Element, tools: Element) -> Element {
                 side::GameOver { board: b.clone() }
             }
             super::menu::ResignDialog {}
+            pieces::HoverLayer { side: g.side }
             pieces::StudyLayer {}
-            motion::GhostPool { flight: flight() }
+            motion::GhostPool { flight }
         }
     }
+}
+
+/// Hosts the active hover/click popup so opening or hovering tabs doesn't re-render the
+/// whole table.
+#[component]
+fn PopupLayer(g: Rc<layout::Geometry>, board: Rc<Board>) -> Element {
+    let ctx = use_table();
+    let Some((p, _)) = ctx.popup.read().clone() else {
+        return rsx! {};
+    };
+    rsx! { PopupView { popup: p, g, board } }
 }
 
 /// Nothing has happened yet: every player still owns just their starting cards, with
@@ -1144,12 +1308,15 @@ fn looked_at(b: &Board, ui: Option<&Ui>) -> Vec<String> {
     let Some(z) = you.zones.iter().find(|z| z.key == "looking") else {
         return vec![];
     };
+    // A Boon or Hex turned over into the Reveal zone has a window of its own.
+    let card = |c: &String| !you.fates.contains(c);
     if !z.order.is_empty() {
-        return z.order.clone();
+        return z.order.iter().filter(|c| card(c)).cloned().collect();
     }
     z.zone
         .known
         .iter()
+        .filter(|s| card(&s.card))
         .flat_map(|s| std::iter::repeat_n(s.card.clone(), s.count as usize))
         .collect()
 }

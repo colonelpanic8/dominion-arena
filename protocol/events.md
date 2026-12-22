@@ -213,7 +213,7 @@ the game's.
 | Counter | |
 | --- | --- |
 | `actions`, `buys`, `coins`, `potions` | the turn's Actions, Buys, $ and Potions |
-| `next-hand` | how many cards this turn's Clean-up draws: 5, Outpost's 3, more with Expedition or Flag |
+| `next-hand` | how many cards this turn's Clean-up draws: 5, 6 in a game with Witch's Apprentice, Outpost's 3, more with Expedition or Flag |
 | `bought` | 1 once something (a card, Event or Project) has been bought in this Buy phase, which ends playing Treasures; returning to the Action phase sets it back to 0 |
 | `hand-plays` | the plays from the hand this turn, in a turn whose `limits` has `handPlays` (Voyage's); 0 otherwise |
 | `trade-route-mat` | the coin tokens on the Trade Route mat |
@@ -668,6 +668,8 @@ given exactly when `kind` is `extra`). A `final` turn removes `player` from the 
 `ending.finalRound` (refused unless it is there). Then the turn in progress is `player`,
 `number`, `kind`, `extra`, `limits`, in phase `start`, and the turn's counters are set:
 `actions` 1, `buys` 1, `coins` 0, `potions` 0, `next-hand` 5, `bought` 0, `hand-plays` 0.
+In a game with Witch's Apprentice a `counter` then takes `next-hand` to 6, with the `turn`
+as its `by`.
 
 A `turn` has no `by`.
 
@@ -1548,22 +1550,22 @@ shows: its new Kingdom and what that Kingdom's setup draws. From
 Mountain Shrine removes the last Sun:
 
 ```jsonl
-{"seq":411,"by":408,"type":"play","player":1,"card":"Mountain Shrine","from":"1/hand","to":"1/play"}
-{"seq":412,"by":411,"type":"counter","counter":"actions","delta":-1,"value":0}
-{"seq":413,"by":411,"type":"counter","counter":"sun","delta":-1,"value":0}
-{"seq":414,"by":411,"type":"receive","player":1,"card":"Divine Wind"}
-{"seq":415,"by":411,"type":"pile","pile":"pile/Young Witch","card":"Young Witch","removed":true,"recipe":{"kind":"stacked","cards":[{"card":"Young Witch","count":10}]}}
+{"seq":390,"by":387,"type":"play","player":1,"card":"Mountain Shrine","from":"1/hand","to":"1/play"}
+{"seq":391,"by":390,"type":"counter","counter":"actions","delta":-1,"value":0}
+{"seq":392,"by":390,"type":"counter","counter":"sun","delta":-1,"value":0}
+{"seq":393,"by":390,"type":"receive","player":1,"card":"Divine Wind"}
+{"seq":394,"by":390,"type":"pile","pile":"pile/Young Witch","card":"Young Witch","removed":true,"recipe":{"kind":"stacked","cards":[{"card":"Young Witch","count":10}]}}
 …
-{"seq":425,"by":411,"type":"pile","pile":"pile/Aristocrat","card":"Aristocrat","removed":true,"roles":[{"card":"Young Witch","role":"bane"}],"recipe":{"kind":"stacked","cards":[{"card":"Aristocrat","count":10}]}}
-{"seq":426,"by":411,"type":"chance","site":"kingdom","cards":["Dismantle","Jack of All Trades","Urchin","Druid","Archive","Settlers","Pilgrim","Raider","Shop","Conspirator"]}
-{"seq":427,"by":411,"type":"pile","pile":"pile/Dismantle","card":"Dismantle","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Dismantle","count":10}]}}
-{"seq":428,"by":411,"type":"add","cards":["Dismantle"],"to":"pile/Dismantle"}
-{"seq":429,"by":411,"type":"derived","costs":{"Dismantle":{"coins":4}}}
+{"seq":404,"by":390,"type":"pile","pile":"pile/Aristocrat","card":"Aristocrat","removed":true,"roles":[{"card":"Young Witch","role":"bane"}],"recipe":{"kind":"stacked","cards":[{"card":"Aristocrat","count":10}]}}
+{"seq":405,"by":390,"type":"chance","site":"kingdom","cards":["Potter","Jack of All Trades","Urchin","Druid","Archive","Settlers","Pilgrim","Raider","Shop","Stash"]}
+{"seq":406,"by":390,"type":"pile","pile":"pile/Potter","card":"Potter","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Potter","count":10}]}}
+{"seq":407,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
+{"seq":408,"by":390,"type":"derived","costs":{"Potter":{"coins":4}}}
 …
-{"seq":560,"by":411,"type":"chance","site":"boons","cards":["The Sun's Gift","The Sky's Gift","The Earth's Gift","The Forest's Gift","The Wind's Gift","The Field's Gift","The River's Gift","The Sea's Gift","The Mountain's Gift","The Moon's Gift","The Flame's Gift","The Swamp's Gift"]}
-{"seq":561,"by":411,"type":"add","cards":["The Swamp's Gift","The Flame's Gift","The Moon's Gift","The Mountain's Gift","The Sea's Gift","The River's Gift","The Field's Gift","The Wind's Gift","The Forest's Gift","The Earth's Gift","The Sky's Gift","The Sun's Gift"],"to":"boons/deck"}
-{"seq":562,"by":411,"type":"chance","site":"choice","card":"Druid","cards":["The Sun's Gift","The Moon's Gift","The Sky's Gift"]}
-{"seq":563,"by":411,"type":"set-aside","player":1,"cards":["The Sun's Gift","The Moon's Gift","The Sky's Gift"],"from":"boons/deck","to":"boons/druid","pos":[0,8,0]}
+{"seq":539,"by":390,"type":"chance","site":"boons","cards":["The Field's Gift","The Wind's Gift","The Sun's Gift","The Moon's Gift","The Sea's Gift","The Forest's Gift","The Swamp's Gift","The Mountain's Gift","The Earth's Gift","The Sky's Gift","The Flame's Gift","The River's Gift"]}
+{"seq":540,"by":390,"type":"add","cards":["The River's Gift","The Flame's Gift","The Sky's Gift","The Earth's Gift","The Mountain's Gift","The Swamp's Gift","The Forest's Gift","The Sea's Gift","The Moon's Gift","The Sun's Gift","The Wind's Gift","The Field's Gift"],"to":"boons/deck"}
+{"seq":541,"by":390,"type":"chance","site":"choice","card":"Druid","cards":["The Earth's Gift","The Flame's Gift","The Field's Gift"]}
+{"seq":542,"by":390,"type":"set-aside","player":1,"cards":["The Earth's Gift","The Flame's Gift","The Field's Gift"],"from":"boons/deck","to":"boons/druid","pos":[8,9,0]}
 ```
 
 The Boons' deck is made with Druid in the new Kingdom, then Druid's three Boons are
