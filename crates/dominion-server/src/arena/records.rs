@@ -9,8 +9,9 @@ use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
     KeptAccount, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility, OfficialName,
-    OfficialPlayer, PastGame, PastPlayer, PlayedBy, Profile, RecordPlayer, RecordedLevel,
-    RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue, split_model_effort,
+    OfficialPlayer, PastGame, PastPlayer, PlayedBy, Profile, RatingChange, RecordPlayer,
+    RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue,
+    split_model_effort,
 };
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -272,8 +273,33 @@ impl Arena {
             official_names: self.official_names(&user)?,
             agent,
             about,
+            rating_history: self.rating_history(&user)?,
             recent,
         })
+    }
+
+    /// What each rated game `user` finished did to their rating, oldest first.
+    fn rating_history(&self, user: &User) -> Result<Vec<RatingChange>> {
+        let ask = Ask {
+            user: Some(&user.id),
+            venue: Some(Venue::Arena),
+            rated: true,
+            ..Ask::default()
+        };
+        let theirs = |p: &&PastPlayer| {
+            (p.account.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(&user.name))
+        };
+        let games = self.history.all(&ask)?;
+        Ok((games.iter().rev())
+            .filter_map(|g| {
+                let (before, after) = g.players.iter().find(theirs)?.rating?;
+                Some(RatingChange {
+                    ended: g.ended,
+                    before,
+                    after,
+                })
+            })
+            .collect())
     }
 
     /// The names `user` played under on dominion.games, most games first.
@@ -368,9 +394,7 @@ impl Arena {
         let recorded_levels = levels
             .into_iter()
             .map(|(players, mut points)| {
-                points.sort_by_key(|p| std::cmp::Reverse(p.started));
-                points.truncate(30);
-                points.reverse();
+                points.sort_by_key(|p| p.started);
                 RecordedLevels { players, points }
             })
             .collect();

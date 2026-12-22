@@ -1638,8 +1638,21 @@ pub struct Profile {
     /// For one of the server's agents: its current description as offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// Their Arena rating over every rated game they finished, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rating_history: Vec<RatingChange>,
     /// Their latest games, newest first.
     pub recent: Vec<PastGame>,
+}
+
+/// What one rated game did to a player's Arena rating.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RatingChange {
+    /// When the game ended, in milliseconds since the Unix epoch.
+    pub ended: u64,
+    pub before: f64,
+    pub after: f64,
 }
 
 /// A name played under on dominion.games, and how many games recorded here it played.
@@ -1665,7 +1678,7 @@ pub struct OfficialPlayer {
     /// Their dominion.games level as their latest game here began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<f64>,
-    /// Levels observed at the start of up to 30 recent recorded games per player count.
+    /// Levels observed at the start of each game recorded here, per player count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recorded_levels: Vec<RecordedLevels>,
     /// Who here played as them (an official account's agents, or its owner), most games
