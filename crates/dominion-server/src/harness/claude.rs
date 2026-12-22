@@ -3,6 +3,10 @@ use crate::runner::AgentSpec;
 use dominion_protocol::lobby::InferenceSpeed;
 use serde_json::{Value, json};
 
+/// Where Claude Code keeps its sessions under its home, a transcript each: what counts
+/// Claude's usage (T3 Code) reads them there.
+pub const CONVERSATIONS: &str = "projects";
+
 /// The built-in tools a seat started in the playbook may use: reading it, and running its
 /// lookup commands (the sandbox confines what they can reach).
 pub const PLAYBOOK_TOOLS: [&str; 5] = ["Bash", "Read", "Grep", "Glob", "Skill"];
@@ -27,7 +31,6 @@ pub fn launch(spec: &AgentSpec, playbook: bool) -> Launch {
     launch.args.extend(
         [
             "--no-chrome",
-            "--no-session-persistence",
             "--strict-mcp-config",
             "--mcp-config",
             "{\"mcpServers\":{}}",
