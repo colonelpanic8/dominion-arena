@@ -7,6 +7,21 @@
         <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+        <script>
+            // Ask for what the Stats page opens with while the client loads. The URL must be
+            // exactly what api.rs requests (gloo-net ends a query with `&`).
+            if (location.pathname === "/stats") {
+                const player = new URLSearchParams(location.search).get("player");
+                const link = document.createElement("link");
+                link.rel = "preload";
+                link.as = "fetch";
+                link.crossOrigin = "anonymous";
+                link.href =
+                    (player ? `/api/users/${encodeURIComponent(player)}/stats` : "/api/stats/summary") +
+                    "?players=2&";
+                document.head.append(link);
+            }
+        </script>
     </head>
     <body>
         <div id="main"></div>

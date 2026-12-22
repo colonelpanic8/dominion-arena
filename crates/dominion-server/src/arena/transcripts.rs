@@ -3,6 +3,7 @@ use crate::house::Job;
 use crate::hub::Seat;
 use dominion_protocol::lobby::{OFFICIAL_GAME_PREFIX, official_game_id};
 use dominion_protocol::transcript::{TranscriptInput, TranscriptPage};
+use std::sync::Arc;
 use tokio::sync::watch;
 
 fn check(input: &TranscriptInput) -> Result<()> {
@@ -50,9 +51,21 @@ pub fn is_official(game: &str) -> bool {
 }
 
 impl Arena {
-    pub(crate) async fn refresh_prices(&self) {
-        if self.db.has_usage() && self.prices.refresh().await {
-            self.invalidate_stats();
+    /// Fetches model prices that are due. Only a request before the first fetch ends waits
+    /// for it: later ones use the last prices until new ones arrive.
+    pub(crate) async fn refresh_prices(self: &Arc<Self>) {
+        let tried = self.prices.tried();
+        if !self.db.has_usage() || (tried && !self.prices.stale()) {
+            return;
+        }
+        let arena = self.clone();
+        let fetch = tokio::task::spawn_blocking(move || {
+            if arena.prices.refresh() {
+                arena.invalidate_stats();
+            }
+        });
+        if !tried {
+            let _ = fetch.await;
         }
     }
 

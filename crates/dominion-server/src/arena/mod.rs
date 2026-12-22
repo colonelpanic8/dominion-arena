@@ -307,7 +307,8 @@ impl Default for Limits {
             deal: Limiter::new(60, minutes(1)),
             chat: Limiter::new(8, Duration::from_secs(10)),
             lobby: Limiter::new(60, minutes(1)),
-            stats: Limiter::new(60, minutes(1)),
+            // The Stats page asks twice per change of filters.
+            stats: Limiter::new(120, minutes(1)),
         }
     }
 }
@@ -349,8 +350,12 @@ pub struct Arena {
     /// Bumped whenever finished games or cached `game_stats` change.
     stats_generation: std::sync::atomic::AtomicU64,
     /// Cached snapshot of finished games (via `history`) + `game_stats` for fast stats queries.
-    stats_cache: Mutex<Option<records::StatsCache>>,
-    pub(crate) prices: crate::usage::PriceCache,
+    stats_cache: Mutex<Option<Arc<records::StatsCache>>>,
+    /// Held while the snapshot is rebuilt, so that requests share one rebuild.
+    stats_build: Mutex<()>,
+    /// Asks the stats thread to rebuild the snapshot.
+    stats_stale: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    pub(crate) prices: Arc<crate::usage::PriceCache>,
 }
 
 pub(crate) type StartCheck = dyn Fn(&dominion_engine::GameConfig, &crate::hub::Meta) -> std::result::Result<(), String>
@@ -433,6 +438,8 @@ impl Arena {
             start_checks: Mutex::default(),
             stats_generation: std::sync::atomic::AtomicU64::new(0),
             stats_cache: Mutex::new(None),
+            stats_build: Mutex::default(),
+            stats_stale: Mutex::default(),
             prices: Default::default(),
         });
         let (on_end, users, ratings, announce, complete) = (
@@ -474,9 +481,12 @@ impl Arena {
         }
         if store.is_some() {
             let indexer = Arc::downgrade(&arena);
+            let (stale, rebuild) = std::sync::mpsc::channel();
+            *lock(&arena.stats_stale) = Some(stale);
             let _ = std::thread::Builder::new()
                 .name("stats-index".into())
                 .spawn(move || {
+                    let mut prices = None;
                     if let Some(arena) = indexer.upgrade() {
                         // Reads old transcripts the first time.
                         arena.agent_setups();
@@ -485,6 +495,20 @@ impl Arena {
                             Ok(n) => eprintln!("dominion: indexed advanced stats for {n} games"),
                             Err(e) => eprintln!("dominion: indexing game stats: {e}"),
                         }
+                        prices = arena.db.has_usage().then(|| arena.prices.clone());
+                        arena.warm_stats();
+                    }
+                    if prices.is_some_and(|p| p.refresh())
+                        && let Some(arena) = indexer.upgrade()
+                    {
+                        arena.invalidate_stats();
+                    }
+                    while rebuild.recv().is_ok() {
+                        while rebuild.try_recv().is_ok() {}
+                        let Some(arena) = indexer.upgrade() else {
+                            return;
+                        };
+                        arena.warm_stats();
                     }
                 });
         }

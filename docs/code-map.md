@@ -217,7 +217,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           and `games.rs` runs paired Arena games. `journal.rs` keeps the
                           local evidence used for resuming and `report.rs` exports it.
   src/stats.rs            per-game `GameActivity` extraction from `dominion_engine::Game` and
-                          aggregation over the history read model (`PastGame`) for `/api/stats`,
+                          aggregation over the history read model (`PastGame`) for `/api/stats`
+                          (`/summary` and `/cards` serve its two halves),
                           `/api/users/{name}/stats` and `/api/dominion.games/{name}/stats`.
                           `Arena::index_game_stats` retries missing, unreadable and invalid
                           snapshots on the next run, including older skipped rows

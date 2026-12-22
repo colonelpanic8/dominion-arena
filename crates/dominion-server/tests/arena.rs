@@ -1221,6 +1221,10 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
     play_out(&arena, &game);
 
     let global = arena.global_stats(&StatsQuery::default()).unwrap();
+    let mut parts = arena.stats_summary(&StatsQuery::default()).unwrap();
+    assert!(parts.cards.is_empty());
+    parts.cards = arena.card_stats(&StatsQuery::default()).unwrap();
+    assert_eq!(parts, global);
     assert_eq!(global.overview.games, 1);
     // Turn-limit games are classified as "other" and excluded from decided turn/VP averages.
     assert_eq!(global.overview.decided_games, 0);
