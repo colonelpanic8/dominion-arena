@@ -27,7 +27,7 @@ impl Limits {
         time_settings_parameters: 29,
         question_types: 51,
     };
-    /// Client 2.5.0, which dominion.games serves.
+    /// Client 2.5.1, which dominion.games serves.
     pub const LIVE: Self = Self {
         card_names: 952,
         types: 50,
