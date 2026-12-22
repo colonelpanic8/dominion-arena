@@ -929,7 +929,7 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
     let first = arena.official_job(crate::online::LEGACY_ID).unwrap();
     assert!(first.official);
     assert!(first.transcript);
-    let crate::house::ToRunner::Jobs { jobs } = jobs.recv().await.unwrap() else {
+    let crate::house::ToRunner::Jobs { jobs, .. } = jobs.recv().await.unwrap() else {
         panic!("job dispatch")
     };
     assert_eq!(jobs, vec![first.clone()]);
@@ -1655,7 +1655,7 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
         "http://127.0.0.1:1/mcp/online/sol"
     );
     loop {
-        let crate::house::ToRunner::Jobs { jobs } =
+        let crate::house::ToRunner::Jobs { jobs, .. } =
             tokio::time::timeout(Duration::from_secs(2), jobs.recv())
                 .await
                 .unwrap()

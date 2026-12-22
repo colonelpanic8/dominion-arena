@@ -6,7 +6,7 @@
 //! Accounts, sessions and records are the database's ([`db`]); `state` holds only what
 //! is live: tables, the queue, who is connected, chat.
 //!
-//! Lock order: `state`, then the database, then anything of the hub's. The hub calls
+//! Lock order: `series`, then `state`, then the database, then anything of the hub's. The hub calls
 //! back (a game ended, naming accounts, describing agents) with no lock of its own held.
 //! A game's end and describing agents lock `state`, so no hub method that can end a game,
 //! list games or give a seat's view with its meta is called with `state` locked.
@@ -21,6 +21,7 @@ mod matching;
 mod official;
 mod records;
 mod rerate;
+mod series;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,7 @@ pub use accounts::SESSION_COOKIE;
 pub(crate) use chat::line as chat_line;
 pub use house::RunnerId;
 pub use rerate::{Rerated, Seating, VoidHow, Voided};
+pub use series::CoachReply;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -356,6 +358,12 @@ pub struct Arena {
     /// Asks the stats thread to rebuild the snapshot.
     stats_stale: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     pub(crate) prices: Arc<crate::usage::PriceCache>,
+    /// The coached series under way. Locked before `state`.
+    series: Mutex<series::Live>,
+    /// What their coaches have to do now, for the runner. Nothing is locked under it.
+    coaching: Mutex<Vec<crate::house::CoachJob>>,
+    /// Bumped whenever a series changes.
+    series_changes: watch::Sender<u64>,
 }
 
 pub(crate) type StartCheck = dyn Fn(&dominion_engine::GameConfig, &crate::hub::Meta) -> std::result::Result<(), String>
@@ -441,6 +449,9 @@ impl Arena {
             stats_build: Mutex::default(),
             stats_stale: Mutex::default(),
             prices: Default::default(),
+            series: Mutex::default(),
+            coaching: Mutex::default(),
+            series_changes: watch::channel(0).0,
         });
         let (on_end, users, ratings, announce, complete) = (
             Arc::downgrade(&arena),
@@ -475,6 +486,7 @@ impl Arena {
             }
         });
         arena.restore_model_hosts().map_err(failed)?;
+        arena.restore_series().map_err(failed)?;
         arena.refresh_agent_limits().map_err(failed)?;
         for ended in hub.unrecorded() {
             arena.record(ended);

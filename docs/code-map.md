@@ -149,6 +149,15 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           its jobs (every seat they hold in a running game, sent when they
                           change), each player's agent seats a day, and the agent
                           games an account `agent_limits` names (with its bots) has at once
+    series.rs             coached series (README "Coached series"): the API and the driver
+                          (`drive_series`, every second) that takes each from picking to
+                          briefing to playing, saved before every step and safe to repeat.
+                          Its games carry `Meta::series`, by which one made just before a
+                          crash is found again
+    series/state.rs       a series as saved, its stages and score
+    series/board.rs       a pick checked, dealt at random or shown
+    series/coach.rs       what a coach is told (`coach.md`) and its tools (`coach_tool`)
+    series/store.rs       series and their contestants' ratings in the database
   src/rating.rs           Glicko-2 (pure)
   src/limits.rs           token-bucket rate limits (pure)
   src/model_control.rs    a seat a person and a model share (`ModelControl`): who holds it,

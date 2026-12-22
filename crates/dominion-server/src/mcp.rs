@@ -2794,6 +2794,7 @@ mod tests {
             .global_stats(Parameters(GlobalStatsParams {
                 venue: None,
                 rated: false,
+                series: false,
                 players: None,
                 tags: vec![],
                 cards: vec![],
@@ -2809,6 +2810,7 @@ mod tests {
                 official: false,
                 venue: None,
                 rated: false,
+                series: false,
                 players: None,
                 tags: vec![],
                 cards: vec![],

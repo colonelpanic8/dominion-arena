@@ -230,6 +230,7 @@ pub fn StatsTab(player: Option<String>) -> Element {
     let mut summary_of = use_signal(|| None::<StatsQuery>);
 
     let query = use_memo(move || StatsQuery {
+        series: false,
         venue: venue(),
         rated: rated(),
         players: players(),
@@ -1425,6 +1426,7 @@ pub fn PlayerStatsPane(
     let mut last_error = use_signal(|| None::<String>);
 
     let query = use_memo(move || StatsQuery {
+        series: false,
         venue: if official {
             Some(Venue::Official)
         } else {

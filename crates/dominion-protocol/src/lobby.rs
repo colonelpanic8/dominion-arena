@@ -1004,6 +1004,8 @@ pub enum Source {
     Automatch,
     /// Played on dominion.games by an official account.
     Official,
+    /// A coached series'.
+    Series,
 }
 
 /// What a game's page shows beside the seat's view.
@@ -1011,6 +1013,9 @@ pub enum Source {
 #[serde(rename_all = "camelCase")]
 pub struct GameMeta {
     pub source: Source,
+    /// The series it is a game of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<crate::series::SeriesGame>,
     pub rated: bool,
     /// It was to be rated, and was taken out of the rated record.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1590,6 +1595,9 @@ pub struct GameRecord {
     pub started: u64,
     pub ended: u64,
     pub source: Source,
+    /// The series it was a game of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<crate::series::SeriesGame>,
     /// It counts for its players' ratings. A voided game doesn't.
     pub rated: bool,
     /// When it was voided, in milliseconds since the Unix epoch: a rated game taken out of
@@ -1896,6 +1904,8 @@ pub enum Arranged {
     /// Made with the server's agents seated (`create_game`); any other seat played by its
     /// token.
     Agents,
+    /// A coached series'.
+    Series,
 }
 
 /// A finished game as the history shows it.
@@ -1913,6 +1923,9 @@ pub struct PastGame {
     /// How an Arena game's players came together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arranged: Option<Arranged>,
+    /// The series it was a game of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<crate::series::SeriesGame>,
     /// dominion.games' own number for a game played there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub official_id: Option<String>,

@@ -114,6 +114,9 @@ pub struct Meta {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub model_controls: Vec<crate::model_control::ModelControl>,
     pub source: Source,
+    /// The series it is a game of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<dominion_protocol::series::SeriesGame>,
     /// Per seat: the id of the account playing it.
     pub owners: Vec<Option<String>>,
     pub rated: bool,
@@ -1050,7 +1053,7 @@ fn card(name: &str, what: &str, want: impl Fn(Card) -> bool) -> Result<Card, Hub
 }
 
 /// The sets a random kingdom can be dealt from: the ones with Kingdom cards.
-fn dealable_sets() -> Vec<Set> {
+pub(crate) fn dealable_sets() -> Vec<Set> {
     let with_kingdom: BTreeSet<Set> = Card::ALL
         .iter()
         .filter(|c| c.def().kingdom && !c.def().removed)
@@ -1379,7 +1382,7 @@ pub(crate) fn names(req: &NewGame) -> Result<Vec<String>, HubError> {
     Ok(names)
 }
 
-fn token() -> String {
+pub(crate) fn token() -> String {
     format!("{:032x}", rand::rng().random::<u128>())
 }
 
@@ -2026,6 +2029,16 @@ impl Hub {
         })
     }
 
+    /// The hosted games of series, with which each is.
+    pub(crate) fn series_games(&self) -> Vec<(String, dominion_protocol::series::SeriesGame)> {
+        let games: Vec<_> = (lock(&self.index).games.iter())
+            .map(|(id, game)| (id.clone(), game.clone()))
+            .collect();
+        (games.into_iter())
+            .filter_map(|(id, game)| Some((id, lock(&game.meta).series.clone()?)))
+            .collect()
+    }
+
     /// Whether account `user` plays in a timed or clocked game that is still running.
     pub fn in_timed_game(&self, user: &str) -> bool {
         let games: Vec<Arc<Hosted>> = {
@@ -2411,6 +2424,7 @@ impl Hub {
         };
         let shown = GameMeta {
             source: meta.source,
+            series: meta.series.clone(),
             rated: meta.rated,
             voided: meta.voided.is_some(),
             watchable: meta.watchable && table.watchable(),
