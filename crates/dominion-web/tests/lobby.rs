@@ -152,7 +152,7 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     for left_out in ["Witch's Tower", "Herb Garden", "Adept"] {
         assert!(!t.featured.has(left_out), "{left_out}");
     }
-    assert_eq!(t.featured.counts(&db), (5, 3));
+    assert_eq!(t.featured.counts(&db), (8, 5));
     assert_eq!(t.featured.shortfall(&db), None);
     assert_eq!(t.featured.add_set(&db, "Arcana"), 0);
     assert!(!t.featured.add(&db, "Lab Rats"));

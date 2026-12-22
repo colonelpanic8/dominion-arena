@@ -256,7 +256,10 @@ fn a_preset_deals_its_cards_and_counts_unless_told_otherwise() {
     })
     .unwrap();
     let pool = config.featured.clone().unwrap();
-    assert_eq!((pool.cards.len(), pool.kingdom, pool.landscapes), (9, 1, 0));
+    assert_eq!(
+        (pool.cards.len(), pool.kingdom, pool.landscapes),
+        (14, 1, 0)
+    );
     assert!(pool.cards.contains(&Card::Alms));
     assert_eq!(
         config
