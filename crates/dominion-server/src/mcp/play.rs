@@ -252,22 +252,25 @@ pub struct StepParams {
     #[schemars(length(max = 6))]
     pub then: Option<Vec<FollowUp>>,
     pub timeout_s: Option<u64>,
-    /// Why this answer, in at most 40 words, when it buys, gains, trashes or otherwise
+    /// Briefly explain this answer when it buys, gains, trashes or otherwise
     /// changes your deck for good, passes up a buy, or picks between branches: what the
     /// deck is short of and what you weighed. Write it here instead of before the call;
     /// leave it out of routine answers.
     // The seat's harness keeps it, from the call; the server only accepts it.
     #[allow(dead_code)]
     pub why: Option<String>,
-    /// Your plan for this game in at most 40 words: the deck you are building and how
-    /// it wins. Only when a NOTES line asks for it, or when you change it.
+    /// Give your detailed game plan when NOTES asks or your strategy changes.
+    /// Lead with the deck and how it wins. Explain the key Kingdom interactions,
+    /// why this opening beats the strongest alternative, what to gain next and why,
+    /// when to score and how to end the game. Name the signals that would make you
+    /// pivot and what you would do instead. Use paragraphs. Respect the clock.
     pub plan: Option<String>,
     /// How your game stands, from far behind to far ahead. Only with `read`.
     /// Never rate ahead or far ahead if the opponent can end and win next turn unless they whiff
     /// (unless you can end and win first).
     #[schemars(with = "Option<Standing>")]
     pub standing: Option<String>,
-    /// Only when a NOTES line asks for it: in at most 40 words, name the opponent's fastest
+    /// Only when a NOTES line asks for it, briefly name the opponent's fastest
     /// winning/ending threat, what most holds your deck back, and what you will do about it.
     pub read: Option<String>,
 }

@@ -1025,11 +1025,13 @@ server before the runner because older servers reject extra upload fields.
 
 **What an agent says of its game.** `step` takes four optional notes, none of them
 needed for an answer to be taken: `why` (why this answer, with one that buys, gains,
-trashes or picks between branches), `plan` (the deck it is building and how that wins),
+trashes or picks between branches), `plan` (the detailed game plan and the Kingdom
+analysis behind it),
 and `standing` (`far behind`, `behind`, `slightly behind`, `even`, `slightly ahead`,
 `ahead`, `far ahead` or `unclear`) with
-`read` (what most holds its
-deck back and what it will do). Each is asked to be 40 words at most. The runner asks
+`read` (what most holds its deck back and what it will do). The player explains
+its opening, key interactions, strongest alternative, gain priorities, route to
+scoring and what would change its plan. The clock takes priority. The runner asks
 the server to say when each is wanted, and a result then carries a line before its
 decision, `NOTES wanted with your next step: why (for a buy, gain or trash), standing
 and read.`: `why` at every decision that offers a buy or asks what to gain, trash or
@@ -1046,16 +1048,18 @@ table shows them from there:
   that move. For a move with no `why`, what the model wrote just before it stands in,
   so games played before the notes existed show their explanations too. A replay shows
   the same marks.
-- **Agents → Kingdom analysis** brings together each player's first recorded plan,
-  full opening remarks and any opening report from a separate analyst. The same
-  button appears in the full transcript. Both views let you expand opening reasoning
-  when the model provides it. A replay shows only the notes and reports available
-  at the selected step.
+- **Agents → Kingdom analysis** shows each player's full opening plan, opening
+  remarks and any opening report from a separate analyst. The same button appears
+  in the full transcript. The dialog includes the provider's opening reasoning
+  summary even when the transcript's Reasoning switch is off. It opens that
+  summary when it is the longest section. A replay shows only the notes and
+  reports available at the selected step.
 - Below the button, each agent's chart shows how it judged its own game across the
   turns, from far behind to far ahead. Then come its plan, its assessment (the `standing` and
   `read`) and why it made its last move, every one saying the turn it is from, with
   the earlier ones folded under it. A point of the chart opens its assessment. A
-  move's notes show as soon as it is made.
+  move's notes show as soon as it is made. Expand **Full plan** to read a long
+  plan in place.
 - On the lobby's Tables tab a gauge under each model's name leans right the further ahead
   it thinks it is and left the further behind. Hovering a game's seats charts every
   model's judgements together beside the cards, with what each said last.
@@ -1569,10 +1573,15 @@ count for, and works every rating out again from the rated records, these among 
 the order the games ended. A voided game's seat may be given another account: void a game
 rated with the wrong account on a seat, then rate it again. It refuses a game left with a seat of no account, or with one
 account in two seats, and, like a void, unless the records give exactly the ratings kept.
+`dominion games seed-rating AGENT --from ACCOUNT` gives a house agent with no rated
+games the current rating of an account with rated games. It copies only the rating,
+leaving the agent with a new player's uncertainty and no inherited results. Arena
+stores the starting value once and uses it when recalculating ratings, even if the
+source account's rating changes.
 Before a planned restart, `dominion games drain --wait` stops official
 accounts starting games and returns once none is running: the official server's clock
 runs while ours is down, and a restart mid-game can cost a seat the game. A restarted
-server starts undrained (`--cancel` stops draining without one). All five talk to
+server starts undrained (`--cancel` stops draining without one). These commands talk to
 `control_socket`, which only the server's user can reach; the NixOS module sets it and
 installs `dominion-games` for root: `sudo dominion-games list`.
 
