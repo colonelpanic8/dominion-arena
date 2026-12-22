@@ -201,6 +201,10 @@ pub struct TableSpec {
     pub kingdom: Vec<String>,
     /// One random Kingdom pile from each of these sets.
     pub from_sets: Vec<String>,
+    /// Those of `sets` and `from_sets` whose cards removed in second editions are dealt
+    /// too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_from: Vec<String>,
     /// Landscapes the game must have, besides the slots.
     pub landscapes: Vec<String>,
     /// Slots for random landscapes (`None`: the rulebook's two).
@@ -404,6 +408,7 @@ impl Default for TableSpec {
             sets: vec![],
             kingdom: vec![],
             from_sets: vec![],
+            removed_from: vec![],
             landscapes: vec![],
             slots: None,
             respect_banned: true,

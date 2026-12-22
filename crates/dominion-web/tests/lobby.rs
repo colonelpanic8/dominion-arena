@@ -12,7 +12,7 @@ use dominion_protocol::lobby::{
 };
 use dominion_web::lobby::rules::{
     Featured, KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
-    featurable, free_seat_name, search, seat_edits, selectable, waiting_for,
+    featurable, free_seat_name, search, seat_edits, selectable, sets_with_removed, waiting_for,
 };
 use dominion_web::lobby::tables::{Action, SeatMark, TableSort, TablesOrder, listing, sort_lines};
 
@@ -97,6 +97,48 @@ fn a_tables_rules_are_the_servers_spec_and_back() {
 }
 
 #[test]
+fn removed_cards_are_off_until_turned_on_for_an_expansion() {
+    let db = card_db();
+    let all = sets();
+    let with_removed = sets_with_removed(&db, &all);
+    assert_eq!(
+        with_removed,
+        [
+            "Base",
+            "Intrigue",
+            "Seaside",
+            "Prosperity",
+            "Cornucopia & Guilds",
+            "Hinterlands"
+        ]
+    );
+    let mut t = table();
+    assert!(t.spec(&all).unwrap().removed_from.is_empty());
+
+    t.sets = ["Base", "Seaside"].map(String::from).into();
+    t.toggle_removed("Prosperity");
+    assert!(t.sets.contains("Prosperity"));
+    let spec = t.spec(&all).unwrap();
+    assert_eq!(spec.removed_from, ["Prosperity"]);
+    assert_eq!(TableRules::from_spec(&spec, &all), t);
+    assert_eq!(
+        t.deal_request(&all, 2, &[]).unwrap().removed_from,
+        ["Prosperity"]
+    );
+
+    t.include_removed(&with_removed);
+    assert_eq!(t.removed_from, t.sets);
+    // An expansion turned off and on again deals its current cards.
+    t.toggle_set("Seaside");
+    t.toggle_set("Seaside");
+    assert!(!t.removed_from.contains("Seaside"));
+    t.toggle_removed("Prosperity");
+    assert!(t.sets.contains("Prosperity") && !t.removed_from.contains("Prosperity"));
+    t.clear_selection(&all);
+    assert!(t.removed_from.is_empty());
+}
+
+#[test]
 fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts() {
     let db = card_db();
     let all = sets();
@@ -104,15 +146,28 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     assert_eq!(t.featured, Featured::default());
     assert_eq!(t.spec(&all).unwrap().featured, None);
 
-    assert_eq!(t.featured.add_set(&db, "Arcana"), 8);
+    assert_eq!(t.featured.add_set(&db, "Arcana"), 13);
     let arcana = t.featured.cards.clone();
     assert!(arcana.iter().all(|n| featurable(db.get(n).unwrap())));
-    for left_out in ["Witch's Tower", "Herb Garden", "Adept"] {
+    for left_out in [
+        "Witch's Tower",
+        "Herb Garden",
+        "Adept",
+        "Hunting",
+        "Art of Memory",
+        "Pottery",
+    ] {
         assert!(!t.featured.has(left_out), "{left_out}");
     }
-    assert_eq!(t.featured.counts(&db), (5, 3));
+    assert_eq!(t.featured.counts(&db), (8, 5));
     assert_eq!(t.featured.shortfall(&db), None);
     assert_eq!(t.featured.add_set(&db, "Arcana"), 0);
+    assert!(
+        t.featured
+            .apply_text(&db, "Footman, hunting, POTTERY, Art of Memory")
+            .is_empty()
+    );
+    assert_eq!(t.featured.cards, arcana);
     assert!(!t.featured.add(&db, "Lab Rats"));
     assert!(!t.featured.add(&db, "Copper"));
     assert!(!t.featured.add(&db, "Possession"));
@@ -480,6 +535,11 @@ fn the_kingdom_text_is_dominion_games_and_typing_it_rebuilds_the_table() {
     b.sort();
     assert_eq!(a, b);
     assert_eq!(u.landscapes, ["Delve"]);
+
+    let mut played = table();
+    assert!(played.apply_text(&db, "footman, hunting").is_empty());
+    assert_eq!(played.required_piles(), ["Footman"]);
+    assert!(played.landscapes.is_empty());
     assert_eq!((u.colonies, u.shelters), (Ternary::Yes, Ternary::No));
     assert_eq!(u.apply_text(&db, "throne room, nonsense"), ["nonsense"]);
     assert!(u.required_piles().contains(&"Throne Room"));

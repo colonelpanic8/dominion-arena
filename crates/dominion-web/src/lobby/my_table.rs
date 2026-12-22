@@ -7,7 +7,7 @@ use super::agent_picker::{AgentPicker, without};
 use super::chat::Chat;
 use super::rules::{
     KINGDOM_SLOTS, LandscapeSlot, MAX_PLAYERS, Pick, SLOT_KINDS, Ternary, expansion_icon,
-    expansions, free_seat_name, seat_edits, waiting_for,
+    expansions, free_seat_name, seat_edits, sets_with_removed, waiting_for,
 };
 use super::seat_link::SeatLink;
 use super::selector::CardSelector;
@@ -213,6 +213,7 @@ pub fn KingdomOptions(selector: Signal<bool>, study: Signal<Option<String>>) -> 
                 div { class: "lb-kingdom-code", "data-kingdom-code": "{code}", "{code}" }
             }
             Expansions {}
+            RemovedCards {}
             div { class: "lb-special-rules",
                 if host {
                     button {
@@ -506,6 +507,76 @@ fn Expansions() -> Element {
                             img { class: "lb-expansion-icon", src, alt: "All" }
                         } else {
                             span { class: "lb-glyph", "All" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which expansions also deal the cards their second editions removed: none, those picked
+/// one by one, or every one that is on.
+#[component]
+fn RemovedCards() -> Element {
+    let ctx = use_lobby();
+    let cards = use_cards();
+    let sets = sets_with_removed(&cards, &expansions(&cards));
+    let Some(r) = ctx.rules.read().clone() else {
+        return rsx! {};
+    };
+    let host = ctx.is_host();
+    let on = r.removed_from;
+    let usable: Vec<String> = (sets.iter())
+        .filter(|s| r.sets.contains(*s))
+        .cloned()
+        .collect();
+    let all = !usable.is_empty() && usable.iter().all(|s| on.contains(s));
+    rsx! {
+        div { class: "lb-removed", role: "group", "aria-label": "Removed cards",
+            div { class: "lb-row",
+                div { class: "lb-row-label", title: "Cards a second edition took out of its expansion", "Removed Cards" }
+                div { class: "lb-row-rule" }
+                div { class: "lb-multibutton",
+                    button {
+                        class: if on.is_empty() { "lb-multi active" } else { "lb-multi" },
+                        "data-action": "current-only",
+                        "aria-pressed": on.is_empty(),
+                        disabled: !host,
+                        title: "Deal only the cards in each expansion's current edition",
+                        onclick: move |_| ctx.edit(|r| r.removed_from.clear()),
+                        "Current only"
+                    }
+                    button {
+                        class: if all { "lb-multi active" } else { "lb-multi" },
+                        "data-action": "include-removed",
+                        "aria-pressed": all,
+                        disabled: !host || usable.is_empty(),
+                        title: "Also deal the removed cards of every expansion that is on",
+                        onclick: move |_| {
+                            let sets = usable.clone();
+                            ctx.edit(move |r| r.include_removed(&sets));
+                        },
+                        "Include all"
+                    }
+                }
+            }
+            div { class: "lb-removed-sets",
+                for set in sets {
+                    {
+                        let active = on.contains(&set);
+                        let s = set.clone();
+                        rsx! {
+                            button {
+                                key: "{set}",
+                                class: if active { "lb-multi active" } else { "lb-multi" },
+                                "data-removed-set": "{set}",
+                                "aria-pressed": active,
+                                disabled: !host,
+                                title: if active { "Deal only {set}'s current cards" } else { "Also deal the cards removed from {set}" },
+                                onclick: move |_| { let s = s.clone(); ctx.edit(move |r| r.toggle_removed(&s)); },
+                                "{set}"
+                            }
                         }
                     }
                 }

@@ -649,6 +649,7 @@ fn undo_goes_back_to_any_earlier_answer() {
         // The state before each answer, and who gave it.
         let mut before: Vec<(PlayerId, (Value, Value))> = vec![];
         let mut undos = 0;
+        let mut pending_undos = [0usize; 2];
         loop {
             assert_eq!(table.answers(), before.len());
             let over = table.deciding().is_none();
@@ -687,8 +688,13 @@ fn undo_goes_back_to_any_earlier_answer() {
                 before.truncate(answer);
                 assert_eq!(table.undo_note(by), None);
                 let other = PlayerId(1 - by.0);
+                pending_undos[other.index()] += taken;
                 let note = table.undo_note(other).expect("the other seat is told");
-                let undid = dominion_engine::amount(taken as i64, "answer", "answers");
+                let undid = dominion_engine::amount(
+                    pending_undos[other.index()] as i64,
+                    "answer",
+                    "answers",
+                );
                 assert!(note.contains(&format!("{by} undid {undid}")), "{note}");
                 continue;
             }
@@ -697,6 +703,7 @@ fn undo_goes_back_to_any_earlier_answer() {
             let d = table.view(seat).decision.unwrap();
             table.answer(seat, &random_answer(&d, &mut rng)).unwrap();
             before.push((seat, state));
+            pending_undos[seat.index()] = 0;
             assert_eq!(table.undo_note(seat), None);
             assert!(table.can_undo(seat));
             assert_eq!(table.answered_by(before.len() - 1), Some(seat));

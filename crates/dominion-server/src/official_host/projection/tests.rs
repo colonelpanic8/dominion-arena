@@ -1189,7 +1189,13 @@ fn the_black_market_deck_is_a_face_down_non_supply_pile_of_its_own_card() {
     let catalog = catalog();
     let mut kingdom = KINGDOM.to_vec();
     kingdom[0] = Card::BlackMarket;
-    let game = Game::new(GameConfig::new(2, kingdom, 42)).unwrap();
+    let mut config = GameConfig::new(2, kingdom, 42);
+    // Keep the random Black Market deck to cards the pinned client knows.
+    config.setup_choices.insert(
+        Card::BlackMarket,
+        vec![Card::Moat, Card::Militia, Card::Witch],
+    );
+    let game = Game::new(config).unwrap();
     let deck = game
         .view(PlayerId(0))
         .piles()

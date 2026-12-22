@@ -50,6 +50,7 @@ pub fn type_class(cards: &CardDb, name: &str) -> &'static str {
         ("Way", "dt-t-way"),
         ("Trait", "dt-t-trait"),
         ("Prophecy", "dt-t-prophecy"),
+        ("Study", "dt-t-study"),
     ]
     .into_iter()
     .find(|(t, _)| is(t))

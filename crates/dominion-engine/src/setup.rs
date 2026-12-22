@@ -87,7 +87,7 @@ impl GameConfig {
             .copied()
             .filter(|c| {
                 (rules.sets.contains(&c.set()) || rules.from_sets.contains(&c.set()))
-                    && !c.def().removed
+                    && (!c.def().removed || rules.removed_from.contains(&c.set()))
                     && !c.def().unimplemented
             })
             .filter(|c| c.def().kingdom || SLOT_KINDS.contains(&c.kind()))
@@ -259,6 +259,9 @@ pub struct DealRules {
     pub kingdom: Vec<Card>,
     /// One random Kingdom pile from each of these sets, whether or not it is in `sets`.
     pub from_sets: Vec<Set>,
+    /// Those of `sets` and `from_sets` whose cards removed in second editions are dealt too.
+    #[serde(default)]
+    pub removed_from: Vec<Set>,
     /// Landscapes the game must have, besides the slots.
     pub landscapes: Vec<Card>,
     /// Slots for random landscapes; `None` is [`DEFAULT_SLOTS`].
