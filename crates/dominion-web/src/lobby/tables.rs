@@ -530,7 +530,10 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
         };
         let rated = if g.rated { "Rated" } else { "Unrated" };
         lines.push(Line {
-            title: g.names.join(", "),
+            title: (0..g.names.len())
+                .map(|i| g.seat_display_name(i))
+                .collect::<Vec<_>>()
+                .join(", "),
             host: None,
             table: None,
             game: Some(g.game_id.clone()),

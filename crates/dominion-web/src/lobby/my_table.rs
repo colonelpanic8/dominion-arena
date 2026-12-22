@@ -1008,10 +1008,7 @@ pub fn Players() -> Element {
                                             let pickable = mine_to_change && house_choice(&models, &user_name).is_some();
                                             let by = seat.by.clone().filter(|b| Some(b) != me.as_ref());
                                             let shown_user = user.clone().map(|mut u| {
-                                                if let Some((m, c)) = house_choice(&house.models, &u.name) {
-                                                    u.name = dominion_protocol::lobby::SeatAgent::from_house(m, c)
-                                                        .display_name(&u.name);
-                                                }
+                                                u.name = dominion_protocol::lobby::house_display_name(&house.models, &u.name);
                                                 u
                                             });
                                             rsx! {
@@ -1260,7 +1257,7 @@ fn SeatLinks(game: GameSummary) -> Element {
         .deciding
         .filter(|&d| links.iter().any(|l| l.seat == d))
         .filter(|&d| !game.joined.get(usize::from(d)).copied().unwrap_or(true))
-        .and_then(|d| game.names.get(usize::from(d)).cloned());
+        .map(|d| game.seat_display_name(usize::from(d)));
     rsx! {
         Fieldset { title: "Seat Links", class: "lb-links",
             div { class: "lb-links-content",
@@ -1363,15 +1360,11 @@ fn LockedPlayers(game: GameSummary) -> Element {
     rsx! {
         Fieldset { title: "Players ({n}/{n})", class: "lb-players",
             div { class: "lb-players-content",
-                for (i, name) in game.names.iter().cloned().enumerate() {
+                for i in 0..n {
                     {
                         let here = held.iter().any(|h| usize::from(h.seat) == i);
                         let mut user = game.users.get(i).cloned().flatten();
-                        let display = game
-                            .agents
-                            .get(i)
-                            .and_then(Option::as_ref)
-                            .map_or_else(|| name.clone(), |a| a.display_name(&name));
+                        let display = game.seat_display_name(i);
                         if let (Some(u), Some(Some(a))) = (&mut user, game.agents.get(i)) {
                             u.name = a.display_name(&u.name);
                         }

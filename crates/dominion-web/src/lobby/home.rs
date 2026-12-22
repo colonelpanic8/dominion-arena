@@ -66,9 +66,7 @@ fn search_text(request: &MatchRequest, models: &[HouseModel]) -> String {
         Opponents::Agents => ", agents only",
     };
     let agent = request.agent.as_ref().map(|a| {
-        let shown = house_choice(models, a)
-            .map(|(m, c)| dominion_protocol::lobby::SeatAgent::from_house(m, c).display_name(a))
-            .unwrap_or_else(|| a.clone());
+        let shown = dominion_protocol::lobby::house_display_name(models, a);
         format!(", against {shown}")
     });
     format!(

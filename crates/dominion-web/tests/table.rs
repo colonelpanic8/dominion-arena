@@ -7,7 +7,7 @@ use common::card_db;
 use dominion_agent::{Table, WayChoice};
 use dominion_engine::{Card, GameConfig, PlayerId, Set};
 use dominion_protocol::api::SeatView;
-use dominion_protocol::lobby::{GameMeta, UserKind, UserRef};
+use dominion_protocol::lobby::{GameMeta, SeatAgent, UserKind, UserRef};
 use dominion_protocol::{AgentDecision, AgentView, PileMarker, PlayerView, SetupRole, Tokens};
 use dominion_web::card::LiveTypes;
 use dominion_web::cards::CardDb;
@@ -15,7 +15,7 @@ use dominion_web::game::board::{
     Board, LandscapeEntry, PileAt, PileEntry, PlayerEntry, Zone, board,
 };
 use dominion_web::game::interaction::{Interaction, Place, Target, TreasureRun, interaction};
-use dominion_web::game::logfmt::{Span, log_lines, log_turns};
+use dominion_web::game::logfmt::{Span, initials, log_lines, log_turns, shown_names};
 use dominion_web::game::state::{GameState, Selection};
 use dominion_web::game::table::model::{Spot, spots};
 use dominion_web::game::{entry, score, wording};
@@ -1601,6 +1601,51 @@ fn a_game_ended_early_says_who_ended_it_to_every_viewer() {
         );
         assert!(b.players().find(|p| p.seat == 0).unwrap().account.is_some());
     }
+}
+
+#[test]
+fn a_server_agent_goes_by_its_model_in_the_board_and_the_log() {
+    let cards = card_db();
+    let names = vec!["Ada".to_string(), "Astra High".to_string()];
+    let mut table = Table::new("g", config(&["Village", "Smithy"], 2, 1), names.clone()).unwrap();
+    let mut rng = StdRng::seed_from_u64(1);
+    for _ in 0..12 {
+        let seat = table.deciding().unwrap();
+        let view = table.view(seat);
+        let sel = steer(&view, &cards, &[], &mut rng);
+        let answer = sel.answer(view.decision.as_ref().unwrap()).unwrap();
+        table.answer(seat, &answer).unwrap();
+    }
+    let meta = GameMeta {
+        agents: vec![
+            None,
+            Some(SeatAgent {
+                agent: "Astra High".into(),
+                program: Some("OpenAI".into()),
+                model: Some("gpt-6.2-astra".into()),
+                effort: Some("high".into()),
+                ..SeatAgent::default()
+            }),
+        ],
+        ..GameMeta::default()
+    };
+    let view = table.view_from(PlayerId(0), 0);
+    let b = board(&view, None, &table.extras(PlayerId(0)), &cards).with_meta(&meta);
+    assert_eq!(b.opponents[0].name, "GPT-6.2-Astra High");
+
+    let shown = shown_names(&view, &meta);
+    assert_eq!(shown, ["Ada", "GPT-6.2-Astra High"]);
+    let heads: Vec<String> = log_turns(&view.since_last_decision, &names, &cards)
+        .into_iter()
+        .filter_map(|t| t.with_names(&shown).head)
+        .map(|h| h.text(&initials(&shown)))
+        .collect();
+    let agents = heads.iter().filter(|h| h.contains("GPT-6.2-Astra High"));
+    assert!(agents.count() > 0, "{heads:?}");
+    assert!(
+        !heads.iter().any(|h| h.ends_with("- Astra High")),
+        "{heads:?}"
+    );
 }
 
 #[test]

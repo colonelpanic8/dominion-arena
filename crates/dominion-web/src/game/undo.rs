@@ -2,12 +2,11 @@
 //! notice for an undo waiting to be allowed (withdraw yours, allow or refuse another's,
 //! or someone else's). A refusal is said in the chat.
 
-use super::plain::player_name;
-use super::use_game;
+use super::{plain, use_game};
 use dioxus::prelude::*;
 use dominion_protocol::AgentView;
 use dominion_protocol::api::UndoState;
-use dominion_protocol::lobby::UndoRule;
+use dominion_protocol::lobby::{GameMeta, UndoRule};
 
 fn answers(n: u32) -> String {
     if n == 1 {
@@ -17,10 +16,14 @@ fn answers(n: u32) -> String {
     }
 }
 
-fn names(view: &AgentView, seats: &[u8]) -> String {
+fn player_name(view: &AgentView, meta: &GameMeta, seat: u8) -> String {
+    meta.seat_display_name(seat, &plain::player_name(view, seat))
+}
+
+fn names(view: &AgentView, meta: &GameMeta, seats: &[u8]) -> String {
     seats
         .iter()
-        .map(|&s| player_name(view, s))
+        .map(|&s| player_name(view, meta, s))
         .collect::<Vec<_>>()
         .join(" and ")
 }
@@ -60,6 +63,7 @@ pub fn undo_row_state(
     plays_undoable: bool,
     may_undo: bool,
     view: &AgentView,
+    meta: &GameMeta,
     undo: &UndoState,
 ) -> Option<UndoRowState> {
     let active = has_seat || plays_undoable || may_undo;
@@ -69,8 +73,8 @@ pub fn undo_row_state(
     let seat = view.seat;
     if let Some(r) = &undo.request {
         let what = answers(r.answers);
-        let waiting = names(view, &r.waiting);
-        let asker = player_name(view, r.by);
+        let waiting = names(view, meta, &r.waiting);
+        let asker = player_name(view, meta, r.by);
         return Some(if Some(r.by) == seat {
             UndoRowState::Asked { what, waiting }
         } else if seat.is_some_and(|s| r.waiting.contains(&s)) {
@@ -118,8 +122,8 @@ pub fn UndoNotice(#[props(default)] style: String) -> Element {
     let seat = view.seat.filter(|_| !view.spectating);
     if let Some(r) = undo.request {
         let what = answers(r.answers);
-        let waiting = names(view, &r.waiting);
-        let asker = player_name(view, r.by);
+        let waiting = names(view, &st.meta, &r.waiting);
+        let asker = player_name(view, &st.meta, r.by);
         drop(st);
         return if Some(r.by) == seat {
             rsx! {
@@ -176,8 +180,8 @@ pub fn UndoRow(onundo: EventHandler<()>) -> Element {
     };
     let rule = st.undo.rule;
     let busy = st.answering;
-    let Some(row) = undo_row_state(has_seat, st.plays_undoable(), st.may_undo(), view, &st.undo)
-    else {
+    let (undoable, may_undo) = (st.plays_undoable(), st.may_undo());
+    let Some(row) = undo_row_state(has_seat, undoable, may_undo, view, &st.meta, &st.undo) else {
         return rsx! {};
     };
     drop(st);
@@ -360,26 +364,61 @@ mod tests {
         };
 
         assert_eq!(
-            undo_row_state(false, false, false, &view(true, None), &ask),
+            undo_row_state(
+                false,
+                false,
+                false,
+                &view(true, None),
+                &GameMeta::default(),
+                &ask
+            ),
             None
         );
         assert_eq!(
-            undo_row_state(true, false, false, &view(true, Some(0)), &off),
+            undo_row_state(
+                true,
+                false,
+                false,
+                &view(true, Some(0)),
+                &GameMeta::default(),
+                &off
+            ),
             Some(UndoRowState::Off)
         );
         assert_eq!(
-            undo_row_state(true, false, false, &view(false, Some(0)), &off),
+            undo_row_state(
+                true,
+                false,
+                false,
+                &view(false, Some(0)),
+                &GameMeta::default(),
+                &off
+            ),
             None
         );
         assert_eq!(
-            undo_row_state(false, true, false, &view(true, Some(0)), &ask),
+            undo_row_state(
+                false,
+                true,
+                false,
+                &view(true, Some(0)),
+                &GameMeta::default(),
+                &ask
+            ),
             Some(UndoRowState::Action {
                 rule: UndoRule::Ask,
                 can_undo: false,
             })
         );
         assert_eq!(
-            undo_row_state(true, false, true, &view(false, Some(0)), &ask),
+            undo_row_state(
+                true,
+                false,
+                true,
+                &view(false, Some(0)),
+                &GameMeta::default(),
+                &ask
+            ),
             Some(UndoRowState::Action {
                 rule: UndoRule::Ask,
                 can_undo: true,
@@ -400,7 +439,7 @@ mod tests {
             refused_by: None,
         };
         assert_eq!(
-            undo_row_state(true, true, true, &v, &asked),
+            undo_row_state(true, true, true, &v, &GameMeta::default(), &asked),
             Some(UndoRowState::Asked {
                 what: "1 answer".into(),
                 waiting: "Bo and Cy".into(),
@@ -417,7 +456,7 @@ mod tests {
             refused_by: None,
         };
         assert_eq!(
-            undo_row_state(true, true, false, &v, &asking),
+            undo_row_state(true, true, false, &v, &GameMeta::default(), &asking),
             Some(UndoRowState::Asking {
                 asker: "Bo".into(),
                 what: "2 answers".into(),
@@ -434,7 +473,7 @@ mod tests {
             refused_by: None,
         };
         assert_eq!(
-            undo_row_state(true, true, false, &v, &other),
+            undo_row_state(true, true, false, &v, &GameMeta::default(), &other),
             Some(UndoRowState::Other {
                 asker: "Bo".into(),
                 what: "1 answer".into(),

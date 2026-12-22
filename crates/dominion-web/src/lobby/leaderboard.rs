@@ -168,12 +168,14 @@ fn VisibilityRow(
     onchange: EventHandler<LeaderboardVisibility>,
 ) -> Element {
     let name = leader.user.name;
+    let shown = (leader.agent.as_ref()).map_or_else(|| name.clone(), |a| a.display_name(&name));
+    let account = name.clone();
     let games = leader.rating.games;
     let visible = !leader.hidden;
     rsx! {
         label { class: "lb-board-visibility",
             span { class: "lb-board-text",
-                strong { "{name}" }
+                strong { title: "{account}", "{shown}" }
                 if let Some(agent) = leader.agent {
                     span { class: "lb-caption", "{agent_title(&agent)}" }
                 }

@@ -741,6 +741,36 @@ impl Db {
         Ok(rows)
     }
 
+    /// The model id each of the server's agents without a pinned model played, by account
+    /// name, as its transcripts' usage reports it.
+    pub fn unpinned_agent_models(&self) -> Result<Vec<(String, String)>> {
+        use dominion_protocol::transcript::UsageRole;
+        let seats: Vec<(String, String, u8)> = {
+            let conn = lock(&self.conn);
+            let mut query = conn.prepare(
+                "SELECT DISTINCT u.name, t.game, t.seat FROM users u \
+                 JOIN game_players p ON p.user = u.id \
+                 JOIN agent_transcript t ON t.game = p.game AND t.agent = u.name \
+                 WHERE u.id NOT IN (SELECT user FROM house_models) \
+                 AND json_type(t.activity, '$.usage') = 'object' \
+                 ORDER BY p.ended",
+            )?;
+            let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut models: Vec<(String, String)> = vec![];
+        for (name, game, seat) in seats {
+            if models.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            let usage = self.game_usage(&game, &Default::default())?;
+            let played =
+                (usage.into_iter()).find(|u| u.seat == seat && u.role == UsageRole::Player);
+            models.extend(played.map(|u| (name, u.model)));
+        }
+        Ok(models)
+    }
+
     /// A new account. `now` in seconds since the Unix epoch.
     pub fn add_user(&self, name: &str, login: &Login, now: u64) -> Result<User> {
         self.add_user_invited(name, login, now, None)

@@ -522,9 +522,7 @@ pub fn SeatPane() -> Element {
         .map(|l| l.house.models.clone())
         .unwrap_or_default();
     let resolve_agent = |name: &str| -> String {
-        dominion_protocol::lobby::house_choice(&house_models, name)
-            .map(|(m, c)| dominion_protocol::lobby::SeatAgent::from_house(m, c).display_name(name))
-            .unwrap_or_else(|| name.to_string())
+        dominion_protocol::lobby::house_display_name(&house_models, name)
     };
     let shown = (ctx.state.read().view.as_ref()).and_then(|v| v.seat);
     let listed: Vec<ModelSeat> = models
@@ -959,13 +957,10 @@ pub fn HeldNotice(#[props(default)] style: String) -> Element {
         return rsx! {};
     };
     let model = match seat.agent.as_deref() {
-        Some(a) => lobby
-            .lobby
-            .read()
-            .as_ref()
-            .and_then(|l| dominion_protocol::lobby::house_choice(&l.house.models, a))
-            .map(|(m, c)| dominion_protocol::lobby::SeatAgent::from_house(m, c).display_name(a))
-            .unwrap_or_else(|| a.to_string()),
+        Some(a) => lobby.lobby.read().as_ref().map_or_else(
+            || a.to_string(),
+            |l| dominion_protocol::lobby::house_display_name(&l.house.models, a),
+        ),
         None => "The model".into(),
     };
     let (number, act) = (seat.seat, models.act);

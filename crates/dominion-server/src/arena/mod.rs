@@ -7,9 +7,9 @@
 //! is live: tables, the queue, who is connected, chat.
 //!
 //! Lock order: `state`, then the database, then anything of the hub's. The hub calls
-//! back (a game ended, naming accounts) with no lock of its own held; the first of those
-//! callbacks locks `state`, so no hub method that can end a game is called with `state`
-//! locked.
+//! back (a game ended, naming accounts, describing agents) with no lock of its own held.
+//! A game's end and describing agents lock `state`, so no hub method that can end a game,
+//! list games or give a seat's view with its meta is called with `state` locked.
 
 mod accounts;
 mod chat;
@@ -328,6 +328,8 @@ pub struct Arena {
     official_replays: Arc<OnceLock<official::Replayable>>,
     /// dominion.games' leaderboards and the hosted accounts' ratings.
     official_ratings: OnceLock<crate::online::Ratings>,
+    /// What agents from before models were recorded played ([`Db::unpinned_agent_models`]).
+    unpinned: OnceLock<HashMap<String, dominion_protocol::lobby::AgentSetup>>,
     leaderboard: Mutex<records::Visibility>,
     settings: Settings,
     state: Mutex<State>,
@@ -418,6 +420,7 @@ impl Arena {
             history,
             official_replays,
             official_ratings: OnceLock::new(),
+            unpinned: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
             settings,
             state: Mutex::default(),
@@ -475,6 +478,8 @@ impl Arena {
                 .name("stats-index".into())
                 .spawn(move || {
                     if let Some(arena) = indexer.upgrade() {
+                        // Reads old transcripts the first time.
+                        arena.agent_setups();
                         match arena.index_game_stats() {
                             Ok(0) => {}
                             Ok(n) => eprintln!("dominion: indexed advanced stats for {n} games"),

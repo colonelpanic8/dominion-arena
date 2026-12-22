@@ -929,6 +929,15 @@ pub fn house_choice<'a>(
     })
 }
 
+/// How to name the server agent `name` for display ([`SeatAgent::display_name`]), as
+/// `models` offers it; one it doesn't offer keeps its name.
+pub fn house_display_name(models: &[HouseModel], name: &str) -> String {
+    house_choice(models, name).map_or_else(
+        || name.to_string(),
+        |(m, c)| SeatAgent::from_house(m, c).display_name(name),
+    )
+}
+
 /// The data of the lobby feed's `change` events (`GET /api/lobby/events`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1334,175 +1343,104 @@ fn is_gemini_tier(word: &str) -> bool {
     GEMINI_TIERS.iter().any(|t| t.eq_ignore_ascii_case(word))
 }
 
-/// Formats a raw provider model id (such as `"claude-opus-5-5"`, `"gpt-6.2-astra"`,
-/// `"gemini-4-neon"`, `"gemini-helium"`) into a canonical, consistent model title:
-/// - Claude: `<Family> <Version>` (`"Opus 5.5"`, `"Sonnet 5.6"`, `"Fable 5.2"`)
-/// - OpenAI GPT: `GPT-<Version>[-<Name>]` (`"GPT-6.2-Astra"`, `"GPT-6.3-Astra"`, `"GPT-5.4"`)
-/// - Gemini codenames/elements without a distinguishing version: just the codename
-///   (`"Neon"`, `"Helium"`, `"Hydrogen"`, `"Carbon"`, `"Argon"`); future versioned
-///   codenames keep their version (`"Neon 5"`, `"Helium 2"`); generic numbered tiers keep
-///   `"Gemini"` (`"Gemini 2.5 Pro"`, `"Gemini 3 Flash"`).
-/// - Other/unrecognized ids are returned verbatim.
-pub fn format_model_id(id: &str) -> String {
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("claude-") {
-        let mut parts: Vec<&str> = rest.split('-').filter(|p| !p.is_empty()).collect();
-        if parts.len() > 1
-            && parts
-                .last()
-                .is_some_and(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))
-            && parts[..parts.len() - 1].iter().any(|p| has_version(p))
-        {
-            parts.pop();
-        }
-        let mut words: Vec<String> = Vec::new();
-        let mut version: Option<String> = None;
-        let mut i = 0;
-        while i < parts.len() {
-            let p = parts[i];
-            if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
-                let mut ver = p.to_string();
-                while i + 1 < parts.len()
-                    && !parts[i + 1].is_empty()
-                    && parts[i + 1].bytes().all(|b| b.is_ascii_digit())
-                {
-                    i += 1;
-                    ver.push('.');
-                    ver.push_str(parts[i]);
-                }
-                if version.is_none() {
-                    version = Some(ver);
-                } else {
-                    words.push(ver);
-                }
-            } else {
-                words.push(capitalize_word(p));
-            }
-            i += 1;
-        }
-        if let Some(ver) = version {
-            words.push(ver);
-        }
-        return if words.is_empty() {
-            trimmed.to_string()
-        } else {
-            words.join(" ")
-        };
-    }
-    if lower.starts_with("gpt-") {
-        return lower
-            .split('-')
-            .enumerate()
-            .map(|(i, p)| {
-                if i == 0 {
-                    "GPT".to_string()
-                } else if p.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
-                    p.to_string()
-                } else {
-                    capitalize_word(p)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("-");
-    }
-    if let Some(rest) = lower.strip_prefix("gemini-") {
-        let (base, _) = strip_effort_suffix(rest);
-        let parts: Vec<&str> = base.split('-').filter(|p| !p.is_empty()).collect();
-        match parts.as_slice() {
-            // Unversioned element/codename: `gemini-helium` -> `Helium`.
-            [codename] if !is_numeric_token(codename) && !is_gemini_tier(codename) => {
-                return capitalize_word(codename);
-            }
-            // Gen-4 internal prefix omitted in Antigravity display names:
-            // `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-carbon`.
-            ["4", codename] if !is_numeric_token(codename) && !is_gemini_tier(codename) => {
-                return capitalize_word(codename);
-            }
-            // Future versioned element/codename: `gemini-4.5-neon` -> `Neon 4.5`,
-            // `gemini-5-neon` -> `Neon 5`.
-            [ver, codename] if is_numeric_token(ver) && !is_gemini_tier(codename) => {
-                return format!("{} {ver}", capitalize_word(codename));
-            }
-            // Suffix-versioned codename: `gemini-helium-2` -> `Helium 2`.
-            [codename, ver] if !is_gemini_tier(codename) && is_numeric_token(ver) => {
-                return format!("{} {ver}", capitalize_word(codename));
-            }
-            _ => {
-                let mut out = vec!["Gemini".to_string()];
-                for p in parts {
-                    if p.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
-                        out.push(p.to_string());
-                    } else {
-                        out.push(capitalize_word(p));
-                    }
-                }
-                return out.join(" ");
-            }
-        }
-    }
-    trimmed.to_string()
-}
-
-/// Normalizes a provider display name when it already carries a redundant `"Claude "` or
-/// `"Gemini "` brand prefix in front of a distinctive model/codename.
-fn normalize_display_name(name: &str) -> String {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    match words.as_slice() {
-        // `"Claude Opus 5.5"` -> `"Opus 5.5"`
-        [first, rest @ ..] if first.eq_ignore_ascii_case("claude") && !rest.is_empty() => {
-            rest.join(" ")
-        }
-        // `"Gemini Neon"`, `"Gemini Helium"`, `"Gemini Carbon"`, `"Gemini Hydrogen"` -> codename
-        [first, codename]
-            if first.eq_ignore_ascii_case("gemini")
-                && !is_numeric_token(codename)
-                && !is_gemini_tier(codename) =>
-        {
-            (*codename).to_string()
-        }
-        // `"Gemini 4 Neon"`, `"Gemini 4 Argon"`, `"Gemini 4 Hydrogen"` -> codename
-        [first, "4", codename]
-            if first.eq_ignore_ascii_case("gemini")
-                && !is_numeric_token(codename)
-                && !is_gemini_tier(codename) =>
-        {
-            (*codename).to_string()
-        }
-        // `"Gemini 5 Neon"` -> `"Neon 5"`
-        [first, ver, codename]
-            if first.eq_ignore_ascii_case("gemini")
-                && is_numeric_token(ver)
-                && !is_gemini_tier(codename) =>
-        {
-            format!("{codename} {ver}")
-        }
-        // `"Gemini Helium 2"` -> `"Helium 2"`
-        [first, codename, ver]
-            if first.eq_ignore_ascii_case("gemini")
-                && !is_gemini_tier(codename)
-                && is_numeric_token(ver) =>
-        {
-            format!("{codename} {ver}")
-        }
-        _ => name.to_string(),
-    }
-}
-
-fn is_gemini_unversioned_codename_id(id: &str) -> bool {
+/// The title of a model whose id says what it is, the same whatever its provider calls it:
+/// - Claude: `<Family> <Version>` ("Opus 5.5", "Opus 4.6 Thinking")
+/// - GPT: `GPT-<Version>[-<Name>]` ("GPT-6.2-Astra", "GPT-5.4")
+/// - Gemini elements: the element alone ("Neon", "Helium"), with a version only past
+///   generation 4 ("Neon 5"), and `Gemini <Version> <Tier>` for the rest ("Gemini 2.5 Pro")
+///
+/// `None` for any other model, and for one of these with no version to show.
+fn known_model_title(id: &str) -> Option<String> {
     let lower = id.trim().to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix("gemini-") else {
-        return false;
+    // A context window ("claude-opus-5-5[1m]") isn't part of the model.
+    let lower = lower.split('[').next().unwrap_or_default();
+    let (family, rest) = lower.split_once('-')?;
+    let rest = match family {
+        "gemini" => strip_effort_suffix(rest).0,
+        _ => rest,
     };
-    let (base, _) = strip_effort_suffix(rest);
-    let parts: Vec<&str> = base.split('-').filter(|p| !p.is_empty()).collect();
-    matches!(
-        parts.as_slice(),
-        [c] | ["4", c] if !is_numeric_token(c) && !is_gemini_tier(c)
-    )
+    let mut parts: Vec<&str> = rest.split('-').filter(|p| !p.is_empty()).collect();
+    match family {
+        "claude" => {
+            let dated = |p: &&str| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit());
+            parts.retain(|p| !dated(p));
+            let start = parts.iter().position(|p| is_numeric_token(p))?;
+            let len = (parts[start..].iter())
+                .take_while(|p| is_numeric_token(p))
+                .count();
+            let version = parts[start..start + len].join(".");
+            parts.drain(start..start + len);
+            // "claude-3-5-sonnet" puts its version first.
+            let at = start.max(1);
+            if parts.is_empty() {
+                return None;
+            }
+            let mut words: Vec<String> = parts.into_iter().map(capitalize_word).collect();
+            words.insert(at, version);
+            Some(words.join(" "))
+        }
+        "gpt"
+            if parts
+                .first()
+                .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit())) =>
+        {
+            let words: Vec<String> = parts.into_iter().map(capitalize_word).collect();
+            Some(format!("GPT-{}", words.join("-")))
+        }
+        "gemini" => {
+            let element = |p: &str| !is_numeric_token(p) && !is_gemini_tier(p);
+            match parts.as_slice() {
+                [name] | ["4", name] if element(name) => Some(capitalize_word(name)),
+                [version, name] | [name, version] if is_numeric_token(version) && element(name) => {
+                    Some(format!("{} {version}", capitalize_word(name)))
+                }
+                _ if has_version(rest) => {
+                    let words: Vec<String> = parts.into_iter().map(capitalize_word).collect();
+                    Some(format!("Gemini {}", words.join(" ")))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A raw model id as the UI shows it, without its effort: "Opus 5.5" for
+/// "claude-opus-5-5"; one of an unknown family as it is.
+pub fn format_model_id(id: &str) -> String {
+    known_model_title(id).unwrap_or_else(|| id.trim().to_string())
+}
+
+/// A model id apart from the effort Antigravity puts in its ids: "claude-sonnet-5-5" and
+/// "low" for "claude-sonnet-5-5-low". A GPT id may end in "-max" of its own.
+pub fn split_model_effort(id: &str) -> (String, Option<String>) {
+    let lower = id.trim().to_ascii_lowercase();
+    if !lower.starts_with("gemini-") && !lower.starts_with("claude-") {
+        return (id.trim().to_string(), None);
+    }
+    match strip_effort_suffix(&lower) {
+        (base, Some(effort)) => (base.to_string(), Some(effort.to_string())),
+        _ => (id.trim().to_string(), None),
+    }
+}
+
+/// A raw model id with the effort Antigravity puts in it, as usage is counted by:
+/// "Neon High" for "gemini-4-neon-high".
+pub fn model_id_label(id: &str) -> String {
+    match split_model_effort(id) {
+        (base, Some(effort)) if known_model_title(&base).is_some() => {
+            format!("{} {}", format_model_id(&base), effort_title(&effort))
+        }
+        _ => format_model_id(id),
+    }
+}
+
+/// The words `text` is made of, in lowercase, dots kept: "GPT-6.1 Terra (High)" is
+/// "gpt", "6.1", "terra", "high".
+fn name_pieces(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric() && c != '.')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
 }
 
 impl SeatAgent {
@@ -1570,82 +1508,51 @@ impl SeatAgent {
         self.model_base_and_effort().1
     }
 
-    /// An agent's canonical model title, consistent across all providers and always
-    /// preserving real version numbers: `"Opus 5.5"`, `"GPT-6.2-Astra"`, `"Neon"`,
-    /// `"Helium"`, `"Argon"`.
+    /// Its model's title, version and all: from the model's id where that says it
+    /// ([`format_model_id`]), else its provider's name for it, else the id. An agent
+    /// whose model isn't known goes by its account.
     pub fn model_title(&self) -> String {
-        let raw_id = self
-            .model
-            .as_deref()
+        let (id, _) = self.model_base_and_effort();
+        if let Some(title) = id.as_deref().and_then(known_model_title) {
+            return title;
+        }
+        let effort = self.display_effort().map(|e| format!("({e})"));
+        let name = (self.name.as_deref())
             .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let (base_id, embedded_effort) = self.model_base_and_effort();
-        let effort = self.display_effort().or(embedded_effort);
-        let raw_name = self
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|n| {
-                if let Some(e) = effort.as_deref() {
-                    let suffix = format!(" ({e})");
-                    if n.len() > suffix.len()
-                        && n[n.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
-                    {
-                        return n[..n.len() - suffix.len()].trim_end();
-                    }
-                }
-                n
+            .map(|n| match effort.as_deref() {
+                Some(e) => n.strip_suffix(e).unwrap_or(n).trim_end(),
+                None => n,
             })
-            .filter(|s| !s.is_empty());
-
-        let name_usable = raw_name.filter(|n| {
-            let matches_raw = raw_id.is_some_and(|id| n.eq_ignore_ascii_case(id));
-            let matches_base = base_id
-                .as_deref()
-                .is_some_and(|id| n.eq_ignore_ascii_case(id));
-            let requires_version = base_id
-                .as_deref()
-                .is_some_and(|id| has_version(id) && !is_gemini_unversioned_codename_id(id));
-            let drops_version = requires_version && !has_version(n);
-            !matches_raw && !matches_base && !drops_version
-        });
-
-        match (name_usable, base_id.as_deref()) {
-            (Some(n), _) => normalize_display_name(n),
-            (None, Some(id)) => format_model_id(id),
+            .filter(|n| !n.is_empty())
+            // A name that leaves out the version its id has.
+            .filter(|n| has_version(n) || !id.as_deref().is_some_and(has_version));
+        match (name, id) {
+            (Some(n), _) => {
+                known_model_title(&n.replace(' ', "-")).unwrap_or_else(|| n.to_string())
+            }
+            (None, Some(id)) => id,
             (None, None) => self.agent.clone(),
         }
     }
 
-    /// Profile qualifiers in `account` (such as `"Coached"`, `"Fast"`, `"API"`, `"Codex"`,
-    /// `"Search"`) that aren't already implied by the model id, model name, title, effort,
-    /// or `extra_shown`.
+    /// The words of `account` ("Coached", "Fast", "API") that its model, its effort and
+    /// `extra_shown` don't already say.
     pub fn account_variant(&self, account: &str, extra_shown: &str) -> String {
         let title = self.model_title();
         let effort = self.display_effort().unwrap_or_default();
-        let sources: [&str; 5] = [
+        let shown: Vec<String> = [
             &title,
             &effort,
             self.model.as_deref().unwrap_or_default(),
             self.name.as_deref().unwrap_or_default(),
             extra_shown,
-        ];
+        ]
+        .into_iter()
+        .flat_map(name_pieces)
+        .collect();
         account
             .split_whitespace()
-            .filter(|word| {
-                let clean = word.trim_matches(|c| c == '(' || c == ')');
-                !clean.is_empty()
-                    && !sources.iter().any(|src| {
-                        src.split_whitespace().any(|part| {
-                            let part = part.trim_matches(|c| c == '(' || c == ')');
-                            part.eq_ignore_ascii_case(clean)
-                                || part
-                                    .split(['-', '/', '_'])
-                                    .any(|w| w.eq_ignore_ascii_case(clean))
-                        })
-                    })
-            })
+            .filter(|word| name_pieces(word).any(|p| !shown.contains(&p)))
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -2159,7 +2066,42 @@ mod display_tests {
         assert_eq!(format_model_id("gemini-5-neon-high"), "Neon 5");
         assert_eq!(format_model_id("gemini-helium-2-high"), "Helium 2");
         assert_eq!(format_model_id("gemini-2.5-pro-high"), "Gemini 2.5 Pro");
-        assert_eq!(format_model_id("o3"), "o3");
+        assert_eq!(
+            format_model_id("claude-opus-4-6-thinking"),
+            "Opus 4.6 Thinking"
+        );
+        assert_eq!(format_model_id("claude-opus-5-5[1m]"), "Opus 5.5");
+        for unknown in ["o3", "opus", "gpt-oss-120b", "gemini-pro-orchestrator"] {
+            assert_eq!(format_model_id(unknown), unknown);
+        }
+        assert_eq!(model_id_label("gemini-4-neon-high"), "Neon High");
+        assert_eq!(model_id_label("claude-sonnet-5-5-low"), "Sonnet 5.5 Low");
+        assert_eq!(model_id_label("gpt-6.2-sol"), "GPT-6.2-Sol");
+    }
+
+    #[test]
+    fn a_model_has_one_title_whatever_its_provider_calls_it() {
+        for name in [None, Some("GPT-6.1 Terra"), Some("Terra")] {
+            let terra = agent(
+                "GPT-6.1 Terra Low",
+                Some("OpenAI"),
+                Some("gpt-6.1-terra"),
+                name,
+                Some("low"),
+            );
+            assert_eq!(terra.display_name("GPT-6.1 Terra Low"), "GPT-6.1-Terra Low");
+        }
+        let oss = agent(
+            "GPT-OSS 120B Medium",
+            Some("Antigravity"),
+            Some("gpt-oss-120b-medium"),
+            Some("GPT-OSS 120B (Medium)"),
+            None,
+        );
+        assert_eq!(
+            oss.display_name("GPT-OSS 120B Medium"),
+            "GPT-OSS 120B Medium"
+        );
     }
 
     #[test]
