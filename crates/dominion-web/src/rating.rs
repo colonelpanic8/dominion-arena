@@ -3,10 +3,11 @@
 //! by a player's page, the Account tab and the table's ratings window. The arithmetic
 //! and the shapes are pure.
 
+use crate::lobby::Oval;
 use dioxus::prelude::*;
 use dominion_protocol::api::{OnlineOutcome, OnlineRating, OnlineRatingType};
 use dominion_protocol::lobby::{
-    Beyond, OfficialSkill, RatingInfo, RecordedLevels, SeatLevel, Stats,
+    Beyond, OfficialSkill, RatingChange, RatingInfo, RecordedLevels, SeatLevel, Stats,
 };
 use std::f64::consts::PI;
 
@@ -117,6 +118,8 @@ fn tick_text(v: f64, step: f64) -> String {
 /// One point of a rating's history.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
+    /// When the rating became this, in milliseconds since the Unix epoch.
+    pub at: u64,
     pub value: f64,
     /// Its uncertainty, drawn as a band around the line, where known.
     pub deviation: Option<f64>,
@@ -239,21 +242,152 @@ pub fn LevelBell(skill: f64, deviation: f64, level: f64, best: Option<f64>) -> E
     }
 }
 
-/// A rating's history: its line, the band of its uncertainty where known, a lower line
-/// where there is one, and each step up or down marked.
+/// How far back a rating's history is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Span {
+    Week,
+    Month,
+    Quarter,
+    HalfYear,
+    Year,
+    #[default]
+    All,
+}
+
+impl Span {
+    const LIMITED: [Span; 5] = [
+        Span::Week,
+        Span::Month,
+        Span::Quarter,
+        Span::HalfYear,
+        Span::Year,
+    ];
+
+    fn length(self) -> Option<u64> {
+        let days = match self {
+            Span::Week => 7,
+            Span::Month => 30,
+            Span::Quarter => 91,
+            Span::HalfYear => 182,
+            Span::Year => 365,
+            Span::All => return None,
+        };
+        Some(days * DAY)
+    }
+
+    /// Its button, and its name in full.
+    fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Span::Week => ("1W", "One week"),
+            Span::Month => ("1M", "One month"),
+            Span::Quarter => ("3M", "Three months"),
+            Span::HalfYear => ("6M", "Six months"),
+            Span::Year => ("1Y", "One year"),
+            Span::All => ("All", "All time"),
+        }
+    }
+
+    /// The spans that show less than a history from `first` to `end`, then all of it.
+    pub fn offered(first: u64, end: u64) -> Vec<Span> {
+        let whole = end.saturating_sub(first);
+        (Span::LIMITED.into_iter())
+            .filter(|s| s.length().is_some_and(|l| l < whole))
+            .chain([Span::All])
+            .collect()
+    }
+}
+
+const DAY: u64 = 86_400_000;
+
+/// The points of a history (oldest first) in the `span` before `end`, beginning with the
+/// rating held as it began.
+pub fn window(points: &[Point], span: Span, end: u64) -> Vec<Point> {
+    let from = span.length().map_or(0, |l| end.saturating_sub(l));
+    let within = points.partition_point(|p| p.at <= from);
+    let held = within.checked_sub(1).map(|i| Point {
+        at: from,
+        ..points[i]
+    });
+    held.into_iter()
+        .chain(points[within..].iter().copied())
+        .collect()
+}
+
+/// A rating's history in a box: its title, the spans it can be shown over, and its chart
+/// up to `end`, or its last point if that is later.
+#[component]
+fn HistoryBox(
+    title: String,
+    /// Said beside the title in place of how the rating changed over the span.
+    #[props(default)]
+    note: Option<String>,
+    points: Vec<Point>,
+    #[props(default)] end: u64,
+    #[props(default)] teal: bool,
+    #[props(default)] steps: bool,
+    #[props(default = 0)] digits: usize,
+) -> Element {
+    let mut picked = use_signal(Span::default);
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return rsx! {};
+    };
+    let end = end.max(last.at);
+    let offered = Span::offered(first.at, end);
+    let span = if offered.contains(&picked()) {
+        picked()
+    } else {
+        Span::All
+    };
+    let shown = window(&points, span, end);
+    let note = note.unwrap_or_else(|| {
+        let games = shown.len() - 1;
+        format!(
+            "{:.digits$} → {:.digits$} · {games} {}",
+            shown[0].value,
+            last.value,
+            if games == 1 { "game" } else { "games" }
+        )
+    });
+    rsx! {
+        div { class: "rt-box",
+            div { class: "rt-box-title", "{title}" span { "{note}" } }
+            if offered.len() > 1 {
+                div { class: "rt-spans", role: "group", "aria-label": "Time span",
+                    for s in offered {
+                        Oval {
+                            key: "{s.labels().0}",
+                            active: s == span,
+                            onclick: move |_| picked.set(s),
+                            title: s.labels().1,
+                            "aria-label": s.labels().1,
+                            {s.labels().0}
+                        }
+                    }
+                }
+            }
+            History { points: shown, end, teal, steps, digits }
+        }
+    }
+}
+
+/// The most changes a chart marks one by one.
+const MARKED: usize = 40;
+
+/// A rating's history against time, each rating held until the next: its line, the band of
+/// its uncertainty where known, a lower line where there is one, and each step up or down
+/// marked while there are few enough to tell apart.
 #[component]
 pub fn History(
     points: Vec<Point>,
-    first: String,
-    last: String,
+    end: u64,
     #[props(default)] teal: bool,
     #[props(default)] steps: bool,
     #[props(default = 0)] digits: usize,
 ) -> Element {
     let (w, h, left, top, bottom) = (300.0, 110.0, 30.0, 6.0, 16.0);
-    if points.len() < 2 {
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
         return rsx! {};
-    }
+    };
     let all = points.iter().flat_map(|p| {
         let d = p.deviation.unwrap_or(0.0);
         [p.value - d, p.value + d, p.low.unwrap_or(p.value)]
@@ -265,51 +399,53 @@ pub fn History(
     }
     let pad = (hi - lo) * 0.06;
     let (lo, hi) = (lo - pad, hi + pad);
-    let n = points.len();
-    let x = |i: usize| left + i as f64 / (n - 1) as f64 * (w - left - 4.0);
+    let right = w - 4.0;
+    let length = end.saturating_sub(first.at);
+    let x = |at: u64| {
+        let gone = at.saturating_sub(first.at) as f64 / length.max(1) as f64;
+        left + gone * (right - left)
+    };
     let y = |v: f64| top + (hi - v) / (hi - lo) * (h - top - bottom);
-    let line = |f: &dyn Fn(&Point) -> Option<f64>| {
-        (points.iter().enumerate())
-            .filter_map(|(i, p)| f(p).map(|v| format!("{:.1},{:.1}", x(i), y(v))))
+    let line = |f: &dyn Fn(&Point) -> f64| {
+        let mut path = vec![(x(first.at), y(f(&first)))];
+        for pair in points.windows(2) {
+            path.push((x(pair[1].at), y(f(&pair[0]))));
+            path.push((x(pair[1].at), y(f(&pair[1]))));
+        }
+        path.push((x(end), y(f(&last))));
+        path
+    };
+    let written = |path: Vec<(f64, f64)>| {
+        (path.iter())
+            .map(|(x, y)| format!("{x:.1},{y:.1}"))
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let band = if points.iter().all(|p| p.deviation.is_some()) {
-        let up = line(&|p| Some(p.value + p.deviation.unwrap_or(0.0)));
-        let mut down: Vec<String> = (points.iter().enumerate())
-            .map(|(i, p)| format!("{:.1},{:.1}", x(i), y(p.value - p.deviation.unwrap_or(0.0))))
-            .collect();
-        down.reverse();
-        Some(format!("{up} {}", down.join(" ")))
-    } else {
-        None
-    };
-    let low = points
-        .iter()
-        .all(|p| p.low.is_some())
-        .then(|| line(&|p| p.low));
-    let main = line(&|p| Some(p.value));
+    let band = points.iter().all(|p| p.deviation.is_some()).then(|| {
+        let mut around = line(&|p| p.value + p.deviation.unwrap_or(0.0));
+        let below = line(&|p| p.value - p.deviation.unwrap_or(0.0));
+        around.extend(below.into_iter().rev());
+        written(around)
+    });
+    let low = (points.iter().all(|p| p.low.is_some()))
+        .then(|| written(line(&|p| p.low.unwrap_or(p.value))));
+    let main = written(line(&|p| p.value));
     let grid: Vec<f64> = (0..=3).map(|k| lo + (hi - lo) * k as f64 / 3.0).collect();
-    let end = points[n - 1].value;
-    let marks: Vec<(f64, f64, bool)> = if steps {
-        (1..n)
-            .map(|i| {
-                (
-                    x(i),
-                    y(points[i].value),
-                    points[i].value >= points[i - 1].value,
-                )
-            })
+    let marks: Vec<(f64, f64, bool)> = if steps && points.len() <= MARKED {
+        (points.windows(2))
+            .map(|p| (x(p[1].at), y(p[1].value), p[1].value >= p[0].value))
             .collect()
     } else {
         vec![]
     };
+    let (from, to) = (crate::lobby::day(first.at), crate::lobby::day(end));
+    let middle = (length >= 4 * DAY).then(|| crate::lobby::day(first.at + length / 2));
     rsx! {
         svg { class: if teal { "rt-chart rt-history rt-teal" } else { "rt-chart rt-history" }, "viewBox": "0 0 {w} {h}", role: "img",
-            "aria-label": "From {points[0].value:.digits$} to {end:.digits$}",
+            "aria-label": "From {first.value:.digits$} to {last.value:.digits$}",
             for v in grid.iter().copied() {
                 g { key: "{v}",
-                    line { class: "rt-grid", x1: "{left}", x2: "{w - 4.0}", y1: "{y(v):.1}", y2: "{y(v):.1}" }
+                    line { class: "rt-grid", x1: "{left}", x2: "{right}", y1: "{y(v):.1}", y2: "{y(v):.1}" }
                     text { class: "rt-tick", x: "{left - 4.0}", y: "{y(v) + 3.0:.1}", "text-anchor": "end", "{v:.digits$}" }
                 }
             }
@@ -319,9 +455,12 @@ pub fn History(
             for (i, (cx, cy, up)) in marks.iter().copied().enumerate() {
                 circle { key: "{i}", class: if up { "rt-up" } else { "rt-down" }, cx: "{cx:.1}", cy: "{cy:.1}", r: "1.8" }
             }
-            circle { class: "rt-end", cx: "{x(n - 1):.1}", cy: "{y(end):.1}", r: "3.2" }
-            text { class: "rt-tick", x: "{left}", y: "{h - 3.0}", "{first}" }
-            text { class: "rt-tick", x: "{w - 4.0}", y: "{h - 3.0}", "text-anchor": "end", "{last}" }
+            circle { class: "rt-end", cx: "{x(end):.1}", cy: "{y(last.value):.1}", r: "3.2" }
+            text { class: "rt-tick", x: "{left}", y: "{h - 3.0}", "{from}" }
+            if let Some(middle) = middle {
+                text { class: "rt-tick", x: "{(left + right) / 2.0}", y: "{h - 3.0}", "text-anchor": "middle", "{middle}" }
+            }
+            text { class: "rt-tick", x: "{right}", y: "{h - 3.0}", "text-anchor": "end", "{to}" }
         }
     }
 }
@@ -431,13 +570,20 @@ fn Hero(value: String, plus: String, caption: Element, #[props(default)] teal: b
 }
 
 /// A player's Arena rating in full: the number and its range, its curve, what it is made
-/// of, its course over the latest rated games, the record and dominion.games' scale.
+/// of, its course over every rated game, the record and dominion.games' scale.
 #[component]
-pub fn ArenaRating(rating: RatingInfo, line: Vec<f64>, stats: Option<Stats>) -> Element {
+pub fn ArenaRating(
+    rating: RatingInfo,
+    history: Vec<RatingChange>,
+    stats: Option<Stats>,
+) -> Element {
     let r = rating;
     let (lo, hi) = interval(r.rating, r.deviation);
-    let points: Vec<Point> = (line.iter())
-        .map(|&value| Point {
+    let start = history.first().map(|c| (c.ended, c.before));
+    let points: Vec<Point> = (start.into_iter())
+        .chain(history.iter().map(|c| (c.ended, c.after)))
+        .map(|(at, value)| Point {
+            at,
             value,
             deviation: None,
             low: None,
@@ -464,16 +610,11 @@ pub fn ArenaRating(rating: RatingInfo, line: Vec<f64>, stats: Option<Stats>) -> 
             Cells { cells: glicko_cells(&r) }
             div { class: "rt-pair",
                 if points.len() >= 2 {
-                    div { class: "rt-box",
-                        div { class: "rt-box-title", "Rating over the latest rated games"
-                            span { "{line[0]:.0} → {line[line.len() - 1]:.0}" }
-                        }
-                        History {
-                            points,
-                            first: "earlier".to_string(),
-                            last: "latest".to_string(),
-                            steps: true,
-                        }
+                    HistoryBox {
+                        title: "Rating over time",
+                        points,
+                        end: crate::lobby::now_ms(),
+                        steps: true,
                     }
                 }
                 div { class: "rt-box",
@@ -606,13 +747,13 @@ pub fn RecordedLevelCard(levels: RecordedLevels) -> Element {
     let Some(latest) = levels.points.last() else {
         return rsx! {};
     };
-    let first = crate::lobby::day(levels.points[0].started);
     let last = crate::lobby::day(latest.started);
     let count = levels.points.len();
     let points = levels
         .points
         .iter()
         .map(|p| Point {
+            at: p.started,
             value: p.level,
             deviation: None,
             low: None,
@@ -630,9 +771,12 @@ pub fn RecordedLevelCard(levels: RecordedLevels) -> Element {
                 },
             }
             if count > 1 {
-                div { class: "rt-box",
-                    div { class: "rt-box-title", "Level by game" span { "{count} recorded game starts" } }
-                    History { points, first, last, teal: true, digits: 1 }
+                HistoryBox {
+                    title: "Level over time",
+                    note: "{count} recorded game starts",
+                    points,
+                    teal: true,
+                    digits: 1,
                 }
             }
         }
@@ -648,22 +792,13 @@ pub fn OnlineRatingCard(rating: OnlineRating) -> Element {
         .map(|p| {
             let (value, deviation) = level_scale(p.skill, p.deviation);
             Point {
+                at: p.date.max(0) as u64,
                 value,
                 deviation: Some(deviation),
                 low: Some(p.level),
             }
         })
         .collect();
-    let first = r
-        .history
-        .first()
-        .map(|p| short_date(p.date))
-        .unwrap_or_default();
-    let last = r
-        .history
-        .last()
-        .map(|p| short_date(p.date))
-        .unwrap_or_default();
     let best = r.best_level_date.map(|d| (r.best_level, short_date(d)));
     let streaks = format!(
         "streaks: best {} W · worst {} L",
@@ -695,9 +830,13 @@ pub fn OnlineRatingCard(rating: OnlineRating) -> Element {
             Cells { cells }
             div { class: "rt-pair",
                 if points.len() >= 2 {
-                    div { class: "rt-box",
-                        div { class: "rt-box-title", "History" span { "skill ± σ (scaled), level dashed" } }
-                        History { points, first, last, teal: true, digits: 1 }
+                    HistoryBox {
+                        title: "History",
+                        note: "skill ± σ (scaled), level dashed",
+                        points,
+                        end: crate::lobby::now_ms(),
+                        teal: true,
+                        digits: 1,
                     }
                 }
                 div { class: "rt-box",
@@ -904,6 +1043,39 @@ mod tests {
     fn a_level_is_the_skill_less_two_deviations_on_the_level_scale() {
         let (skill, deviation) = level_scale(0.9115452851854905, 0.18481949202812895);
         assert!((skill - 2.0 * deviation - 54.06429725846924).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_span_begins_with_the_rating_held_as_it_began() {
+        let point = |day: u64, value| Point {
+            at: day * DAY,
+            value,
+            deviation: None,
+            low: None,
+        };
+        let points = [
+            point(100, 1500.0),
+            point(100, 1600.0),
+            point(120, 1700.0),
+            point(145, 1650.0),
+        ];
+        let end = 150 * DAY;
+        assert_eq!(window(&points, Span::All, end), points);
+        assert_eq!(
+            window(&points, Span::Month, end),
+            [point(120, 1700.0), point(145, 1650.0)]
+        );
+        assert_eq!(
+            window(&points, Span::Week, end),
+            [point(143, 1700.0), point(145, 1650.0)]
+        );
+        // Nothing played in the span: the rating it was all along.
+        assert_eq!(window(&points, Span::Week, 200 * DAY), [point(193, 1650.0)]);
+        assert_eq!(
+            Span::offered(100 * DAY, end),
+            [Span::Week, Span::Month, Span::All]
+        );
+        assert_eq!(Span::offered(end, end), [Span::All]);
     }
 
     #[test]

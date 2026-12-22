@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn official_player_keeps_recent_levels_by_player_count() {
+    fn official_player_keeps_every_level_by_player_count() {
         let arena = Arena::open(Arc::new(Hub::default()), Default::default()).unwrap();
         let add_game = |id: u64, started: u64, names: &[&str], level| {
             let game = OfficialGame {
@@ -482,8 +482,8 @@ mod tests {
         assert_eq!(profile.recorded_levels.len(), 2);
         let two = &profile.recorded_levels[0];
         assert_eq!(two.players, 2);
-        assert_eq!(two.points.len(), 30);
-        assert!(two.points.iter().map(|p| p.started).eq(3..=32));
+        assert_eq!(two.points.len(), 32);
+        assert!(two.points.iter().map(|p| p.started).eq(1..=32));
         assert_eq!(two.points.last().unwrap().level, 62.0);
         let three = &profile.recorded_levels[1];
         assert_eq!(three.players, 3);
