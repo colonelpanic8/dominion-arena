@@ -708,7 +708,8 @@ pub struct UsageStats {
     pub models: std::collections::BTreeMap<String, UsageGroup>,
 }
 
-/// `GET /api/stats`.
+/// `GET /api/stats`. `/api/stats/summary` is the same with `cards` empty, and
+/// `/api/stats/cards` only the cards.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalStats {

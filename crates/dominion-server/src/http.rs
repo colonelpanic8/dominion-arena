@@ -26,7 +26,7 @@ use dominion_protocol::lobby::{
     LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
     OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
-use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
+use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -36,6 +36,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+use tower_http::CompressionLevel;
+use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 /// A year: asset files never change under their path.
@@ -146,13 +148,19 @@ pub fn router(
         .route("/users/{name}", get(profile))
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
-        .route("/users/{name}/stats", get(player_stats))
         .route("/leaderboard", get(leaderboard))
         .route("/leaderboard/visibility", put(set_leaderboard_visibility))
-        .route("/stats", get(global_stats))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
-        .route("/dominion.games/{name}/stats", get(official_player_stats))
+        .merge(
+            Router::new()
+                .route("/stats", get(global_stats))
+                .route("/stats/summary", get(stats_summary))
+                .route("/stats/cards", get(card_stats))
+                .route("/users/{name}/stats", get(player_stats))
+                .route("/dominion.games/{name}/stats", get(official_player_stats))
+                .layer(CompressionLayer::new().quality(CompressionLevel::Precise(5))),
+        )
         .fallback(|| async { Error::new(StatusCode::NOT_FOUND, "no such route") })
         .method_not_allowed_fallback(|| async {
             Error::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
@@ -1890,17 +1898,68 @@ async fn history(State(api): State<Api>, q: Queried<HistoryQuery>) -> Json<Histo
     Ok(axum::Json(blocking(move || arena.history(&q)).await?))
 }
 
+/// JSON with fractions rounded to five places: finer than any stat is shown, and much
+/// smaller to send.
+struct StatsJson<T>(T);
+
+struct RoundFractions;
+
+impl serde_json::ser::Formatter for RoundFractions {
+    fn write_f64<W: ?Sized + std::io::Write>(&mut self, w: &mut W, v: f64) -> std::io::Result<()> {
+        serde_json::ser::CompactFormatter.write_f64(w, (v * 1e5).round() / 1e5)
+    }
+}
+
+impl<T: serde::Serialize> IntoResponse for StatsJson<T> {
+    fn into_response(self) -> Response {
+        let mut body = vec![];
+        let mut out = serde_json::Serializer::with_formatter(&mut body, RoundFractions);
+        match self.0.serialize(&mut out) {
+            Ok(()) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+            Err(e) => Error::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    }
+}
+
+async fn stats<T: Send + 'static>(
+    api: Api,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+    read: impl FnOnce(&Arena, &StatsQuery) -> crate::arena::Result<T> + Send + 'static,
+) -> Result<StatsJson<T>> {
+    api.arena.may_stats(api.ip(&headers, peer(info)))?;
+    let q = query(q)?;
+    api.arena.refresh_prices().await;
+    let arena = api.arena.clone();
+    Ok(StatsJson(blocking(move || read(&arena, &q)).await?))
+}
+
 async fn global_stats(
     State(api): State<Api>,
     info: Peer,
     headers: HeaderMap,
     q: Queried<StatsQuery>,
-) -> Json<GlobalStats> {
-    api.arena.may_stats(api.ip(&headers, peer(info)))?;
-    let q = query(q)?;
-    api.arena.refresh_prices().await;
-    let arena = api.arena.clone();
-    Ok(axum::Json(blocking(move || arena.global_stats(&q)).await?))
+) -> Result<StatsJson<GlobalStats>> {
+    stats(api, info, headers, q, Arena::global_stats).await
+}
+
+async fn stats_summary(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<GlobalStats>> {
+    stats(api, info, headers, q, Arena::stats_summary).await
+}
+
+async fn card_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<Vec<CardStat>>> {
+    stats(api, info, headers, q, Arena::card_stats).await
 }
 
 async fn player_stats(
@@ -1909,14 +1968,11 @@ async fn player_stats(
     headers: HeaderMap,
     Path(name): Path<String>,
     q: Queried<StatsQuery>,
-) -> Json<PlayerStats> {
-    api.arena.may_stats(api.ip(&headers, peer(info)))?;
-    let q = query(q)?;
-    api.arena.refresh_prices().await;
-    let arena = api.arena.clone();
-    Ok(axum::Json(
-        blocking(move || arena.player_stats(&name, &q)).await?,
-    ))
+) -> Result<StatsJson<PlayerStats>> {
+    stats(api, info, headers, q, move |arena, q| {
+        arena.player_stats(&name, q)
+    })
+    .await
 }
 
 async fn official_player_stats(
@@ -1925,12 +1981,9 @@ async fn official_player_stats(
     headers: HeaderMap,
     Path(name): Path<String>,
     q: Queried<StatsQuery>,
-) -> Json<PlayerStats> {
-    api.arena.may_stats(api.ip(&headers, peer(info)))?;
-    let q = query(q)?;
-    api.arena.refresh_prices().await;
-    let arena = api.arena.clone();
-    Ok(axum::Json(
-        blocking(move || arena.official_player_stats(&name, &q)).await?,
-    ))
+) -> Result<StatsJson<PlayerStats>> {
+    stats(api, info, headers, q, move |arena, q| {
+        arena.official_player_stats(&name, q)
+    })
+    .await
 }

@@ -10,12 +10,12 @@ use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
     KeptAccount, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility, OfficialName,
     OfficialPlayer, PastGame, PastPlayer, PlayedBy, Profile, RecordPlayer, RecordedLevel,
-    RecordedLevels, SeatAgent, Sitter, Source, UserKind, Venue, split_model_effort,
+    RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue, split_model_effort,
 };
-use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
+use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The most rating deviation an anchor may have here to count, and the least spread of
 /// the anchors' ratings: closer than that, they can't tell a slope.
@@ -514,38 +514,66 @@ impl Arena {
     pub(super) fn invalidate_stats(&self) {
         self.stats_generation
             .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(stale) = lock(&self.stats_stale).as_ref() {
+            let _ = stale.send(());
+        }
+    }
+
+    /// Rebuilds a stale snapshot, and what the Stats page opens with, before a request
+    /// needs them.
+    pub(super) fn warm_stats(&self) {
+        let opening = StatsQuery {
+            players: Some(2),
+            ..StatsQuery::default()
+        };
+        if let Err(e) = self.global_stats(&opening) {
+            eprintln!("dominion: reading games for stats: {e}");
+        }
+    }
+
+    fn cached_stats(&self) -> Option<Arc<StatsCache>> {
+        let generation = self
+            .stats_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        lock(&self.stats_cache)
+            .as_ref()
+            .filter(|c| c.generation == generation)
+            .cloned()
     }
 
     /// Loads (or returns the cached) history read-model snapshot and current-version
     /// `game_stats` map. Reads finished games strictly through `self.history`.
-    fn stats_snapshot(&self) -> Result<(Arc<Vec<PastGame>>, Arc<ActivityMap>)> {
+    fn stats_snapshot(&self) -> Result<Arc<StatsCache>> {
+        if let Some(cached) = self.cached_stats() {
+            return Ok(cached);
+        }
+        let _building = lock(&self.stats_build);
+        if let Some(cached) = self.cached_stats() {
+            return Ok(cached);
+        }
         let generation = self
             .stats_generation
             .load(std::sync::atomic::Ordering::Acquire);
-        if let Some(cached) = lock(&self.stats_cache).as_ref()
-            && cached.generation == generation
-        {
-            return Ok((cached.games.clone(), cached.activities.clone()));
-        }
         let mut games = self.history.all(&Ask::default())?;
         let setups = self.agent_setups();
         complete_agents(&mut games, &setups);
         self.add_usage(&mut games)?;
-        let activities = self.db.game_stats_map(crate::stats::STATS_VERSION)?;
-        let games = Arc::new(games);
-        let activities = Arc::new(activities);
+        let snapshot = Arc::new(StatsCache {
+            generation,
+            games,
+            activities: self.db.game_stats_map(crate::stats::STATS_VERSION)?,
+            summaries: Recent::default(),
+            cards: Recent::default(),
+            players: Recent::default(),
+        });
         if self
             .stats_generation
             .load(std::sync::atomic::Ordering::Acquire)
             == generation
         {
-            *lock(&self.stats_cache) = Some(StatsCache {
-                generation,
-                games: games.clone(),
-                activities: activities.clone(),
-            });
+            *lock(&self.stats_cache) = Some(snapshot.clone());
         }
-        Ok((games, activities))
+        Ok(snapshot)
     }
 
     /// Returns the number of games indexed. Leave failures eligible for the next run.
@@ -588,47 +616,52 @@ impl Arena {
 
     /// Global advanced statistics, card meta, and player/agent comparisons.
     pub fn global_stats(&self, q: &StatsQuery) -> Result<GlobalStats> {
-        let (games, activities) = self.stats_snapshot()?;
+        Ok(GlobalStats {
+            cards: self.card_stats(q)?,
+            ..self.stats_summary(q)?
+        })
+    }
+
+    /// The card meta of [`Arena::global_stats`].
+    pub fn card_stats(&self, q: &StatsQuery) -> Result<Vec<CardStat>> {
+        let stats = self.stats_snapshot()?;
+        Ok(stats.cards.get_or(q.clone(), || {
+            crate::stats::compute_cards(&stats.games, &stats.activities, q)
+        }))
+    }
+
+    /// [`Arena::global_stats`] with `cards` left empty.
+    pub fn stats_summary(&self, q: &StatsQuery) -> Result<GlobalStats> {
+        let stats = self.stats_snapshot()?;
         let users = self.db.all_users()?;
         let setups = self.agent_setups();
-        let mut by_key: HashMap<
-            String,
-            (
-                dominion_protocol::lobby::UserRef,
-                Option<SeatAgent>,
-                Option<f64>,
-            ),
-        > = HashMap::with_capacity(users.len());
+        let mut by_key = Accounts::with_capacity(users.len());
         for u in &users {
             let key = u.name.to_ascii_lowercase();
             let agent = matches!(u.login, Login::House).then(|| agent_of(u, &setups, &[]));
             let rating = (u.rated_games > 0).then_some(u.rating.rating);
             by_key.insert(key, (self.user_ref(u), agent, rating));
         }
-        Ok(crate::stats::compute_global(&games, &activities, q, |k| {
-            by_key.get(k).cloned()
+        let key = (q.clone(), by_key);
+        Ok(stats.summaries.get_or(key.clone(), || {
+            crate::stats::compute_summary(&stats.games, &stats.activities, q, |k| {
+                key.1.get(k).cloned()
+            })
         }))
     }
 
     /// Advanced statistics for Arena account `name`.
     pub fn player_stats(&self, name: &str, q: &StatsQuery) -> Result<PlayerStats> {
         let user = self.named(name)?;
-        let (games, activities) = self.stats_snapshot()?;
-        Ok(crate::stats::compute_player(
-            &user.name,
-            false,
-            &games,
-            &activities,
-            q,
-        ))
+        Ok(self.stats_snapshot()?.player(&user.name, false, q))
     }
 
     /// Advanced statistics for dominion.games player `name`.
     pub fn official_player_stats(&self, name: &str, q: &StatsQuery) -> Result<PlayerStats> {
-        let (games, activities) = self.stats_snapshot()?;
-        let stats = crate::stats::compute_player(name, true, &games, &activities, q);
+        let snapshot = self.stats_snapshot()?;
+        let stats = snapshot.player(name, true, q);
         if stats.overview.games == 0 {
-            let has_any = games.iter().any(|g| {
+            let has_any = snapshot.games.iter().any(|g| {
                 g.venue == Venue::Official
                     && g.players.iter().any(|p| p.name.eq_ignore_ascii_case(name))
             });
@@ -746,11 +779,56 @@ pub(super) fn complete_seat_agent(a: &mut SeatAgent, setups: &Setups) {
 
 type ActivityMap = HashMap<String, crate::stats::GameActivity>;
 
-/// Cached history & activity snapshot shared across concurrent stats queries.
+/// Each account as the stats show it, by lowercase name: its agent and its rating.
+type Accounts = HashMap<String, (UserRef, Option<SeatAgent>, Option<f64>)>;
+
+/// Cached history & activity snapshot shared across concurrent stats queries, with the
+/// answers worked out from it.
 pub(super) struct StatsCache {
     generation: u64,
-    games: Arc<Vec<PastGame>>,
-    activities: Arc<ActivityMap>,
+    games: Vec<PastGame>,
+    activities: ActivityMap,
+    /// Accounts change without the games changing.
+    summaries: Recent<(StatsQuery, Accounts), GlobalStats>,
+    cards: Recent<StatsQuery, Vec<CardStat>>,
+    /// By name, whether that is a dominion.games name, and filters.
+    players: Recent<(String, bool, StatsQuery), PlayerStats>,
+}
+
+impl StatsCache {
+    fn player(&self, name: &str, official: bool, q: &StatsQuery) -> PlayerStats {
+        (self.players).get_or((name.to_string(), official, q.clone()), || {
+            crate::stats::compute_player(name, official, &self.games, &self.activities, q)
+        })
+    }
+}
+
+/// The answers given last, newest first.
+struct Recent<K, V>(Mutex<Vec<(K, Arc<V>)>>);
+
+impl<K, V> Default for Recent<K, V> {
+    fn default() -> Self {
+        Recent(Mutex::default())
+    }
+}
+
+impl<K: PartialEq, V: Clone> Recent<K, V> {
+    const LIMIT: usize = 32;
+
+    fn get_or(&self, key: K, compute: impl FnOnce() -> V) -> V {
+        let kept = lock(&self.0)
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone());
+        if let Some(kept) = kept {
+            return V::clone(&kept);
+        }
+        let value = compute();
+        let mut recent = lock(&self.0);
+        recent.insert(0, (key, Arc::new(value.clone())));
+        recent.truncate(Self::LIMIT);
+        value
+    }
 }
 
 /// What one of the server's agents is: as it is offered now, else as it played its latest

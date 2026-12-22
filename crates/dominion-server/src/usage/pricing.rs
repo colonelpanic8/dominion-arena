@@ -4,6 +4,7 @@ use dominion_protocol::lobby::InferenceSpeed;
 use dominion_protocol::transcript::{ListCost, TokenUsage, TranscriptPage};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,9 @@ const URL: &str =
 
 #[derive(Default)]
 pub(crate) struct PriceCache {
-    refresh: tokio::sync::Mutex<Option<Instant>>,
+    /// When to fetch next, held during a fetch.
+    due: Mutex<Option<Instant>>,
+    tried: AtomicBool,
     current: Mutex<Arc<Prices>>,
 }
 
@@ -190,16 +193,29 @@ impl PriceCache {
         crate::hub::lock(&self.current).clone()
     }
 
-    pub async fn refresh(&self) -> bool {
-        let mut due = self.refresh.lock().await;
+    /// Whether a fetch has finished, even in failure.
+    pub fn tried(&self) -> bool {
+        self.tried.load(Ordering::Acquire)
+    }
+
+    /// Whether prices are due to be fetched and no fetch is under way.
+    pub fn stale(&self) -> bool {
+        self.due
+            .try_lock()
+            .is_ok_and(|due| due.is_none_or(|at| Instant::now() >= at))
+    }
+
+    /// Fetches the prices if they are due, after any fetch under way. Whether they changed.
+    pub fn refresh(&self) -> bool {
+        self.refresh_from(fetch)
+    }
+
+    fn refresh_from(&self, fetch: impl FnOnce() -> Result<HashMap<String, Rates>, String>) -> bool {
+        let mut due = crate::hub::lock(&self.due);
         if due.is_some_and(|at| Instant::now() < at) {
             return false;
         }
-        let result = tokio::task::spawn_blocking(fetch)
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|v| v);
-        let (ttl, changed) = match result {
+        let (ttl, changed) = match fetch() {
             Ok(models) => {
                 *crate::hub::lock(&self.current) = Arc::new(Prices { models });
                 (24 * 60 * 60, true)
@@ -210,6 +226,7 @@ impl PriceCache {
             }
         };
         *due = Some(Instant::now() + Duration::from_secs(ttl));
+        self.tried.store(true, Ordering::Release);
         changed
     }
 }
@@ -218,6 +235,21 @@ impl PriceCache {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_fetch_under_way_is_not_started_again() {
+        let cache = PriceCache::default();
+        assert!(cache.stale() && !cache.tried());
+        assert!(cache.refresh_from(|| {
+            assert!(!cache.stale() && !cache.tried());
+            Ok(HashMap::new())
+        }));
+        assert!(!cache.stale() && cache.tried());
+        assert!(!cache.refresh_from(|| panic!("fetched before it was due")));
+        let failing = PriceCache::default();
+        assert!(!failing.refresh_from(|| Err("offline".into())));
+        assert!(failing.tried() && !failing.stale());
+    }
 
     #[test]
     fn bare_aliases_require_agreement() {
