@@ -3,6 +3,7 @@
 
 use dominion_engine::GameConfig;
 use dominion_protocol::lobby::LaunchOptions;
+use dominion_protocol::round_robin::MeetingRef;
 use dominion_protocol::series::{Pick, Response, SeriesSettings, SeriesStage};
 use serde::{Deserialize, Serialize};
 
@@ -139,6 +140,8 @@ impl Round {
 pub(super) struct Series {
     /// `s<number>`.
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_robin: Option<MeetingRef>,
     /// The account that created it.
     pub host: String,
     pub created: u64,
@@ -179,7 +182,16 @@ impl Series {
             notebooks: None,
         });
         self.stage = SeriesStage::Pick;
-        self.begin_turns(self.settings.pick_seconds, tokens, now);
+        self.begin_turns(self.pick_seconds(), tokens, now);
+    }
+
+    pub fn pick_seconds(&self) -> u32 {
+        let extra = self
+            .round_robin
+            .as_ref()
+            .filter(|_| self.rounds.len() == 1)
+            .map_or(0, |meeting| meeting.scout_seconds);
+        self.settings.pick_seconds + extra
     }
 
     /// Both kingdoms are in: each coach sees the other's.
@@ -218,6 +230,20 @@ impl Series {
         turn.warned = true;
         turn.ends_at = now + warning;
         false
+    }
+
+    pub fn cancel(&mut self, now: u64) {
+        self.stage = SeriesStage::Cancelled;
+        self.ended = Some(now);
+        self.saved = now;
+    }
+
+    pub fn active_games(&self) -> impl Iterator<Item = String> {
+        self.round()
+            .slots
+            .iter()
+            .filter(|s| s.playing && !s.settled)
+            .filter_map(|s| s.games.last().cloned())
     }
 
     /// The rounds that count.

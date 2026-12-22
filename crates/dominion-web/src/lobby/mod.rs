@@ -815,7 +815,7 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
                 vs_model: None,
             },
         ),
-        (Tab::Series, "series", "Series", Route::SeriesList {}),
+        (Tab::Series, "series", "Coach’s Pick", Route::SeriesList {}),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
         (Tab::About, "about", "About", Route::About {}),

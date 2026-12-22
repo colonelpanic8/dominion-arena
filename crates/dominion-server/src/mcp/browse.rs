@@ -10,6 +10,7 @@ use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
     Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue, house_display_name,
 };
+use dominion_protocol::round_robin::{RoundRobinList, RoundRobinSummary, RoundRobinView};
 use dominion_protocol::series::{
     SeriesLeaderboard, SeriesList, SeriesStage, SeriesSummary, SeriesView,
 };
@@ -465,6 +466,82 @@ pub struct CancelSeriesParams {
     pub id: String,
 }
 
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoundRobinParams {
+    /// The round robin to read, or omit to list round robins.
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelRoundRobinParams {
+    /// The round robin whose unfinished meetings should end.
+    pub id: String,
+}
+
+fn round_robin_line(s: &RoundRobinSummary) -> String {
+    format!(
+        "{} {:?}, round {} of {}, {} contestants, {} games per meeting, {} meetings finished",
+        s.id,
+        s.stage,
+        s.round,
+        s.total_rounds,
+        s.contestants.len(),
+        s.settings.games_per_meeting,
+        s.completed
+    )
+}
+
+pub fn render_round_robins(list: &RoundRobinList) -> (Value, String) {
+    let mut text = format!("ROUND ROBINS ({})\n", list.round_robins.len());
+    for event in &list.round_robins {
+        let _ = writeln!(text, "  {}", round_robin_line(event));
+        for c in &event.contestants {
+            let _ = writeln!(text, "    {}", c.label());
+        }
+    }
+    (json!(list), text)
+}
+
+pub fn render_round_robin(view: &RoundRobinView) -> (Value, String) {
+    let mut text = format!("ROUND ROBIN {}\n", round_robin_line(&view.summary));
+    for row in &view.standings {
+        let _ = writeln!(
+            text,
+            "  Rank {}: #{} {} — {} points in {} games, {} head-to-head",
+            row.rank,
+            row.contestant + 1,
+            view.summary.contestants[row.contestant].label(),
+            row.points,
+            row.played,
+            row.head_to_head
+        );
+    }
+    for (i, round) in view.rounds.iter().enumerate() {
+        let _ = writeln!(text, "ROUND {}", i + 1);
+        for pair in &round.pairings {
+            let [a, b] = pair.contestants.map(|n| n + 1);
+            let _ = write!(text, "  #{a} vs #{b}");
+            if let Some(m) = &pair.series {
+                let _ = write!(
+                    text,
+                    "  {} {:?}  {} - {}",
+                    m.id, m.stage, m.score[0], m.score[1]
+                );
+                if let Some(why) = &m.waiting {
+                    let _ = write!(text, "  Waiting: {why}");
+                }
+            }
+            text.push('\n');
+        }
+        if let Some(bye) = round.bye {
+            let _ = writeln!(text, "  #{} has a bye", bye + 1);
+        }
+    }
+    (json!(view), text)
+}
+
 fn series_line(s: &SeriesSummary) -> String {
     let [a, b] = [0, 1].map(|i| s.contestants.get(i).map(|c| c.label()).unwrap_or_default());
     let score = |i: usize| s.score.get(i).copied().unwrap_or_default();
@@ -497,6 +574,13 @@ pub fn render_series_list(list: &SeriesList) -> (Value, String) {
 
 pub fn render_series(view: &SeriesView) -> (Value, String) {
     let mut text = format!("SERIES {}\n", series_line(&view.summary));
+    if let Some(meeting) = &view.summary.round_robin {
+        let _ = writeln!(
+            text,
+            "Round robin {}, round {} of {}",
+            meeting.id, meeting.round, meeting.rounds
+        );
+    }
     if let Some(waiting) = &view.waiting {
         let _ = writeln!(text, "WAITING: {waiting}");
     }

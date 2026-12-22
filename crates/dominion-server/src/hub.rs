@@ -288,6 +288,7 @@ pub struct Hosting {
 /// over.
 fn debrief_owed(meta: &Meta, seat: usize, now: u64) -> bool {
     meta.debrief.is_some()
+        && meta.ended.as_deref() != Some("cancelled")
         && meta.agents.get(seat).copied().unwrap_or(false)
         && meta.debriefs.get(seat).is_none_or(Option::is_none)
         && meta
@@ -3180,6 +3181,30 @@ impl Hub {
     /// ([`Table::play_treasures`]). How many it played.
     pub fn play_treasures(&self, seat: &Seat, decision: &str) -> Result<u32, HubError> {
         self.mutate(seat, |next| next.play_treasures(seat.seat, decision))
+    }
+
+    /// A cancelled meeting no longer needs its players, even if one game ended
+    /// while the other was still running and the players are writing debriefs.
+    pub(crate) fn cancel_series_game(&self, id: &str) -> Result<(), HubError> {
+        let game = self.game(id)?;
+        let ended = {
+            let mut table = lock(&game.table);
+            if table.is_over() {
+                let pending = {
+                    let meta = lock(&game.meta);
+                    (0..table.names().len()).any(|i| debrief_owed(&meta, i, now_ms()))
+                };
+                if pending {
+                    self.commit(&game, &mut table, None, |meta, _| meta.debrief = None)?;
+                    game.version.send_modify(|v| *v += 1);
+                }
+                return Ok(());
+            }
+            game.writable(&table)?;
+            self.resign_locked(&game, &mut table, PlayerId(0), "cancelled")?
+        };
+        self.ended(ended);
+        Ok(())
     }
 
     /// Ends the game with `seat` out of it: `cause` is `resigned`, `abandoned` or

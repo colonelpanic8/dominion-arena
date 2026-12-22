@@ -61,14 +61,34 @@ fn rules(series: &Series, side: Side) -> String {
         true => "any set".into(),
         false => format!("these sets: {}", s.sets.join(", ")),
     };
+    let (goal, length, event) = if series.round_robin.is_some() {
+        (
+            "Maximize your total game points across the tournament.",
+            format!(
+                "This meeting lasts exactly {} games. Every game counts, even with the lead secured.",
+                s.max_games
+            ),
+            concat!(include_str!("round_robin.md"), "\n"),
+        )
+    } else {
+        (
+            "Your goal is to win the series.",
+            format!(
+                "At least {} games are played. After that, the first side to lead by {} at\n  \
+                 the end of a round wins. If nobody has by {} games, the series is a draw.",
+                s.min_games, s.win_by, s.max_games
+            ),
+            "",
+        )
+    };
     RULES
         .replace("{player}", &series.sides[side].seat_name)
         .replace("{opponent}", opponent(series, side))
         .replace("{clock}", &s.clock.label())
-        .replace("{min_games}", &s.min_games.to_string())
-        .replace("{max_games}", &s.max_games.to_string())
-        .replace("{win_by}", &s.win_by.to_string())
-        .replace("{pick_time}", &time(s.pick_seconds))
+        .replace("{goal}", goal)
+        .replace("{length}", &length)
+        .replace("{pick_time}", &time(series.pick_seconds()))
+        .replace("{round_robin}", event)
         .replace("{respond_time}", &time(s.respond_seconds))
         .replace("{warning_time}", &time(s.warning_seconds))
         .replace("{sets}", &sets)
@@ -100,6 +120,13 @@ pub(super) fn player_brief(series: &Series, picker: Side, side: Side) -> String 
         series.settings.label(),
         standing(series, side)
     );
+    if let Some(meeting) = &series.round_robin {
+        let _ = writeln!(
+            out,
+            "Round robin {}, round {} of {}. Every game point counts toward the tournament.",
+            meeting.id, meeting.round, meeting.rounds
+        );
+    }
     out.push_str(match picker == side {
         true => "Your side chose this kingdom, so your opponent goes first.",
         false => "Your opponent's side chose this kingdom, so you go first.",
@@ -192,6 +219,26 @@ fn state(series: &Series, side: Side, now: u64) -> String {
         standing(series, side),
         series.settings.label()
     );
+    if let Some(meeting) = &series.round_robin {
+        let [you, them] = [side, other(side)].map(|s| meeting.contestants[s] + 1);
+        let _ = write!(
+            out,
+            "\n\nRound robin {}, event round {} of {}. You are contestant #{you} and your opponent is #{them}. ",
+            meeting.id, meeting.round, meeting.rounds
+        );
+        if meeting.round > 1 {
+            out.push_str("Call `scout` for the standings and this opponent's earlier games, or use contestant 0 for the field.");
+            if series.stage == SeriesStage::Pick && round == 1 && meeting.scout_seconds > 0 {
+                let _ = write!(
+                    out,
+                    " Your clock already includes {} for scouting.",
+                    time(meeting.scout_seconds)
+                );
+            }
+        } else {
+            out.push_str("There are no earlier event rounds to scout yet.");
+        }
+    }
     let games = games(series, side);
     if !games.is_empty() {
         let _ = write!(
@@ -374,6 +421,25 @@ fn cut(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+pub(super) fn decks(out: &mut String, report: &crate::hub::Report) {
+    for (i, deck) in report.decks.iter().enumerate() {
+        let cards: Vec<String> = deck.iter().map(|(c, n)| format!("{n} {c}")).collect();
+        let _ = write!(
+            out,
+            "\n{}'s final deck: {}",
+            report.names[i],
+            cards.join(", ")
+        );
+    }
+}
+
+pub(super) fn log(out: &mut String, report: &crate::hub::Report) {
+    out.push_str("\n\n## Log\n");
+    for line in &report.log {
+        let _ = write!(out, "\n{}", line.text);
+    }
+}
+
 impl Arena {
     /// The series `token` coaches in now, and for which side.
     fn coached(&self, token: &str) -> Result<(Series, Side)> {
@@ -442,6 +508,7 @@ impl Arena {
                 });
             }
             "series_game" => self.coach_game(&series, side, &args(given)?)?,
+            "scout" => self.scout(&series, side, args(given)?)?,
             "cards" => search(&series.settings, &args(given)?)?,
             "write_notebook" => {
                 let NotebookArgs { text } = args(given)?;
@@ -569,15 +636,7 @@ impl Arena {
                 o.reason
             );
         }
-        for (i, deck) in report.decks.iter().enumerate() {
-            let cards: Vec<String> = deck.iter().map(|(c, n)| format!("{n} {c}")).collect();
-            let _ = write!(
-                out,
-                "\n{}'s final deck: {}",
-                report.names[i],
-                cards.join(", ")
-            );
-        }
+        decks(&mut out, &report);
         if slot.games.len() > 1 {
             out.push_str("\nAn earlier game on it was broken off and played again.");
         }
@@ -595,10 +654,7 @@ impl Arena {
             let _ = write!(out, "\n\n## Your player's notes as it played\n\n{notes}");
         }
         if ask.log {
-            out.push_str("\n\n## Log\n");
-            for line in &report.log {
-                let _ = write!(out, "\n{}", line.text);
-            }
+            log(&mut out, &report);
         }
         Ok(out)
     }

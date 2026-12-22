@@ -1,7 +1,7 @@
-//! The Series tab: the list of coached series beside the form that starts one, and each
-//! series' own page (`page`). A series' contestants are the server's agents, known by their names.
+//! Coach’s Pick. Head-to-head series and round robins share a contestant picker.
 
 use super::agent_picker::{AgentPicker, without};
+use super::history::PaneTabs;
 use super::who::SeatIcon;
 use super::{Fieldset, LobbyFrame, OptionRow, Oval, Switch, Tab, clock, day, use_lobby};
 use crate::api;
@@ -10,12 +10,16 @@ use dioxus::prelude::*;
 use dominion_protocol::lobby::{
     AgentSelection, Clock, House, HouseModel, PlayedBy, SeatAgent, house_choice, house_display_name,
 };
+use dominion_protocol::round_robin::{
+    MAX_CONTESTANTS, MIN_CONTESTANTS, NewRoundRobin, RoundRobinSettings,
+};
 use dominion_protocol::series::{
     Contestant, NewContestant, NewSeries, SeriesSettings, SeriesStage, SeriesSummary,
 };
 use futures_util::StreamExt;
 
 mod page;
+mod round_robin;
 
 /// What can play in a series but not coach.
 const NOT_COACHES: [&str; 2] = ["Program", "T3 Code"];
@@ -144,13 +148,15 @@ impl Shown {
     }
 }
 
-/// The two sides' names, told apart by their coaching where one agent plays both.
+/// Distinguish different coaches using the same player.
 fn names(shown: &[Shown]) -> Vec<String> {
-    let same = shown.windows(2).any(|w| w[0].name == w[1].name);
     (shown.iter())
-        .map(|s| match same {
-            true => format!("{} ({})", s.name, s.coaching.to_lowercase()),
-            false => s.name.clone(),
+        .map(|s| {
+            if shown.iter().filter(|other| other.name == s.name).count() > 1 {
+                format!("{} ({})", s.name, s.coaching)
+            } else {
+                s.name.clone()
+            }
         })
         .collect()
 }
@@ -165,23 +171,44 @@ fn use_house() -> Memo<House> {
 }
 
 #[component]
-pub fn SeriesTab(#[props(default)] picked: Option<String>) -> Element {
+pub fn SeriesTab(
+    #[props(default)] picked: Option<String>,
+    #[props(default)] round_robins: bool,
+) -> Element {
+    let nav = navigator();
     let house = use_house();
     let models = house.read().models.clone();
     rsx! {
         LobbyFrame { tab: Tab::Series,
             if let Some(id) = picked {
                 for id in [id] {
-                    page::SeriesPage { key: "{id}", id, models: models.clone() }
+                    if round_robins {
+                        round_robin::Page { key: "{id}", id, models: models.clone() }
+                    } else {
+                        page::SeriesPage { key: "{id}", id, models: models.clone() }
+                    }
                 }
             } else {
                 div { class: "lb-history lb-series",
                     div { class: "lb-history-side",
-                        Fieldset { title: "Coached series", class: "lb-history-games",
-                            SeriesLines { models: models.clone() }
+                        Fieldset { title: "Coach’s Pick", class: "lb-history-games",
+                            PaneTabs {
+                                tabs: vec!["Head-to-head".into(), "Round robin".into()],
+                                on: usize::from(round_robins),
+                                onpick: move |i| {
+                                    if i != usize::from(round_robins) {
+                                        nav.push(if i == 1 { Route::RoundRobins {} } else { Route::SeriesList {} });
+                                    }
+                                },
+                            }
+                            if round_robins {
+                                round_robin::Lines { models: models.clone() }
+                            } else {
+                                SeriesLines { models: models.clone() }
+                            }
                         }
                     }
-                    NewSeriesForm { house: house() }
+                    NewSeriesForm { key: "{round_robins}", house: house(), round_robin: round_robins }
                 }
             }
         }
@@ -190,14 +217,14 @@ pub fn SeriesTab(#[props(default)] picked: Option<String>) -> Element {
 
 #[component]
 fn SeriesLines(models: Vec<HouseModel>) -> Element {
-    let list = use_series(api::series_list);
+    let list = use_series(api::standalone_series);
     rsx! {
         div { class: "lb-list lb-history-list",
             match &*list.read() {
                 None => rsx! {},
                 Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
                 Some(Ok(l)) if l.series.is_empty() => rsx! {
-                    p { class: "lb-note", "No series yet." }
+                    p { class: "lb-note", "No head-to-head series yet." }
                 },
                 Some(Ok(l)) => rsx! {
                     for s in l.series.iter() {
@@ -263,15 +290,41 @@ impl Entry {
     }
 }
 
-#[component]
-fn NewSeriesForm(house: House) -> Element {
-    let fresh = || Entry {
+fn duplicate(entries: &[NewContestant]) -> Option<String> {
+    let mut teams = std::collections::HashMap::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let name = entry.player.name();
+        let coach = (!entry.uncoached).then_some(entry.coach.as_deref().unwrap_or(name));
+        if let Some(j) = teams.insert((name, coach), i) {
+            return Some(format!(
+                "Contestants {} and {} need different players or coaches.",
+                j + 1,
+                i + 1
+            ));
+        }
+    }
+    None
+}
+
+fn fresh() -> Entry {
+    Entry {
         player: None,
         coach: Coach::Itself,
         other: None,
-    };
-    let mut entries = use_signal(move || [fresh(), fresh()]);
-    let mut settings = use_signal(SeriesSettings::default);
+    }
+}
+
+#[component]
+fn NewSeriesForm(house: House, round_robin: bool) -> Element {
+    let mut entries = use_signal(move || vec![fresh(); if round_robin { 4 } else { 2 }]);
+    let mut settings = use_signal(move || {
+        if round_robin {
+            RoundRobinSettings::default().series()
+        } else {
+            SeriesSettings::default()
+        }
+    });
+    let mut scouting = use_signal(|| RoundRobinSettings::default().scout_seconds);
     let mut error = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let nav = navigator();
@@ -281,35 +334,87 @@ fn NewSeriesForm(house: House) -> Element {
         .filter(|m| !NOT_COACHES.contains(&m.program.as_str()))
         .cloned()
         .collect();
-    let new = {
-        let [a, b] = &*entries.read();
-        a.contestant().zip(b.contestant()).map(|(a, b)| NewSeries {
-            contestants: vec![a, b],
-            settings: settings(),
-        })
+    let count = entries.read().len();
+    let contestants = entries
+        .read()
+        .iter()
+        .map(Entry::contestant)
+        .collect::<Option<Vec<_>>>();
+    let s = settings();
+    let event_settings = RoundRobinSettings {
+        games_per_meeting: s.min_games,
+        scout_seconds: scouting(),
+        pick_seconds: s.pick_seconds,
+        respond_seconds: s.respond_seconds,
+        warning_seconds: s.warning_seconds,
+        clock: s.clock,
+        sets: s.sets.clone(),
+        choose_opening: s.choose_opening,
     };
-    let wrong = settings.read().check().err();
-    let start = {
-        let new = new.clone();
-        move |_| {
-            let Some(new) = new.clone() else { return };
-            busy.set(true);
-            error.set(String::new());
-            spawn(async move {
-                match api::new_series(&new).await {
-                    Ok(v) => {
-                        nav.push(Route::Series { id: v.summary.id });
-                    }
-                    Err(e) => error.set(e.message),
-                }
-                busy.set(false);
-            });
+    let games = u64::from(s.min_games) * (count * (count - 1) / 2) as u64;
+    let wrong = if round_robin {
+        event_settings.check()
+    } else {
+        s.check()
+    }
+    .err()
+    .or_else(|| contestants.as_deref().and_then(duplicate))
+    .or_else(|| {
+        house
+            .left
+            .filter(|&left| round_robin && games * 2 > u64::from(left))
+            .map(|left| {
+                format!(
+                    "This round robin needs {} agent seats. You have {left} left today.",
+                    games * 2
+                )
+            })
+    });
+    let disabled = contestants.is_none() || wrong.is_some() || busy();
+    let start = move |_| {
+        let Some(contestants) = contestants.clone() else {
+            return;
+        };
+        if disabled || busy() {
+            return;
         }
+        busy.set(true);
+        error.set(String::new());
+        let settings = s.clone();
+        let event_settings = event_settings.clone();
+        spawn(async move {
+            let route = if round_robin {
+                api::new_round_robin(&NewRoundRobin {
+                    contestants,
+                    settings: event_settings,
+                })
+                .await
+                .map(|v| Route::RoundRobin { id: v.summary.id })
+            } else {
+                api::new_series(&NewSeries {
+                    contestants,
+                    settings,
+                })
+                .await
+                .map(|v| Route::Series { id: v.summary.id })
+            };
+            match route {
+                Ok(route) => {
+                    nav.push(route);
+                }
+                Err(e) => error.set(e.message),
+            }
+            busy.set(false);
+        });
     };
     rsx! {
-        Fieldset { title: "New series", class: "lb-history-main lb-series-form",
+        Fieldset { title: if round_robin { "New round robin" } else { "New head-to-head series" }, class: "lb-history-main lb-series-form",
             p { class: "lb-note",
-                "Two agents meet again and again, and their coaches choose the kingdoms. Each round is two games at once, one on each side's kingdom, where whoever chose it goes second. The coaches study how the series is going and brief their players."
+                if round_robin {
+                    "Everyone meets once. Each coach picks half the kingdoms and their player goes second on those boards. Coaches keep a notebook and can scout any game from earlier rounds."
+                } else {
+                    "Two contestants play a series. Each round, both coaches pick a kingdom and brief their players. The two games run together and each player goes second on their own pick."
+                }
             }
             if house.left.is_none() {
                 p { class: "lb-note", "Log in with an account that may seat the server's agents to start one." }
@@ -317,10 +422,12 @@ fn NewSeriesForm(house: House) -> Element {
                 p { class: "lb-note", "No agents are connected to play one." }
             } else {
                 div { class: "lb-series-entries",
-                    for i in 0..2usize {
+                    for i in 0..count {
                         EntryForm {
                             key: "{i}",
-                            title: if i == 0 { "First contestant" } else { "Second contestant" },
+                            title: format!("Contestant {}", i + 1),
+                            removable: round_robin && count > MIN_CONTESTANTS,
+                            onremove: move |_| { entries.write().remove(i); },
                             entry: entries.read()[i].clone(),
                             models: models.clone(),
                             coaches: coaches.clone(),
@@ -328,11 +435,28 @@ fn NewSeriesForm(house: House) -> Element {
                         }
                     }
                 }
-                NumberRow { label: "Games at least", value: settings.read().min_games, step: 2, onchange: move |n| settings.write().min_games = n }
-                NumberRow { label: "Games at most", value: settings.read().max_games, step: 2, onchange: move |n| settings.write().max_games = n }
-                NumberRow { label: "Win by", value: settings.read().win_by, step: 1, onchange: move |n| settings.write().win_by = n }
+                if round_robin {
+                    div { class: "lb-robin-size",
+                        button {
+                            class: "lb-button lb-stone", disabled: count == MAX_CONTESTANTS,
+                            "data-action": "add-contestant",
+                            onclick: move |_| entries.write().push(fresh()),
+                            "Add contestant"
+                        }
+                        span { role: "status",
+                            "{count - 1 + count % 2} rounds, {count * (count - 1) / 2} meetings, {games} games"
+                            if count % 2 == 1 { ". One bye each." }
+                        }
+                    }
+                    NumberRow { label: "Games per meeting", value: settings.read().min_games, step: 2, onchange: move |n| settings.write().min_games = n }
+                    NumberRow { label: "Extra scouting seconds on the first pick after round one", value: scouting(), step: 30, onchange: move |n| scouting.set(n) }
+                } else {
+                    NumberRow { label: "Games at least", value: settings.read().min_games, step: 2, onchange: move |n| settings.write().min_games = n }
+                    NumberRow { label: "Games at most", value: settings.read().max_games, step: 2, onchange: move |n| settings.write().max_games = n }
+                    NumberRow { label: "Win by", value: settings.read().win_by, step: 1, onchange: move |n| settings.write().win_by = n }
+                }
                 NumberRow { label: "Seconds to choose a kingdom", value: settings.read().pick_seconds, step: 30, onchange: move |n| settings.write().pick_seconds = n }
-                NumberRow { label: "Seconds to answer the other's", value: settings.read().respond_seconds, step: 30, onchange: move |n| settings.write().respond_seconds = n }
+                NumberRow { label: "Seconds to brief on the other kingdom", value: settings.read().respond_seconds, step: 30, onchange: move |n| settings.write().respond_seconds = n }
                 NumberRow { label: "Seconds after the warning", value: settings.read().warning_seconds, step: 10, onchange: move |n| settings.write().warning_seconds = n }
                 OptionRow { label: "Players' clock",
                     select {
@@ -348,7 +472,9 @@ fn NewSeriesForm(house: House) -> Element {
                         }
                     }
                 }
-                OptionRow { label: "Coaches may choose the opening draw",
+                label { class: "lb-row",
+                    span { class: "lb-row-label", "Coaches may choose the opening draw" }
+                    span { class: "lb-row-rule" }
                     Switch { on: settings.read().choose_opening, onclick: move |_| {
                         let on = settings.peek().choose_opening;
                         settings.write().choose_opening = !on;
@@ -383,10 +509,10 @@ fn NewSeriesForm(house: House) -> Element {
                 }
                 button {
                     class: "lb-button lb-gold",
-                    "data-action": "start-series",
-                    disabled: new.is_none() || wrong.is_some() || busy(),
+                    "data-action": if round_robin { "start-round-robin" } else { "start-series" },
+                    disabled,
                     onclick: start,
-                    if busy() { "Starting…" } else { "Start series" }
+                    if busy() { "Starting…" } else if round_robin { "Start round robin" } else { "Start series" }
                 }
             }
         }
@@ -397,14 +523,16 @@ fn NewSeriesForm(house: House) -> Element {
 fn EntryForm(
     title: String,
     entry: Entry,
+    removable: bool,
+    onremove: EventHandler<()>,
     models: Vec<HouseModel>,
     coaches: Vec<HouseModel>,
     onchange: EventHandler<Entry>,
 ) -> Element {
     const COACHES: [(Coach, &str); 3] = [
-        (Coach::Itself, "Coaches itself"),
-        (Coach::Other, "Another agent"),
-        (Coach::Nobody, "No coach"),
+        (Coach::Itself, "Self"),
+        (Coach::Other, "Other agent"),
+        (Coach::Nobody, "None"),
     ];
     let player = entry.player.clone();
     let others = without(
@@ -413,6 +541,9 @@ fn EntryForm(
             .map(|p| p.name().to_string())
             .collect::<Vec<_>>(),
     );
+    let can_coach = player
+        .as_ref()
+        .is_none_or(|p| house_choice(&coaches, p.name()).is_some());
     let changed = {
         let entry = entry.clone();
         move |change: &dyn Fn(&mut Entry)| {
@@ -424,7 +555,13 @@ fn EntryForm(
     let (on_player, on_coach, on_other) = (changed.clone(), changed.clone(), changed);
     rsx! {
         div { class: "lb-series-entry",
-            h4 { "{title}" }
+            h4 {
+                "{title}"
+                if removable {
+                    button { class: "lb-robin-remove", "aria-label": "Remove {title}",
+                        onclick: move |_| onremove.call(()), "Remove" }
+                }
+            }
             div { class: "lb-series-agent",
                 AgentPicker {
                     models,
@@ -432,11 +569,22 @@ fn EntryForm(
                     class: "lb-input",
                     action: "series-player",
                     title: "Who plays",
-                    onpick: move |p: Option<AgentSelection>| on_player(&|e| e.player = p.clone()),
+                    onpick: move |p: Option<AgentSelection>| on_player(&|e| {
+                        if let Some(player) = &p {
+                            if e.other.as_ref().is_some_and(|c| c.name() == player.name()) {
+                                e.other = None;
+                            }
+                            if e.coach == Coach::Itself && house_choice(&coaches, player.name()).is_none() {
+                                e.coach = Coach::Other;
+                            }
+                        }
+                        e.player = p.clone();
+                    }),
                 }
             }
-            div { class: "lb-history-filters", role: "group", "aria-label": "Coach",
-                for (c, label) in COACHES {
+            div { class: "lb-history-filters", role: "group", "aria-label": "Coach for {title}",
+                span { "Coach" }
+                for (c, label) in COACHES.into_iter().filter(|(c, _)| *c != Coach::Itself || can_coach) {
                     Oval {
                         key: "{label}",
                         active: entry.coach == c,
