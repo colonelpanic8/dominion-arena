@@ -511,6 +511,24 @@ async fn onlookers_can_watch_without_an_account() {
 }
 
 #[tokio::test]
+async fn stats_come_whole_or_in_two_parts_and_compressed() {
+    let server = start().await;
+    let whole: Value = server.get("/api/stats", None).await.ok().json();
+    let mut parts: Value = server.get("/api/stats/summary", None).await.ok().json();
+    parts["cards"] = server.get("/api/stats/cards", None).await.ok().json();
+    assert_eq!(parts, whole);
+    let reply = (server
+        .http
+        .get(format!("{}/api/stats/summary", server.base)))
+    .header("accept-encoding", "br")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(reply.headers()["content-encoding"], "br");
+    assert_eq!(reply.headers()["content-type"], "application/json");
+}
+
+#[tokio::test]
 async fn anonymous_watching_works_with_guest_accounts_disabled_and_cannot_act() {
     let server = start_with(Options {
         arena: dominion_server::arena::Settings {
@@ -698,4 +716,84 @@ async fn model_control_is_seat_scoped_and_fences_the_models_existing_session() {
         .await
         .error(StatusCode::CONFLICT);
     client.close().await;
+}
+
+#[tokio::test]
+async fn leaderboard_visibility_is_shared_by_http_and_mcp_and_requires_an_admin() {
+    use dominion_server::client::Client;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config/leaderboard.toml");
+    let mut options = Options::default();
+    options.arena.admins = vec!["Ada".into()];
+    options.arena.leaderboard_file = Some(file.clone());
+    let server = start_with(options).await;
+    let ada = server.register("Ada").await;
+    let bo = server.register("Bo").await;
+    server
+        .post("/api/automatch", Some(&ada), Value::Null)
+        .await
+        .ok();
+    let found: QueueStatus = server
+        .post("/api/automatch", Some(&bo), Value::Null)
+        .await
+        .ok()
+        .json();
+    let game = found.game_id.unwrap();
+    server
+        .post(&format!("/api/games/{game}/resign"), Some(&bo), Value::Null)
+        .await
+        .ok();
+
+    let path = "/api/leaderboard/visibility";
+    let hide = json!({"name":"ada", "visible":false});
+    server
+        .call(Method::PUT, path, None, hide.clone())
+        .await
+        .error(StatusCode::UNAUTHORIZED);
+    server
+        .call(Method::PUT, path, Some(&bo), hide.clone())
+        .await
+        .error(StatusCode::FORBIDDEN);
+    server.call(Method::PUT, path, Some(&ada), hide).await.ok();
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["hidden"][0].as_str(), Some("Ada"));
+    let board: Value = server
+        .get("/api/leaderboard?only=people&limit=1", None)
+        .await
+        .ok()
+        .json();
+    assert_eq!(board["players"][0]["user"]["name"], "Bo");
+    assert_eq!(board["players"][0]["rank"], 1);
+    let profile: Value = server.get("/api/users/Ada", None).await.ok().json();
+    assert_eq!(profile["rating"]["wins"], 1);
+    assert_eq!(profile["recent"][0]["id"], game);
+
+    let url = format!("{}/mcp", server.base);
+    let client = Client::connect_authenticated(&url, Some(bo)).await.unwrap();
+    let all = client
+        .call("leaderboard", json!({"include_hidden": true}))
+        .await
+        .unwrap();
+    assert!(all.text.contains("[hidden]"));
+    let players = &all.json.unwrap()["players"];
+    assert_eq!(players[0]["user"]["name"], "Ada");
+    assert_eq!(players[0]["hidden"], true);
+    assert_eq!(players[1]["rank"], 2);
+    let tool = "set_leaderboard_visibility";
+    let restore = json!({"name":"Ada","visible":true});
+    assert!(!client.call(tool, restore.clone()).await.unwrap().ok);
+    let admin = Client::connect_authenticated(&url, Some(ada.clone()))
+        .await
+        .unwrap();
+    let result = admin.call(tool, restore.clone()).await.unwrap();
+    assert!(result.ok, "{}", result.text);
+    let board: Value = server.get("/api/leaderboard", None).await.ok().json();
+    assert_eq!(board["players"][0]["user"]["name"], "Ada");
+    assert_eq!(board["players"][0]["rating"], players[0]["rating"]);
+    server
+        .post("/api/auth/logout", Some(&ada), Value::Null)
+        .await
+        .ok();
+    assert!(!admin.call(tool, restore).await.unwrap().ok);
 }

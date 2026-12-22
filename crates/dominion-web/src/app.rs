@@ -29,10 +29,25 @@ pub enum Route {
     Leaderboard {},
     #[route("/stats?:player&:vs&:vs_model")]
     Stats { player: Option<String>, vs: Option<String>, vs_model: Option<String> },
+    #[route("/series")]
+    SeriesList {},
+    #[route("/series/:id/coaches")]
+    Coaches { id: String },
+    #[route("/series/:id")]
+    Series { id: String },
     #[route("/history")]
     History {},
+    #[route("/history/:pattern?:focus&:model&:boards")]
+    PatternHistory {
+        pattern: String,
+        focus: Option<String>,
+        model: Option<String>,
+        boards: Option<String>,
+    },
     #[route("/account")]
     Account {},
+    #[route("/about")]
+    About {},
     #[route("/invite/:code")]
     Invited { code: String },
     #[route("/user/:name")]
@@ -174,13 +189,51 @@ fn Stats(player: Option<String>, vs: Option<String>, vs_model: Option<String>) -
 }
 
 #[component]
+fn SeriesList() -> Element {
+    rsx! { crate::lobby::SeriesTab {} }
+}
+
+#[component]
+fn Series(id: String) -> Element {
+    rsx! { crate::lobby::SeriesTab { picked: id } }
+}
+
+#[component]
+fn Coaches(id: String) -> Element {
+    rsx! { for id in [id] { crate::transcript::CoachesPage { key: "{id}", id } } }
+}
+
+#[component]
 fn History() -> Element {
     rsx! { crate::lobby::HistoryTab {} }
 }
 
 #[component]
+fn PatternHistory(
+    pattern: String,
+    focus: Option<String>,
+    model: Option<String>,
+    boards: Option<String>,
+) -> Element {
+    rsx! {
+        crate::lobby::HistoryTab {
+            key: "{pattern}-{focus:?}-{model:?}-{boards:?}",
+            pattern,
+            focus,
+            model,
+            boards,
+        }
+    }
+}
+
+#[component]
 fn Account() -> Element {
     rsx! { crate::lobby::AccountTab {} }
+}
+
+#[component]
+fn About() -> Element {
+    rsx! { crate::lobby::AboutTab {} }
 }
 
 /// An invite link: the Account tab, its invite code filled in.

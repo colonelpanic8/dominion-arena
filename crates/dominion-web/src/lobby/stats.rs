@@ -2,7 +2,8 @@
 //! win rates, and player/agent playstyle comparisons.
 
 use super::history::PaneTabs;
-use super::who::{Face, agent_caption, effort_title, model_title};
+use super::store;
+use super::who::{Face, leaderboard_lines};
 use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
 use crate::api;
 use crate::app::{Route, use_cards};
@@ -15,6 +16,10 @@ use dominion_protocol::stats::{
 };
 use std::cmp::Ordering;
 use std::rc::Rc;
+
+mod actions;
+mod kept;
+mod profiles;
 
 const VENUES: [(Option<Venue>, &str); 3] = [
     (None, "All"),
@@ -36,6 +41,7 @@ enum StatsSubTab {
     Overview,
     Cards,
     Players,
+    Playstyles,
     Usage,
 }
 
@@ -96,6 +102,8 @@ enum PlayerSort {
     Money,
     Trashed,
     ActsPerTurn,
+    HighActions,
+    PeakActions,
     FirstProv,
 }
 
@@ -139,6 +147,13 @@ fn fmt_signed_num(v: Option<f64>, decimals: usize) -> String {
     match v {
         Some(x) if x >= 0.0 => format!("+{x:.decimals$}"),
         Some(x) => format!("{x:.decimals$}"),
+        None => "—".into(),
+    }
+}
+
+fn fmt_opt_u32(v: Option<u32>) -> String {
+    match v {
+        Some(x) => format!("{x}"),
         None => "—".into(),
     }
 }
@@ -189,20 +204,34 @@ pub(super) fn signed_class(v: Option<f64>, threshold: f64) -> &'static str {
     }
 }
 
+/// The filters the page opens with, which index.html and `Arena::warm_stats` ask for ahead
+/// of it.
+fn opening_query() -> StatsQuery {
+    StatsQuery {
+        players: Some(2),
+        ..StatsQuery::default()
+    }
+}
+
 #[component]
 pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<String>) -> Element {
     let nav = use_navigator();
     let mut sub = use_signal(|| StatsSubTab::Overview);
     let mut venue = use_signal(|| None::<Venue>);
-    let mut players = use_signal(|| Some(2u8));
+    let mut players = use_signal(|| opening_query().players);
     let mut rated = use_signal(|| false);
+    let mut series = use_signal(|| false);
     let tags = use_signal(Vec::<BoardTerm>::new);
     let mut cards = use_signal(Vec::<BoardTerm>::new);
     let mut last_stats = use_signal(|| None::<Rc<GlobalStats>>);
     let mut last_error = use_signal(|| None::<String>);
     let mut last_player = use_signal(|| None::<Rc<PlayerStats>>);
+    let mut last_cards = use_signal(|| None::<Result<Rc<Vec<CardStat>>, String>>);
+    // The filters whose summary has arrived.
+    let mut summary_of = use_signal(|| None::<StatsQuery>);
 
     let query = use_memo(move || StatsQuery {
+        series: series(),
         venue: venue(),
         rated: rated(),
         players: players(),
@@ -226,19 +255,55 @@ pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<Str
             {
                 last_player.set(None);
             }
-            api::player_stats(&name, &q)
+            let key = (name.to_lowercase(), q);
+            if let Some(kept) = kept::PLAYERS.with(|k| k.get(&key)) {
+                last_player.set(Some(kept));
+            }
+            api::player_stats(&name, &key.1)
                 .await
-                .map(|s| last_player.set(Some(Rc::new(s))))
+                .map(|s| last_player.set(Some(kept::PLAYERS.with(|k| k.put(key, s)))))
         } else {
             last_player.set(None);
-            api::global_stats(&q)
-                .await
-                .map(|s| last_stats.set(Some(Rc::new(s))))
+            let opening = q == opening_query();
+            let kept = (kept::SUMMARIES.with(|k| k.get(&q)))
+                .or_else(|| opening.then(store::opening_stats).flatten().map(Rc::new));
+            if let Some(kept) = kept {
+                last_stats.set(Some(kept));
+            }
+            api::stats_summary(&q).await.map(|s| {
+                if opening {
+                    store::set_opening_stats(&s);
+                }
+                last_stats.set(Some(kept::SUMMARIES.with(|k| k.put(q.clone(), s))));
+                summary_of.set(Some(q));
+            })
         };
         last_error.set(result.err().map(|e| e.message));
     }));
 
+    // Most of the page's data, for one pane: asked for once that pane is open or the rest
+    // has arrived.
+    let cards_query = use_memo(move || {
+        let q = query();
+        (sub() == StatsSubTab::Cards || summary_of.read().as_ref() == Some(&q)).then_some(q)
+    });
+    let cards_data = use_resource(move || async move {
+        let Some(q) = cards_query() else {
+            return;
+        };
+        if let Some(kept) = kept::CARDS.with(|k| k.get(&q)) {
+            last_cards.set(Some(Ok(kept)));
+        }
+        last_cards.set(Some(match api::card_stats(&q).await {
+            Ok(rows) => Ok(kept::CARDS.with(|k| k.put(q, rows))),
+            Err(e) => Err(e.message),
+        }));
+    });
+
     let loading = *data.state().read() == UseResourceState::Pending;
+    let cards_loading = !viewing
+        && sub() == StatsSubTab::Cards
+        && *cards_data.state().read() == UseResourceState::Pending;
     let shown = if viewing {
         None
     } else {
@@ -266,7 +331,8 @@ pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<Str
             StatsSubTab::Overview => 0,
             StatsSubTab::Cards => 1,
             StatsSubTab::Players => 2,
-            StatsSubTab::Usage => 3,
+            StatsSubTab::Playstyles => 3,
+            StatsSubTab::Usage => 4,
         }
     };
 
@@ -281,6 +347,7 @@ pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<Str
                                 "Overview".to_string(),
                                 "Card Meta".to_string(),
                                 "Players & Agents".to_string(),
+                                "Playstyles".to_string(),
                                 "Model usage".to_string(),
                             ],
                             on: tab_on,
@@ -288,7 +355,8 @@ pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<Str
                                 sub.set(match i {
                                     1 => StatsSubTab::Cards,
                                     2 => StatsSubTab::Players,
-                                    3 => StatsSubTab::Usage,
+                                    3 => StatsSubTab::Playstyles,
+                                    4 => StatsSubTab::Usage,
                                     _ => StatsSubTab::Overview,
                                 });
                                 if viewing {
@@ -325,8 +393,12 @@ pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<Str
                             "Rated"
                             WinRate { record: rated_rate }
                         }
+                        label { class: "lb-history-rated", title: "Count coached series' games, whose kingdoms were chosen",
+                            Switch { on: series(), onclick: move |_| series.toggle() }
+                            "Series"
+                        }
                         CardFilters { cards }
-                        if loading && (shown.is_some() || picked.is_some()) {
+                        if (loading || cards_loading) && (shown.is_some() || picked.is_some()) {
                             span { class: "lb-caption", role: "status", "Updating…" }
                         }
                     }
@@ -357,13 +429,21 @@ pub fn StatsTab(player: Option<String>, vs: Option<String>, vs_model: Option<Str
                                         GlobalOverview { stats }
                                     },
                                     StatsSubTab::Cards => rsx! {
-                                        CardMetaExplorer {
-                                            stats,
-                                            on_filter_with: move |card: String| {
-                                                put_term(&mut cards.write(), BoardTerm::has(card));
+                                        match last_cards() {
+                                            Some(Ok(rows)) => rsx! {
+                                                CardMetaExplorer {
+                                                    stats,
+                                                    card_stats: rows,
+                                                    on_filter_with: move |card: String| {
+                                                        put_term(&mut cards.write(), BoardTerm::has(card));
+                                                    },
+                                                }
                                             },
+                                            Some(Err(e)) => rsx! { p { class: "lb-error", "{e}" } },
+                                            None => rsx! { p { class: "lb-note", "Loading cards…" } },
                                         }
                                     },
+                                    StatsSubTab::Playstyles => rsx! { profiles::Playstyles { stats, query:query() } },
                                     StatsSubTab::Usage => rsx! {
                                         div { class: "lb-stats-scroll",
                                             super::usage::UsageReport { usage: stats.usage.clone(), games: stats.overview.games }
@@ -480,7 +560,7 @@ fn PlayerDrill(name: String, stats: Option<Rc<PlayerStats>>, error: Option<Strin
                 p { class: "lb-error", "{e}" }
             } else if let Some(stats) = stats {
                 if stats.overview.games == 0 {
-                    p { class: "lb-note", "No finished games of {name} match these filters." }
+                    p { class: "lb-note", "No finished games of {title} match these filters." }
                 } else {
                     PlayerStatsBody { stats }
                 }
@@ -494,11 +574,10 @@ fn PlayerDrill(name: String, stats: Option<Rc<PlayerStats>>, error: Option<Strin
 /// A comparison row's name, effort and caption, as the Players & Agents list shows them.
 fn who_lines(user: &UserRef, agent: Option<&SeatAgent>) -> (String, Option<String>, String) {
     match agent {
-        Some(a) => (
-            model_title(a),
-            a.effort.as_deref().map(effort_title),
-            agent_caption(&user.name, a),
-        ),
+        Some(a) => {
+            let lines = leaderboard_lines(&user.name, a);
+            (lines.title, lines.effort, lines.caption)
+        }
         None => (
             user.name.clone(),
             None,
@@ -660,6 +739,15 @@ fn GlobalOverview(stats: Rc<GlobalStats>) -> Element {
     let close_pct = ratio(o.close_games, o.decided_games);
     let p1_wr = ratio(o.first_seat_wins, o.first_seat_games);
     let p2_wr = ratio(o.second_seat_wins, o.second_seat_games);
+    let tag_games = |id: &str| {
+        stats
+            .board_tags
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(0, |t| t.games)
+    };
+    let bounded = &p.alt_vp.bounded;
+    let unbounded = &p.alt_vp.unbounded;
 
     rsx! {
         div { class: "lb-stats-scroll",
@@ -738,11 +826,6 @@ fn GlobalOverview(stats: Rc<GlobalStats>) -> Element {
                         ),
                     }
                     KpiCard {
-                        label: "Engine Throughput",
-                        value: format!("{} act/t", fmt_num(p.actions_played_per_turn, 2)),
-                        sub: format!("Avg peak {} actions in one turn", fmt_num(p.avg_peak_actions_turn, 1)),
-                    }
-                    KpiCard {
                         label: "Multi-Buy & Megaturns",
                         value: format!("{} / g", fmt_num(p.multi_buy_turns_per_game, 1)),
                         sub: format!("{} games w/ ≥18 VP turn", fmt_pct(p.megaturn_rate)),
@@ -772,10 +855,54 @@ fn GlobalOverview(stats: Rc<GlobalStats>) -> Element {
                     }
                 }
 
+                {actions::overview(p, None)}
+
                 TypeSharesChart {
                     title: "Purchases by Card Type",
                     shares: p.type_shares.clone(),
                     baseline: None,
+                }
+
+                h3 { class: "lb-stats-heading",
+                    "Alternative VP "
+                    span { class: "lb-stats-heading-note", "(VP tokens and scoring besides Estates, Duchies, Provinces and Colonies; decided games)" }
+                }
+                div { class: "lb-stats-kpis",
+                    KpiCard {
+                        label: "Boards with Alt VP",
+                        value: fmt_pct(ratio(tag_games("alt-vp"), o.games)),
+                        sub: format!("{} with an unbounded source", fmt_pct(ratio(tag_games("alt-vp-unbounded"), o.games))),
+                    }
+                    KpiCard {
+                        label: "Alt VP / Seat · Bounded Only",
+                        value: format!("{} VP", fmt_num(bounded.alt_vp_per_game, 1)),
+                        sub: format!(
+                            "{} of VP · {} of seats score it",
+                            fmt_pct(bounded.alt_vp_share),
+                            fmt_pct(bounded.scoring_rate)
+                        ),
+                    }
+                    KpiCard {
+                        label: "Alt VP / Seat · Unbounded",
+                        value: format!("{} VP", fmt_num(unbounded.alt_vp_per_game, 1)),
+                        sub: format!(
+                            "{} of VP · {} VP tokens",
+                            fmt_pct(unbounded.alt_vp_share),
+                            fmt_num(unbounded.vp_tokens_per_game, 1)
+                        ),
+                    }
+                    KpiCard {
+                        label: "Alt VP Leader Score %",
+                        value: format!(
+                            "{} / {}",
+                            fmt_pct(bounded.leader_win_rate),
+                            fmt_pct(unbounded.leader_win_rate)
+                        ),
+                        sub: format!(
+                            "Bounded / unbounded · n = {} / {}",
+                            bounded.leader_games, unbounded.leader_games
+                        ),
+                    }
                 }
             } else {
                 p { class: "lb-note", "No matching Arena games have detailed buy, gain or play data." }
@@ -908,7 +1035,11 @@ fn TypeSharesChart(
 }
 
 #[component]
-fn CardMetaExplorer(stats: Rc<GlobalStats>, on_filter_with: EventHandler<String>) -> Element {
+fn CardMetaExplorer(
+    stats: Rc<GlobalStats>,
+    card_stats: Rc<Vec<CardStat>>,
+    on_filter_with: EventHandler<String>,
+) -> Element {
     let mut category = use_signal(|| CardCategory::Kingdom);
     let mut search = use_signal(String::new);
     let mut min_games = use_signal(|| 1u32);
@@ -930,8 +1061,7 @@ fn CardMetaExplorer(stats: Rc<GlobalStats>, on_filter_with: EventHandler<String>
             | CardSort::MoreCopies
     );
 
-    let mut rows: Vec<&CardStat> = stats
-        .cards
+    let mut rows: Vec<&CardStat> = card_stats
         .iter()
         .filter(|c| category().matches(&c.kind, c.basic))
         .filter(|c| {
@@ -1118,9 +1248,12 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
             q.is_empty()
                 || p.user.name.to_ascii_lowercase().contains(&q)
                 || p.agent.as_ref().is_some_and(|a| {
-                    a.model
-                        .as_deref()
-                        .is_some_and(|m| m.to_ascii_lowercase().contains(&q))
+                    a.display_name(&p.user.name)
+                        .to_ascii_lowercase()
+                        .contains(&q)
+                        || a.model
+                            .as_deref()
+                            .is_some_and(|m| m.to_ascii_lowercase().contains(&q))
                         || a.name
                             .as_deref()
                             .is_some_and(|n| n.to_ascii_lowercase().contains(&q))
@@ -1146,6 +1279,10 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
             PlayerSort::Trashed => cmp_opt_f64(a.trashed_per_game, b.trashed_per_game, asc),
             PlayerSort::ActsPerTurn => {
                 cmp_opt_f64(a.actions_played_per_turn, b.actions_played_per_turn, asc)
+            }
+            PlayerSort::HighActions => cmp_opt_f64(a.high_action_rate, b.high_action_rate, asc),
+            PlayerSort::PeakActions => {
+                cmp_opt_f64(a.median_peak_actions_turn, b.median_peak_actions_turn, asc)
             }
             PlayerSort::FirstProv => {
                 cmp_opt_f64(a.avg_first_province_turn, b.avg_first_province_turn, asc)
@@ -1203,6 +1340,7 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
         div { class: "lb-stats-table-wrap",
             div { class: "lb-stats-grid lb-stats-players-grid lb-stats-head",
                 span { "Player" }
+                span { title: "Median Actions by sixth of the game. Brighter cells indicate more Actions, up to six.", "Playstyle" }
                 span { class: "lb-stats-sort num", onclick: move |_| toggle(PlayerSort::Rating), "Rating{arrow(PlayerSort::Rating)}" }
                 span { class: "lb-stats-sort num", onclick: move |_| toggle(PlayerSort::Games), "Games{arrow(PlayerSort::Games)}" }
                 span { class: "lb-stats-sort num", title: "Score rate (ties count as 0.5)", onclick: move |_| toggle(PlayerSort::WinRate), "Win %{arrow(PlayerSort::WinRate)}" }
@@ -1213,7 +1351,9 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
                 span { class: "lb-stats-sort num", title: "Action cards bought per game", onclick: move |_| toggle(PlayerSort::Actions), "Act/G{arrow(PlayerSort::Actions)}" }
                 span { class: "lb-stats-sort num", title: "Silver + Gold bought per game", onclick: move |_| toggle(PlayerSort::Money), "S+G/G{arrow(PlayerSort::Money)}" }
                 span { class: "lb-stats-sort num", title: "Own cards trashed on own turn per game", onclick: move |_| toggle(PlayerSort::Trashed), "Trash/G{arrow(PlayerSort::Trashed)}" }
-                span { class: "lb-stats-sort num", title: "Action cards played per turn", onclick: move |_| toggle(PlayerSort::ActsPerTurn), "Act/T{arrow(PlayerSort::ActsPerTurn)}" }
+                span { class: "lb-stats-sort num", title: "Mean Action cards played per turn", onclick: move |_| toggle(PlayerSort::ActsPerTurn), "Act/T{arrow(PlayerSort::ActsPerTurn)}" }
+                span { class: "lb-stats-sort num", title: "Games reaching 6 Actions on a turn", onclick: move |_| toggle(PlayerSort::HighActions), "6+ %{arrow(PlayerSort::HighActions)}" }
+                span { class: "lb-stats-sort num", title: "Median peak Actions per game", onclick: move |_| toggle(PlayerSort::PeakActions), "Peak{arrow(PlayerSort::PeakActions)}" }
                 span { class: "lb-stats-sort num", title: "Average turn of first Province or Colony", onclick: move |_| toggle(PlayerSort::FirstProv), "1st Prv{arrow(PlayerSort::FirstProv)}" }
             }
             div { class: "lb-stats-rows",
@@ -1247,9 +1387,10 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
                                         span { class: "lb-stats-card-meta", "{caption}" }
                                     }
                                 }
+                                {profiles::strip(p)}
                                 span { class: "num", "{fmt_num(p.rating, 0)}" }
                                 span { class: "num", title: "{p.wins}–{p.losses}–{p.ties}", "{p.games}" }
-                                span { class: "num", "{fmt_pct_val(p.win_rate)}" }
+                                span { class: "num", class: if p.games < 10 { "lb-stats-muted" }, "{fmt_pct_val(p.win_rate)}" }
                                 span { class: "num", "{fmt_pct(p.three_pile_rate)}" }
                                 span { class: "num", "{fmt_num(p.avg_turns, 1)}" }
                                 span { class: "num {signed_class(p.avg_vp_diff, 0.5)}", "{fmt_signed_num(p.avg_vp_diff, 1)}" }
@@ -1258,6 +1399,18 @@ fn PlayersComparison(stats: Rc<GlobalStats>) -> Element {
                                 span { class: "num", "{fmt_num(p.silver_gold_per_game, 1)}" }
                                 span { class: "num", "{fmt_num(p.trashed_per_game, 1)}" }
                                 span { class: "num", "{fmt_num(p.actions_played_per_turn, 2)}" }
+                                span { class: "num", "{fmt_pct(p.high_action_rate)}" }
+                                span {
+                                    class: "num",
+                                    title: format!(
+                                        "Median per turn {} · Peak avg {} · median {} · max {}",
+                                        fmt_num(p.median_actions_played_per_turn, 1),
+                                        fmt_num(p.avg_peak_actions_turn, 1),
+                                        fmt_num(p.median_peak_actions_turn, 1),
+                                        fmt_opt_u32(p.max_peak_actions_turn)
+                                    ),
+                                    "{fmt_num(p.median_peak_actions_turn, 1)}"
+                                }
                                 span { class: "num",
                                     if let Some(t) = p.avg_first_province_turn { "T{t:.1}" } else { "—" }
                                 }
@@ -1290,12 +1443,14 @@ pub fn PlayerStatsPane(
     });
     let mut players = use_signal(|| None::<u8>);
     let mut rated = use_signal(move || initial_rated);
+    let mut series = use_signal(|| false);
     let cards = use_signal(Vec::<BoardTerm>::new);
     let tags = use_signal(Vec::<BoardTerm>::new);
     let mut last_stats = use_signal(|| None::<Rc<PlayerStats>>);
     let mut last_error = use_signal(|| None::<String>);
 
     let query = use_memo(move || StatsQuery {
+        series: series(),
         venue: if official {
             Some(Venue::Official)
         } else {
@@ -1373,6 +1528,12 @@ pub fn PlayerStatsPane(
                     Switch { on: rated(), onclick: move |_| rated.toggle() }
                     "Rated"
                     WinRate { record: rated_rate }
+                }
+                if !official {
+                    label { class: "lb-history-rated", title: "Count coached series' games, whose kingdoms were chosen",
+                        Switch { on: series(), onclick: move |_| series.toggle() }
+                        "Series"
+                    }
                 }
                 CardFilters { cards }
                 if loading && shown.is_some() {
@@ -1494,6 +1655,7 @@ fn PlayerStatsBody(stats: Rc<PlayerStats>) -> Element {
                     span { class: "lb-stats-heading-note", "({p.detailed_games} recorded Arena games · field excludes this player)" }
                 }
             }
+            {actions::overview(p, field)}
             PlaystyleVsField { player: p.clone(), field: field.cloned(), against: against.clone() }
 
             TypeSharesChart {
@@ -1565,10 +1727,39 @@ fn PlaystyleVsField(
             "num1",
         ),
         (
-            "Actions played / turn",
+            "Mean Actions / turn",
             player.actions_played_per_turn,
             field.as_ref().and_then(|f| f.actions_played_per_turn),
             "num2",
+        ),
+        (
+            "Median Actions / turn",
+            player.median_actions_played_per_turn,
+            field
+                .as_ref()
+                .and_then(|f| f.median_actions_played_per_turn),
+            "num1",
+        ),
+        (
+            "Mean peak / game",
+            player.avg_peak_actions_turn,
+            field.as_ref().and_then(|f| f.avg_peak_actions_turn),
+            "num1",
+        ),
+        (
+            "Median peak / game",
+            player.median_peak_actions_turn,
+            field.as_ref().and_then(|f| f.median_peak_actions_turn),
+            "num1",
+        ),
+        (
+            "Highest Action count",
+            player.max_peak_actions_turn.map(f64::from),
+            field
+                .as_ref()
+                .and_then(|f| f.max_peak_actions_turn)
+                .map(f64::from),
+            "integer",
         ),
         (
             "Multi-buy turns / game",
@@ -1600,11 +1791,34 @@ fn PlaystyleVsField(
             field.as_ref().and_then(|f| f.landscape_use_rate),
             "pct",
         ),
+        (
+            "Alt VP / game (bounded-only boards)",
+            player.alt_vp.bounded.alt_vp_per_game,
+            field
+                .as_ref()
+                .and_then(|f| f.alt_vp.bounded.alt_vp_per_game),
+            "num1",
+        ),
+        (
+            "Alt VP / game (unbounded boards)",
+            player.alt_vp.unbounded.alt_vp_per_game,
+            field
+                .as_ref()
+                .and_then(|f| f.alt_vp.unbounded.alt_vp_per_game),
+            "num1",
+        ),
+        (
+            "Alt VP share of score (unbounded boards)",
+            player.alt_vp.unbounded.alt_vp_share,
+            field.as_ref().and_then(|f| f.alt_vp.unbounded.alt_vp_share),
+            "pct",
+        ),
     ];
 
     let fmt = |v: Option<f64>, kind: &str| match kind {
         "pct" => fmt_pct(v),
         "num2" => fmt_num(v, 2),
+        "integer" => fmt_num(v, 0),
         "turn" => match v {
             Some(t) => format!("T{t:.1}"),
             None => "—".into(),
@@ -1620,11 +1834,14 @@ fn PlaystyleVsField(
         match kind {
             "pct" => fmt_signed_pct(Some(d)),
             "num2" => fmt_signed_num(Some(d), 2),
+            "integer" => fmt_signed_num(Some(d), 0),
             _ => fmt_signed_num(Some(d), 1),
         }
     };
 
     rsx! {
+        h4 { class: "lb-stats-subhead", "Playstyle profile" }
+        p { class: "lb-actions-note", "Each bar starts at zero. The blue tick marks the field on that row’s scale." }
         div { class: "lb-stats-vs-table",
             div { class: "lb-stats-vs-row lb-stats-head",
                 span { "Metric" }
@@ -1634,12 +1851,16 @@ fn PlaystyleVsField(
             }
             for (label, pv, fv, kind) in rows {
                 div { key: "{label}", class: "lb-stats-vs-row lb-stats-row",
-                    span { "{label}" }
+                    span { class: "lb-profile-metric",
+                        "{label}"
+                        {actions::comparison(pv, fv)}
+                    }
                     span { class: "num lb-stats-bold", "{fmt(pv, kind)}" }
                     span { class: "num lb-stats-muted", "{fmt(fv, kind)}" }
                     span { class: "num", "{fmt_diff(pv, fv, kind)}" }
                 }
             }
+
         }
     }
 }

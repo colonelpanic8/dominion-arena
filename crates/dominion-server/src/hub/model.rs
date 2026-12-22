@@ -211,7 +211,7 @@ impl Hub {
         let game = self.game(id)?;
         let mut table = lock(&game.table);
         let i = usize::from(seat);
-        {
+        let players = {
             let meta = lock(&game.meta);
             if table.is_over() {
                 return Err(HubError::Conflict("The game is over".into()));
@@ -221,7 +221,9 @@ impl Hub {
                     "A model is attached to a seat of your own that you play yourself".into(),
                 ));
             }
-        }
+            meta.participants().cloned().collect()
+        };
+        let _slot = self.reserve_slot(Admission::Attach(id), players)?;
         let token = token();
         let change = format!("attached {name} to their seat");
         let mut shared = HubSeat {
@@ -858,6 +860,9 @@ mod tests {
             indices: Some(vec![i64::from(index)]),
             name: None,
             expect: None,
+            way: None,
+            then_play: None,
+            then: None,
             timeout_s: Some(0),
             why: None,
             plan: None,

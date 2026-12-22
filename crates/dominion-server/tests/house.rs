@@ -3,7 +3,7 @@
 
 use dominion_protocol::lobby::{
     Credentials, HistoryQuery, MatchRequest, NewTable, Opponents, PlayedBy, QueueState, SeatAgent,
-    SeatEdit, SeatKind, TableSpec, UserKind,
+    SeatEdit, SeatKind, TableSpec, UserKind, Venue,
 };
 use dominion_server::arena::{AgentLimit, Arena, Error, Ident, Settings};
 use dominion_server::house::{Job, Offer, OfferedModel, ToRunner};
@@ -49,7 +49,7 @@ fn runner(arena: &Arena, names: &[&str]) -> UnboundedReceiver<ToRunner> {
 fn jobs(told: &mut UnboundedReceiver<ToRunner>) -> Option<Vec<Job>> {
     let mut last = None;
     while let Ok(message) = told.try_recv() {
-        if let ToRunner::Jobs { jobs } = message {
+        if let ToRunner::Jobs { jobs, .. } = message {
             last = Some(jobs);
         }
     }
@@ -851,6 +851,105 @@ fn a_record_kept_with_only_an_agents_name_shows_what_it_is_offered_as_now() {
 }
 
 #[test]
+fn an_agent_recorded_without_a_model_has_the_one_its_transcript_names() {
+    use dominion_protocol::transcript::{TokenUsage, TranscriptInput, TranscriptKind, Usage};
+    let arena = arena(5);
+    let _told = runner(&arena, &["Sonnet Low"]);
+    let ada = register(&arena, "Ada");
+    let table = arena.new_table(&ada, &with_agent("Sonnet Low")).unwrap();
+    let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
+    let agents = arena.hub.meta(&game).unwrap().agents;
+    let at = agents.iter().position(|a| *a).unwrap();
+    let seat = dominion_server::hub::Seat {
+        game: game.clone(),
+        seat: dominion_engine::PlayerId(at as u8),
+        model: false,
+    };
+    let sample = TokenUsage {
+        model: "claude-sonnet-5-5-low".into(),
+        speed: dominion_protocol::lobby::InferenceSpeed::Standard,
+        turn: Some(1),
+        player: Some(1),
+        uncached: 2,
+        cached: 0,
+        written: 0,
+        output: 4,
+        reasoning: 0,
+        estimated_micros: None,
+    };
+    let input = TranscriptInput {
+        attempt: "run".into(),
+        offset: 1,
+        time: 100,
+        kind: TranscriptKind::Action,
+        block: "move".into(),
+        append: false,
+        text: "move".into(),
+        evaluation: None,
+        batch: None,
+        usage: Usage {
+            samples: vec![sample],
+            reported_micros: None,
+        },
+    };
+    arena.append_transcript(&seat, vec![input]).unwrap();
+    end(&arena, &game);
+
+    let games = arena.history(&HistoryQuery::default()).unwrap().games;
+    let sonnet = games[0].players.iter().find(|p| p.name == "Sonnet Low");
+    let shown = sonnet.unwrap().display_name(Venue::Arena);
+    assert_eq!(shown, "Sonnet 5.5 Low");
+}
+
+#[test]
+fn running_game_views_and_summaries_carry_versioned_agent_metadata_even_after_disconnect() {
+    let arena = arena(5);
+    let (send, _told) = unbounded_channel();
+    let runner_id = arena.runner_connected(
+        vec![Offer {
+            name: "Astra High".into(),
+            about: "OpenAI, gpt-6.2-astra, high effort".into(),
+            model: Some(OfferedModel {
+                speeds: vec![],
+                supports_clock_aware: false,
+                fast_mode: false,
+                program: "OpenAI".into(),
+                id: "gpt-6.2-astra".into(),
+                name: "GPT-6.2-Astra".into(),
+                effort: Some("high".into()),
+                supplements: vec![],
+            }),
+            on_demand: false,
+        }],
+        send,
+    );
+    let ada = register(&arena, "Ada");
+    let created = arena
+        .create_game(Some(&ada), &agent_game(false, &[None, Some("Astra High")]))
+        .unwrap();
+    let summaries = arena.hub.list_of(Some(&created.game_id), true);
+    let summary_agent = summaries[0].agents[1].as_ref().expect("seat 1 agent");
+    assert_eq!(
+        summary_agent.display_name("Astra High"),
+        "GPT-6.2-Astra High"
+    );
+
+    let view = arena.hub.watch_view(&created.game_id, 0, None).unwrap();
+    assert_eq!(
+        view.meta.seat_display_name(1, "Astra High"),
+        "GPT-6.2-Astra High"
+    );
+
+    // Even after the runner disconnects, pinned models from SQLite preserve the version.
+    arena.runner_gone(runner_id);
+    let after = arena.hub.watch_view(&created.game_id, 0, None).unwrap();
+    assert_eq!(
+        after.meta.seat_display_name(1, "Astra High"),
+        "GPT-6.2-Astra High"
+    );
+}
+
+#[test]
 fn a_search_for_any_agent_gets_one_when_none_has_an_account_yet() {
     let arena = arena(5);
     let offer = |name: &str, effort: &str| Offer {
@@ -1037,5 +1136,111 @@ fn a_rated_game_an_agent_abandons_is_recorded_voided_and_moves_no_rating() {
     for agent in ["Opus", "Sol"] {
         let stats = arena.profile(agent).unwrap().stats;
         assert_eq!((stats.games, stats.wins), (0, 0), "{agent}");
+    }
+}
+
+#[test]
+fn leaderboard_visibility_follows_individual_agent_accounts_across_restarts() {
+    use dominion_protocol::lobby::{LeaderboardQuery, LeaderboardVisibility, Ranked};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("leaderboard.toml");
+    let open = || {
+        let hub = Hub::open(dir.path(), std::time::Duration::MAX).unwrap().0;
+        Arena::open(
+            Arc::new(hub),
+            Settings {
+                admins: vec!["Ada".into()],
+                leaderboard_hidden: vec!["Opus Coached High".into()],
+                leaderboard_file: Some(file.clone()),
+                ..Settings::default()
+            },
+        )
+        .unwrap()
+    };
+    let arena = open();
+    let _told = runner(&arena, &["Opus Coached High", "Opus Low"]);
+    let ada = register(&arena, "Ada");
+    let game = arena
+        .create_game(
+            Some(&ada),
+            &agent_game(true, &[Some("Opus Low"), Some("Opus Coached High")]),
+        )
+        .unwrap();
+    end(&arena, &game.game_id);
+    let q = LeaderboardQuery {
+        only: Some(Ranked::Agents),
+        ..Default::default()
+    };
+    let board = arena.leaderboard(&q).unwrap();
+    assert_eq!(board.players.len(), 1);
+    assert_eq!(board.players[0].user.name, "Opus Low");
+    assert_eq!(arena.lobby(Some(&ada)).house.agents.len(), 2);
+    let show = LeaderboardVisibility {
+        name: "OPUS coached high".into(),
+        visible: true,
+    };
+    arena.set_leaderboard_visibility(&ada, &show).unwrap();
+    drop(arena);
+    let arena = open();
+    let board = arena.leaderboard(&q).unwrap();
+    assert_eq!(board.players.len(), 2);
+    assert_eq!(board.players[0].user.name, "Opus Coached High");
+    let next = arena
+        .leaderboard(&LeaderboardQuery { offset: 1, ..q })
+        .unwrap();
+    assert_eq!(next.players, board.players[1..]);
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let hide = LeaderboardVisibility {
+        visible: false,
+        ..show
+    };
+    assert!(matches!(
+        arena.set_leaderboard_visibility(&ada, &hide),
+        Err(Error::Storage(_))
+    ));
+    assert_eq!(arena.leaderboard(&q).unwrap(), board);
+}
+
+#[test]
+fn a_rated_agent_game_takes_the_arcana_preview_preset() {
+    let arena = arena(0);
+    let _told = runner(&arena, &["GPT-6.3-Astra High", "Neon High"]);
+    let ada = register(&arena, "Ada");
+    let req: dominion_server::hub::NewGame = serde_json::from_value(serde_json::json!({
+        "players": 2,
+        "agents": ["GPT-6.3-Astra High", "Neon High"],
+        "rated": true,
+        "featured": {"preset": "Arcana Preview"},
+    }))
+    .unwrap();
+    let arcana = dominion_server::presets::Preset::find("Arcana Preview")
+        .unwrap()
+        .cards();
+    for _ in 0..10 {
+        let game = arena.create_game(Some(&ada), &req).unwrap().game_id;
+        assert!(arena.hub.meta(&game).unwrap().rated);
+        let summary = (arena.hub.list().into_iter())
+            .find(|g| g.game_id == game)
+            .unwrap();
+        let from_pool = |cards: &[String]| {
+            (cards.iter())
+                .filter_map(|c| dominion_engine::Card::from_name(c))
+                .filter(|c| arcana.contains(c))
+                .collect::<Vec<_>>()
+        };
+        let piles = from_pool(&summary.kingdom);
+        let landscapes = from_pool(&summary.landscapes);
+        assert!(
+            piles.len() >= 3 && piles.iter().all(|c| c.def().kingdom),
+            "{summary:?}"
+        );
+        assert!(
+            !landscapes.is_empty()
+                && (landscapes.iter()).all(|c| c.kind() == dominion_engine::Kind::Project),
+            "{summary:?}"
+        );
+        arena.hub.retire(&game).ok();
     }
 }

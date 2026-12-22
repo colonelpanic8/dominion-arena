@@ -57,7 +57,7 @@ pub(crate) fn stream_state(dir: &Path, table: &Table) -> Result<Stream, StreamEr
             .is_ok_and(|r| r.header.reconstructed.is_some())
         {
             return check_reconstructed(*encoding, &bytes, table)
-                .map(|()| Stream::Reconstructed(*encoding, bytes.len() as u64))
+                .map(|_| Stream::Reconstructed(*encoding, bytes.len() as u64))
                 .map_err(|e| match e {
                     Unfit::Stale(e) => StreamError::Stale(at(e)),
                     Unfit::Broken(e) => StreamError::Reconstructed(at(e)),
@@ -72,15 +72,22 @@ pub(crate) fn recorded_state(
     file: Option<(PathBuf, Encoding)>,
     table: &Table,
 ) -> Result<Stream, String> {
+    recorded_events(file, table).map(|(state, _)| state)
+}
+
+pub(super) fn recorded_events(
+    file: Option<(PathBuf, Encoding)>,
+    table: &Table,
+) -> Result<(Stream, Vec<dominion_protocol::events::Event>), String> {
     if let Some(why) = table.recording_stopped() {
         return Err(format!("its recording stopped: {why}"));
     }
     let Some(written) = table.written() else {
-        return Ok(Stream::Off);
+        return Ok((Stream::Off, vec![]));
     };
     let Some((path, encoding)) = file else {
         return match written {
-            0 => Ok(Stream::New),
+            0 => Ok((Stream::New, vec![])),
             _ => Err(format!("its event stream, of {written} events, is missing")),
         };
     };
@@ -104,7 +111,7 @@ pub(crate) fn recorded_state(
             path.display()
         ));
     }
-    Ok(Stream::File(encoding, len as u64))
+    Ok((Stream::File(encoding, len as u64), read.events))
 }
 
 /// Whether `events` are a whole stream that folds to the table `table` recorded.
@@ -193,7 +200,7 @@ pub(super) fn check_reconstructed(
     encoding: Encoding,
     bytes: &[u8],
     table: &Table,
-) -> Result<(), Unfit> {
+) -> Result<Vec<dominion_protocol::events::Event>, Unfit> {
     use dominion_protocol::events::What;
     let read = recording::read(encoding, bytes, None).map_err(Unfit::Broken)?;
     if read.header.game.as_deref() != Some(table.id()) {
@@ -271,7 +278,7 @@ pub(super) fn check_reconstructed(
     if !same {
         return broken("it doesn't end as the game stands");
     }
-    Ok(())
+    Ok(read.events)
 }
 
 impl Hub {
@@ -300,7 +307,7 @@ impl Hub {
         edit: impl FnOnce(&mut Meta, &Table),
         noted: bool,
     ) -> Result<(), HubError> {
-        game.require_durable(table)?;
+        game.writable(table)?;
         let mut meta = lock(&game.meta);
         let mut edited = meta.clone();
         let target = next.as_mut().unwrap_or(&mut *table);
@@ -329,7 +336,7 @@ impl Hub {
         drop(meta);
         if let Some(next) = next {
             *table = next;
-            game.running.store(!table.is_over(), Ordering::Relaxed);
+            *lock(&game.status) = Status::of(table);
         }
         game.changed.store(now_ms(), Ordering::Relaxed);
         if game.pending_sync.load(Ordering::Acquire) {
@@ -369,7 +376,7 @@ impl Hub {
             game.pending_sync.store(false, Ordering::Release);
             game.since.store(now_ms(), Ordering::Relaxed);
             game.version.send_modify(|v| *v += 1);
-            let ended = Self::end_record(&game, &table);
+            let ended = self.end_record(&game, &table);
             drop(table);
             self.ended(ended);
         }

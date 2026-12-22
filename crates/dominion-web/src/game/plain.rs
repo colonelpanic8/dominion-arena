@@ -48,7 +48,9 @@ pub fn PlainGame() -> Element {
         };
     };
     let has_seat = ctx.seat.read().is_some();
-    let deciding = (*ctx.deciding.read()).map(|d| player_name(&view, d));
+    let game_meta = st.meta.clone();
+    let deciding =
+        (*ctx.deciding.read()).map(|d| game_meta.seat_display_name(d, &player_name(&view, d)));
     let error = st.error.clone();
     let answering = st.answering;
     let can_undo = st.may_undo();
@@ -57,28 +59,34 @@ pub fn PlainGame() -> Element {
         && super::can_undo_to_log(has_seat, &view, st.can_undo, &st.undo))
     .then(|| super::undo_to_title(st.undo.rule));
     let log = st.log.clone();
-    let game_meta = st.meta.clone();
     drop(st);
     let watching = view.seat.is_none();
     rsx! {
         div { class: "plain-game",
             div { class: "board-col",
-                TurnLine { view: view.clone() }
-                if let Some(r) = view.game.result.clone() {
-                    section { class: "panel result",
-                        h2 { "Game over" }
-                        if let Some(reason) = meta::end_reason(r.reason.as_deref(), &r.players, game_meta.ended.as_deref()) {
-                            p { class: "muted", "data-ended": "1", "{reason}" }
+                TurnLine { view: view.clone(), meta: game_meta.clone() }
+                if let Some(mut r) = view.game.result.clone() {
+                    {
+                        for p in &mut r.players {
+                            p.name = game_meta.seat_display_name(p.index, &p.name);
                         }
-                        table {
-                            thead { tr { th { "Rank" } th { "Player" } th { "VP" } th { "Turns" } } }
-                            tbody {
-                                for p in r.players.iter() {
-                                    tr { key: "{p.index}",
-                                        td { "{p.rank}" }
-                                        td { "{p.name}" if p.resigned { " (resigned)" } }
-                                        td { "{p.vp}" }
-                                        td { "{p.turns}" }
+                        rsx! {
+                            section { class: "panel result",
+                                h2 { "Game over" }
+                                if let Some(reason) = meta::end_reason(r.reason.as_deref(), &r.players, game_meta.ended.as_deref()) {
+                                    p { class: "muted", "data-ended": "1", "{reason}" }
+                                }
+                                table {
+                                    thead { tr { th { "Rank" } th { "Player" } th { "VP" } th { "Turns" } } }
+                                    tbody {
+                                        for p in r.players.iter() {
+                                            tr { key: "{p.index}",
+                                                td { "{p.rank}" }
+                                                td { "{p.name}" if p.resigned { " (resigned)" } }
+                                                td { "{p.vp}" }
+                                                td { "{p.turns}" }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -139,7 +147,7 @@ pub fn PlainGame() -> Element {
 }
 
 #[component]
-fn TurnLine(view: AgentView) -> Element {
+fn TurnLine(view: AgentView, #[props(default)] meta: GameMeta) -> Element {
     let t = &view.turn;
     let mut parts = vec![];
     // The log's number: an extra turn has the number of the turn before it.
@@ -154,6 +162,10 @@ fn TurnLine(view: AgentView) -> Element {
         });
     }
     if let Some(active) = &t.active_player {
+        let active = match t.player {
+            Some(seat) => meta.seat_display_name(seat, active),
+            None => active.clone(),
+        };
         parts.push(if t.your_turn {
             format!("{active}'s turn (you)")
         } else {
@@ -259,6 +271,7 @@ fn token_list(t: &Tokens) -> Vec<String> {
 #[component]
 fn PlayerBox(
     player: PlayerView,
+    display_name: String,
     you: bool,
     account: Option<SeatAccount>,
     level: Option<f64>,
@@ -287,7 +300,7 @@ fn PlayerBox(
     rsx! {
         section { class: if you { "panel player you" } else { "panel player" },
             h3 {
-                "{p.name}"
+                "{display_name}"
                 if you { span { class: "muted", " (you)" } }
                 if let Some(a) = &account {
                     span { class: "muted who", "data-connected": "{a.connected}", title: "{a.title()}",
@@ -438,14 +451,27 @@ fn PileTable(title: String, piles: Vec<PileView>) -> Element {
 #[component]
 pub fn PlainBoard(view: AgentView, #[props(default)] meta: GameMeta) -> Element {
     let v = &view;
-    let name = |p: u8| player_name(v, p);
+    let name = |p: u8| meta.seat_display_name(p, &player_name(v, p));
     rsx! {
         div { class: "players",
             if let Some(you) = v.you.clone() {
-                PlayerBox { account: meta::account(&meta, you.index), level: meta::level(&meta, you.index), player: you, you: true }
+                PlayerBox {
+                    display_name: meta.seat_display_name(you.index, &you.name),
+                    account: meta::account(&meta, you.index),
+                    level: meta::level(&meta, you.index),
+                    player: you,
+                    you: true,
+                }
             }
             for o in v.opponents.iter().cloned() {
-                PlayerBox { key: "{o.index}", account: meta::account(&meta, o.index), level: meta::level(&meta, o.index), player: o, you: false }
+                PlayerBox {
+                    key: "{o.index}",
+                    display_name: meta.seat_display_name(o.index, &o.name),
+                    account: meta::account(&meta, o.index),
+                    level: meta::level(&meta, o.index),
+                    player: o,
+                    you: false,
+                }
             }
         }
         PileTable { title: "Supply", piles: v.supply.clone() }

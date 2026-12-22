@@ -2,20 +2,21 @@
 //! and tallies over their games) and a dominion.games player's page (who played as them
 //! here, their record, their games).
 
-use super::history::{GameBrowser, rival_route, seat_of};
-use super::who::{
-    Face, SeatIcon, agent_caption, agent_title, caption, effort_title, model_title, seat_lines,
-};
-use super::{Fieldset, LobbyFrame, Oval, Tab};
+use super::history::{GameBrowser, rival_route};
+use super::store;
+use super::who::{Face, SeatIcon, agent_title, caption, leaderboard_lines, seat_lines};
+use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
+use crate::account::use_account;
 use crate::api;
 use crate::app::Route;
 use crate::rating::{OnlineRatingCard, OnlineRatingSelect, RecordedLevelCard};
 use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
-    Beyond, Leader, Leaderboard, Matchup, OfficialPlayer, OfficialSkill, PastGame, PlayedBy,
-    Profile, Ranked, RecordedLevels, Sitter, UserKind,
+    Beyond, HouseModel, Leader, Leaderboard, LeaderboardVisibility, Matchup, OfficialPlayer,
+    OfficialSkill, PlayedBy, Profile, Ranked, RatingInfo, RecordedLevels, Sitter, UserKind,
 };
+use dominion_protocol::series::Contestant;
 
 const OFFICIAL_TITLE: &str =
     "Skill on dominion.games' scale (mu, not level), read off agents rated on both servers";
@@ -41,32 +42,98 @@ const RANKED: [(Option<Ranked>, &str, &str); 5] = [
     ),
 ];
 
+/// The Leaderboard tab's boards.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Board {
+    Arena,
+    Series,
+    Online,
+}
+
+impl Board {
+    fn label(self) -> &'static str {
+        match self {
+            Board::Arena => "Arena",
+            Board::Series => "Series",
+            Board::Online => "dominion.games",
+        }
+    }
+}
+
 #[component]
 pub fn LeaderboardTab() -> Element {
+    const PAGE: usize = 50;
     let mut only = use_signal(|| None::<Ranked>);
-    let board = use_resource(move || async move { api::leaderboard(only()).await });
+    let account = use_account();
+    let admin = move || account.me.read().as_ref().is_some_and(|me| me.admin);
+    let mut edit = use_signal(|| false);
+    let managing = admin() && edit();
+    let mut show_hidden = use_signal(|| false);
+    let mut offset = use_signal(|| 0u32);
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(String::new);
+    let mut board = use_resource(move || {
+        let include = show_hidden() || (edit() && admin());
+        let (only, offset) = (only(), offset());
+        async move {
+            let board = api::leaderboard(only, include, offset, PAGE + 1).await;
+            if let Ok(board) = &board
+                && only.is_none()
+                && !include
+                && offset == 0
+            {
+                store::set_opening_board(board);
+            }
+            board
+        }
+    });
+    let last = use_hook(store::opening_board);
+    let change = move |request: LeaderboardVisibility| {
+        if saving() {
+            return;
+        }
+        saving.set(true);
+        error.set(String::new());
+        spawn(async move {
+            match api::set_leaderboard_visibility(&request).await {
+                Ok(()) => board.restart(),
+                Err(e) => error.set(e.message),
+            }
+            saving.set(false);
+        });
+    };
     // dominion.games' board is offered when this server keeps an official account.
     let official = use_resource(|| async { api::online_accounts().await });
     let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
-    let mut pick = use_signal(|| false);
-    let online = official && pick();
+    let mut pick = use_signal(|| Board::Arena);
+    let boards: Vec<Board> = [Board::Arena, Board::Series, Board::Online]
+        .into_iter()
+        .filter(|b| *b != Board::Online || official)
+        .collect();
+    let on = boards.iter().position(|b| *b == pick()).unwrap_or(0);
+    let tabs = boards
+        .iter()
+        .map(|b| b.label().to_string())
+        .collect::<Vec<_>>();
     rsx! {
         LobbyFrame { tab: Tab::Leaderboard,
             div { class: "lb-board-page",
                 Fieldset {
-                    title: if official { String::new() } else { "Leaderboard".to_string() },
                     class: "lb-board",
                     after_title: rsx! {
-                        if official {
-                            super::history::PaneTabs {
-                                tabs: vec!["Arena".to_string(), "dominion.games".to_string()],
-                                on: usize::from(online),
-                                onpick: move |i| pick.set(i == 1),
-                            }
+                        super::history::PaneTabs {
+                            tabs,
+                            on,
+                            onpick: {
+                                let boards = boards.clone();
+                                move |i: usize| pick.set(boards[i])
+                            },
                         }
                     },
-                    if online {
+                    if boards[on] == Board::Online {
                         super::online_board::OnlineBoard {}
+                    } else if boards[on] == Board::Series {
+                        SeriesBoard {}
                     } else {
                         div { class: "lb-history-filters lb-board-filters",
                             div { class: "lb-multibutton", role: "group", "aria-label": "Players ranked",
@@ -76,21 +143,88 @@ pub fn LeaderboardTab() -> Element {
                                         active: only() == r,
                                         title,
                                         "data-ranked": "{label}",
-                                        onclick: move |_| only.set(r),
+                                        onclick: move |_| { offset.set(0); only.set(r); },
                                         "{label}"
                                     }
                                 }
                             }
+                            if !managing {
+                                Oval {
+                                    active: show_hidden(),
+                                    onclick: move |_| { offset.set(0); show_hidden.toggle(); },
+                                    "Show hidden"
+                                }
+                            }
+                            if admin() {
+                                Oval {
+                                    active: managing,
+                                    onclick: move |_| { offset.set(0); error.set(String::new()); edit.toggle(); },
+                                    "Manage visibility"
+                                }
+                            }
                         }
-                        match &*board.read() {
+                        if managing {
+                            p { class: "lb-note", "Choose which accounts everyone sees by default. Changes save immediately. Ratings and games stay intact." }
+                        }
+                        if !error().is_empty() {
+                            p { class: "lb-error", role: "alert", "{error}" }
+                        }
+                        match (*board.read()).as_ref().map_or(last.as_ref().map(Ok), |b| Some(b.as_ref())) {
                             None => rsx! {},
                             Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
                             Some(Ok(Leaderboard { players })) => rsx! {
-                                Standings { players: players.clone(), filtered: only().is_some() }
+                                if managing {
+                                    div { class: "lb-list lb-board-list",
+                                        if players.is_empty() {
+                                            p { class: "lb-note", "No rated players in this group." }
+                                        }
+                                        for p in players.iter().take(PAGE) {
+                                            VisibilityRow { key: "{p.user.name}", leader: p.clone(), saving: saving(), onchange: change }
+                                        }
+                                    }
+                                } else {
+                                    Standings { players: players.iter().take(PAGE).cloned().collect(), filtered: only().is_some() }
+                                }
+                                if offset() > 0 || players.len() > PAGE {
+                                    div { class: "lb-history-filters lb-board-filters",
+                                        button { class: "lb-button lb-stone", disabled: offset() == 0,
+                                            onclick: move |_| offset.set(offset().saturating_sub(PAGE as u32)), "Previous" }
+                                        button { class: "lb-button lb-stone", disabled: players.len() <= PAGE,
+                                            onclick: move |_| offset.set(offset() + PAGE as u32), "Next" }
+                                    }
+                                }
                             },
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn VisibilityRow(
+    leader: Leader,
+    saving: bool,
+    onchange: EventHandler<LeaderboardVisibility>,
+) -> Element {
+    let name = leader.user.name;
+    let shown = (leader.agent.as_ref()).map_or_else(|| name.clone(), |a| a.display_name(&name));
+    let account = name.clone();
+    let games = leader.rating.games;
+    let visible = !leader.hidden;
+    rsx! {
+        label { class: "lb-board-visibility",
+            span { class: "lb-board-text",
+                strong { title: "{account}", "{shown}" }
+                if let Some(agent) = leader.agent {
+                    span { class: "lb-caption", "{agent_title(&agent)}" }
+                }
+            }
+            span { class: "lb-board-num", if games == 1 { "1 game" } else { "{games} games" } }
+            span { if visible { "Shown" } else { "Hidden" } }
+            Switch { on: visible, fixed: saving,
+                onclick: move |_| onchange.call(LeaderboardVisibility { name: name.clone(), visible: !visible })
             }
         }
     }
@@ -105,7 +239,7 @@ fn Standings(players: Vec<Leader>, filtered: bool) -> Element {
     } else {
         "lb-board-line"
     };
-    let scale = Scale::of(&players);
+    let scale = Scale::of(players.iter().map(|p| &p.rating));
     rsx! {
         div { class: "{line} lb-board-head lb-list-head",
             span { class: "lb-board-rank", "#" }
@@ -120,9 +254,9 @@ fn Standings(players: Vec<Leader>, filtered: bool) -> Element {
         }
         div { class: "lb-list lb-board-list",
             if players.is_empty() && filtered {
-                p { class: "lb-note", "No rated players of this kind yet." }
+                p { class: "lb-note", "No rated players to show in this group." }
             } else if players.is_empty() {
-                p { class: "lb-note", "Nobody has played a rated game yet. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
+                p { class: "lb-note", "No rated players to show. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
             }
             for p in players.iter() {
                 Standing { key: "{p.user.name}", leader: p.clone(), class: line, scale, official }
@@ -143,14 +277,15 @@ struct Scale {
 }
 
 impl Scale {
-    fn of(players: &[Leader]) -> Scale {
-        let (lo, hi) = (players.iter()).fold((f64::MAX, f64::MIN), |(lo, hi), p| {
-            let r = &p.rating;
-            (
-                lo.min(r.rating - 2.0 * r.deviation),
-                hi.max(r.rating + 2.0 * r.deviation),
-            )
-        });
+    fn of<'a>(ratings: impl IntoIterator<Item = &'a RatingInfo>) -> Scale {
+        let (lo, hi) = ratings
+            .into_iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), r| {
+                (
+                    lo.min(r.rating - 2.0 * r.deviation),
+                    hi.max(r.rating + 2.0 * r.deviation),
+                )
+            });
         if lo < hi {
             Scale { lo, hi }
         } else {
@@ -174,19 +309,13 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
         user,
         rating,
         agent,
+        hidden,
     } = leader;
-    let place = match rank {
-        1 => "lb-board-rank first",
-        2 => "lb-board-rank second",
-        3 => "lb-board-rank third",
-        _ => "lb-board-rank",
-    };
     let (title, effort, caption) = match &agent {
-        Some(a) => (
-            model_title(a),
-            a.effort.as_deref().map(effort_title),
-            agent_caption(&user.name, a),
-        ),
+        Some(a) => {
+            let lines = leaderboard_lines(&user.name, a);
+            (lines.title, lines.effort, lines.caption)
+        }
         None => {
             let caption = match (user.kind, &user.owner) {
                 (UserKind::Registered, _) => "Registered player".to_string(),
@@ -197,26 +326,14 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
             (user.name.clone(), None, caption)
         }
     };
-    let (r, d) = (rating.rating, rating.deviation);
-    let bar = |lo: f64, hi: f64| {
-        let (lo, hi) = (scale.at(lo), scale.at(hi));
-        format!("left: {lo:.2}%; width: {:.2}%", hi - lo)
-    };
-    let (outer, inner) = (bar(r - 2.0 * d, r + 2.0 * d), bar(r - d, r + d));
-    let tick = format!("left: {:.2}%", scale.at(r));
-    let provisional = d > crate::rating::PROVISIONAL;
-    let win_rate =
-        (rating.games > 0).then(|| (rating.wins as f64 / rating.games as f64 * 100.0).round());
-    let losses = rating.games.saturating_sub(rating.wins + rating.ties);
-    let (lo, hi) = crate::rating::interval(r, d);
-    let (r, d) = (r.round(), d.round());
+    let provisional = rating.deviation > crate::rating::PROVISIONAL;
     rsx! {
         Link {
             class: if provisional { "{class} lb-board-player lb-board-provisional" } else { "{class} lb-board-player" },
             to: Route::User { name: user.name.clone() },
             title: "{user.name}",
             "data-leader": "{user.name}",
-            span { class: place, "{rank}" }
+            span { class: place(rank as usize), "{rank}" }
             span { class: "lb-board-who",
                 Face {
                     user: user.clone(),
@@ -234,33 +351,149 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
                             span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
                         }
                     }
-                    span { class: "lb-caption lb-board-caption", "{caption}" }
+                    span { class: "lb-caption lb-board-caption",
+                        if hidden { strong { "Hidden" } if !caption.is_empty() { " · " } }
+                        "{caption}"
+                    }
                 }
             }
-            span { class: "lb-board-rating", title: "{r} ± {d}: 95% likely {lo:.0} – {hi:.0}",
-                span { class: "lb-board-score", "{r}" span { class: "lb-board-dev", " ± {d}" }
-                    if provisional { span { class: "lb-board-dev", " · provisional" } }
-                }
-                span { class: "lb-board-bar",
-                    span { class: "lb-board-whisker", style: outer }
-                    span { class: "lb-board-span", style: inner }
-                    span { class: "lb-board-tick", style: tick }
-                }
-            }
+            RatingSpan { rating, scale }
             if official {
                 span { class: "lb-board-num", title: OFFICIAL_TITLE,
-                    {rating.official.map(|o| official_skill(&o, false)).unwrap_or_default()}
+                    {rating.official.as_ref().map(|o| official_skill(o, false)).unwrap_or_default()}
                 }
             }
-            span { class: "lb-board-num", "{rating.games}" }
-            span { class: "lb-board-num",
-                title: "{rating.wins} won, {losses} lost, {rating.ties} tied",
-                "{rating.wins}–{losses}–{rating.ties}"
+            Record { rating }
+        }
+    }
+}
+
+/// A line's rating, and where it lies among the others'.
+#[component]
+fn RatingSpan(rating: RatingInfo, scale: Scale) -> Element {
+    let (r, d) = (rating.rating, rating.deviation);
+    let bar = |lo: f64, hi: f64| {
+        let (lo, hi) = (scale.at(lo), scale.at(hi));
+        format!("left: {lo:.2}%; width: {:.2}%", hi - lo)
+    };
+    let (outer, inner) = (bar(r - 2.0 * d, r + 2.0 * d), bar(r - d, r + d));
+    let tick = format!("left: {:.2}%", scale.at(r));
+    let provisional = d > crate::rating::PROVISIONAL;
+    let (lo, hi) = crate::rating::interval(r, d);
+    let (r, d) = (r.round(), d.round());
+    rsx! {
+        span { class: "lb-board-rating", title: "{r} ± {d}: 95% likely {lo:.0} – {hi:.0}",
+            span { class: "lb-board-score", "{r}" span { class: "lb-board-dev", " ± {d}" }
+                if provisional { span { class: "lb-board-dev", " · provisional" } }
             }
-            span { class: "lb-board-num lb-board-rate",
-                if let Some(w) = win_rate { "{w}%" }
+            span { class: "lb-board-bar",
+                span { class: "lb-board-whisker", style: outer }
+                span { class: "lb-board-span", style: inner }
+                span { class: "lb-board-tick", style: tick }
             }
         }
+    }
+}
+
+/// A line's last columns: how many were rated, how they went and the share won.
+#[component]
+fn Record(rating: RatingInfo) -> Element {
+    let win_rate =
+        (rating.games > 0).then(|| (rating.wins as f64 / rating.games as f64 * 100.0).round());
+    let losses = rating.games.saturating_sub(rating.wins + rating.ties);
+    rsx! {
+        span { class: "lb-board-num", "{rating.games}" }
+        span { class: "lb-board-num",
+            title: "{rating.wins} won, {losses} lost, {rating.ties} tied",
+            "{rating.wins}–{losses}–{rating.ties}"
+        }
+        span { class: "lb-board-num lb-board-rate",
+            if let Some(w) = win_rate { "{w}%" }
+        }
+    }
+}
+
+/// The contestants of coached series by the rating they have from series alone: each
+/// player with each coach it had.
+#[component]
+fn SeriesBoard() -> Element {
+    let board = super::series::use_series(api::series_leaderboard);
+    let models = super::use_lobby()
+        .lobby
+        .read()
+        .as_ref()
+        .map(|l| l.house.models.clone())
+        .unwrap_or_default();
+    match &*board.read() {
+        None => rsx! {},
+        Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
+        Some(Ok(board)) => {
+            let rated: Vec<_> = (board.contestants.iter())
+                .filter_map(|c| Some((c.clone(), c.rating?)))
+                .collect();
+            let scale = Scale::of(rated.iter().map(|(_, r)| r));
+            rsx! {
+                div { class: "lb-board-line lb-board-head lb-list-head",
+                    span { class: "lb-board-rank", "#" }
+                    span { "Contestant" }
+                    span { class: "lb-board-rating", "Rating" }
+                    span { class: "lb-board-num", "Series" }
+                    span { class: "lb-board-num", title: "Wins – losses – draws", "Record" }
+                    span { class: "lb-board-num", "Win rate" }
+                }
+                div { class: "lb-list lb-board-list",
+                    if rated.is_empty() {
+                        p { class: "lb-note", "No series has finished yet." }
+                    }
+                    for (i, (contestant, rating)) in rated.into_iter().enumerate() {
+                        SeriesStanding { key: "{contestant.label()}", rank: i + 1, contestant, rating, scale, models: models.clone() }
+                    }
+                }
+                p { class: "lb-board-foot",
+                    "Whole series count here, and nothing else does. A player is rated apart with each coach it has had. Faded contestants are provisional (deviation over 150)."
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SeriesStanding(
+    rank: usize,
+    contestant: Contestant,
+    rating: RatingInfo,
+    scale: Scale,
+    models: Vec<HouseModel>,
+) -> Element {
+    let shown = super::series::Shown::of(&models, &contestant);
+    let provisional = rating.deviation > crate::rating::PROVISIONAL;
+    let class = match provisional {
+        true => "lb-board-line lb-board-player lb-board-provisional",
+        false => "lb-board-line lb-board-player",
+    };
+    rsx! {
+        Link { class, to: Route::User { name: contestant.player.clone() }, title: "{contestant.label()}",
+            span { class: place(rank), "{rank}" }
+            span { class: "lb-board-who",
+                Face { user: None, played_by: Some(shown.played_by), size: "calc(4.4 * var(--lu))" }
+                span { class: "lb-board-text",
+                    span { class: "lb-board-name", span { class: "lb-board-title", "{shown.name}" } }
+                    span { class: "lb-caption lb-board-caption", "{shown.coaching}" }
+                }
+            }
+            RatingSpan { rating, scale }
+            Record { rating }
+        }
+    }
+}
+
+/// The class of a line's place.
+fn place(rank: usize) -> &'static str {
+    match rank {
+        1 => "lb-board-rank first",
+        2 => "lb-board-rank second",
+        3 => "lb-board-rank third",
+        _ => "lb-board-rank",
     }
 }
 
@@ -275,20 +508,6 @@ pub fn official_skill(o: &OfficialSkill, deviation: bool) -> String {
     }
 }
 
-/// A player's latest rated games' ratings, oldest first: where the first began, then
-/// where each left it.
-pub fn rating_line(recent: &[PastGame], name: &str) -> Vec<f64> {
-    let ratings = recent.iter().rev().filter_map(|g| seat_of(g, name)?.rating);
-    let mut line = vec![];
-    for (before, after) in ratings {
-        if line.is_empty() {
-            line.push(before);
-        }
-        line.push(after);
-    }
-    line
-}
-
 #[component]
 fn ProfileCard(profile: Profile) -> Element {
     let Profile {
@@ -299,9 +518,9 @@ fn ProfileCard(profile: Profile) -> Element {
         official_names,
         agent,
         about,
-        recent,
+        rating_history,
+        ..
     } = profile;
-    let line = rating_line(&recent, &user.name);
     let what = match (user.kind, &user.owner, &agent) {
         (_, _, Some(a)) => agent_title(a),
         (UserKind::Registered, _, _) => "Registered player".to_string(),
@@ -348,7 +567,7 @@ fn ProfileCard(profile: Profile) -> Element {
                 Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
             }
             if rating.games > 0 {
-                crate::rating::ArenaRating { rating, line, stats: Some(stats) }
+                crate::rating::ArenaRating { rating, history: rating_history, stats: Some(stats) }
             } else {
                 p { class: "lb-note", "No rated games yet: {stats.wins} won of {stats.games} Arena games." }
             }
@@ -371,15 +590,21 @@ pub fn UserPage(name: String) -> Element {
                         Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
                     }
                 },
-                Some(Ok(p)) => rsx! {
-                    GameBrowser {
-                        key: "{p.user.name}",
-                        title: "Games",
-                        user: Some(p.user.name.clone()),
-                        profile: Some(p.user.name.clone()),
-                        top: rsx! { ProfileCard { profile: p.clone() } },
+                Some(Ok(p)) => {
+                    let tab_name = p
+                        .agent
+                        .as_ref()
+                        .map_or_else(|| p.user.name.clone(), |a| a.display_name(&p.user.name));
+                    rsx! {
+                        GameBrowser {
+                            key: "{p.user.name}",
+                            title: "Games",
+                            user: Some(p.user.name.clone()),
+                            profile: Some(tab_name),
+                            top: rsx! { ProfileCard { profile: p.clone() } },
+                        }
                     }
-                },
+                }
             }
         }
     }
@@ -523,15 +748,18 @@ fn SitterRow(sitter: Sitter) -> Element {
         wins,
     } = sitter;
     let account = seat.account.clone().unwrap_or_default();
-    let label = match &seat.played_by {
-        PlayedBy::Agent(a) => agent_title(a),
-        _ => caption(&seat),
+    let (title, label) = match &seat.played_by {
+        PlayedBy::Agent(a) => (
+            a.display_name(&account),
+            leaderboard_lines(&account, a).caption,
+        ),
+        _ => (account.clone(), caption(&seat)),
     };
     rsx! {
         div { class: "lb-dg-row",
             SeatIcon { played_by: seat.played_by.clone() }
             span { class: "lb-dg-who",
-                Link { class: "lb-seat-link lb-dg-name", to: Route::User { name: account.clone() }, "{account}" }
+                Link { class: "lb-seat-link lb-dg-name", to: Route::User { name: account.clone() }, "{title}" }
                 span { class: "lb-caption", "{label}" }
             }
             span { class: "lb-dg-num", "{games(n)} · {wins} won" }

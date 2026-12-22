@@ -21,9 +21,7 @@ fn first(game: &Game) -> Response {
 
 #[test]
 fn a_stream_survives_an_encoding_that_is_not_json() {
-    let sets: Vec<Set> = (Set::ALL.iter().copied())
-        .filter(|&s| s != Set::Arcana)
-        .collect();
+    let sets = Set::ALL.to_vec();
     for seed in 0..12 {
         let mut config = GameConfig::random(2 + (seed % 3) as u8, &sets, seed);
         config.turn_limit = Some(30);

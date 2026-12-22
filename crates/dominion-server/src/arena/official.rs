@@ -151,6 +151,17 @@ impl Arena {
         let _ = self.official_replays.set(replayable);
     }
 
+    /// Lets the MCP tools read dominion.games' leaderboards and the hosted accounts'
+    /// ratings. Only the first call counts.
+    pub fn set_official_ratings(&self, ratings: crate::online::Ratings) {
+        let _ = self.official_ratings.set(ratings);
+    }
+
+    /// None when no official account is hosted.
+    pub fn official_ratings(&self) -> Option<&crate::online::Ratings> {
+        self.official_ratings.get()
+    }
+
     /// Gives each recorded dominion.games game whose ending was never read from its
     /// result (recorded before the reducer read it) what `ending` reads from its
     /// recording: how it ended and the piles it left empty. How many it gave one.
@@ -292,12 +303,14 @@ impl Arena {
                 started: started.unwrap_or(ended),
                 ended,
                 source: Source::Official,
+                series: None,
                 rated: game.rated,
                 voided: None,
                 reason: result.reason.clone().unwrap_or_default(),
                 kingdom: game.kingdom.clone(),
                 landscapes: game.landscapes.clone(),
                 others: game.others.clone(),
+                featured: None,
                 emptied: game.emptied.clone(),
                 players,
                 seed: None,
@@ -430,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn official_player_keeps_recent_levels_by_player_count() {
+    fn official_player_keeps_every_level_by_player_count() {
         let arena = Arena::open(Arc::new(Hub::default()), Default::default()).unwrap();
         let add_game = |id: u64, started: u64, names: &[&str], level| {
             let game = OfficialGame {
@@ -470,8 +483,8 @@ mod tests {
         assert_eq!(profile.recorded_levels.len(), 2);
         let two = &profile.recorded_levels[0];
         assert_eq!(two.players, 2);
-        assert_eq!(two.points.len(), 30);
-        assert!(two.points.iter().map(|p| p.started).eq(3..=32));
+        assert_eq!(two.points.len(), 32);
+        assert!(two.points.iter().map(|p| p.started).eq(1..=32));
         assert_eq!(two.points.last().unwrap().level, 62.0);
         let three = &profile.recorded_levels[1];
         assert_eq!(three.players, 3);

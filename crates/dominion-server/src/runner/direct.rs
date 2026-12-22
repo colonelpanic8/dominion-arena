@@ -1,7 +1,9 @@
 //! Shared game and playbook tools for direct model conversations.
 use super::{
+    AgentSpec,
     analyst::Advice,
-    aside::{PromptState, steer_message},
+    aside::{Asides, Fork, PromptState, steer_message, wait_for_prompt},
+    provider::{PlayerOpening, Seat},
 };
 use crate::archive::Archive;
 use crate::client::{Client, Reply};
@@ -46,7 +48,7 @@ pub(crate) const DEFAULT_KEEP_RESULTS: usize = 60;
 /// Times the model may stop calling tools while the game still runs.
 pub(crate) const MAX_NUDGES: u32 = 3;
 
-pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never ask a person for help.";
+pub(crate) const BRIEF: &str = "You play one assigned seat of Dominion. Play to win with the game tools. step answers your decision: its decision id, indices (ordered: top first) or name only when nameAny is true, and expect with each chosen option's label or card, in index order. When there is no decision for you (WAITING), call wait. Results are text: what changed since your last decision, the text of cards new to you, then your next decision. state shows the whole game; cards looks up card text and current costs; log rereads log entries; play_treasures plays every Treasure offered in one call. When your next decisions are fixed, include up to six in step's then — e.g. after playing Cellar use then=[{\"action\":\"discard\",\"cards\":[\"Estate\",\"Estate\"]}], or play Treasures and buy in one call with then=[{\"action\":\"treasure\",\"card\":\"Copper\"},{\"action\":\"buy\",\"card\":\"Silver\"}]. For Actions already in hand you can use then_play with card names instead. Check Actions left. Never queue past a draw or reveal that could change your choice. Completed answers stand. Read BATCH for what ran and resume from the returned decision. Say why you buy, gain or trash in step's why instead of before the call, and give plan, standing and read with the step after a NOTES line asks for them. Keep playing until GAME OVER, then write a short review of your plan, the turns that decided the game and what you would do differently. Never ask a person for help.";
 pub(crate) const CLOCKED_BRIEF_NOTE: &str = "This game has an active clock. Make timely legal moves and answer immediately when a CLOCK PRESSURE or LOW TIME cue appears.";
 pub(crate) const PLAYBOOK: &str = "The Dominion playbook is open to you, read-only: its AGENTS.md follows. read_file reads its other files and card_ratings is its `python3 data/card-ratings.py` lookup. Use the full opening analysis in skills/play-game/SKILL.md, including on a timed table. A BRIEF from the game's creator supplies the plan.";
 
@@ -91,31 +93,38 @@ pub(crate) fn tools(game: &[&str], playbook: bool) -> Vec<Value> {
         })
         .collect();
     if playbook {
-        tools.push(json!({"type": "function", "name": "read_file",
+        tools.extend(playbook_tools());
+    }
+    tools
+}
+
+/// The tools that read the playbook.
+pub(crate) fn playbook_tools() -> Vec<Value> {
+    vec![
+        json!({"type": "function", "name": "read_file",
             "description": "Read a file of the Dominion playbook (a path relative to it, such as skills/play-game/SKILL.md), optionally from line `offset` (1-based) for `limit` lines.",
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string"},
                 "offset": {"type": "integer"},
                 "limit": {"type": "integer"}},
-                "required": ["path"], "additionalProperties": false}}));
-        tools.push(json!({"type": "function", "name": "list_files",
+                "required": ["path"], "additionalProperties": false}}),
+        json!({"type": "function", "name": "list_files",
             "description": "List the files under a directory of the playbook (default: all of it).",
             "parameters": {"type": "object", "properties": {"dir": {"type": "string"}},
-                "additionalProperties": false}}));
-        tools.push(json!({"type": "function", "name": "card_ratings",
+                "additionalProperties": false}}),
+        json!({"type": "function", "name": "card_ratings",
             "description": "The playbook's ratings lookup (`python3 data/card-ratings.py NAME ...`): the community rating of each named card or landscape, matched exactly, ignoring case.",
             "parameters": {"type": "object", "properties": {
                 "names": {"type": "array", "items": {"type": "string"}}},
-                "required": ["names"], "additionalProperties": false}}));
-    }
-    tools
+                "required": ["names"], "additionalProperties": false}}),
+    ]
 }
 
 fn description(tool: &str) -> &'static str {
     match tool {
         "state" => "The whole game as your seat sees it, and your decision.",
         "step" => {
-            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 60). Returns what changed and the next decision. why, plan, standing and read are optional notes for whoever follows your game: why with an answer that changes your deck, the others when a NOTES line asks."
+            "Answer your decision, then wait for your next one (timeout_s defaults to 45, at most 60). Returns what changed and the next decision. Optionally queue up to six fixed answers with then, or Actions already in hand with then_play. A stopped batch keeps completed answers. why, plan, standing and read are optional notes for whoever follows your game: why with an answer that changes your deck, the others when a NOTES line asks."
         }
         "wait" => {
             "Wait without answering until your next decision, an undo request (answer_undo) or the game's end. WAITING means call it again."
@@ -282,6 +291,51 @@ impl GameClient for Client {
     }
 }
 
+/// Runs a playbook tool.
+pub(crate) async fn playbook(
+    sandbox: &Sandbox,
+    archive: &mut Archive,
+    name: &str,
+    args: &Value,
+) -> Result<Output, String> {
+    let result = match (name, sandbox.playbook.as_deref()) {
+        ("read_file", Some(dir)) => read_file(dir, args),
+        ("list_files", Some(dir)) => list_files(dir, args),
+        ("card_ratings", Some(dir)) => card_ratings(sandbox, dir, args).await,
+        _ => return Ok(Output::Other(format!("ERROR: no tool named {name:?}"))),
+    };
+    playbook_call(archive, name, args, result).map(Output::Other)
+}
+
+/// What a direct model works at through its tools: a seat in a game, or coaching.
+pub(crate) trait Conversation {
+    fn tools(&self) -> Vec<Value>;
+    /// Keeps the request about to be made, for questions asked on the side.
+    fn keep(&self, request: Fork);
+    /// Whether to answer at the least effort from here on.
+    fn hurried(&self) -> bool;
+    /// Waits for something the model must be told even as it thinks.
+    async fn interrupted(&mut self);
+    /// What to tell the model now, if anything.
+    fn news(&mut self, archive: &mut Archive) -> Result<Option<String>, String>;
+    /// Goes on from a reply that called no tool.
+    async fn no_calls(&mut self, archive: &mut Archive, said: String) -> Result<Next, String>;
+    async fn dispatch(
+        &mut self,
+        archive: &mut Archive,
+        name: &str,
+        args: Value,
+    ) -> Result<Output, String>;
+}
+
+/// The effort to ask of `spec`'s model for its next reply.
+pub(crate) fn effort(spec: &AgentSpec, at: &impl Conversation) -> Option<String> {
+    match at.hurried() {
+        true => super::coach::hurry(spec).effort,
+        false => spec.effort.clone(),
+    }
+}
+
 pub(crate) struct Direct<'a, C> {
     client: &'a C,
     job: &'a Job,
@@ -292,6 +346,8 @@ pub(crate) struct Direct<'a, C> {
     pub over: bool,
     asked: bool,
     nudges: u32,
+    asides: Asides,
+    prompts: tokio::sync::watch::Receiver<PromptState>,
 }
 
 pub(crate) enum Output {
@@ -305,6 +361,27 @@ pub(crate) enum Next {
     Done(String),
 }
 
+impl<'a> Direct<'a, Client> {
+    /// A seat's instructions, first message and conversation.
+    pub fn open(
+        seat: &'a Seat<'_>,
+        opening: PlayerOpening,
+    ) -> Result<(String, String, Self), String> {
+        let playbook = seat.sandbox.playbook.as_deref();
+        let mut instructions = direct_instructions(playbook, opening.clocked)?;
+        instructions.push_str(&opening.guidance);
+        let at = Self::new(
+            seat.client.as_ref(),
+            seat.job,
+            seat.sandbox,
+            opening.advice,
+            opening.seen_prompts,
+            seat.asides.clone(),
+        );
+        Ok((instructions, opening.message, at))
+    }
+}
+
 impl<'a, C: GameClient> Direct<'a, C> {
     pub fn new(
         client: &'a C,
@@ -312,8 +389,11 @@ impl<'a, C: GameClient> Direct<'a, C> {
         sandbox: &'a Sandbox,
         advice: Advice,
         seen_prompts: usize,
+        asides: Asides,
     ) -> Self {
         Self {
+            prompts: asides.prompts(),
+            asides,
             client,
             job,
             sandbox,
@@ -324,10 +404,6 @@ impl<'a, C: GameClient> Direct<'a, C> {
             asked: false,
             nudges: 0,
         }
-    }
-
-    pub fn tools(&self) -> Vec<Value> {
-        tools(&self.game_tools, self.sandbox.playbook.is_some())
     }
 
     fn seen(&mut self, count: usize) {
@@ -353,8 +429,36 @@ impl<'a, C: GameClient> Direct<'a, C> {
         self.seen(state.prompts.len());
         Ok(Some(steer_message(fresh, state.advising)))
     }
+}
 
-    pub async fn no_calls(&mut self, archive: &mut Archive, said: String) -> Result<Next, String> {
+impl<C: GameClient> Conversation for Direct<'_, C> {
+    fn tools(&self) -> Vec<Value> {
+        tools(&self.game_tools, self.sandbox.playbook.is_some())
+    }
+
+    fn keep(&self, request: Fork) {
+        self.asides.keep(request);
+    }
+
+    fn hurried(&self) -> bool {
+        false
+    }
+
+    async fn interrupted(&mut self) {
+        match self.over {
+            true => std::future::pending().await,
+            false => {
+                wait_for_prompt(&mut self.prompts, self.seen_prompts).await;
+            }
+        }
+    }
+
+    fn news(&mut self, archive: &mut Archive) -> Result<Option<String>, String> {
+        let state = self.prompts.borrow().clone();
+        self.steer(archive, &state)
+    }
+
+    async fn no_calls(&mut self, archive: &mut Archive, said: String) -> Result<Next, String> {
         if self.over
             || archive.has_result()
             || self
@@ -381,7 +485,7 @@ impl<'a, C: GameClient> Direct<'a, C> {
         Ok(Next::Message("The game isn't over: keep playing (step to answer your decision, wait when there is none).".into()))
     }
 
-    pub async fn dispatch(
+    async fn dispatch(
         &mut self,
         archive: &mut Archive,
         name: &str,
@@ -416,13 +520,7 @@ impl<'a, C: GameClient> Direct<'a, C> {
                 format!("ERROR: {}", reply.text)
             }));
         }
-        let result = match (name, self.sandbox.playbook.as_deref()) {
-            ("read_file", Some(dir)) => read_file(dir, &args),
-            ("list_files", Some(dir)) => list_files(dir, &args),
-            ("card_ratings", Some(dir)) => card_ratings(self.sandbox, dir, &args).await,
-            _ => return Ok(Output::Other(format!("ERROR: no tool named {name:?}"))),
-        };
-        playbook_call(archive, name, &args, result).map(Output::Other)
+        playbook(self.sandbox, archive, name, &args).await
     }
 }
 
@@ -437,6 +535,38 @@ mod tests {
         assert!(resign.get("required").is_none());
         assert!(resign["properties"].get("token").is_none());
         assert_eq!(tools[1]["parameters"]["required"], json!(["decision"]));
+        let queue = &tools[1]["parameters"]["properties"]["then_play"];
+        assert_eq!(queue["maxItems"], 6);
+        assert_eq!(queue["items"]["type"], "string");
+        let mixed = &tools[1]["parameters"]["properties"]["then"];
+        assert_eq!(mixed["maxItems"], 6);
+        let item = &mixed["items"];
+        assert_eq!(item["type"], "object");
+        assert!(item.get("anyOf").is_none());
+        assert!(item.get("oneOf").is_none());
+        assert_eq!(item["required"], json!(["action"]));
+        let actions = item["properties"]["action"]["enum"].as_array().unwrap();
+        assert_eq!(actions.len(), 14);
+        assert!(actions.contains(&json!("discard")));
+        assert!(actions.contains(&json!("treasure")));
+        assert!(actions.contains(&json!("buy")));
+        assert_eq!(
+            item["properties"]["cards"]["type"],
+            json!(["array", "null"])
+        );
+        assert_eq!(item["properties"]["cards"]["items"]["type"], "string");
+        assert_eq!(
+            item["properties"]["card"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            item["properties"]["value"]["type"],
+            json!(["integer", "null"])
+        );
+        assert_eq!(
+            item["properties"]["phase"]["type"],
+            json!(["string", "null"])
+        );
     }
     #[test]
     fn timed_instructions_load_the_configured_playbook_reference_when_available() {
@@ -520,7 +650,14 @@ mod tests {
             for messages in [false, true] {
                 let script = Script::default();
                 let mut archive = Archive::create(dir.path()).unwrap();
-                let mut direct = Direct::new(&script, &job, &sandbox, Advice::default(), 0);
+                let mut direct = Direct::new(
+                    &script,
+                    &job,
+                    &sandbox,
+                    Advice::default(),
+                    0,
+                    Asides::default(),
+                );
                 let advertised = direct.tools().iter().any(|t| t["name"] == "resign");
                 assert_eq!(advertised, !official);
                 let normalize = |name: &str, args: Value| {

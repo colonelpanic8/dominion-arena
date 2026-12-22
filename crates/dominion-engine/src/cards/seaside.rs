@@ -758,7 +758,7 @@ fn outpost_hand(g: &mut Game, p: PlayerId, this: Option<CardId>) {
         .iter()
         .any(|l| l.card == Card::Outpost && l.owner == p && l.until == Until::EndOfTurn);
     if !reduced {
-        g.turn.cleanup_draw = g.turn.cleanup_draw.saturating_sub(2);
+        g.turn.cleanup_draw = g.turn.cleanup_draw.saturating_sub(g.hand_size() - 3);
         g.add_lasting(
             Card::Outpost,
             p,

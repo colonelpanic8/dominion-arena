@@ -63,6 +63,167 @@ pub struct AsideParams {
     pub timeout_s: Option<u64>,
 }
 
+// Flat object schema (no anyOf/oneOf/const) so every MCP client—including Gemini/Antigravity,
+// which strips union item schemas down to `{}`—exposes all action tags and fields cleanly.
+impl schemars::JsonSchema for FollowUp {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("FollowUp")
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "play",
+                        "treasure",
+                        "buy",
+                        "buy-landscape",
+                        "spend-coffers",
+                        "spend-villager",
+                        "pay-debt",
+                        "end-phase",
+                        "discard",
+                        "trash",
+                        "topdeck",
+                        "gain",
+                        "mode",
+                        "choose"
+                    ],
+                    "description": "Follow-up decision kind: play/treasure/buy/buy-landscape/gain take card; discard/trash/topdeck take cards; spend-coffers/pay-debt take value; end-phase takes phase; mode takes labels; choose takes prompt and labels; spend-villager takes no extra fields."
+                },
+                "card": {
+                    "type": ["string", "null"],
+                    "description": "Exact card or landscape name (for play, treasure, buy, buy-landscape, gain); null or omit otherwise."
+                },
+                "cards": {
+                    "type": ["array", "null"],
+                    "items": { "type": "string" },
+                    "description": "Exact card names from hand in order, top first; repeat names for copies (for discard, trash, topdeck); null or omit otherwise."
+                },
+                "value": {
+                    "type": ["integer", "null"],
+                    "minimum": 0,
+                    "description": "Amount to spend or pay (for spend-coffers, pay-debt); null or omit otherwise."
+                },
+                "phase": {
+                    "type": ["string", "null"],
+                    "description": "Phase to end: action, buy, or night (for end-phase); null or omit otherwise."
+                },
+                "labels": {
+                    "type": ["array", "null"],
+                    "items": { "type": "string" },
+                    "description": "Exact full option labels (for mode, choose); null or omit otherwise."
+                },
+                "prompt": {
+                    "type": ["string", "null"],
+                    "description": "Exact full decision prompt (for choose); null or omit otherwise."
+                }
+            }
+        })
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum FollowUp {
+    Play {
+        card: String,
+    },
+    Treasure {
+        card: String,
+    },
+    Buy {
+        card: String,
+    },
+    BuyLandscape {
+        card: String,
+    },
+    SpendCoffers {
+        value: u32,
+    },
+    SpendVillager {},
+    PayDebt {
+        value: u32,
+    },
+    EndPhase {
+        phase: String,
+    },
+    Discard {
+        cards: Vec<String>,
+    },
+    Trash {
+        cards: Vec<String>,
+    },
+    Topdeck {
+        cards: Vec<String>,
+    },
+    Gain {
+        card: String,
+    },
+    Mode {
+        labels: Vec<String>,
+    },
+    /// Other card decisions only. Match the full prompt and full option labels exactly.
+    Choose {
+        prompt: String,
+        labels: Vec<String>,
+    },
+}
+
+// Flat object schemas sometimes cause models to send unused optional keys as `null`.
+// Drop `null`-valued keys before strict tagged deserialization; non-null wrong keys still fail.
+impl<'de> Deserialize<'de> for FollowUp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+        enum Raw {
+            Play { card: String },
+            Treasure { card: String },
+            Buy { card: String },
+            BuyLandscape { card: String },
+            SpendCoffers { value: u32 },
+            SpendVillager {},
+            PayDebt { value: u32 },
+            EndPhase { phase: String },
+            Discard { cards: Vec<String> },
+            Trash { cards: Vec<String> },
+            Topdeck { cards: Vec<String> },
+            Gain { card: String },
+            Mode { labels: Vec<String> },
+            Choose { prompt: String, labels: Vec<String> },
+        }
+        let mut map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        map.retain(|_, v| !v.is_null());
+        let raw: Raw = serde_json::from_value(serde_json::Value::Object(map))
+            .map_err(serde::de::Error::custom)?;
+        Ok(match raw {
+            Raw::Play { card } => Self::Play { card },
+            Raw::Treasure { card } => Self::Treasure { card },
+            Raw::Buy { card } => Self::Buy { card },
+            Raw::BuyLandscape { card } => Self::BuyLandscape { card },
+            Raw::SpendCoffers { value } => Self::SpendCoffers { value },
+            Raw::SpendVillager {} => Self::SpendVillager {},
+            Raw::PayDebt { value } => Self::PayDebt { value },
+            Raw::EndPhase { phase } => Self::EndPhase { phase },
+            Raw::Discard { cards } => Self::Discard { cards },
+            Raw::Trash { cards } => Self::Trash { cards },
+            Raw::Topdeck { cards } => Self::Topdeck { cards },
+            Raw::Gain { card } => Self::Gain { card },
+            Raw::Mode { labels } => Self::Mode { labels },
+            Raw::Choose { prompt, labels } => Self::Choose { prompt, labels },
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepParams {
@@ -73,6 +234,23 @@ pub struct StepParams {
     pub name: Option<String>,
     /// Give each selected option's label or card, in index order, to detect mistakes.
     pub expect: Option<Vec<String>>,
+    /// In a game with Ways: "none" or a Way's name, answering in advance the "play it as
+    /// itself, or use a Way" question for the first card (and its replays) only.
+    pub way: Option<String>,
+    /// Extra Actions already in hand, in order. Put only the first play in indices
+    /// and expect. For Village then Smithy use expect=["Village"], then_play=["Smithy"].
+    /// Check Actions left. Omit if draws could change your plan. Completed plays stand.
+    #[schemars(length(max = 6))]
+    pub then_play: Option<Vec<String>>,
+    /// Up to six explicit next decisions on your turn, instead of then_play.
+    /// Examples: after Remodel [{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}];
+    /// Buy phase after playing a Copper [{"action":"treasure","card":"Copper"},{"action":"buy","card":"Silver"}].
+    /// Card effects must come from the last play/buy or current source. Select from hand
+    /// in order (top first), repeat names for copies. Use full labels for modes.
+    /// play is for Actions, treasure for Treasures. end-phase requires action, buy or night.
+    /// Stops at a mismatch. Completed answers stand. Never queue choices that depend on draws.
+    #[schemars(length(max = 6))]
+    pub then: Option<Vec<FollowUp>>,
     pub timeout_s: Option<u64>,
     /// Why this answer, in at most 40 words, when it buys, gains, trashes or otherwise
     /// changes your deck for good, passes up a buy, or picks between branches: what the
@@ -232,6 +410,9 @@ pub struct NewGameParams {
     pub colonies: Option<bool>,
     pub shelters: Option<bool>,
     pub watchable: Option<bool>,
+    /// Cards the random kingdom features: `kingdom` of its piles and `landscapes` of its
+    /// landscapes are dealt from `cards` (names of cards or sets) first.
+    pub featured: Option<dominion_protocol::lobby::FeaturedPool>,
 }
 
 #[derive(Default)]
@@ -1363,6 +1544,9 @@ mod tests {
                 indices: Some(vec![option.index.into()]),
                 name: None,
                 expect: Some(vec![expected]),
+                way: None,
+                then_play: None,
+                then: None,
                 timeout_s: None,
                 why: None,
                 plan: None,

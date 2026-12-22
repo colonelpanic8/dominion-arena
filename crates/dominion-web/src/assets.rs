@@ -20,12 +20,13 @@ const FONTS: [(&str, &str, &str); 7] = [
 ];
 
 /// Icons cards.css draws through `--dc-<name>`, with a CSS stand-in when absent.
-const ICONS: [(&str, &str); 6] = [
+const ICONS: [(&str, &str); 7] = [
     ("coin", "images/elements/coin.png"),
     ("debt", "images/elements/debt_130.png"),
     ("potion", "images/elements/potion.png"),
     ("vp", "images/elements/victory_150.png"),
     ("sun", "images/elements/rsun.png"),
+    ("book", "images/elements/book.webp"),
     ("back", "images/cards/templates/back.jpg"),
 ];
 
@@ -211,10 +212,14 @@ pub fn use_provide_assets() -> Signal<Rc<AssetDb>> {
 mod imp {
     use dominion_protocol::assets::Manifest;
     use gloo_net::http::Request;
+    use web_sys::RequestCache;
 
     /// `Ok(None)`: the server has no cache.
     pub async fn manifest() -> Result<Option<Manifest>, ()> {
+        // Force revalidation so browsers that cached an older manifest as immutable still
+        // pick up a newly synced one.
         let resp = Request::get("/assets/manifest.json")
+            .cache(RequestCache::NoCache)
             .send()
             .await
             .map_err(|_| ())?;

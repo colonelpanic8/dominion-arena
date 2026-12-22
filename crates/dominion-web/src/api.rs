@@ -3,15 +3,18 @@
 use crate::platform::{self, encode};
 use dominion_protocol::api::{
     AnswerRequest, CardInfo, Change, Created, DealRequest, Dealt, GameSummary, NewGame, SeatInfo,
-    SeatView, UndoAsk, WebSettings,
+    SeatView, ServerVersion, UndoAsk, WebSettings,
 };
 use dominion_protocol::lobby::{
     BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    Invite, JoinTable, Leaderboard, Lobby, LobbyChange, MatchRequest, Me, MyGame, NewBot,
-    NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer, Profile, QueueStatus,
-    Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
+    Invite, JoinTable, Leaderboard, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me,
+    MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer,
+    Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
-use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery, terms};
+use dominion_protocol::series::{
+    COACHES_PREFIX, NewSeries, SeriesLeaderboard, SeriesList, SeriesView,
+};
+use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery, terms};
 use std::fmt;
 
 /// A failed call: the HTTP status (0 when the server couldn't be reached or answered
@@ -50,8 +53,17 @@ pub async fn cards() -> Result<Vec<CardInfo>> {
     imp::get("/api/cards", None).await
 }
 
+pub async fn presets() -> Result<Vec<dominion_protocol::lobby::FeaturedPreset>> {
+    imp::get("/api/presets", None).await
+}
+
 pub async fn settings() -> Result<WebSettings> {
     imp::get("/api/settings", None).await
+}
+
+/// The build the server runs.
+pub async fn version() -> Result<ServerVersion> {
+    imp::get("/api/version", None).await
 }
 
 /// The games still running.
@@ -383,20 +395,41 @@ pub async fn official_player(name: &str) -> Result<OfficialPlayer> {
 }
 
 /// The rated players, best first: only those `only` names, ranked among themselves.
-pub async fn leaderboard(only: Option<Ranked>) -> Result<Leaderboard> {
+pub async fn leaderboard(
+    only: Option<Ranked>,
+    include_hidden: bool,
+    offset: u32,
+    limit: usize,
+) -> Result<Leaderboard> {
     let only = match only {
         None => "",
-        Some(Ranked::People) => "?only=people",
-        Some(Ranked::Machines) => "?only=machines",
-        Some(Ranked::Agents) => "?only=agents",
-        Some(Ranked::Bots) => "?only=bots",
+        Some(Ranked::People) => "&only=people",
+        Some(Ranked::Machines) => "&only=machines",
+        Some(Ranked::Agents) => "&only=agents",
+        Some(Ranked::Bots) => "&only=bots",
     };
-    imp::get(&format!("/api/leaderboard{only}"), None).await
+    let url = format!(
+        "/api/leaderboard?includeHidden={include_hidden}&offset={offset}&limit={limit}{only}"
+    );
+    imp::get(&url, None).await
+}
+
+pub async fn set_leaderboard_visibility(change: &LeaderboardVisibility) -> Result<()> {
+    imp::send_empty("PUT", "/api/leaderboard/visibility", None, Some(change)).await
 }
 
 /// Finished games, newest first, as `q` asks.
 pub async fn history(q: &HistoryQuery) -> Result<History> {
     let mut url = format!("/api/history?limit={}", q.limit.unwrap_or(20));
+    for (key, value) in [
+        ("style", &q.style),
+        ("model", &q.model),
+        ("boards", &q.boards),
+    ] {
+        if let Some(value) = value {
+            url.push_str(&format!("&{key}={}", encode(value)));
+        }
+    }
     if let Some(user) = &q.user {
         url.push_str(&format!("&user={}", encode(user)));
     }
@@ -456,6 +489,9 @@ fn stats_query_string(q: &StatsQuery) -> String {
     if q.rated {
         parts.push("rated=true".to_string());
     }
+    if q.series {
+        parts.push("series=true".to_string());
+    }
     if let Some(p) = q.players {
         parts.push(format!("players={p}"));
     }
@@ -468,15 +504,16 @@ fn stats_query_string(q: &StatsQuery) -> String {
     parts.join("&")
 }
 
-/// Global advanced statistics, card meta, and player/agent comparisons.
-pub async fn global_stats(q: &StatsQuery) -> Result<GlobalStats> {
-    let qs = stats_query_string(q);
-    let url = if qs.is_empty() {
-        "/api/stats".to_string()
-    } else {
-        format!("/api/stats?{qs}")
-    };
-    imp::get(&url, None).await
+/// Global advanced statistics and player/agent comparisons, without the card meta.
+pub async fn stats_summary(q: &StatsQuery) -> Result<GlobalStats> {
+    let url = format!("/api/stats/summary?{}", stats_query_string(q));
+    imp::get(url.trim_end_matches('?'), None).await
+}
+
+/// The card meta that goes with [`stats_summary`].
+pub async fn card_stats(q: &StatsQuery) -> Result<Vec<CardStat>> {
+    let url = format!("/api/stats/cards?{}", stats_query_string(q));
+    imp::get(url.trim_end_matches('?'), None).await
 }
 
 /// Advanced statistics for an Arena account.
@@ -760,11 +797,47 @@ mod imp {
     }
 }
 
+// Coached series.
+
+pub async fn series_list() -> Result<SeriesList> {
+    imp::get("/api/series", None).await
+}
+
+pub async fn series(id: &str) -> Result<SeriesView> {
+    imp::get(&format!("/api/series/{}", encode(id)), None).await
+}
+
+pub async fn series_leaderboard() -> Result<SeriesLeaderboard> {
+    imp::get("/api/series/leaderboard", None).await
+}
+
+pub async fn new_series(new: &NewSeries) -> Result<SeriesView> {
+    imp::post("/api/series", None, new).await
+}
+
+/// Cancels a `running` series, or takes a finished one off the ratings.
+pub async fn end_series(id: &str, running: bool) -> Result<SeriesView> {
+    let how = if running { "cancel" } else { "void" };
+    let url = format!("/api/series/{}/{how}", encode(id));
+    imp::send("POST", &url, None, None::<&()>).await
+}
+
+/// Follows the changes of every series.
+pub async fn watch_series(on_change: impl FnMut(Change)) {
+    follow("/api/series/events", on_change).await
+}
+
+/// A game's transcript, or with a series' `COACHES_PREFIX` its coaches'.
 pub async fn transcript(
     game: &str,
     token: Option<&str>,
     after: u64,
 ) -> Result<dominion_protocol::transcript::TranscriptPage> {
+    if let Some(series) = game.strip_prefix(COACHES_PREFIX) {
+        let id = encode(series);
+        let url = format!("/api/series/{id}/transcript?after={after}&usage=true");
+        return imp::get(&url, None).await;
+    }
     imp::get(
         &format!(
             "/api/games/{}/transcript?after={after}&usage=true",
@@ -792,6 +865,9 @@ pub async fn transcript_notes(
 }
 
 pub async fn watch_transcript(game: &str, token: Option<&str>, on_change: impl FnMut(Change)) {
+    if game.starts_with(COACHES_PREFIX) {
+        return watch_series(on_change).await;
+    }
     let mut url = format!("/api/games/{}/transcript/events", encode(game));
     if let Some(token) = token {
         url.push_str(&format!("?token={}", encode(token)));

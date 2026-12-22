@@ -189,9 +189,12 @@ const INSTRUCTIONS: &str = "You play one seat of Dominion. Play to win. The brid
 Reply with exactly one JSON object (no prose), using one of these forms:
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"indices\":[0]}
 {\"tool\":\"answer\",\"decision_id\":\"d1\",\"name\":\"Copper\"}
+{\"tool\":\"step\",\"decision\":\"d1\",\"indices\":[0],\"expect\":[\"Village\"],\"then_play\":[\"Market\",\"Smithy\"]}
+{\"tool\":\"step\",\"decision\":\"d1\",\"indices\":[2],\"expect\":[\"Remodel\"],\"then\":[{\"action\":\"trash\",\"cards\":[\"Estate\"]},{\"action\":\"gain\",\"card\":\"Smithy\"}]}
 {\"tool\":\"play_treasures\",\"decision_id\":\"d1\"}
 {\"tool\":\"card\",\"name\":\"Village\"}
 {\"tool\":\"resign\",\"why\":\"the arithmetic that makes the game lost\"}
+Use step to queue up to six fixed answers after the first. Use then_play for Actions already in hand, or then for exact next decisions. Use cards for discard/trash/topdeck from hand, card for play/treasure/gain/buy/buy-landscape, labels for mode, phase for end-phase, value for spend-coffers/pay-debt, no field for spend-villager. Check Actions left. Never queue past a draw or reveal that could change your choice. A stopped batch keeps completed answers. Resume from the returned decision.
 An answer may also include \"way\":\"none\" or a Way's name. Use the actual decision id and option indices in your view; ordered choices are top first. A card lookup returns official card text, then you may answer. The conversation continues throughout the game. When a tool returns an error, correct your request.";
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +204,14 @@ enum Action {
         decision_id: String,
         indices: Option<Vec<u32>>,
         name: Option<String>,
+        way: Option<String>,
+    },
+    Step {
+        decision: String,
+        indices: Vec<u32>,
+        expect: Vec<String>,
+        then_play: Option<Vec<String>>,
+        then: Option<Vec<crate::mcp::play::FollowUp>>,
         way: Option<String>,
     },
     PlayTreasures {
@@ -515,8 +526,13 @@ async fn play_inner(
     }
     let mut errors = 0;
     let mut shown_prompts = 0;
+    let mut batch = None;
     loop {
-        let state = view.json.as_ref().ok_or("Dominion returned no game view")?;
+        let reply = view.json.as_ref().ok_or("Dominion returned no game view")?;
+        if let Some(result) = reply.get("batch") {
+            batch = Some(result.clone());
+        }
+        let state = reply.get("view").unwrap_or(reply);
         if state["game"]["running"] == false {
             return Ok(chat.thread.is_some());
         }
@@ -535,6 +551,9 @@ async fn play_inner(
             continue;
         }
         let mut guidance = String::new();
+        if let Some(result) = batch.take() {
+            guidance.push_str(&format!("Previous batch {result}\n"));
+        }
         for prompt in view.model_prompts.iter().skip(shown_prompts) {
             guidance.push_str(&format!(
                 "Gameplay instruction from the person directing this seat:\n{prompt}\n\n"
@@ -559,6 +578,17 @@ async fn play_inner(
                 }) => (
                     "answer",
                     json!({"decision_id":decision_id,"indices":indices,"name":name,"way":way}),
+                ),
+                Ok(Action::Step {
+                    decision,
+                    indices,
+                    expect,
+                    then_play,
+                    then,
+                    way,
+                }) => (
+                    "step",
+                    json!({"decision":decision,"indices":indices,"expect":expect,"then_play":then_play,"then":then,"way":way,"timeout_s":0}),
                 ),
                 Ok(Action::PlayTreasures { decision_id }) => {
                     ("play_treasures", json!({"decision_id":decision_id}))

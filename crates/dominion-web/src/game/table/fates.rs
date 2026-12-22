@@ -225,6 +225,7 @@ mod tests {
             kingdom: false,
             basic: false,
             removed: false,
+            unimplemented: false,
             pile: None,
             text: String::new(),
             online_text: None,

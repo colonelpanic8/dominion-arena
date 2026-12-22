@@ -3,9 +3,9 @@
 use dominion_agent::Answer;
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{
-    Arranged, Beyond, ChatKind, Credentials, History, HistoryQuery, Leader, LeaderboardQuery,
-    MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState, Ranked, SeatEdit, SeatKind,
-    Source, TableSpec, UndoRule, UserKind, Venue,
+    Arranged, Beyond, ChatKind, Credentials, FeaturedPool, History, HistoryQuery, Leader,
+    LeaderboardQuery, MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState, Ranked,
+    SeatEdit, SeatKind, Source, TableSpec, UndoRule, UserKind, Venue,
 };
 use dominion_server::arena::{Arena, Error, Ident, Settings, SkillAnchor};
 use dominion_server::hub::{Hub, Seat, Timing};
@@ -74,6 +74,125 @@ fn play_out(arena: &Arena, game: &str) {
         hub.answer(&seat, &Answer::indices(&d.id, picks)).unwrap();
     }
     panic!("the game never ended");
+}
+
+#[test]
+fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
+    let arena = arena();
+    let ada = register(&arena, "Ada");
+    let bo = register(&arena, "Bo");
+    let featured = FeaturedPool {
+        kingdom: Some(2),
+        landscapes: Some(1),
+        ..FeaturedPool::new(vec!["Lab Rats".into(), "Scribe".into(), "Cairn".into()])
+    };
+    let spec = TableSpec {
+        featured: Some(featured.clone()),
+        ..TableSpec::default()
+    };
+    let json = serde_json::to_value(&spec).unwrap();
+    assert_eq!(
+        json["featured"],
+        serde_json::json!({"cards": ["Lab Rats", "Scribe", "Cairn"], "kingdom": 2, "landscapes": 1})
+    );
+    assert_eq!(serde_json::from_value::<TableSpec>(json).unwrap(), spec);
+    let defaults: TableSpec =
+        serde_json::from_value(serde_json::json!({"featured": {"cards": ["Arcana"]}})).unwrap();
+    assert_eq!(
+        defaults.featured,
+        Some(FeaturedPool::new(vec!["Arcana".into()]))
+    );
+    let bad = TableSpec {
+        featured: Some(FeaturedPool::new(vec!["Estate".into()])),
+        ..TableSpec::default()
+    };
+    let table = arena.new_table(&ada, &NewTable::default()).unwrap();
+    let refused = arena.set_spec(&ada, &table.id, &bad).unwrap_err();
+    assert!(
+        refused.to_string().contains("Estate can't be featured"),
+        "{refused}"
+    );
+    arena.leave_table(&ada);
+
+    let game = start_table(&arena, spec, &ada, &[&bo]);
+    let summary = arena
+        .hub
+        .list()
+        .into_iter()
+        .find(|g| g.game_id == game)
+        .unwrap();
+    for card in ["Lab Rats", "Scribe", "Cairn"] {
+        assert!(
+            summary
+                .kingdom
+                .iter()
+                .chain(&summary.landscapes)
+                .any(|c| c == card),
+            "{summary:?}"
+        );
+    }
+    assert!(summary.rated);
+    arena
+        .hub
+        .resign(&my_seat(&arena, &ada, &game), "resigned")
+        .unwrap();
+    let history = finished(&arena, None, 10).unwrap();
+    assert_eq!(history.games[0].featured, Some(featured));
+}
+
+#[test]
+fn a_table_names_a_preset_and_its_record_keeps_the_name() {
+    let arena = arena();
+    let ada = register(&arena, "Ada");
+    let bo = register(&arena, "Bo");
+    let spec: TableSpec = serde_json::from_value(serde_json::json!({
+        "sets": ["Base"],
+        "featured": {"preset": "Arcana Preview"},
+    }))
+    .unwrap();
+    let unknown = TableSpec {
+        featured: Some(FeaturedPool::preset("Nope")),
+        ..spec.clone()
+    };
+    let table = arena.new_table(&ada, &NewTable::default()).unwrap();
+    let refused = arena.set_spec(&ada, &table.id, &unknown).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("\"Nope\" is no featured-pool preset"),
+        "{refused}"
+    );
+    arena.leave_table(&ada);
+
+    let game = start_table(&arena, spec, &ada, &[&bo]);
+    let summary = arena
+        .hub
+        .list()
+        .into_iter()
+        .find(|g| g.game_id == game)
+        .unwrap();
+    let arcana = |cards: &[String]| {
+        (cards.iter())
+            .map(|c| dominion_engine::Card::from_name(c).unwrap())
+            .filter(|c| c.set() == dominion_engine::Set::Arcana)
+            .filter(|c| c.kind() != dominion_engine::Kind::Study)
+            .count()
+    };
+    assert_eq!(arcana(&summary.kingdom), 3, "{summary:?}");
+    assert_eq!(arcana(&summary.landscapes), 1, "{summary:?}");
+    arena
+        .hub
+        .resign(&my_seat(&arena, &ada, &game), "resigned")
+        .unwrap();
+    let record = finished(&arena, None, 10).unwrap().games[0]
+        .featured
+        .clone()
+        .unwrap();
+    assert_eq!(record.preset.as_deref(), Some("Arcana Preview"));
+    assert_eq!(
+        (record.cards.len(), record.kingdom, record.landscapes),
+        (13, Some(3), Some(1))
+    );
 }
 
 fn finished(arena: &Arena, user: Option<&str>, limit: usize) -> Result<History, Error> {
@@ -1102,6 +1221,10 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
     play_out(&arena, &game);
 
     let global = arena.global_stats(&StatsQuery::default()).unwrap();
+    let mut parts = arena.stats_summary(&StatsQuery::default()).unwrap();
+    assert!(parts.cards.is_empty());
+    parts.cards = arena.card_stats(&StatsQuery::default()).unwrap();
+    assert_eq!(parts, global);
     assert_eq!(global.overview.games, 1);
     // Turn-limit games are classified as "other" and excluded from decided turn/VP averages.
     assert_eq!(global.overview.decided_games, 0);
@@ -1144,6 +1267,16 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
     assert!(ada_stats.field_playstyle.is_some());
     assert!(ada_stats.cards.iter().any(|c| c.card == "Village"));
 
+    let history = finished(&arena, None, 10).unwrap();
+    let flow = history.games[0].flow.as_ref().unwrap();
+    assert_eq!(flow.seats.len(), 2);
+    assert!(global.playstyle.economy.coin_turns > 0);
+    let filter = HistoryQuery {
+        style: Some(flow.matchup.unwrap().key().into()),
+        ..Default::default()
+    };
+    assert_eq!(arena.history(&filter).unwrap().games[0].id, game);
+
     // A legacy skip must remain retryable, even across several failed repairs.
     use dominion_server::hub::ActivityError;
     use std::fs;
@@ -1178,6 +1311,11 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
     assert_eq!(arena.index_game_stats().unwrap(), 0);
     let restored = arena.global_stats(&StatsQuery::default()).unwrap();
     assert_eq!(restored.playstyle.seat_games, 2);
+    assert_eq!(restored.playstyle.economy, global.playstyle.economy);
+    assert_eq!(
+        arena.history(&filter).unwrap().games[0].flow.as_ref(),
+        Some(flow)
+    );
 
     // Simulate a legacy DB without cached game_stats, then verify index_game_stats rebuilds it.
     drop(arena);

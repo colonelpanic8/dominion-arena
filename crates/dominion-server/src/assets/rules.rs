@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 /// Types upstream draws as a landscape (wide card with a cost corner).
 const LANDSCAPE_TYPES: &[&str] = &[
-    "Event", "Landmark", "Project", "Way", "Ally", "Trait", "Prophecy", "Boon", "Hex", "State",
-    "Artifact",
+    "Event", "Landmark", "Project", "Way", "Ally", "Trait", "Prophecy", "Study", "Boon", "Hex",
+    "State", "Artifact",
 ];
 
 /// Types whose cards have a reminder icon (`images/reminders/<name>.png`).
@@ -106,7 +106,12 @@ impl Tables {
         let s = Tables::without(self.type_string(types), &self.no_template);
         (!s.is_empty()).then(|| {
             format!(
-                "images/cards/templates/{s}{}{}{}.webp",
+                "images/cards/templates/{s}{}{}{}{}.webp",
+                if types.iter().any(|t| t == "Learning") {
+                    "-learning"
+                } else {
+                    ""
+                },
                 if basic { "-basic" } else { "" },
                 if heirloom { "-heirloom" } else { "" },
                 if landscape { "-with-corner" } else { "" },
@@ -458,6 +463,30 @@ mod tests {
         ] {
             assert_eq!(frames(card), expected.map(String::from), "{card}");
         }
+    }
+
+    #[test]
+    fn a_learning_card_and_its_study_have_their_own_frames() {
+        let mut t = tables();
+        t.types.extend(["Study", "Learning"].map(String::from));
+        t.no_template
+            .extend(["Study", "Learning"].map(String::from));
+        let arcana = |name: &str, types: &[&str]| UpCard {
+            key: name.to_uppercase(),
+            name: name.into(),
+            expansion: Some(crate::assets::upstream::Expansion {
+                name: "Arcana".into(),
+                file_name: Some("arcana".into()),
+            }),
+            types: types.iter().map(|t| t.to_string()).collect(),
+            kingdom_pile: types.contains(&"Action"),
+        };
+        let footman = t.card_files(&arcana("Footman", &["Action", "Learning"]), Card::Footman);
+        assert_eq!(short(footman.template), "action-learning");
+        assert_eq!(short(footman.mini_template), "mini-action");
+        let hunting = t.card_files(&arcana("Hunting", &["Study"]), Card::Hunting);
+        assert_eq!(short(hunting.template), "study-with-corner");
+        assert_eq!(short(hunting.mini_template), "study");
     }
 
     #[test]

@@ -364,7 +364,9 @@ fn landscapes(kinds: &[Kind]) -> Vec<Card> {
     Card::ALL
         .iter()
         .copied()
-        .filter(|c| kinds.contains(&c.kind()) && IMPLEMENTED.contains(&c.set()))
+        .filter(|c| {
+            kinds.contains(&c.kind()) && IMPLEMENTED.contains(&c.set()) && !c.def().unimplemented
+        })
         .collect()
 }
 
@@ -538,6 +540,40 @@ fn fam_costs(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
     Kingdom {
         cards: kingdom(rng, &first[..4.min(first.len())], &remodels, 6),
         landscapes: deal_landscapes(rng, &[], &ls, n),
+        ..Kingdom::default()
+    }
+}
+
+/// Arcana's cards, with trashers, discarders, gainers, Elder and Throne Rooms for them to meet.
+fn fam_arcana(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
+    let arcana: Vec<Card> = pool()
+        .into_iter()
+        .filter(|c| c.set() == Set::Arcana)
+        .collect();
+    let mut core = with_text(&[
+        "trash a card",
+        "trash up to",
+        "discard a card",
+        "gain a card",
+        "play an action",
+    ]);
+    core.extend([
+        Card::ThroneRoom,
+        Card::Townsfolk,
+        Card::Cellar,
+        Card::FaithfulHound,
+        Card::Lurker,
+        Card::Graverobber,
+        Card::Necromancer,
+    ]);
+    let projects = landscapes(&[Kind::Project])
+        .into_iter()
+        .filter(|c| c.set() == Set::Arcana)
+        .collect::<Vec<_>>();
+    let n = rng.random_range(1..=2);
+    Kingdom {
+        cards: kingdom(rng, &arcana, &core, 4),
+        landscapes: deal_landscapes(rng, &projects, &landscapes(DEALT), n),
         ..Kingdom::default()
     }
 }
@@ -1172,7 +1208,10 @@ fn enrich(g: &mut Game, rng: &mut ChaCha8Rng, level: u8) {
             }
         }
         for l in g.landscapes.clone() {
-            if l.kind() == Kind::Project && rng.random_bool(0.35) {
+            if matches!(l.kind(), Kind::Project | Kind::Study)
+                && rng.random_bool(0.35)
+                && g.players[p].can_place_cube(l)
+            {
                 g.players[p].projects.push(l);
             }
         }
@@ -1875,6 +1914,11 @@ fn check_invariants(g: &Game, flags: &mut Flags) {
         if pl.vp_tokens < 0 {
             flags.bug("negative-vp-tokens", || {
                 format!("{pid}: {}; {}", pl.vp_tokens, ctx(g))
+            });
+        }
+        if pl.projects.len() > 2 {
+            flags.bug("too-many-project-cubes", || {
+                format!("{pid}: {:?}; {}", pl.projects, ctx(g))
             });
         }
         if !unique(&pl.projects) {
@@ -3009,8 +3053,14 @@ fn check_setup(g: &Game, flags: &mut Flags) {
             );
         }
     }
+    let starting: usize = Card::ALL
+        .iter()
+        .filter(|&&c| !c.related().starting.is_empty() && crate::setup::in_game(g, |d| d == c))
+        .map(|c| c.related().starting.len())
+        .sum();
+    let (hand, owned) = (g.hand_size(), 10 + starting);
     for (p, pl) in g.players.iter().enumerate() {
-        if pl.hand.len() != 5 || pl.deck.len() != 5 || pl.owned().count() != 10 {
+        if pl.hand.len() != hand || pl.deck.len() != owned - hand || pl.owned().count() != owned {
             flags.bug("starting-cards", || format!("P{}: {pl:?}", p + 1));
         }
     }
@@ -4003,4 +4053,5 @@ families! {
     fuzz_odd_configurations => fam_odd, 6;
     fuzz_cards_leaving_play => fam_leaving_play, 6;
     fuzz_start_of_turn_effects => fam_start_of_turn, 6;
+    fuzz_arcana => fam_arcana, 6;
 }

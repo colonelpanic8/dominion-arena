@@ -251,6 +251,56 @@ pub(crate) fn fixture_client(logs: Vec<LogEntry>) -> (TempDir, Client) {
     (directory, Client { tx, updates })
 }
 
+#[tokio::test]
+async fn batch_relay_needs_a_consecutive_question_in_the_same_game_and_epoch() {
+    use crate::mcp::play::PlaySeat;
+    for interruption in ["none", "gap", "undo", "game", "incoming", "timeout"] {
+        let (_dir, runtime) = active_runtime();
+        let answer = Answer::indices(decision_id(&runtime), vec![1]);
+        let mut update = runtime.update;
+        let (publish, updates) = watch::channel(update.clone());
+        let (tx, mut requests) = mpsc::channel(1);
+        let seat = crate::online::Session::new(Client { tx, updates });
+        let responder = async {
+            let Some(Request::Answer(answer, expect, reply)) = requests.recv().await else {
+                panic!("expected one answer");
+            };
+            let (index, _) = update.reducer.answer(&answer, expect.as_deref()).unwrap();
+            if interruption != "timeout" {
+                let offset = if interruption == "gap" { 2 } else { 1 };
+                update.reducer.ask(question(index + offset)).unwrap();
+            }
+            match interruption {
+                "undo" => update.reducer.epoch += 1,
+                "game" => update.reducer.game_id = Some(456),
+                "incoming" => {
+                    update.undo.incoming = Some(IncomingUndo {
+                        player: 1,
+                        decision: index,
+                    })
+                }
+                _ => {}
+            }
+            publish.send_replace(update);
+            reply.send(Ok(())).unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            seat.answer_and_next(&answer, None, None, Duration::ZERO),
+            responder
+        );
+        let (_, next) = result.unwrap();
+        if interruption == "none" {
+            assert_eq!(
+                next.unwrap(),
+                seat.observe().unwrap().unwrap().1.view.decision.unwrap().id
+            );
+        } else {
+            assert_eq!(next, None, "{interruption}");
+        }
+        assert!(requests.try_recv().is_err());
+    }
+}
+
 #[test]
 fn no_human_seats_or_silently_ignored_counts() {
     for (players, bots) in [(1, 0), (2, 0), (3, 1), (7, 6)] {
@@ -879,7 +929,7 @@ async fn hosted_watching_is_public_but_management_and_mcp_require_owner() {
     let first = arena.official_job(crate::online::LEGACY_ID).unwrap();
     assert!(first.official);
     assert!(first.transcript);
-    let crate::house::ToRunner::Jobs { jobs } = jobs.recv().await.unwrap() else {
+    let crate::house::ToRunner::Jobs { jobs, .. } = jobs.recv().await.unwrap() else {
         panic!("job dispatch")
     };
     assert_eq!(jobs, vec![first.clone()]);
@@ -1605,7 +1655,7 @@ async fn official_accounts_keep_their_own_owners_routes_and_agent_tokens() {
         "http://127.0.0.1:1/mcp/online/sol"
     );
     loop {
-        let crate::house::ToRunner::Jobs { jobs } =
+        let crate::house::ToRunner::Jobs { jobs, .. } =
             tokio::time::timeout(Duration::from_secs(2), jobs.recv())
                 .await
                 .unwrap()
@@ -2303,6 +2353,164 @@ async fn ratings_are_public_and_asked_of_the_server_once_a_minute() {
             OnlineRatingType::ThreePlayer.ordinal(),
             OnlineRatingType::TwoPlayer.ordinal()
         ]
+    );
+}
+
+#[tokio::test]
+async fn mcp_reads_the_official_leaderboard_and_ratings_through_the_routes_caches() {
+    use crate::mcp::browse::{OfficialLeaderboardParams, OfficialRatingParams, RatingTypeParam};
+    use dominion_protocol::api::OnlineRatingType;
+    use rmcp::handler::server::wrapper::Parameters;
+    let (_directory, runtime) = active_runtime();
+    let (_publish, updates) = watch::channel(runtime.update.clone());
+    let (tx, mut requests) = mpsc::channel(16);
+    let hosted = crate::online::Hosted::new(
+        Client { tx, updates },
+        crate::online::LEGACY_ID.into(),
+        "fixture-42".into(),
+        "rating-owner".into(),
+    );
+    let entry = |id: i32, name: &str, rank: i32| -> LeaderboardEntry {
+        serde_json::from_value(serde_json::json!({
+            "player": {"id": id, "name": name},
+            "rank": rank, "level": 50.0 - rank as f64, "level_change": 0.5,
+            "skill": 30.0, "deviation": 2.0, "volatility": 0.06,
+            "converted_skill": 0.0, "converted_deviation": 0.0, "game_count": 10,
+            "record": {"wins": 6, "losses": 3, "ties": 1,
+                "best_win_streak": 0, "best_win_streak_start": 0, "best_win_streak_end": 0,
+                "best_loss_streak": 0, "best_loss_streak_start": 0, "best_loss_streak_end": 0,
+                "best_tie_streak": 0, "best_tie_streak_start": 0, "best_tie_streak_end": 0}
+        }))
+        .unwrap()
+    };
+    let boards = vec![
+        (
+            0,
+            vec![
+                entry(1, "alpha", 1),
+                entry(42, "fixture-42", 2),
+                entry(3, "gamma", 3),
+            ],
+        ),
+        (1, vec![entry(4, "delta", 1)]),
+    ];
+    let backend = tokio::spawn(async move {
+        let mut asked = vec![];
+        while let Some(request) = requests.recv().await {
+            match request {
+                Request::Profile(None, kind, reply) => {
+                    asked.push(kind);
+                    reply.send(Ok(profile(42, kind, 41.5))).unwrap();
+                }
+                Request::Results(_, reply) => reply.send(Ok(vec![result(1, 2)])).unwrap(),
+                Request::Leaderboard(reply) => {
+                    asked.push(-1);
+                    reply.send(Ok(boards.clone())).unwrap();
+                }
+                _ => {}
+            }
+        }
+        asked
+    });
+    let arena = crate::arena::Arena::open(Arc::new(crate::hub::Hub::default()), Default::default())
+        .unwrap();
+    let session = crate::mcp::Session::new(arena.clone(), Duration::from_secs(60), false);
+    let none = session
+        .official_rating(Parameters(OfficialRatingParams {
+            account: None,
+            rating_type: RatingTypeParam::TwoPlayer,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        none.is_error,
+        Some(true),
+        "no official account is hosted yet"
+    );
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _router = crate::online::router(
+        &[hosted],
+        &[],
+        arena,
+        vec!["127.0.0.1".into()],
+        None,
+        stop.clone(),
+    );
+
+    let board = session
+        .official_leaderboard(Parameters(OfficialLeaderboardParams {
+            rating_type: RatingTypeParam::TwoPlayer,
+            name: Some("A".into()),
+            offset: 1,
+            limit: Some(5),
+        }))
+        .await
+        .unwrap();
+    assert_ne!(board.is_error, Some(true));
+    let board = board.structured_content.unwrap();
+    assert_eq!(board["type"], "2p");
+    assert_eq!(board["total"], 2, "every name with an a");
+    let names: Vec<_> = (board["players"].as_array().unwrap().iter())
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["gamma"]);
+    let whole = session
+        .official_leaderboard(Parameters(OfficialLeaderboardParams {
+            rating_type: RatingTypeParam::TwoPlayer,
+            name: None,
+            offset: 0,
+            limit: None,
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(whole["total"], 3);
+    assert_eq!(whole["players"][1]["name"], "fixture-42");
+    assert_eq!(whole["players"][1]["hosted"], true);
+    assert!(whole["players"][0].get("hosted").is_none());
+    let three = session
+        .official_leaderboard(Parameters(OfficialLeaderboardParams {
+            rating_type: RatingTypeParam::ThreePlayer,
+            name: None,
+            offset: 0,
+            limit: None,
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(three["players"][0]["name"], "delta");
+
+    for account in [None, Some("fixture-42"), Some(crate::online::LEGACY_ID)] {
+        let rating = session
+            .official_rating(Parameters(OfficialRatingParams {
+                account: account.map(String::from),
+                rating_type: RatingTypeParam::ThreePlayer,
+            }))
+            .await
+            .unwrap();
+        assert_ne!(rating.is_error, Some(true), "{account:?}");
+        let rating = rating.structured_content.unwrap();
+        assert_eq!(rating["account"], "fixture-42");
+        assert_eq!(rating["skill"], 41.5);
+        assert_eq!(rating["results"][0]["opponents"][0]["name"], "fixture-7");
+    }
+    let unknown = session
+        .official_rating(Parameters(OfficialRatingParams {
+            account: Some("nobody".into()),
+            rating_type: RatingTypeParam::TwoPlayer,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(unknown.is_error, Some(true));
+    stop.cancel();
+    drop(session);
+    drop(_router);
+    assert_eq!(
+        backend.await.unwrap(),
+        [-1, OnlineRatingType::ThreePlayer.ordinal()],
+        "the leaderboard and each rating are asked once, then cached"
     );
 }
 

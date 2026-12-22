@@ -11,7 +11,7 @@ use crate::decision::{Decision, DecisionKind, Move, Opt, Purpose, Response};
 use crate::event::{Dest, Event, TrashedFrom};
 use crate::game::{
     EndReason, ExtraLimit, ExtraTurn, GainState, Instructions, Mark, Phase, PlayState, Pos,
-    TrashState, Turn, Until, Zone,
+    TrashState, Until, Zone,
 };
 use crate::journal::{EffectEnd, TurnKind};
 use crate::trigger::{Occasion, Window};
@@ -984,7 +984,7 @@ fn resume_game(g: &mut Game, next: &mut PlayerId, pc: &mut u8, input: Input) -> 
                     continue;
                 }
                 g.sync_journal();
-                g.turn = Turn::new(p);
+                g.turn = g.new_turn(p);
                 g.turn.previous = last;
                 g.turn.extra = Some(source);
                 g.journal_taking(e.id);
@@ -1010,7 +1010,7 @@ fn resume_game(g: &mut Game, next: &mut PlayerId, pc: &mut u8, input: Input) -> 
                     return Flow::done();
                 };
                 g.sync_journal();
-                g.turn = Turn::new(p);
+                g.turn = g.new_turn(p);
                 g.turn.previous = last;
                 // Like extra turns, these don't count for the tiebreaker.
                 g.players[p.index()].extra_turns_taken += 1;
@@ -1024,7 +1024,7 @@ fn resume_game(g: &mut Game, next: &mut PlayerId, pc: &mut u8, input: Input) -> 
                     *next = g.left_of(*next);
                 }
                 g.sync_journal();
-                g.turn = Turn::new(*next);
+                g.turn = g.new_turn(*next);
                 g.turn.previous = last;
                 *next = g.left_of(*next);
             }

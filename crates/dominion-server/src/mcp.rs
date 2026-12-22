@@ -1,12 +1,13 @@
 //! The MCP tools: one `Session` per MCP session, sharing the `Hub`.
 
-mod browse;
+pub(crate) mod browse;
 mod inspect;
 pub(crate) mod play;
 mod report;
 use browse::{
-    ChatLogParams, GlobalStatsParams, HeadToHeadParams, HistoryParams, LeaderboardParams,
-    ListCardsParams, MatchupStatsParams, PlayerStatsParams, ProfileParams, SendChatParams,
+    CancelSeriesParams, ChatLogParams, GlobalStatsParams, HeadToHeadParams, HistoryParams,
+    LeaderboardParams, ListCardsParams, MatchupStatsParams, OfficialLeaderboardParams,
+    OfficialRatingParams, PlayerStatsParams, ProfileParams, SendChatParams, SeriesParams,
     TableInfoParams,
 };
 use inspect::{RecordingParams, TranscriptParams, WatchParams};
@@ -16,10 +17,13 @@ use crate::arena::{Arena, Ident};
 use crate::hub::{Hub, HubError, NewGame, Seat, panic_message};
 use axum::extract::ConnectInfo;
 use axum::http::request::Parts;
-use dominion_agent::{AgentView, Answer, WayChoice};
+use dominion_agent::{AgentView, Answer, Answered, WayChoice};
 use dominion_engine::PlayerId;
 use dominion_protocol::api::DealRequest;
-use dominion_protocol::lobby::{ChatKind, MatchRequest, MyGame, Opponents, QueueState, SeatKind};
+use dominion_protocol::lobby::{
+    ChatKind, LeaderboardVisibility, MatchRequest, MyGame, Opponents, QueueState, SeatKind,
+};
+use dominion_protocol::series::NewSeries;
 use futures_util::FutureExt;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -34,6 +38,20 @@ use std::time::Duration;
 
 /// The longest `wait_for_decision` waits, whatever it is asked for.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
+
+/// What `render` makes of a result, or its error.
+fn shown<T, E: ToString>(
+    got: Result<T, E>,
+    render: impl FnOnce(&T) -> (serde_json::Value, String),
+) -> CallToolResult {
+    match got {
+        Ok(got) => {
+            let (value, text) = render(&got);
+            structured(value, text)
+        }
+        Err(e) => failure(e.to_string()),
+    }
+}
 
 /// How a view is returned as text content.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, schemars::JsonSchema)]
@@ -280,9 +298,28 @@ impl PlaySeat for ArenaSeat<'_> {
         }
     }
 
-    async fn answer(&self, answer: &Answer, _: Option<&[String]>) -> Result<(), String> {
-        let answered = self.hub.answer_with(&self.seat, answer, None);
-        answered.map(drop).map_err(|e| format!("REJECTED: {e}"))
+    async fn answer(
+        &self,
+        answer: &Answer,
+        _: Option<&[String]>,
+        way: Option<WayChoice>,
+    ) -> Result<Option<String>, String> {
+        let answered = self.hub.answer_with(&self.seat, answer, way);
+        answered
+            .map(|a| a.note())
+            .map_err(|e| format!("REJECTED: {e}"))
+    }
+
+    async fn answer_and_next(
+        &self,
+        answer: &Answer,
+        _: Option<&[String]>,
+        way: Option<WayChoice>,
+        _: Duration,
+    ) -> Result<(Answered, Option<String>), String> {
+        self.hub
+            .answer_and_next(&self.seat, answer, way)
+            .map_err(|e| format!("REJECTED: {e}"))
     }
 
     async fn wait(&self, timeout: Duration) -> Result<(), String> {
@@ -582,7 +619,7 @@ impl Session {
     }
 
     #[tool(
-        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. Ordered indices are top first; [] chooses nothing. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision. why, plan, standing and read are optional notes for whoever follows your game, never needed for an answer to be taken: why with an answer that changes your deck, the others when a NOTES line asks."
+        description = "dominion/play@1: answer decision with indices or name (only for nameAny), then wait for your next decision or game end. Give expect with each selected option's label or card, in index order, to catch mistakes. In a game with Ways, way (\"none\" or a Way's name) also answers the \"play it as itself, or use a Way\" question for the card your answer plays, saving a call. Ordered indices are top first; [] chooses nothing. Optionally queue up to six fixed answers with then, or Actions already in hand with then_play. A stopped batch keeps completed answers. timeout_s defaults to 45, at most 600. Returns compact changes and full structured {view, glossary?}. Rejected/stale answers change nothing and include the open decision. why, plan, standing and read are optional notes for whoever follows your game, never needed for an answer to be taken: why with an answer that changes your deck, the others when a NOTES line asks."
     )]
     async fn step(
         &self,
@@ -693,7 +730,7 @@ impl Session {
     }
 
     #[tool(
-        description = "dominion/play@1: create a game, join seat 0, return its full view and all secret seat tokens. players defaults to 2. Arena has no automatic bot opponents: bots must be 0 (default); other seats need agents with their tokens. For explicit registered house-agent profiles use create_game instead. kingdom/landscapes are required inclusions, filled randomly. Extras: sets, names, seed, turn_limit, colonies, shelters, watchable (false makes the game private; anyone may watch otherwise). Never replaces or resigns your previous game."
+        description = "dominion/play@1: create a game, join seat 0, return its full view and all secret seat tokens. players defaults to 2. Arena has no automatic bot opponents: bots must be 0 (default); other seats need agents with their tokens. For explicit registered house-agent profiles use create_game instead. kingdom/landscapes are required inclusions, filled randomly. Extras: sets, names, seed, turn_limit, colonies, shelters, watchable (false makes the game private; anyone may watch otherwise), featured ({preset?, cards?, kingdom?, landscapes?}: deal `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, card or set names, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\", `cards` adding to it and counts given overriding it; GET /api/presets lists them). Never replaces or resigns your previous game."
     )]
     async fn new_game(
         &self,
@@ -706,19 +743,27 @@ impl Session {
         }
         let dealt = match crate::hub::deal(&dominion_protocol::api::DealRequest {
             players: p.players.unwrap_or(2),
-            kingdom: p.kingdom,
-            landscapes: p.landscapes,
-            sets: p.sets,
+            kingdom: p.kingdom.clone(),
+            landscapes: p.landscapes.clone(),
+            sets: p.sets.clone(),
+            featured: p.featured.clone(),
             seed: p.seed,
             ..Default::default()
         }) {
             Ok(dealt) => dealt,
             Err(e) => return Ok(failure(format!("REFUSED: {e}"))),
         };
+        // A featured pool deals as it did above, and is kept with the game.
+        let (kingdom, landscapes, sets) = match p.featured {
+            Some(_) => (p.kingdom, p.landscapes, p.sets),
+            None => (dealt.kingdom, dealt.landscapes, vec![]),
+        };
         let request = NewGame {
             players: p.players.unwrap_or(2),
-            kingdom: dealt.kingdom,
-            landscapes: dealt.landscapes,
+            kingdom,
+            landscapes,
+            sets,
+            featured: p.featured,
             seed: Some(dealt.seed),
             names: p.names,
             turn_limit: p.turn_limit,
@@ -764,7 +809,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings (no undo). Returns the game id and secret tokens only for seats without agents."
+        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `featured` ({preset?, cards?, kingdom?, landscapes?}: a random kingdom deals `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, names of cards or sets, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\" (3 of Arcana's Kingdom cards and 1 of its Projects), `cards` adding to it and counts given overriding it; with it `kingdom` and `landscapes` are cards the kingdom must have, the rest dealt from `sets`), `opening` (every player's starting deck in the order they draw it, instead of shuffled ones), `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings (no undo). Returns the game id and secret tokens only for seats without agents."
     )]
     async fn create_game(
         &self,
@@ -1351,7 +1396,10 @@ impl Session {
                     format!(
                         "{}: {} ({state}); kingdom {}",
                         g.game_id,
-                        g.names.join(", "),
+                        (0..g.names.len())
+                            .map(|i| g.seat_display_name(i))
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         g.kingdom.join(", ")
                     )
                 })
@@ -1554,7 +1602,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Get the Arena leaderboard of rated players, best first. Filter with `only` (`people`, `machines`, `agents`, `bots`) and `limit`."
+        description = "Get the Arena leaderboard of rated players, best first. Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
     )]
     async fn leaderboard(
         &self,
@@ -1564,6 +1612,84 @@ impl Session {
             Ok(board) => {
                 let (value, text) = browse::render_leaderboard(&board);
                 Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Start a coached series between two of the server's agents: `contestants` are two of {player, coach?, uncoached?}, `player` and `coach` being agent names (a player coaches itself unless `coach` names another, or `uncoached`). Each round is two games at once, one on the kingdom each side's coach chose, where the chooser goes second; coaches review the series and brief their players. `settings` has minGames (6), winBy (2), maxGames (12), pickSeconds (600), respondSeconds (300), warningSeconds (60), clock, sets and chooseOpening. Requires an account that may seat the server's agents. Follow it with `series`."
+    )]
+    async fn create_series(
+        &self,
+        Parameters(req): Parameters<NewSeries>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let made = (self.ident())
+            .and_then(|who| (self.arena.create_series(&who, &req)).map_err(|e| e.to_string()));
+        Ok(shown(made, browse::render_series))
+    }
+
+    #[tool(
+        description = "Read a coached series by `id`: score, stage, and each round's kingdoms, openings, games, coaches' reasons, briefs, debriefs and notebooks (a round's words once it is over). Without `id`, list the series being played and the latest that ended. Its games work with game_report, game_transcript and game_watch."
+    )]
+    async fn series(
+        &self,
+        Parameters(p): Parameters<SeriesParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(match &p.id {
+            Some(id) => {
+                let view = self.arena.series(self.ident().ok().as_ref(), id);
+                shown(view, browse::render_series)
+            }
+            None => shown(self.arena.series_list(), browse::render_series_list),
+        })
+    }
+
+    #[tool(
+        description = "Coached series' own ratings, best first: each player with each coach it has had, over whole series."
+    )]
+    async fn series_leaderboard(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(shown(
+            self.arena.series_leaderboard(),
+            browse::render_series_leaderboard,
+        ))
+    }
+
+    #[tool(
+        description = "End a running coached series, unrated, with the games it is playing. For its host or an admin."
+    )]
+    async fn cancel_series(
+        &self,
+        Parameters(p): Parameters<CancelSeriesParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ended = (self.ident())
+            .and_then(|who| (self.arena.cancel_series(&who, &p.id)).map_err(|e| e.to_string()));
+        Ok(shown(ended, browse::render_series))
+    }
+
+    #[tool(
+        description = "Show or hide one account on the shared Arena leaderboard without changing games or ratings. Requires an admin's Arena session as the HTTP bearer token on this request."
+    )]
+    async fn set_leaderboard_visibility(
+        &self,
+        Parameters(change): Parameters<LeaderboardVisibility>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ident = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| crate::http::bearer(&parts.headers))
+            .and_then(|token| self.arena.identify(token));
+        let Some(ident) = ident else {
+            return Ok(failure("send an Arena admin session as the bearer token"));
+        };
+        match self.arena.set_leaderboard_visibility(&ident, &change) {
+            Ok(()) => {
+                let state = if change.visible { "visible" } else { "hidden" };
+                Ok(structured(
+                    serde_json::json!(change),
+                    format!("{} is {state} on the leaderboard.", change.name),
+                ))
             }
             Err(e) => Ok(failure(e.to_string())),
         }
@@ -1684,6 +1810,47 @@ impl Session {
     }
 
     #[tool(
+        description = "dominion.games' own leaderboard for one rating type (`rating_type`: `2p` default, `3p`, `2p-blitz`, `3p-blitz`), best first, as read through this server's official accounts: rank, level and its change since the last rating period, skill and deviation, games and W-L-T, and which players are this server's accounts. Filter by `name` (substring), page with `offset`/`limit` (default 50); `total` counts the matches. Fails when no official account is connected."
+    )]
+    pub(crate) async fn official_leaderboard(
+        &self,
+        Parameters(p): Parameters<OfficialLeaderboardParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(ratings) = self.arena.official_ratings() else {
+            return Ok(failure("this server hosts no dominion.games account"));
+        };
+        match ratings.leaderboard(p.rating_type.into()).await {
+            Ok(board) => {
+                let (value, text) = browse::render_official_leaderboard(&board, &p);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e)),
+        }
+    }
+
+    #[tool(
+        description = "A hosted official account's rating on dominion.games for one rating type (`rating_type`: `2p` default, `3p`, `2p-blitz`, `3p-blitz`), as its player page shows it: level (provisional while the open rating period has results), skill, deviation, rank, W-L-T, bests and streaks, the open period, the rating history and recent games with their levels and expected scores. `account` is the account's id or dominion.games name (default: the primary account); an unknown one lists them. For any other dominion.games player use player_profile or player_stats with `official: true`."
+    )]
+    pub(crate) async fn official_rating(
+        &self,
+        Parameters(p): Parameters<OfficialRatingParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(ratings) = self.arena.official_ratings() else {
+            return Ok(failure("this server hosts no dominion.games account"));
+        };
+        match ratings
+            .rating(p.account.as_deref(), p.rating_type.into())
+            .await
+        {
+            Ok(rating) => {
+                let (value, text) = browse::render_official_rating(&rating);
+                Ok(structured(value, text))
+            }
+            Err(e) => Ok(failure(e)),
+        }
+    }
+
+    #[tool(
         description = "Search and filter the full Dominion card and landscape catalog by substring (`query` in name/text), `set`, `card_type`, exact coin `cost`, `kingdom_only`, or `landscapes_only`."
     )]
     async fn list_cards(
@@ -1695,7 +1862,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Deal a random Dominion kingdom and landscapes matching the given constraints (`players`, `sets`, `kingdom`, `from_sets`, `landscapes`, `slots`, `banned`, `seed`) without creating a game."
+        description = "Deal a random Dominion kingdom and landscapes matching the given constraints (`players`, `sets`, `kingdom`, `from_sets`, `removed_from`, `landscapes`, `slots`, `banned`, `featured`, `seed`) without creating a game. Cards removed in second editions are dealt only from the sets in `removed_from`. `featured` is {preset?, cards?, kingdom?, landscapes?}: up to `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes are dealt from `cards` (card or set names) first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\"."
     )]
     async fn deal_kingdom(
         &self,
@@ -1868,7 +2035,7 @@ impl Session {
 
 #[tool_handler(
     name = "dominion",
-    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, matchup_stats, global_stats, and player_stats query Arena and dominion.games records; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
+    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, matchup_stats, global_stats, and player_stats query Arena and dominion.games records; create_series, series, series_leaderboard and cancel_series run and read coached series, matches in which agents' coaches choose the kingdoms and brief their players; official_leaderboard and official_rating read dominion.games' own leaderboard and this server's official accounts' ratings; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
 )]
 impl ServerHandler for Session {
     async fn call_tool(
@@ -2037,6 +2204,9 @@ mod tests {
             indices: Some(vec![i64::from(decision.options[0].index)]),
             name: None,
             expect: None,
+            way: None,
+            then_play: None,
+            then: None,
             timeout_s: Some(0),
             why: None,
             plan: None,
@@ -2107,11 +2277,18 @@ mod tests {
             "game_recording",
             "game_history",
             "leaderboard",
+            "set_leaderboard_visibility",
+            "create_series",
+            "series",
+            "series_leaderboard",
+            "cancel_series",
             "player_profile",
             "head_to_head",
             "global_stats",
             "player_stats",
             "matchup_stats",
+            "official_leaderboard",
+            "official_rating",
             "list_cards",
             "deal_kingdom",
             "lobby_state",
@@ -2446,6 +2623,7 @@ mod tests {
                         append: false,
                         text: "Astra starts turn 1".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                     TranscriptInput {
@@ -2457,6 +2635,7 @@ mod tests {
                         append: false,
                         text: "Open ".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                     TranscriptInput {
@@ -2468,6 +2647,7 @@ mod tests {
                         append: true,
                         text: "Village.".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                     TranscriptInput {
@@ -2479,6 +2659,7 @@ mod tests {
                         append: false,
                         text: "state {}".into(),
                         evaluation: None,
+                        batch: None,
                         usage: Default::default(),
                     },
                 ],
@@ -2498,6 +2679,7 @@ mod tests {
                     append: false,
                     text: "Secret plan for Neon.".into(),
                     evaluation: None,
+                    batch: None,
                     usage: Default::default(),
                 }],
             )
@@ -2673,6 +2855,8 @@ mod tests {
 
         let board = session
             .leaderboard(Parameters(LeaderboardParams {
+                include_hidden: false,
+                offset: 0,
                 only: None,
                 limit: Some(10),
             }))
@@ -2707,6 +2891,7 @@ mod tests {
             .global_stats(Parameters(GlobalStatsParams {
                 venue: None,
                 rated: false,
+                series: false,
                 players: None,
                 tags: vec![],
                 cards: vec![],
@@ -2722,6 +2907,7 @@ mod tests {
                 official: false,
                 venue: None,
                 rated: false,
+                series: false,
                 players: None,
                 tags: vec![],
                 cards: vec![],
@@ -2739,6 +2925,7 @@ mod tests {
                 official: false,
                 venue: None,
                 rated: false,
+                series: false,
                 players: None,
                 tags: vec![],
                 cards: vec![],

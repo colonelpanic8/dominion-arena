@@ -282,7 +282,7 @@ pub fn use_forfeit() -> Option<(meta::Forfeit, String)> {
             here => (here as i64 + st.server_ahead).max(1) as u64,
         };
         let f = meta::forfeit(&st.meta, st.deciding, view.seat, server_now)?;
-        let names = logfmt::names(view);
+        let names = logfmt::shown_names(view, &st.meta);
         let name = names.get(usize::from(f.seat)).cloned().unwrap_or_default();
         let text = f.text(&name);
         Some((f, text))
@@ -651,7 +651,7 @@ pub fn waiting_for(g: &GameSummary, held: &[HeldSeat]) -> Option<(u8, String)> {
     if joined || held.iter().any(|h| h.seat == d) {
         return None;
     }
-    Some((d, g.names.get(usize::from(d)).cloned().unwrap_or_default()))
+    Some((d, g.seat_display_name(usize::from(d))))
 }
 
 pub use replay::ReplayPage;
@@ -1008,13 +1008,13 @@ pub fn GamePage(id: String) -> Element {
     let played = held.len() + models_held.len();
     let current = (seat().map(|s| s.seat)).or(playing_model());
     let player_names = match summary.read().as_ref() {
-        Some(g) => g.names.clone(),
-        None => state
-            .read()
-            .view
-            .as_ref()
-            .map(logfmt::names)
-            .unwrap_or_default(),
+        Some(g) => (0..g.names.len()).map(|i| g.seat_display_name(i)).collect(),
+        None => {
+            let st = state.read();
+            (st.view.as_ref())
+                .map(|v| logfmt::shown_names(v, &st.meta))
+                .unwrap_or_default()
+        }
     };
     let mut paste = use_signal(String::new);
     let table_on = use_signal(table::table_mode);

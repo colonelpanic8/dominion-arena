@@ -1189,7 +1189,13 @@ fn the_black_market_deck_is_a_face_down_non_supply_pile_of_its_own_card() {
     let catalog = catalog();
     let mut kingdom = KINGDOM.to_vec();
     kingdom[0] = Card::BlackMarket;
-    let game = Game::new(GameConfig::new(2, kingdom, 42)).unwrap();
+    let mut config = GameConfig::new(2, kingdom, 42);
+    // Keep the random Black Market deck to cards the pinned client knows.
+    config.setup_choices.insert(
+        Card::BlackMarket,
+        vec![Card::Moat, Card::Militia, Card::Witch],
+    );
+    let game = Game::new(config).unwrap();
     let deck = game
         .view(PlayerId(0))
         .piles()
@@ -1489,6 +1495,17 @@ fn random_games_project_the_table_state_for_every_waiting_seat() {
         for seed in 0..4 {
             let mut config = GameConfig::new(2, kingdom_with(cards), 500 + seed);
             config.landscapes.extend_from_slice(landscapes);
+            // What they set aside at random could be a card the pinned client lacks.
+            if cards.contains(&Card::Riverboat) {
+                config
+                    .setup_choices
+                    .insert(Card::Riverboat, vec![Card::Witch]);
+            }
+            if landscapes.contains(&Card::WayOfTheMouse) {
+                config
+                    .setup_choices
+                    .insert(Card::WayOfTheMouse, vec![Card::Moat]);
+            }
             let favoured = cards[seed as usize % cards.len()];
             let mut game = deal(Game::new(config).unwrap(), favoured);
             let mut rng = Rng(seed * 31 + n as u64);

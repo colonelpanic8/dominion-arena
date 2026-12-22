@@ -11,7 +11,7 @@ use crate::openai::user_message;
 use crate::runner::AgentSpec;
 use crate::runner::aside::Fork;
 use crate::runner::direct::{
-    CANCELLED, DEFAULT_KEEP_RESULTS, Direct, Next, Output, direct_instructions,
+    CANCELLED, Conversation, DEFAULT_KEEP_RESULTS, Direct, Next, Output, effort,
     read_body_cancellable,
 };
 use crate::runner::provider::{PlayerOpening, Seat};
@@ -402,8 +402,21 @@ pub(crate) async fn play_player(
     archive: &mut Archive,
     opening: PlayerOpening,
 ) -> Result<Result<String, String>, String> {
+    let (instructions, first, direct) = Direct::open(seat, opening)?;
+    converse(seat.spec, instructions, &first, direct, archive).await
+}
+
+/// Has `spec`'s model work at `at`, from its `first` message until it is done: its last
+/// words.
+pub(crate) async fn converse(
+    spec: &AgentSpec,
+    instructions: String,
+    first: &str,
+    at: impl Conversation,
+    archive: &mut Archive,
+) -> Result<Result<String, String>, String> {
     let mut tally = Tally::default();
-    let played = converse(seat, archive, opening, &mut tally).await;
+    let played = exchange(spec, instructions, first, at, archive, &mut tally).await;
     tally.finish(archive, played)
 }
 
@@ -411,23 +424,14 @@ pub(crate) fn tool_call(item: &Value) -> (&str, Value) {
     (item["name"].as_str().unwrap_or(""), item["input"].clone())
 }
 
-async fn converse(
-    seat: &Seat<'_>,
+async fn exchange(
+    spec: &AgentSpec,
+    instructions: String,
+    first: &str,
+    mut at: impl Conversation,
     archive: &mut Archive,
-    opening: PlayerOpening,
     tally: &mut Tally,
 ) -> Result<Result<String, String>, String> {
-    let (client, spec, sandbox, job) = (seat.client.as_ref(), seat.spec, seat.sandbox, seat.job);
-    let PlayerOpening {
-        message: first,
-        guidance,
-        clocked,
-        advice,
-        seen_prompts,
-    } = opening;
-    let playbook = sandbox.playbook.as_deref();
-    let mut instructions = direct_instructions(playbook, clocked)?;
-    instructions.push_str(&guidance);
     let session = Session::new(spec)?;
     let model = spec
         .model
@@ -435,17 +439,15 @@ async fn converse(
         .ok_or("an anthropic agent needs a model")?;
     archive.record("direct_instructions", json!({"instructions": instructions}))?;
     let mut messages = vec![];
-    say(archive, &mut messages, &first)?;
+    say(archive, &mut messages, first)?;
     let system =
         json!([{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]);
-    let mut direct = Direct::new(client, job, sandbox, advice, seen_prompts);
-    let tools: Vec<_> = direct.tools().iter().map(messages_tool).collect();
+    let tools: Vec<_> = at.tools().iter().map(messages_tool).collect();
     let context = context_management(
         spec.context_results.unwrap_or(DEFAULT_KEEP_RESULTS),
         spec.context_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS),
     );
     let mut cleared = 0;
-    let mut steer_rx = seat.asides.prompts();
     loop {
         let mut body = json!({
             "model": model,
@@ -459,7 +461,7 @@ async fn converse(
             "context_management": context,
             "messages": messages,
         });
-        if let Some(effort) = &spec.effort {
+        if let Some(effort) = effort(spec, &at) {
             body["output_config"] = json!({"effort": effort});
         }
         if spec.speed() == InferenceSpeed::Fast {
@@ -470,13 +472,13 @@ async fn converse(
             json!({"model": model, "items": messages.len(), "speed": body.get("speed")}),
         )?;
         let body = std::sync::Arc::new(body);
-        seat.asides.keep(Fork::Anthropic(body.clone()));
+        at.keep(Fork::Anthropic(body.clone()));
         let cancel = CancellationToken::new();
         let reply = tokio::select! {
             biased;
-            state = crate::runner::aside::wait_for_prompt(&mut steer_rx, direct.seen_prompts), if !direct.over => {
+            () = at.interrupted() => {
                 cancel.cancel();
-                if let Some(text) = direct.steer(archive,&state)? {
+                if let Some(text) = at.news(archive)? {
                     say(archive, &mut messages, &text)?;
                 }
                 continue;
@@ -552,7 +554,7 @@ async fn converse(
             _ => {}
         }
         if calls.is_empty() {
-            match direct.no_calls(archive, said).await? {
+            match at.no_calls(archive, said).await? {
                 Next::Message(text) => {
                     say(archive, &mut messages, &text)?;
                 }
@@ -563,7 +565,7 @@ async fn converse(
         let mut results = vec![];
         for block in calls {
             let (name, args) = tool_call(&block);
-            let output = match direct.dispatch(archive, name, args).await? {
+            let output = match at.dispatch(archive, name, args).await? {
                 Output::Closed => return Ok(Ok(String::new())),
                 Output::Game(text) | Output::Other(text) => text,
             };
@@ -576,7 +578,7 @@ async fn converse(
             );
         }
         messages.push(json!({"role": "user", "content": results}));
-        if let Some(text) = direct.steer(archive, &steer_rx.borrow())? {
+        if let Some(text) = at.news(archive)? {
             say(archive, &mut messages, &text)?;
         }
     }
