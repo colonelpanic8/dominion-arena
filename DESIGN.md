@@ -85,6 +85,9 @@ views within a panel. A fieldset accepts them in `after_title`. The Tables list 
 its open layout. Lists share `.lb-list-head`, `.lb-list` and `.lb-caption`.
 Use [Face and SeatIcon](crates/dominion-web/src/lobby/who.rs) for player identity.
 Use `who::caption`, `who::agent_title` and `effort_title` for agent labels.
+Use [Lean](crates/dominion-web/src/lobby/assessments.rs) where a model's view of its own
+game sits beside its name: right of the notch it thinks it is ahead, left of it behind.
+Its colours are the `.standing-*` classes, as on the transcript's chart.
 Pair a status `.dot` with words. Give controls a visible focus state and expose
 the selected state to assistive technology.
 

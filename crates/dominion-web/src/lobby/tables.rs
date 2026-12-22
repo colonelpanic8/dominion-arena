@@ -2,8 +2,10 @@
 //! Join where a seat is open), then the running games played without one, with Play for a
 //! seat held here and Watch where watching is allowed. Finished games are History's.
 //! A running game's seats show whose turn it is and, where anyone may watch it, each
-//! seat's VP, and while its seats are hovered, the cards each one owns side by side.
+//! seat's VP and how the model playing it judges its game, and while its seats are hovered,
+//! the cards each one owns side by side beside what the models say.
 
+use super::assessments::{Lean, Outlook, latest};
 use super::home::TableStarter;
 use super::rules::TableStatus;
 use super::store;
@@ -20,8 +22,9 @@ use dioxus::prelude::*;
 use dominion_protocol::api::{GameSummary, Progress};
 use dominion_protocol::lobby::{
     HouseModel, Lobby, PlayedBy, SeatAgent, SeatKind, Source, TableSpec, UserKind, UserRef,
-    house_choice,
+    house_choice, official_game_id,
 };
+use dominion_protocol::transcript::{Assessments, SeatAssessments};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -380,6 +383,16 @@ impl Line {
             None => (self.table.clone().or(self.game.clone())).unwrap_or_default(),
         }
     }
+
+    /// What the models at its seats have said of its game.
+    pub fn assessments(&self, all: &Assessments) -> Vec<SeatAssessments> {
+        let said = match (&self.official, &self.game) {
+            (Some(_), Some(game)) => all.get(&official_game_id(game)),
+            (None, Some(game)) => all.get(game),
+            (_, None) => None,
+        };
+        said.cloned().unwrap_or_default()
+    }
 }
 
 /// A running game's seats: each one's account, agent or token.
@@ -610,10 +623,17 @@ pub fn TablesTab() -> Element {
     let toast = use_toast();
     let nav = navigator();
     let mut games = use_signal(|| None::<Result<Vec<GameSummary>, String>>);
+    let mut assessments = use_signal(Assessments::default);
     let load = move || async move {
         let listed = api::running_games().await.map_err(|e| e.to_string());
         if *games.peek() != Some(listed.clone()) {
             games.set(Some(listed));
+        }
+        // The list stands without them.
+        if let Ok(said) = api::assessments().await
+            && *assessments.peek() != said
+        {
+            assessments.set(said);
         }
     };
     use_future(move || async move {
@@ -771,7 +791,9 @@ pub fn TablesTab() -> Element {
                             let (table, game, action) = (l.table.clone(), l.game.clone(), l.action);
                             let official = l.official.clone();
                             let turn = l.progress.as_ref().map(turn_text);
-                            let peekable = l.progress.as_ref().is_some_and(|p| !p.seats.is_empty());
+                            let said = l.assessments(&assessments.read());
+                            let peekable = !said.is_empty()
+                                || l.progress.as_ref().is_some_and(|p| !p.seats.is_empty());
                             let line = key.clone();
                             rsx! {
                                 div {
@@ -797,6 +819,8 @@ pub fn TablesTab() -> Element {
                                                 host: l.host.is_some() && seat.name() == l.host.as_deref(),
                                                 progress: l.progress.clone(),
                                                 deciding: l.deciding,
+                                                said: said.iter().find(|a| a.seat == s as u8).cloned(),
+                                                peekable,
                                             }
                                         }
                                     }
@@ -843,7 +867,7 @@ pub fn TablesTab() -> Element {
                 }
                 if let Some((line, at)) = peek() {
                     if let Some(l) = peeked.iter().find(|l| l.key() == line) {
-                        GamePeek { line: l.clone(), at }
+                        GamePeek { line: l.clone(), said: l.assessments(&assessments.read()), at }
                     }
                 }
             }
@@ -887,7 +911,7 @@ fn SeatFace(seat: Seat) -> Element {
     rsx! { Face { user: seat.user.clone(), played_by, size: "var(--seat-face)" } }
 }
 
-/// seat's turn.
+/// A seat of a line; `peekable`: hovering it shows the game, so it needs no tooltip.
 #[component]
 fn SeatChip(
     seat: Seat,
@@ -895,6 +919,8 @@ fn SeatChip(
     host: bool,
     progress: Option<Progress>,
     deciding: Option<u8>,
+    said: Option<SeatAssessments>,
+    peekable: bool,
 ) -> Element {
     let turn = progress.as_ref().is_some_and(|p| p.player == index);
     let waits = progress.is_some() && deciding == Some(index) && !turn;
@@ -916,15 +942,20 @@ fn SeatChip(
         title.push_str(" — deciding");
     }
     let name = seat.display_name().unwrap_or_default();
-    let has_cards = known.is_some();
+    let judged = said.as_ref().and_then(latest);
     rsx! {
         div {
             class,
-            title: if has_cards { String::new() } else { title.clone() },
+            title: if peekable { String::new() } else { title.clone() },
             "data-seat": "{index}",
             SeatFace { seat: seat.clone() }
             if !name.is_empty() {
-                span { class: "lb-tseat-name", "{name}" }
+                span { class: "lb-tseat-who",
+                    span { class: "lb-tseat-name", "{name}" }
+                    if let Some((standing, turn)) = judged {
+                        Lean { standing, turn }
+                    }
+                }
             }
             if host {
                 span { class: "lb-tseat-host", title: "Host" }
@@ -936,58 +967,94 @@ fn SeatChip(
     }
 }
 
-/// The cards each seat owns, side by side beside the pointer, as of the latest listing.
+/// The widths of the popup's two parts, in its --vh: a card column with a column per seat,
+/// and what the models say.
+const CARD_COLUMN: f64 = 16.0;
+const SEAT_COLUMN: f64 = 15.0;
+const OUTLOOK: f64 = 42.0;
+
+/// The cards each seat owns, side by side, and what the models say of their games, beside
+/// the pointer, as of the latest listing.
 #[component]
-fn GamePeek(line: Line, at: (f64, f64)) -> Element {
+fn GamePeek(line: Line, said: Vec<SeatAssessments>, at: (f64, f64)) -> Element {
     let cards = use_cards();
-    let Some(p) = line.progress.as_ref() else {
-        return rsx! {};
-    };
-    let owned: Vec<Vec<(&str, u32)>> = p
-        .seats
+    let known = (line.progress.as_ref())
+        .map(|p| p.seats.as_slice())
+        .unwrap_or_default();
+    let owned: Vec<Vec<(&str, u32)>> = known
         .iter()
         .map(|s| s.owned.iter().map(|(c, &n)| (c.as_str(), n)).collect())
         .collect();
     let rows = side_by_side(&owned, &cards);
-    let columns: Vec<CountsColumn> = p
-        .seats
+    let names: Vec<String> = (line.seats.iter())
+        .map(|s| s.display_name().unwrap_or_default())
+        .collect();
+    let columns: Vec<CountsColumn> = known
         .iter()
         .enumerate()
         .map(|(i, known)| {
-            let who = line.seats.get(i);
-            let name = who.and_then(Seat::display_name).unwrap_or_default();
+            let name = names.get(i).cloned().unwrap_or_default();
             let cards: u32 = known.owned.values().sum();
             CountsColumn {
                 seat: i as u8,
-                note: who.and_then(|w| plays(w, &name)),
+                note: line.seats.get(i).and_then(|w| plays(w, &name)),
                 sub: format!("{} VP · {cards} cards", known.vp),
                 name,
                 cards,
             }
         })
         .collect();
-    let turn = columns
-        .get(p.player as usize)
-        .map(|c| format!("{}'s turn · {}", c.name, turn_text(p)));
+    let turn = (line.progress.as_ref()).and_then(|p| {
+        let name = names.get(p.player as usize)?;
+        Some(format!("{name}'s turn · {}", turn_text(p)))
+    });
     let (vw, vh) = platform::viewport();
-    let n = columns.len() + usize::from(columns.len() == 2);
-    // In the popup's --vh: its card column, a column per seat and the padding.
     let unit = vh * 0.01;
-    let width = (unit * (19.0 + 15.0 * n as f64)).min(vw - 8.0);
-    let height = unit * (12.0 + 3.6 * rows.len() as f64);
+    // Each part's size in --vh, without the popup's padding.
+    let counts = (!columns.is_empty()).then(|| {
+        let n = columns.len() + usize::from(columns.len() == 2);
+        (
+            CARD_COLUMN + SEAT_COLUMN * n as f64,
+            9.0 + 3.6 * rows.len() as f64,
+        )
+    });
+    let outlook = (!said.is_empty()).then(|| {
+        let lines: usize = said.iter().map(|s| 3 + (s.read.len() / 46).min(8)).sum();
+        (OUTLOOK, 20.0 + 2.2 * lines as f64)
+    });
+    let parts = || counts.iter().chain(&outlook);
+    let stacked = unit * (3.0 + parts().map(|p| p.0).sum::<f64>()) > vw - 8.0;
+    let (width, height) = parts().fold((0.0_f64, 0.0_f64), |(w, h), p| match stacked {
+        true => (w.max(p.0), h + p.1),
+        false => (w + p.0, h.max(p.1)),
+    });
+    let width = (unit * (width + 3.0)).min(vw - 8.0);
+    let height = unit * (height + 3.0);
     let (x, y) = at;
-    let left = if x + 16.0 + width > vw {
-        (x - 16.0 - width).max(4.0)
-    } else {
+    let left = if x + 16.0 + width <= vw {
         x + 16.0
+    } else if x - 16.0 - width >= 4.0 {
+        x - 16.0 - width
+    } else {
+        vw - width - 4.0
     };
     let top = (y - height / 2.0).clamp(4.0, (vh - height - 4.0).max(4.0));
     rsx! {
-        div { class: "lb-deck-peek", style: "left: {left}px; top: {top}px; width: {width}px;",
-            if let Some(turn) = turn {
-                div { class: "lb-deck-peek-what", "{turn}" }
+        div {
+            class: "lb-deck-peek",
+            class: if stacked { "stacked" },
+            style: "left: {left}px; top: {top}px; width: {width}px;",
+            if !columns.is_empty() {
+                section { class: "lb-deck-peek-cards",
+                    if let Some(turn) = turn {
+                        div { class: "lb-deck-peek-what", "{turn}" }
+                    }
+                    CardCounts { columns, rows, sort: DecksSort::default() }
+                }
             }
-            CardCounts { columns, rows, sort: DecksSort::default() }
+            if !said.is_empty() {
+                Outlook { said, names, turn: line.progress.as_ref().map(|p| p.turn) }
+            }
         }
     }
 }

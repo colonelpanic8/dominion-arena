@@ -2094,6 +2094,18 @@ impl Hub {
         summaries
     }
 
+    /// The ids of the games still running that anyone may watch.
+    pub fn running_watchable(&self) -> Vec<String> {
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
+        (games.iter())
+            .filter_map(|g| {
+                let t = lock(&g.table);
+                let shown = !t.is_over() && t.watchable() && lock(&g.meta).watchable;
+                shown.then(|| t.id().to_string())
+            })
+            .collect()
+    }
+
     /// The brief `seat`'s player is shown on joining: none for a server agent's seat,
     /// which gets its brief from the runner.
     pub fn brief(&self, seat: &Seat) -> Option<String> {

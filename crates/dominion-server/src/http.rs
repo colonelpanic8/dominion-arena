@@ -102,6 +102,7 @@ pub fn router(
         .route("/settings/banned-cards", put(set_banned_cards))
         .route("/settings/allowed-cards", put(set_allowed_cards))
         .route("/games", get(list).post(create))
+        .route("/assessments", get(assessments))
         .route("/deal", post(deal))
         .route("/seat", get(seat))
         .route("/games/{id}/model", get(model_seats).post(model_action))
@@ -1339,6 +1340,10 @@ async fn transcript(
     };
     api.price(&mut page, usage && !notes).await;
     Ok(axum::Json(page))
+}
+
+async fn assessments(State(api): State<Api>) -> Json<dominion_protocol::transcript::Assessments> {
+    Ok(axum::Json(blocking(move || api.arena.assessments()).await?))
 }
 
 async fn publish_transcript(
