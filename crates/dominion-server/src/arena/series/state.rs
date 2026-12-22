@@ -32,6 +32,16 @@ pub(super) struct Contender {
     pub seat_name: String,
     #[serde(default)]
     pub notebook: String,
+    /// The kingdom its coach has ready for its next pick, whose draft it becomes.
+    #[serde(default)]
+    pub plan: Option<Plan>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Plan {
+    /// Becomes the slot's, so that it is set up as the coach was shown.
+    pub seed: u64,
+    pub pick: Pick,
 }
 
 /// A coach's part of the stage under way.
@@ -128,6 +138,9 @@ pub(super) struct Round {
     /// Each side's notebook when its coaches were done.
     #[serde(default)]
     pub notebooks: Option<[String; 2]>,
+    /// When its games began (milliseconds since the Unix epoch); 0 before that.
+    #[serde(default)]
+    pub played: u64,
 }
 
 impl Round {
@@ -172,14 +185,21 @@ impl Series {
 
     /// Starts the next round: its coaches choose their kingdoms.
     pub fn begin_round(&mut self, seeds: [u64; 2], tokens: [String; 2], now: u64) {
-        let slots = seeds.map(|seed| Slot {
+        let mut slots = seeds.map(|seed| Slot {
             seed,
             ..Slot::default()
         });
+        for (slot, side) in slots.iter_mut().zip(&mut self.sides) {
+            if let Some(plan) = side.plan.take() {
+                slot.seed = plan.seed;
+                slot.draft = Some(plan.pick);
+            }
+        }
         self.rounds.push(Round {
             began: now,
             slots,
             notebooks: None,
+            played: 0,
         });
         self.stage = SeriesStage::Pick;
         self.begin_turns(self.pick_seconds(), tokens, now);
@@ -216,6 +236,16 @@ impl Series {
         matches!(self.stage, SeriesStage::Pick | SeriesStage::Respond)
     }
 
+    /// Another round may follow the one under way.
+    pub fn may_go_on(&self) -> bool {
+        (self.rounds.len() as u32) * 2 < self.settings.max_games
+    }
+
+    /// How many of the round's games are over, their debriefs in.
+    pub fn settled(&self) -> usize {
+        self.round().slots.iter().filter(|s| s.settled).count()
+    }
+
     /// Gives a coach out of time its one warning. Whether it had it already, so that what
     /// it has must do.
     pub fn out_of_time(&mut self, side: Side, now: u64) -> bool {
@@ -244,6 +274,16 @@ impl Series {
             .iter()
             .filter(|s| s.playing && !s.settled)
             .filter_map(|s| s.games.last().cloned())
+    }
+
+    /// Until the round under way is over, nothing its coaches said is shown from here on: they
+    /// began to plan it while the round before was played.
+    pub fn hidden_from(&self) -> u64 {
+        let before = self.rounds.iter().rev().nth(1).map_or(0, |r| r.played);
+        match before {
+            0 => self.round().began,
+            played => played,
+        }
     }
 
     /// The rounds that count.

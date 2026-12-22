@@ -115,7 +115,7 @@ fn snapshot(s: &Series, waiting: Option<String>) -> Meeting {
 }
 
 impl Event {
-    fn current(&self) -> impl Iterator<Item = &Meeting> {
+    pub fn current(&self) -> impl Iterator<Item = &Meeting> {
         self.rounds[self.round - 1]
             .pairings
             .iter()
@@ -129,10 +129,14 @@ impl Event {
             .iter_mut()
             .find(|p| p.series.as_ref().is_some_and(|m| m.id == series.id))
         {
-            pair.series = Some(snapshot(series, waiting));
-            if series.stage == SeriesStage::Finished {
+            let known = pair.series.replace(snapshot(series, waiting));
+            // From then on a coach's things are kept here, and go on changing.
+            let ended = series.stage == SeriesStage::Finished
+                && known.is_none_or(|m| m.stage != SeriesStage::Finished);
+            if ended {
                 for (i, side) in pair.contestants.into_iter().zip(&series.sides) {
                     self.entrants[i].notebook.clone_from(&side.notebook);
+                    self.entrants[i].plan.clone_from(&side.plan);
                 }
             }
         }
@@ -144,6 +148,7 @@ impl Event {
         // Each meeting keeps its own copy. Only a live event needs one for the next round.
         for entrant in &mut self.entrants {
             entrant.notebook.clear();
+            entrant.plan = None;
         }
     }
 
@@ -166,7 +171,11 @@ impl Event {
                         0
                     },
                 };
-                let sides = pair.contestants.map(|i| self.entrants[i].clone());
+                let sides = pair.contestants.map(|i| {
+                    let side = self.entrants[i].clone();
+                    self.entrants[i].plan = None;
+                    side
+                });
                 let series = store::start(
                     tx,
                     &self.host,
@@ -327,7 +336,10 @@ impl Arena {
     }
 
     pub fn round_robin(&self, who: Option<&Ident>, id: &str) -> Result<RoundRobinView> {
-        let current = lock(&self.series).events.get(id).cloned();
+        let (current, studying) = {
+            let live = lock(&self.series);
+            (live.events.get(id).cloned(), live.studying(id))
+        };
         let event = match current {
             Some(event) => event,
             None => self.db.event(id)?.ok_or_else(|| unknown(id))?,
@@ -336,6 +348,7 @@ impl Arena {
             summary: event.summary(self),
             manage: event.stage == RoundRobinStage::Running && self.manages(who, &event.host),
             standings: standings(event.entrants.len(), &event.rounds),
+            studying,
             rounds: event.rounds,
         })
     }
@@ -378,7 +391,7 @@ impl Arena {
                 live.running.remove(&id);
             }
             live.events.remove(id);
-            self.publish_coaching(&mut live);
+            self.publish_coaching(&mut live, now);
         }
         self.end_cancelled_games(&games);
         self.round_robin(Some(who), id)

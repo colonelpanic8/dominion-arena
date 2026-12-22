@@ -23,6 +23,8 @@ pub struct RoundRobinSettings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<String>,
     pub choose_opening: bool,
+    /// Coaches are woken while games are played and through byes, to watch and to plan.
+    pub downtime: bool,
 }
 
 impl Default for RoundRobinSettings {
@@ -37,6 +39,7 @@ impl Default for RoundRobinSettings {
             clock: s.clock,
             sets: s.sets,
             choose_opening: s.choose_opening,
+            downtime: s.downtime,
         }
     }
 }
@@ -53,6 +56,7 @@ impl RoundRobinSettings {
             clock: self.clock,
             sets: self.sets.clone(),
             choose_opening: self.choose_opening,
+            downtime: self.downtime,
         }
     }
 
@@ -133,6 +137,9 @@ pub struct RoundRobinView {
     pub standings: Vec<RoundRobinStanding>,
     /// The entire schedule, including future rounds.
     pub rounds: Vec<RoundRobinRound>,
+    /// The contestants whose coaches are at work between their own picks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studying: Vec<usize>,
     pub manage: bool,
 }
 

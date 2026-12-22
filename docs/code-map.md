@@ -159,7 +159,10 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
     series/state.rs       a series as saved, its stages and score
     series/round_robin.rs schedules and scores the event. Each new round and its series
                           are saved in one transaction. The series supply live results
-    series/scout.rs       a coach's view of earlier event rounds, without coaching material
+    series/scout.rs       a coach's view of the event's other games, without coaching material
+    series/study.rs       coaches between their picks (`study.md`): when each is woken by a new
+                          job, the games it may watch and the plan it leaves for its next
+                          pick. The wakes are kept in memory, the plan and notes saved
     series/board.rs       a pick checked, dealt at random or shown
     series/coach.rs       what a coach is told (`coach.md`) and what its tools do
                           (`coach_tool`, called over HTTP with its stage's token)

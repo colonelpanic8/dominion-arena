@@ -413,8 +413,14 @@ pub fn CoachesPage(id: String) -> Element {
     rsx! {
         document::Title { "Coaches' transcript · Dominion" }
         document::Style { "{CSS}" }
-        Full { feed, show, eyebrow: "Series {series}", title: "Coaches' Transcript",
-            Link { class: "button copper", to: Route::Series { id: series() }, "Back to series" }
+        if series.read().starts_with('r') {
+            Full { feed, show, eyebrow: "Round robin {series}", title: "Coaches' Transcript",
+                Link { class: "button copper", to: Route::RoundRobin { id: series() }, "Back to round robin" }
+            }
+        } else {
+            Full { feed, show, eyebrow: "Series {series}", title: "Coaches' Transcript",
+                Link { class: "button copper", to: Route::Series { id: series() }, "Back to series" }
+            }
         }
     }
 }

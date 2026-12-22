@@ -36,6 +36,8 @@ pub struct SeriesSettings {
     pub sets: Vec<String>,
     /// Whoever chooses a kingdom may choose the opening both players draw.
     pub choose_opening: bool,
+    /// Coaches are woken while games are played, to watch them and plan their next kingdom.
+    pub downtime: bool,
 }
 
 impl Default for SeriesSettings {
@@ -50,6 +52,7 @@ impl Default for SeriesSettings {
             clock: Clock::new(15 * 60, 15),
             sets: vec![],
             choose_opening: true,
+            downtime: true,
         }
     }
 }
@@ -230,6 +233,9 @@ pub struct SeriesView {
     /// What the coaches still have to do in this stage, per side.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coaching: Vec<Coaching>,
+    /// The sides whose coaches are at work while the games are played.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studying: Vec<u8>,
     /// Why it isn't moving on, if something holds it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,

@@ -109,6 +109,21 @@ pub fn stage(s: &SeriesSummary, names: &[String]) -> String {
     }
 }
 
+/// Whose coaches are at work while games are played.
+fn at_work(names: &[String], studying: &[usize]) -> Option<String> {
+    let who: Vec<&str> = (studying.iter())
+        .filter_map(|&i| names.get(i).map(String::as_str))
+        .collect();
+    match who.as_slice() {
+        [] => None,
+        [one] => Some(format!("{one}’s coach is watching and planning ahead.")),
+        [rest @ .., last] => Some(format!(
+            "Coaches watching and planning ahead: {} and {last}.",
+            rest.join(", ")
+        )),
+    }
+}
+
 /// How a contestant is shown: its player's name, how it is coached and its player's mark.
 #[derive(Clone, PartialEq)]
 pub(super) struct Shown {
@@ -350,6 +365,7 @@ fn NewSeriesForm(house: House, round_robin: bool) -> Element {
         clock: s.clock,
         sets: s.sets.clone(),
         choose_opening: s.choose_opening,
+        downtime: s.downtime,
     };
     let games = u64::from(s.min_games) * (count * (count - 1) / 2) as u64;
     let wrong = if round_robin {
@@ -478,6 +494,16 @@ fn NewSeriesForm(house: House, round_robin: bool) -> Element {
                     Switch { on: settings.read().choose_opening, onclick: move |_| {
                         let on = settings.peek().choose_opening;
                         settings.write().choose_opening = !on;
+                    } }
+                }
+                label { class: "lb-row",
+                    span { class: "lb-row-label",
+                        if round_robin { "Coaches watch and plan during games and byes" } else { "Coaches watch and plan during games" }
+                    }
+                    span { class: "lb-row-rule" }
+                    Switch { on: settings.read().downtime, onclick: move |_| {
+                        let on = settings.peek().downtime;
+                        settings.write().downtime = !on;
                     } }
                 }
                 details { class: "lb-series-notes",

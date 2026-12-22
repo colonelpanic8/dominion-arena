@@ -204,7 +204,7 @@ impl ServerHandler for CoachBridge {
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.instructions = Some(
             "Coach your player in a Dominion series: series shows where it stands, and your \
-             work ends when you submit it."
+             work ends when you submit it or finish."
                 .into(),
         );
         info
