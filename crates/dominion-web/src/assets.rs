@@ -20,12 +20,13 @@ const FONTS: [(&str, &str, &str); 7] = [
 ];
 
 /// Icons cards.css draws through `--dc-<name>`, with a CSS stand-in when absent.
-const ICONS: [(&str, &str); 6] = [
+const ICONS: [(&str, &str); 7] = [
     ("coin", "images/elements/coin.png"),
     ("debt", "images/elements/debt_130.png"),
     ("potion", "images/elements/potion.png"),
     ("vp", "images/elements/victory_150.png"),
     ("sun", "images/elements/rsun.png"),
+    ("book", "images/elements/book.webp"),
     ("back", "images/cards/templates/back.jpg"),
 ];
 

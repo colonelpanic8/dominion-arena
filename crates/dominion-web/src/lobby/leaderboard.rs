@@ -2,7 +2,7 @@
 //! and tallies over their games) and a dominion.games player's page (who played as them
 //! here, their record, their games).
 
-use super::history::{GameBrowser, rival_route, seat_of};
+use super::history::{GameBrowser, rival_route};
 use super::store;
 use super::who::{Face, SeatIcon, agent_title, caption, leaderboard_lines, seat_lines};
 use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
@@ -14,8 +14,7 @@ use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
     Beyond, HouseModel, Leader, Leaderboard, LeaderboardVisibility, Matchup, OfficialPlayer,
-    OfficialSkill, PastGame, PlayedBy, Profile, Ranked, RatingInfo, RecordedLevels, Sitter,
-    UserKind,
+    OfficialSkill, PlayedBy, Profile, Ranked, RatingInfo, RecordedLevels, Sitter, UserKind,
 };
 use dominion_protocol::series::Contestant;
 
@@ -509,20 +508,6 @@ pub fn official_skill(o: &OfficialSkill, deviation: bool) -> String {
     }
 }
 
-/// A player's latest rated games' ratings, oldest first: where the first began, then
-/// where each left it.
-pub fn rating_line(recent: &[PastGame], name: &str) -> Vec<f64> {
-    let ratings = recent.iter().rev().filter_map(|g| seat_of(g, name)?.rating);
-    let mut line = vec![];
-    for (before, after) in ratings {
-        if line.is_empty() {
-            line.push(before);
-        }
-        line.push(after);
-    }
-    line
-}
-
 #[component]
 fn ProfileCard(profile: Profile) -> Element {
     let Profile {
@@ -533,9 +518,9 @@ fn ProfileCard(profile: Profile) -> Element {
         official_names,
         agent,
         about,
-        recent,
+        rating_history,
+        ..
     } = profile;
-    let line = rating_line(&recent, &user.name);
     let what = match (user.kind, &user.owner, &agent) {
         (_, _, Some(a)) => agent_title(a),
         (UserKind::Registered, _, _) => "Registered player".to_string(),
@@ -582,7 +567,7 @@ fn ProfileCard(profile: Profile) -> Element {
                 Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
             }
             if rating.games > 0 {
-                crate::rating::ArenaRating { rating, line, stats: Some(stats) }
+                crate::rating::ArenaRating { rating, history: rating_history, stats: Some(stats) }
             } else {
                 p { class: "lb-note", "No rated games yet: {stats.wins} won of {stats.games} Arena games." }
             }

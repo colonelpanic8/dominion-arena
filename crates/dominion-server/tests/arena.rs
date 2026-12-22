@@ -173,9 +173,9 @@ fn a_table_names_a_preset_and_its_record_keeps_the_name() {
         .unwrap();
     let arcana = |cards: &[String]| {
         (cards.iter())
-            .filter(|c| {
-                dominion_engine::Card::from_name(c).unwrap().set() == dominion_engine::Set::Arcana
-            })
+            .map(|c| dominion_engine::Card::from_name(c).unwrap())
+            .filter(|c| c.set() == dominion_engine::Set::Arcana)
+            .filter(|c| c.kind() != dominion_engine::Kind::Study)
             .count()
     };
     assert_eq!(arcana(&summary.kingdom), 3, "{summary:?}");
@@ -191,7 +191,7 @@ fn a_table_names_a_preset_and_its_record_keeps_the_name() {
     assert_eq!(record.preset.as_deref(), Some("Arcana Preview"));
     assert_eq!(
         (record.cards.len(), record.kingdom, record.landscapes),
-        (8, Some(3), Some(1))
+        (13, Some(3), Some(1))
     );
 }
 

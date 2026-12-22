@@ -146,15 +146,28 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     assert_eq!(t.featured, Featured::default());
     assert_eq!(t.spec(&all).unwrap().featured, None);
 
-    assert_eq!(t.featured.add_set(&db, "Arcana"), 8);
+    assert_eq!(t.featured.add_set(&db, "Arcana"), 13);
     let arcana = t.featured.cards.clone();
     assert!(arcana.iter().all(|n| featurable(db.get(n).unwrap())));
-    for left_out in ["Witch's Tower", "Herb Garden", "Adept"] {
+    for left_out in [
+        "Witch's Tower",
+        "Herb Garden",
+        "Adept",
+        "Hunting",
+        "Art of Memory",
+        "Pottery",
+    ] {
         assert!(!t.featured.has(left_out), "{left_out}");
     }
-    assert_eq!(t.featured.counts(&db), (5, 3));
+    assert_eq!(t.featured.counts(&db), (8, 5));
     assert_eq!(t.featured.shortfall(&db), None);
     assert_eq!(t.featured.add_set(&db, "Arcana"), 0);
+    assert!(
+        t.featured
+            .apply_text(&db, "Footman, hunting, POTTERY, Art of Memory")
+            .is_empty()
+    );
+    assert_eq!(t.featured.cards, arcana);
     assert!(!t.featured.add(&db, "Lab Rats"));
     assert!(!t.featured.add(&db, "Copper"));
     assert!(!t.featured.add(&db, "Possession"));
@@ -522,6 +535,11 @@ fn the_kingdom_text_is_dominion_games_and_typing_it_rebuilds_the_table() {
     b.sort();
     assert_eq!(a, b);
     assert_eq!(u.landscapes, ["Delve"]);
+
+    let mut played = table();
+    assert!(played.apply_text(&db, "footman, hunting").is_empty());
+    assert_eq!(played.required_piles(), ["Footman"]);
+    assert!(played.landscapes.is_empty());
     assert_eq!((u.colonies, u.shelters), (Ternary::Yes, Ternary::No));
     assert_eq!(u.apply_text(&db, "throne room, nonsense"), ["nonsense"]);
     assert!(u.required_piles().contains(&"Throne Room"));

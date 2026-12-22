@@ -76,6 +76,9 @@ fn present_names(active: &BTreeSet<Card>, pred: impl Fn(Card) -> bool) -> Vec<&'
     names
 }
 
+const BOOKING: &str = "to book is to put one of your two Project cubes, shared by Projects and \
+                       Studies, on the Study, whose ability you then have";
+
 fn pile_triggers(card: Card, view: &AgentView, active: &BTreeSet<Card>) -> Vec<String> {
     let mut notes = vec![];
     for note in &view.notes {
@@ -142,6 +145,9 @@ fn pile_triggers(card: Card, view: &AgentView, active: &BTreeSet<Card>) -> Vec<S
             "replaces 1 starting Copper with Heirloom: {}",
             heirloom.name()
         ));
+    }
+    if let Some(study) = card.related().study {
+        notes.push(format!("uses Study: {}; {BOOKING}", study.name()));
     }
     let artifacts: Vec<&'static str> = card.related().artifacts.iter().map(|c| c.name()).collect();
     if !artifacts.is_empty() {
@@ -243,6 +249,7 @@ fn direct_companions(card: Card, view: &AgentView) -> Vec<Card> {
         .filter(|pile| pile.pile_sources().all(|source| source == card))
         .collect();
     related.extend(card.related().heirloom);
+    related.extend(card.related().study);
     related.extend(card.related().trash);
     related.extend(card.related().starting);
     related.extend(card.related().artifacts);
@@ -436,6 +443,16 @@ pub fn reference(view: &AgentView, entries: &[GlossaryEntry]) -> String {
                             present_names(&active, |c| c.related().artifacts.contains(&card));
                         if !srcs.is_empty() {
                             let _ = write!(out, "\n  [Setup: used by {}]", srcs.join(", "));
+                        }
+                    }
+                    Kind::Study => {
+                        let srcs = present_names(&active, |c| c.related().study == Some(card));
+                        if !srcs.is_empty() {
+                            let _ = write!(
+                                out,
+                                "\n  [Setup: added for {}; {BOOKING}]",
+                                srcs.join(", ")
+                            );
                         }
                     }
                     Kind::Trait => {

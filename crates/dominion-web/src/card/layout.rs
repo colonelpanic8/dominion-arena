@@ -89,6 +89,7 @@ pub struct Shape {
     /// Copper, Estate, Curse and the other basic Supply cards: tall art, no text box.
     pub basic: bool,
     pub treasure_only: bool,
+    /// Has a band naming its Heirloom or Study under the text.
     pub heirloom: bool,
     pub dark_text: bool,
     pub dark_title: bool,
@@ -99,13 +100,17 @@ impl Shape {
     pub fn of(c: &CardInfo) -> Shape {
         let is = |t: &str| c.types.iter().any(|x| x == t);
         let night = is("Night");
+        let study = is("Study");
         Shape {
             landscape: is_landscape(c),
             basic: c.basic,
             treasure_only: is("Treasure") && !is("Victory") && !is("Action"),
-            heirloom: c.text.lines().any(|l| l.starts_with("(Heirloom:")),
-            dark_text: night,
-            dark_title: night && !(is("Action") || is("Duration")),
+            heirloom: c
+                .text
+                .lines()
+                .any(|l| l.starts_with("(Heirloom:") || l.starts_with("(Study:")),
+            dark_text: night || study,
+            dark_title: (night && !(is("Action") || is("Duration"))) || study,
             curse: is("Curse"),
         }
     }
@@ -275,7 +280,7 @@ pub fn colors(c: &CardInfo) -> Vec<&'static str> {
         "ally" => Some("#d9cba2"),
         "trait" => Some("#b3adc6"),
         "prophecy" => Some("#4eb0cc"),
-        "study" => Some("#a99bd1"),
+        "study" => Some("#6b5790"),
         "boon" => Some("#e6d75a"),
         "hex" => Some("#7b70d8"),
         "state" => Some("#b9714f"),

@@ -1347,6 +1347,23 @@ fn piles_of_different_cards_are_shadowed() {
 }
 
 #[test]
+fn studies_and_projects_share_the_two_cubes_on_the_player_bar() {
+    let cards = card_db();
+    let mut c = config(&["Footman", "Archivist"], 2, 1);
+    c.landscapes = vec![Card::Coinage];
+    let table = Table::new("g", c, vec![]).unwrap();
+    let seat = PlayerId(0);
+    let view = table.view(seat);
+    let mut b = board(&view, None, &table.extras(seat), &cards);
+    assert_eq!(b.landscapes.iter().filter(|l| l.kind == "study").count(), 2);
+    assert_eq!(b.project_cubes(b.front().unwrap()), 2);
+    b.you.as_mut().unwrap().projects.push("Hunting".into());
+    assert_eq!(b.project_cubes(b.front().unwrap()), 1);
+    b.you.as_mut().unwrap().projects.push("Coinage".into());
+    assert_eq!(b.project_cubes(b.front().unwrap()), 0);
+}
+
+#[test]
 fn prophecy_badge_changes_from_suns_to_active() {
     let cards = card_db();
     let mut c = config(&["Poet"], 2, 1);

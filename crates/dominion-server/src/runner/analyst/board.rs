@@ -67,6 +67,7 @@ pub(super) fn setup(view: &AgentView) -> Value {
         for related in rel
             .heirloom
             .into_iter()
+            .chain(rel.study)
             .chain(rel.artifacts.iter().copied())
             .chain(rel.trash.iter().copied())
             .chain(rel.starting.iter().copied())
@@ -224,7 +225,7 @@ mod tests {
                 Card::Fool,
                 Card::BlackMarket,
                 Card::Pickaxe,
-                Card::KingsCourt,
+                Card::Footman,
             ],
             7,
         );
@@ -269,6 +270,7 @@ mod tests {
             "Elder",
             "Encampment",
             "Plunder",
+            "Hunting",
             // Hidden Loot pile's public members
             "Loot",
             "Amphora",

@@ -370,3 +370,23 @@ fn a_traveller_chosen_for_a_way_keeps_its_companions_with_it() {
         assert!(mouse.contains(&format!("{name} |")), "{name}: {r}");
     }
 }
+
+#[test]
+fn a_learning_card_explains_booking_and_shows_its_study() {
+    let mut config = GameConfig::new(2, vec![Card::Footman, Card::BlackMarket], 11);
+    config
+        .setup_choices
+        .insert(Card::BlackMarket, vec![Card::Potter]);
+    let r = reference(&view(config));
+    let footman = section(&r, "--- Footman Pile", "Black Market | Action");
+    assert!(
+        footman.contains("uses Study: Hunting; to book is"),
+        "{footman}"
+    );
+    assert!(footman.contains("Hunting | Study"), "{footman}");
+    let pottery = section(&r, "Pottery | Study", "--- Black Market Deck");
+    assert!(
+        pottery.contains("added for Potter; to book is"),
+        "{pottery}"
+    );
+}
