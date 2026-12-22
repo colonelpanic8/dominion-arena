@@ -652,6 +652,23 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-tseat.deciding { border-color: color-mix(in srgb, var(--gold) 70%, transparent); border-style: dashed; }
 .lb-tseat-host { flex-shrink: 0; width: 2.6vh; height: 2.6vh; background: var(--dc-lb-crown) center / contain no-repeat; }
 .lb-tseat-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-shadow: 1px 1px 0 #000; }
+.lb-tseat-who { display: flex; flex-direction: column; min-width: 0; gap: .5vh; }
+.lb-tseat-who:has(.lb-lean) { min-width: 9vh; }
+/* How far ahead a model thinks it is: a rail notched at even, filled from there to the
+   diamond. --lean runs from -1, far behind, to 1, far ahead. */
+.lb-lean {
+  position: relative;
+  height: .5vh;
+  min-height: 4px;
+  margin: 0 .5vh .3vh;
+  border-radius: 1vh;
+  background: linear-gradient(var(--text-muted), var(--text-muted)) center / 1px 100% no-repeat, rgba(255, 255, 255, .16);
+}
+.lb-lean::before, .lb-lean::after { content: ""; position: absolute; background: var(--level, var(--text-muted)); transition: left .4s ease, width .4s ease, background-color .4s ease; }
+.lb-lean::before { inset-block: 0; left: calc(50% + min(0, var(--lean)) * 50%); width: calc(max(var(--lean), -1 * var(--lean)) * 50%); }
+.lb-lean::after { top: 50%; left: calc(50% + var(--lean) * 50%); width: 1.3vh; height: 1.3vh; min-width: 9px; min-height: 9px; transform: translate(-50%, -50%); clip-path: var(--diamond); }
+.lb-lean.standing-unclear { background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .3) 0 3px, transparent 3px 7px); }
+@media (prefers-reduced-motion: reduce) { .lb-lean::before, .lb-lean::after { transition: none; } }
 /* VP as a card writes it: the number, then the shield. */
 .lb-tseat-vp {
   flex-shrink: 0;
@@ -672,9 +689,11 @@ a.lb-user-name:hover { text-decoration: underline; }
 }
 .lb-deck-peek {
   --vh: 1vh;
+  display: flex;
+  align-items: flex-start;
+  gap: 2vh;
   position: fixed;
   z-index: 2000;
-  box-sizing: border-box;
   max-height: calc(100vh - 8px);
   overflow: hidden;
   padding: 1vh 1.2vh 1.2vh;
@@ -686,8 +705,30 @@ a.lb-user-name:hover { text-decoration: underline; }
   font: 1.8vh var(--ui);
   color: var(--text);
 }
+.lb-page .lb-deck-peek { box-sizing: border-box; }
 .lb-deck-peek-what { color: var(--text-soft); font-size: 1.5vh; margin-bottom: .8vh; }
 .lb-deck-peek .dt-decks-player { position: static; }
+.lb-deck-peek.stacked { flex-direction: column-reverse; justify-content: flex-end; align-items: stretch; }
+.lb-deck-peek-cards { flex: 1; min-width: 0; }
+/* What the models say of their games, beside the cards. */
+.lb-outlook { flex: 0 0 40vh; min-width: 0; }
+.lb-outlook:only-child, .stacked > .lb-outlook { flex: 0 1 auto; width: 100%; }
+.lb-outlook-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .9vh; margin: 0 0 1.6vh; color: var(--text-muted); font-size: 1.35vh; line-height: 1; }
+.lb-outlook-levels { display: flex; flex-direction: column; justify-content: space-between; padding: .35vh 0; text-align: right; white-space: nowrap; }
+.lb-outlook-plot { position: relative; height: 13vh; }
+.lb-outlook-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.lb-outlook-plot polyline { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.lb-outlook-plot line { vector-effect: non-scaling-stroke; }
+.lb-outlook-now { position: absolute; width: 1.5vh; height: 1.5vh; transform: translate(-50%, -50%); clip-path: var(--diamond); }
+.lb-outlook-turns { grid-column: 2; display: flex; justify-content: space-between; padding-top: .7vh; }
+.lb-outlook-seat { padding-left: 1.1vh; border-left: .4vh solid var(--seat); }
+.lb-outlook-seat + .lb-outlook-seat { margin-top: 1.5vh; }
+.lb-outlook-seat header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3vh .9vh; }
+.lb-outlook-seat .standing { font-size: 1.45vh; }
+.lb-outlook-when { color: var(--text-muted); font-size: 1.45vh; }
+.lb-outlook-seat p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; margin: .5vh 0 0; color: var(--text-soft); font-size: 1.6vh; line-height: 1.38; }
+.stacked .lb-outlook-plot { height: 9vh; }
+.stacked .lb-outlook-seat p { -webkit-line-clamp: 2; }
 .lb-table-play { box-sizing: border-box; width: 6.5em; height: var(--control-height); margin: 0 var(--gap); padding: 0; font-size: .95em; }
 @media (max-aspect-ratio: 6/5) {
   .lb-table-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: var(--gap) 0; gap: var(--gap); }

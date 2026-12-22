@@ -484,9 +484,14 @@ impl LogEntry {
         if self.kind != "turn-start" {
             return None;
         }
-        let (_, number) = self.text.rsplit_once(" starts turn ")?;
-        number.strip_suffix('.').unwrap_or(number).parse().ok()
+        turn_started(&self.text)
     }
+}
+
+/// The turn a log line starts, from its text: "Ada starts turn 5".
+pub fn turn_started(text: &str) -> Option<u32> {
+    let (_, number) = text.rsplit_once(" starts turn ")?;
+    number.strip_suffix('.').unwrap_or(number).parse().ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

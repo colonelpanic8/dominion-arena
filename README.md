@@ -395,6 +395,7 @@ waiting for snapshot recovery) or 500.
 | `PUT /api/settings/banned-cards` | `["Witch", ...]` | the settings, after replacing the asker's Banned cards list (signed in) |
 | `PUT /api/settings/allowed-cards` | `["Base", "Moat", ...]` | the settings, after replacing the asker's Allowed cards list (signed in; a set's name stands for its Kingdom piles and landscapes; `[]` allows every card) |
 | `GET /api/games[?id=G][&running=true]` | | the games (only game `G`, only those still running), as `list_games` gives them, with `joined` (per seat, whether its token has been used since the server started), `source` (`direct`, `table`, `automatch`), `rated`, `watchable`, `users` (per seat, the account playing it), `agents` (per seat, the server's agent playing it) and, while it runs, `progress`: `{player, turn, phase, seats}`, the seat whose turn it is, its turn number and phase, and in a watchable game per seat its `vp` if the game ended now and the cards it `owned` by name |
+| `GET /api/assessments` | | how the models judge their own games, by game id, in the running games anyone may watch (dominion.games ones too, as `dominion.games-<id>`): per seat with any, `{seat, history: [{turn, standing}], read}`, the last `standing` of each turn, oldest first, and the `read` given with the latest |
 | `POST /api/games` | `create_game`'s arguments, including optional `agents` (profile name or `null` per seat) | 201, the game id and tokens for seats without agents |
 | `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, removedFrom?, landscapes?, slots?, banned?, featured?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
 | `GET /api/seat` | | `{gameId, seat, name}` of the token |
@@ -1003,6 +1004,10 @@ table shows them from there:
   the earlier ones folded under it. A point of the chart opens its assessment. A
   move's notes show as soon as it is made. Expand **Full plan** to read a long
   plan in place.
+- On the lobby's Tables tab a gauge under each model's name leans right the further ahead
+  it thinks it is and left the further behind. Hovering a game's seats charts every
+  model's judgements together beside the cards, with what each said last.
+  `GET /api/assessments` has them for the running games anyone may watch.
 - When a Clock-aware analyst studies the game, the seat’s **Analyst** section shows
   its latest full evaluation and lets you expand earlier ones. Each report identifies
   the opening or turn studied and whether the player received the short advice. A

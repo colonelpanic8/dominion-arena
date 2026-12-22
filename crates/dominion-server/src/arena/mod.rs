@@ -12,6 +12,7 @@
 //! list games or give a seat's view with its meta is called with `state` locked.
 
 mod accounts;
+mod assessments;
 mod chat;
 mod db;
 pub mod history;
@@ -340,6 +341,8 @@ pub struct Arena {
     chat: watch::Sender<u64>,
     /// Bumped whenever an agent playing on dominion.games adds to its transcript.
     official_transcripts: watch::Sender<u64>,
+    /// Running games' transcripts as [`Arena::assessments`] has read them, by game id.
+    assessments: Mutex<HashMap<String, assessments::Reader>>,
     limits: Limits,
     /// When the slow part of [`Arena::sweep`] last ran.
     swept: Mutex<Option<Instant>>,
@@ -432,6 +435,7 @@ impl Arena {
             lobby: watch::channel(0).0,
             chat: watch::channel(0).0,
             official_transcripts: watch::channel(0).0,
+            assessments: Mutex::default(),
             limits: Limits::default(),
             swept: Mutex::new(None),
             draining: Default::default(),

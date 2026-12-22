@@ -579,18 +579,8 @@ struct Judged {
 /// An assessment picked on the chart: its seat and its log entry.
 type Picked = Signal<Option<(u8, usize)>>;
 
-const LEVELS: [Standing; 7] = [
-    Standing::FarAhead,
-    Standing::Ahead,
-    Standing::SlightlyAhead,
-    Standing::Even,
-    Standing::SlightlyBehind,
-    Standing::Behind,
-    Standing::FarBehind,
-];
-
 /// The height of one level's band, in the chart's 100 units.
-const BAND: f64 = 100.0 / LEVELS.len() as f64;
+const BAND: f64 = 100.0 / Standing::LEVELS.len() as f64;
 
 /// The most turn numbers written under the chart.
 const TURN_LABELS: usize = 10;
@@ -627,7 +617,7 @@ fn StandingChart(
     rsx! {
         figure { class: "standing-chart",
             div { class: "standing-levels", "aria-hidden": "true",
-                for level in LEVELS {
+                for level in Standing::LEVELS {
                     span { key: "{level.word()}", "{level.word()}" }
                 }
             }
@@ -636,12 +626,12 @@ fn StandingChart(
                     defs {
                         linearGradient { id: "standing-fade-{seat}", "gradientUnits": "userSpaceOnUse",
                             x1: "0", y1: "0", x2: "0", y2: "100",
-                            for level in LEVELS {
+                            for level in Standing::LEVELS {
                                 stop { key: "{level.word()}", class: "{level.class()}", offset: "{height(level):.2}%" }
                             }
                         }
                     }
-                    for level in LEVELS.into_iter().filter(|level| *level != Standing::Even) {
+                    for level in Standing::LEVELS.into_iter().filter(|level| *level != Standing::Even) {
                         rect { key: "{level.word()}", class: "standing-band {level.class()}",
                             x: "0", y: "{height(level) - BAND / 2.0:.2}", width: "100", height: "{BAND:.2}" }
                     }

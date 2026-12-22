@@ -1113,3 +1113,62 @@ fn versioned_model_names_carry_through_history_and_tables() {
         Some("GPT-6.2-Astra High")
     );
 }
+
+#[test]
+fn a_line_finds_what_the_models_say_of_its_game() {
+    use dominion_protocol::transcript::{Assessment, SeatAssessments};
+    use dominion_web::lobby::assessments::{latest, points};
+    use dominion_web::notes::Standing;
+    let said = |history: &[(u32, &str)]| SeatAssessments {
+        seat: 1,
+        history: (history.iter())
+            .map(|&(turn, standing)| Assessment {
+                turn,
+                standing: standing.into(),
+            })
+            .collect(),
+        read: String::new(),
+    };
+    let all = [
+        ("77".to_string(), vec![said(&[(1, "even")])]),
+        ("dominion.games-77".to_string(), vec![said(&[(2, "ahead")])]),
+    ]
+    .into();
+    let lobby = Lobby {
+        version: 1,
+        you: None,
+        online: 0,
+        searching: Searching::default(),
+        tables: vec![],
+        table: None,
+        queue: None,
+        games: vec![],
+        house: Default::default(),
+        official: vec![],
+    };
+    let arena = listing(&lobby, &[game("77", &["Ada", "Bob"], true, true)], &|_| {
+        false
+    });
+    assert_eq!(arena[0].assessments(&all)[0].history[0].standing, "even");
+    let official = dominion_web::lobby::tables::Line {
+        official: Some("main".into()),
+        ..arena[0].clone()
+    };
+    assert_eq!(
+        official.assessments(&all)[0].history[0].standing,
+        "ahead",
+        "a dominion.games id may be an Arena game's too"
+    );
+
+    let unclear = said(&[(1, "far ahead"), (3, "far behind"), (4, "unclear")]);
+    assert_eq!(latest(&unclear), Some((Standing::Unclear, 4)));
+    let xs: Vec<f64> = points(&unclear, 4, 0.0).iter().map(|p| p.0).collect();
+    assert_eq!(
+        xs,
+        [12.5, 62.5],
+        "an unclear game has no place on the chart"
+    );
+    let ys: Vec<f64> = points(&unclear, 4, 0.0).iter().map(|p| p.1).collect();
+    assert!(ys[0] < 50.0 && ys[1] > 50.0);
+    assert_eq!(latest(&said(&[(1, "winning")])), None);
+}
