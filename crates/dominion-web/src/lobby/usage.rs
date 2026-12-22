@@ -2,7 +2,7 @@
 use crate::app::Route;
 use crate::transcript::usage::{dollars, label, number};
 use dioxus::prelude::*;
-use dominion_protocol::lobby::PastGame;
+use dominion_protocol::lobby::{PastGame, model_id_label};
 use dominion_protocol::stats::UsageStats;
 use dominion_protocol::transcript::{SeatUsage, UsageRole, UsageTotals, usage_totals};
 use std::collections::BTreeMap;
@@ -93,7 +93,9 @@ pub(super) fn seat_models(usage: &[SeatUsage], seat: u8) -> Vec<(String, UsageTo
             .then_with(|| b.2.tokens().cmp(&a.2.tokens()))
             .then_with(|| a.1.cmp(&b.1))
     });
-    out.into_iter().map(|(_, m, t)| (m, t)).collect()
+    out.into_iter()
+        .map(|(_, m, t)| (model_id_label(&m), t))
+        .collect()
 }
 
 fn game_summary(game: &PastGame) -> String {
@@ -135,6 +137,7 @@ pub(super) fn report_summary(usage: &UsageStats) -> String {
     if usage.models.len() == 1
         && let Some((model, group)) = usage.models.iter().next()
     {
+        let model = model_id_label(model);
         let avg = average(group.totals, group.games);
         if avg != "—" {
             return format!(
@@ -149,6 +152,7 @@ pub(super) fn report_summary(usage: &UsageStats) -> String {
     let parts: Vec<_> = rows
         .into_iter()
         .map(|(model, g)| {
+            let model = model_id_label(model);
             let avg = average(g.totals, g.games);
             if avg != "—" {
                 format!("{model}: {avg}/game")
@@ -182,7 +186,7 @@ pub(super) fn GameUsage(game: PastGame) -> Element {
                     "P{} · {name} · {} · {}",
                     r.seat + 1,
                     r.role.label(),
-                    r.model
+                    model_id_label(&r.model)
                 ),
                 1,
                 r.totals,
@@ -208,12 +212,12 @@ pub(super) fn UsageReport(usage: UsageStats, games: u32) -> Element {
     }
     let batching: Vec<(String, String)> = (usage.models.iter())
         .filter(|(_, g)| !g.batching.is_empty())
-        .map(|(name, g)| (name.clone(), g.batching.summary()))
+        .map(|(name, g)| (model_id_label(name), g.batching.summary()))
         .collect();
     let mut rows: Vec<_> = usage
         .models
         .into_iter()
-        .map(|(name, g)| (name, g.games, g.totals))
+        .map(|(name, g)| (model_id_label(&name), g.games, g.totals))
         .collect();
     rows.sort_by_key(|(_, _, t)| std::cmp::Reverse(t.tokens()));
     rsx! {
@@ -224,8 +228,8 @@ pub(super) fn UsageReport(usage: UsageStats, games: u32) -> Element {
             Breakdown { totals: usage.all.totals, rows, aggregate:true }
             if !batching.is_empty() {
                 h3 { class:"lb-stats-heading", "Batched steps" }
-                for (model, line) in batching {
-                    p { class: "lb-note", key: "{model}", strong { "{model}" } " · {line}" }
+                for (i, (model, line)) in batching.into_iter().enumerate() {
+                    p { class: "lb-note", key: "{i}", strong { "{model}" } " · {line}" }
                 }
             }
         }
@@ -437,7 +441,7 @@ mod tests {
 
         let seat1 = seat_models(&usage, 1);
         assert_eq!(seat1.len(), 1);
-        assert_eq!(seat1[0].0, "gpt-5.4");
+        assert_eq!(seat1[0].0, "GPT-5.4");
         assert_eq!(seat1[0].1.cost(), Some(20_000));
         assert!(seat_models(&usage, 2).is_empty());
     }

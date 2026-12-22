@@ -146,12 +146,12 @@ pub fn ReplayPage(id: String) -> Element {
         };
     }
 
-    let names = state
-        .read()
-        .view
-        .as_ref()
-        .map(logfmt::names)
-        .unwrap_or_default();
+    let names = {
+        let st = state.read();
+        (st.view.as_ref())
+            .map(|v| logfmt::shown_names(v, &st.meta))
+            .unwrap_or_default()
+    };
     let r = replay();
     let now = step();
     let mut go = move |to: Go| {

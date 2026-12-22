@@ -6,6 +6,7 @@
 use super::entry::{self, Counter, CounterAt, Entry, GainTo, Marker, Moved, Place, seat_name};
 use crate::cards::CardDb;
 pub use dominion_protocol::card_words::{plural, with_article};
+use dominion_protocol::lobby::GameMeta;
 use dominion_protocol::{AgentView, LogEntry};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +78,14 @@ pub fn names(view: &AgentView) -> Vec<String> {
         out[usize::from(i)] = name;
     }
     out
+}
+
+/// The view's seats as they are shown, indexed by seat: a server agent by its model. The
+/// log is read with [`names`], which is what it calls them.
+pub fn shown_names(view: &AgentView, meta: &GameMeta) -> Vec<String> {
+    (names(view).iter().enumerate())
+        .map(|(seat, name)| meta.seat_display_name(seat as u8, name))
+        .collect()
 }
 
 /// Each name's shortest beginning that no other name shares (at least one letter), as
@@ -873,6 +882,18 @@ pub struct LogTurn {
 }
 
 impl LogTurn {
+    /// With its header naming its player as `shown` does ([`shown_names`]).
+    pub fn with_names(mut self, shown: &[String]) -> Self {
+        for span in self.head.iter_mut().flat_map(|h| &mut h.spans) {
+            if let Span::FullPlayer(p, name) = span
+                && let Some(as_shown) = shown.get(usize::from(*p))
+            {
+                name.clone_from(as_shown);
+            }
+        }
+        self
+    }
+
     fn new(head: Option<LogLine>) -> Self {
         LogTurn {
             head,

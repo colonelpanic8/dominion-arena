@@ -665,14 +665,16 @@ impl Arena {
         setups
     }
 
-    /// Fills in missing model metadata on a game's seat agents from known setups.
-    pub(super) fn complete_seat_agents(&self, agents: &mut [Option<SeatAgent>]) {
-        if !agents.iter().any(Option::is_some) {
+    /// Fills in missing model metadata on games' seat agents from known setups, which are
+    /// read only if some is missing.
+    pub(super) fn complete_seat_agents(&self, mut agents: Vec<&mut SeatAgent>) {
+        agents.retain(|a| a.model.is_none() || a.program.is_none() || a.name.is_none());
+        if agents.is_empty() {
             return;
         }
         let setups = self.agent_setups();
-        for slot in agents.iter_mut().flatten() {
-            complete_seat_agent(slot, &setups);
+        for agent in agents {
+            complete_seat_agent(agent, &setups);
         }
     }
 }

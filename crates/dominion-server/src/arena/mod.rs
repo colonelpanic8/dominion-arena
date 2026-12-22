@@ -7,9 +7,9 @@
 //! is live: tables, the queue, who is connected, chat.
 //!
 //! Lock order: `state`, then the database, then anything of the hub's. The hub calls
-//! back (a game ended, naming accounts) with no lock of its own held; the first of those
-//! callbacks locks `state`, so no hub method that can end a game is called with `state`
-//! locked.
+//! back (a game ended, naming accounts, describing agents) with no lock of its own held.
+//! A game's end and describing agents lock `state`, so no hub method that can end a game,
+//! list games or give a seat's view with its meta is called with `state` locked.
 
 mod accounts;
 mod chat;

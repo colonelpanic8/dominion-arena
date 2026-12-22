@@ -384,17 +384,20 @@ fn Log(game_id: Option<String>, rated: bool, voided: bool, timed: bool, shown: b
             .as_ref()
             .map(crate::game::logfmt::names)
             .unwrap_or_default();
-        (st.log_gen, st.log.len(), names)
+        let shown = (st.view.as_ref())
+            .map(|v| crate::game::logfmt::shown_names(v, &st.meta))
+            .unwrap_or_default();
+        (st.log_gen, st.log.len(), names, shown)
     });
     let turns = use_memo(move || {
-        let (_, _, names) = log_key();
+        let (_, _, names, shown) = log_key();
         let st = game.state.peek();
         log_turns(&st.log, &names, &cards.read())
             .into_iter()
-            .map(Rc::new)
+            .map(|t| Rc::new(t.with_names(&shown)))
             .collect::<Vec<_>>()
     });
-    let (_, len, names) = log_key();
+    let (_, len, _, names) = log_key();
     let toggled = use_signal(HashMap::<usize, bool>::new);
     let short = Rc::new(initials(&names));
     let header = crate::game::meta::log_header(game_id.as_deref(), rated, voided, timed);
@@ -519,6 +522,13 @@ fn extra_count(b: &Board) -> usize {
 #[component]
 fn More(board: Rc<Board>) -> Element {
     let mut open = use_signal(|| true);
+    let lobby = crate::lobby::use_lobby().lobby;
+    let agent_name = |name: &str| {
+        lobby.read().as_ref().map_or_else(
+            || name.to_string(),
+            |l| dominion_protocol::lobby::house_display_name(&l.house.models, name),
+        )
+    };
     let b = &board;
     let n = extra_count(b);
     if n == 0 {
@@ -568,7 +578,7 @@ fn More(board: Rc<Board>) -> Element {
                         if let Some(m) = &p.model {
                             li { key: "m{p.seat}", "data-seat-model": "{p.seat}",
                                 span { class: "dt-pc {seat_class(p.seat)}", "{p.name}" }
-                                if m.playing { " has handed the seat to {m.agent}" } else { " plays with {m.agent} reading along" }
+                                if m.playing { " has handed the seat to {agent_name(&m.agent)}" } else { " plays with {agent_name(&m.agent)} reading along" }
                             }
                         }
                     }

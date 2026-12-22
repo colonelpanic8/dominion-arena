@@ -8,7 +8,7 @@ use dominion_engine::Card;
 use dominion_protocol::api::{Dealt, OnlineLeaderboard, OnlineRating, OnlineRatingType};
 use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
-    Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
+    Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue, house_display_name,
 };
 use dominion_protocol::stats::{
     AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats,
@@ -1013,7 +1013,14 @@ pub fn render_lobby(lobby: &Lobby, banned: &[String], allowed: &[String]) -> (Va
             .house
             .agents
             .iter()
-            .map(|a| format!("{} ({} playing)", a.user.name, a.playing))
+            .map(|a| {
+                let shown = house_display_name(&lobby.house.models, &a.user.name);
+                let model = match shown.eq_ignore_ascii_case(&a.user.name) {
+                    true => String::new(),
+                    false => format!(" [{shown}]"),
+                };
+                format!("{}{model} ({} playing)", a.user.name, a.playing)
+            })
             .collect();
         let _ = writeln!(text, "  house agents: {}", names.join(", "));
     }

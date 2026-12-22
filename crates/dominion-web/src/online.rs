@@ -17,7 +17,7 @@ use dominion_protocol::api::{
     GameSummary, OnlineManagement, OnlineMatching, OnlineMode, OnlineObservation, OnlineOpponent,
     OnlineOutcome, OnlineRating, OnlineRatingType, OnlineStart,
 };
-use dominion_protocol::lobby::{AgentSelection, LaunchOptions};
+use dominion_protocol::lobby::{AgentSelection, LaunchOptions, house_display_name};
 use dominion_protocol::lobby::{OfficialAccount, official_game_id};
 
 const CSS: &str = include_str!("../assets/online.css");
@@ -725,11 +725,11 @@ fn OfficialPanel(account: String) -> Element {
                     }
                 } else {
                     if let Some(playing) = &status.agent {
-                        p { "Agent at the seat: {playing}" }
+                        p { "Agent at the seat: {house_display_name(&status.models, playing)}" }
                         button { disabled: busy(), onclick: move |_| execute.call(Action::Pause), "Pause agent" }
                     } else if let Some(paused) = status.game_agent.clone() {
-                        p { "{paused} is paused" }
-                        button { disabled: busy(), onclick: move |_| execute.call(Action::Resume(paused.clone())), "Resume {paused}" }
+                        p { "{house_display_name(&status.models, &paused)} is paused" }
+                        button { disabled: busy(), onclick: move |_| execute.call(Action::Resume(paused.clone())), "Resume {house_display_name(&status.models, &paused)}" }
                     } else {
                         p { "No agent is playing this game" }
                         button { disabled: busy() || agent.read().is_empty(), onclick: move |_| execute.call(Action::Attach), "Start the selected agent" }

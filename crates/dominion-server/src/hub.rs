@@ -302,6 +302,8 @@ pub struct Report {
     pub names: Vec<String>,
     /// Per seat: the account playing it.
     pub users: Vec<Option<UserRef>>,
+    /// Per seat: the server's agent playing it, if one is.
+    pub agents: Vec<Option<SeatAgent>>,
     pub config: GameConfig,
     pub result: Option<dominion_protocol::view::GameResult>,
     /// Once it is over, per seat: every card the player owns, by name.
@@ -927,7 +929,7 @@ type OnEnd = Box<dyn Fn(Ended) + Send + Sync>;
 type Users = Box<dyn Fn(&[Option<String>]) -> Vec<Option<UserRef>> + Send + Sync>;
 type Ratings = Box<dyn Fn(&[Option<String>]) -> Vec<Option<RatingInfo>> + Send + Sync>;
 type Announce = Box<dyn Fn(&str, &str) + Send + Sync>;
-type CompleteAgents = Box<dyn Fn(&mut [Option<SeatAgent>]) + Send + Sync>;
+type CompleteAgents = Box<dyn Fn(Vec<&mut SeatAgent>) + Send + Sync>;
 
 /// How many games read from `expired/` are kept loaded.
 const ARCHIVE_CACHE: usize = 16;
@@ -1627,13 +1629,16 @@ impl Hub {
 
     pub fn set_agent_completer(
         &self,
-        complete: impl Fn(&mut [Option<SeatAgent>]) + Send + Sync + 'static,
+        complete: impl Fn(Vec<&mut SeatAgent>) + Send + Sync + 'static,
     ) {
         let _ = self.complete_agents.set(Box::new(complete));
     }
 
-    fn complete_agents(&self, agents: &mut [Option<SeatAgent>]) {
-        if let Some(complete) = self.complete_agents.get() {
+    fn complete_agents<'a>(&self, agents: impl Iterator<Item = &'a mut Option<SeatAgent>>) {
+        let agents: Vec<_> = agents.flatten().collect();
+        if let Some(complete) = self.complete_agents.get()
+            && !agents.is_empty()
+        {
             complete(agents);
         }
     }
@@ -2061,14 +2066,15 @@ impl Hub {
                 Some((result_summary(&t, &meta, joined), meta.owners.clone()))
             })
             .collect();
-        listed
+        let mut summaries: Vec<GameSummary> = listed
             .into_iter()
             .map(|(mut summary, owners)| {
                 summary.users = self.users(&owners);
-                self.complete_agents(&mut summary.agents);
                 summary
             })
-            .collect()
+            .collect();
+        self.complete_agents(summaries.iter_mut().flat_map(|s| &mut s.agents));
+        summaries
     }
 
     /// The brief `seat`'s player is shown on joining: none for a server agent's seat,
@@ -2151,6 +2157,7 @@ impl Hub {
                 settled,
                 names: table.names().to_vec(),
                 users: vec![],
+                agents: seat_agents(table.names(), &meta),
                 config: g.config().clone(),
                 result: view.as_ref().and_then(|v| v.game.result.clone()),
                 decks,
@@ -2161,6 +2168,7 @@ impl Hub {
             (report, owners)
         };
         report.users = self.users(&owners);
+        self.complete_agents(report.agents.iter_mut());
         Ok(report)
     }
 
@@ -2465,7 +2473,7 @@ impl Hub {
         };
         seat_view.meta.users = self.users(&owners);
         seat_view.meta.ratings = self.ratings(&owners);
-        self.complete_agents(&mut seat_view.meta.agents);
+        self.complete_agents(seat_view.meta.agents.iter_mut());
         Ok(seat_view)
     }
 
@@ -2587,7 +2595,7 @@ impl Hub {
         };
         seat_view.meta.users = self.users(&owners);
         seat_view.meta.ratings = self.ratings(&owners);
-        self.complete_agents(&mut seat_view.meta.agents);
+        self.complete_agents(seat_view.meta.agents.iter_mut());
         Ok(seat_view)
     }
 

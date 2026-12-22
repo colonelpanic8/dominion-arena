@@ -791,8 +791,8 @@ pub fn Ratings(players: Vec<Rated>) -> Element {
         .collect();
     rsx! {
         div { class: "rt rt-window",
-            for (a, b, p) in pairs {
-                div { key: "{a}-{b}", class: "rt-matchup",
+            for (i, (a, b, p)) in pairs.into_iter().enumerate() {
+                div { key: "{i}", class: "rt-matchup",
                     span { class: "rt-matchup-name", "{a}" }
                     span { class: "rt-matchup-bar",
                         span { class: "rt-matchup-a", style: "flex: {p:.3}", "{p * 100.0:.0}%" }
@@ -802,8 +802,8 @@ pub fn Ratings(players: Vec<Rated>) -> Element {
                 }
             }
             div { class: "rt-columns",
-                for p in players {
-                    div { key: "{p.name}", class: "rt-column",
+                for (i, p) in players.into_iter().enumerate() {
+                    div { key: "{i}", class: "rt-column",
                         match p.rating {
                             SeatRating::Arena(r) => rsx! { SeatArena { name: p.name.clone(), rating: r } },
                             SeatRating::Online(r) => rsx! { SeatOnline { name: p.name.clone(), rating: r } },
