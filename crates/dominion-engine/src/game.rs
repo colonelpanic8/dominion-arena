@@ -102,7 +102,7 @@ pub struct Player {
     pub debt: u32,
     /// Coin tokens on the Pirate Ship mat.
     pub pirate_ship: u32,
-    /// Projects this player has a cube on.
+    /// Projects and Studies this player has a cube on.
     pub projects: Vec<Card>,
     /// States this player has (Lost in the Woods, Deluded, ...).
     pub states: Vec<Card>,
@@ -132,6 +132,10 @@ pub struct Player {
 }
 
 impl Player {
+    pub(crate) fn can_place_cube(&self, card: Card) -> bool {
+        self.projects.len() < 2 && !self.projects.contains(&card)
+    }
+
     pub fn mat(&self, mat: Mat) -> &[CardId] {
         self.mats.get(&mat).map_or(&[], Vec::as_slice)
     }
@@ -833,6 +837,19 @@ impl Game {
     }
 
     // ---- Public queries ----
+
+    /// How many cards a hand is: what each player starts with and draws in Clean-up
+    /// (Witch's Apprentice makes it 6).
+    pub fn hand_size(&self) -> usize {
+        cards::hand_size(self)
+    }
+
+    /// A new turn of `p`'s, drawing a hand of [`Game::hand_size`] in its Clean-up.
+    pub(crate) fn new_turn(&self, p: PlayerId) -> Turn {
+        let mut turn = Turn::new(p);
+        turn.cleanup_draw = self.hand_size();
+        turn
+    }
 
     pub fn config(&self) -> &GameConfig {
         &self.config

@@ -19,7 +19,8 @@ use crate::session;
 use dioxus::prelude::*;
 use dominion_protocol::api::{GameSummary, Progress};
 use dominion_protocol::lobby::{
-    Lobby, PlayedBy, SeatAgent, SeatKind, Source, TableSpec, UserKind, UserRef,
+    HouseModel, Lobby, PlayedBy, SeatAgent, SeatKind, Source, TableSpec, UserKind, UserRef,
+    house_choice,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -91,12 +92,29 @@ impl Seat {
         }
     }
 
+    /// How to display this seat's name: a server agent is shown by its versioned model.
+    pub fn display_name(&self) -> Option<String> {
+        let name = self.name()?;
+        Some(match &self.agent {
+            Some(a) => a.display_name(name),
+            None => name.to_string(),
+        })
+    }
+
     /// What its face says while hovered.
     fn title(&self) -> String {
         let name = self.name().unwrap_or_default();
         match (&self.mark, &self.agent, &self.user) {
             (SeatMark::Open, _, _) => "Empty Slot".into(),
-            (_, Some(a), _) => format!("{name}: {}", agent_title(a)),
+            (_, Some(a), _) => {
+                let display = a.display_name(name);
+                let detail = agent_title(a);
+                if detail.to_lowercase().starts_with(&display.to_lowercase()) {
+                    detail
+                } else {
+                    format!("{display}: {detail}")
+                }
+            }
             (SeatMark::You, _, _) => "You".into(),
             (_, _, Some(u)) if u.kind == UserKind::Bot => match &u.owner {
                 Some(owner) => format!("{name}: {owner}'s bot"),
@@ -365,11 +383,25 @@ impl Line {
 }
 
 /// A running game's seats: each one's account, agent or token.
-fn game_seats(g: &GameSummary, me: Option<&str>) -> Vec<Seat> {
+fn game_seats(g: &GameSummary, me: Option<&str>, models: &[HouseModel]) -> Vec<Seat> {
     (g.names.iter().enumerate())
         .map(|(i, name)| {
             let user = g.users.get(i).cloned().flatten();
-            let agent = g.agents.get(i).cloned().flatten();
+            let agent = g.agents.get(i).cloned().flatten().map(|a| {
+                if a.model.is_none()
+                    && let Some((m, c)) = house_choice(models, &a.agent)
+                {
+                    SeatAgent {
+                        runner_strategy: a.runner_strategy,
+                        speed: a.speed.or(c
+                            .fast_mode
+                            .then_some(dominion_protocol::lobby::InferenceSpeed::Fast)),
+                        ..SeatAgent::from_house(m, c)
+                    }
+                } else {
+                    a
+                }
+            });
             let mark = match (&user, &agent) {
                 (Some(u), _) if Some(u.name.as_str()) == me => SeatMark::You,
                 (_, Some(_)) => SeatMark::Agent(name.clone()),
@@ -403,6 +435,12 @@ pub fn spec_note(spec: &TableSpec) -> String {
     if !spec.sets.is_empty() {
         parts.push(spec.sets.join(", "));
     }
+    if !spec.removed_from.is_empty() {
+        parts.push(format!(
+            "removed cards from {}",
+            spec.removed_from.join(", ")
+        ));
+    }
     parts.join(" · ")
 }
 
@@ -420,7 +458,7 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
     for t in &lobby.tables {
         let summary = running(&t.game);
         let seats = match summary {
-            Some(g) => game_seats(g, me),
+            Some(g) => game_seats(g, me, &lobby.house.models),
             None => (t.seats.iter())
                 .map(|s| {
                     let mark = match (s.kind, &s.user) {
@@ -430,11 +468,23 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
                         (SeatKind::Agent, Some(u)) => SeatMark::Agent(u.name.clone()),
                         _ => SeatMark::Open,
                     };
-                    let agent = (s.kind == SeatKind::Agent).then(|| SeatAgent {
-                        runner_strategy: s.options.strategy,
-                        speed: s.options.speed,
-                        agent: s.user.as_ref().map(|u| u.name.clone()).unwrap_or_default(),
-                        ..SeatAgent::default()
+                    let agent = (s.kind == SeatKind::Agent).then(|| {
+                        let account = s.user.as_ref().map(|u| u.name.clone()).unwrap_or_default();
+                        match house_choice(&lobby.house.models, &account) {
+                            Some((m, c)) => SeatAgent {
+                                runner_strategy: s.options.strategy,
+                                speed: s.options.speed.or(c
+                                    .fast_mode
+                                    .then_some(dominion_protocol::lobby::InferenceSpeed::Fast)),
+                                ..SeatAgent::from_house(m, c)
+                            },
+                            None => SeatAgent {
+                                runner_strategy: s.options.strategy,
+                                speed: s.options.speed,
+                                agent: account,
+                                ..SeatAgent::default()
+                            },
+                        }
                     });
                     Seat {
                         mark,
@@ -476,17 +526,21 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
         if !g.running || at_table(&g.game_id) {
             continue;
         }
-        let seats = game_seats(g, me);
+        let seats = game_seats(g, me, &lobby.house.models);
         // Seats played by token are the usual case: only another origin is worth saying.
         let source = match g.source {
             Source::Automatch => Some("Automatch"),
             Source::Table => Some("Table"),
             Source::Direct => None,
             Source::Official => Some("dominion.games"),
+            Source::Series => Some("Series"),
         };
         let rated = if g.rated { "Rated" } else { "Unrated" };
         lines.push(Line {
-            title: g.names.join(", "),
+            title: (0..g.names.len())
+                .map(|i| g.seat_display_name(i))
+                .collect::<Vec<_>>()
+                .join(", "),
             host: None,
             table: None,
             game: Some(g.game_id.clone()),
@@ -515,13 +569,18 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
         };
         let seats = (g.players.iter().enumerate())
             .map(|(i, name)| match &a.agent {
-                Some(agent) if g.seat == Some(i as u8) => Seat {
-                    agent: Some(SeatAgent {
-                        agent: agent.clone(),
-                        ..SeatAgent::default()
-                    }),
-                    ..Seat::of(SeatMark::Agent(agent.clone()))
-                },
+                Some(agent) if g.seat == Some(i as u8) => {
+                    let seat_agent = house_choice(&lobby.house.models, agent)
+                        .map(|(m, c)| SeatAgent::from_house(m, c))
+                        .unwrap_or_else(|| SeatAgent {
+                            agent: agent.clone(),
+                            ..SeatAgent::default()
+                        });
+                    Seat {
+                        agent: Some(seat_agent),
+                        ..Seat::of(SeatMark::Agent(agent.clone()))
+                    }
+                }
                 _ => Seat::of(SeatMark::Player(name.clone())),
             })
             .collect();
@@ -597,7 +656,13 @@ pub fn TablesTab() -> Element {
             .iter()
             .position(|s| *s == l.status)
             .unwrap_or(0)];
-        l.title.to_lowercase().starts_with(&prefix) && size && status
+        let matches = prefix.is_empty()
+            || l.title.to_lowercase().starts_with(&prefix)
+            || l.seats.iter().any(|s| {
+                s.display_name()
+                    .is_some_and(|n| n.to_lowercase().contains(&prefix))
+            });
+        matches && size && status
     });
     let order = sort();
     sort_lines(&mut lines, order);
@@ -850,7 +915,7 @@ fn SeatChip(
     } else if waits {
         title.push_str(" — deciding");
     }
-    let name = seat.name().unwrap_or_default().to_string();
+    let name = seat.display_name().unwrap_or_default();
     let has_cards = known.is_some();
     rsx! {
         div {
@@ -890,7 +955,7 @@ fn GamePeek(line: Line, at: (f64, f64)) -> Element {
         .enumerate()
         .map(|(i, known)| {
             let who = line.seats.get(i);
-            let name = who.and_then(Seat::name).unwrap_or_default().to_string();
+            let name = who.and_then(Seat::display_name).unwrap_or_default();
             let cards: u32 = known.owned.values().sum();
             CountsColumn {
                 seat: i as u8,

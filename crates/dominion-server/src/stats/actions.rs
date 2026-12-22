@@ -167,7 +167,7 @@ impl Actions {
                 (
                     game.ended,
                     ActionExample {
-                        player: player.name.clone(),
+                        player: player.display_name(game.venue),
                         actions: turns.clone(),
                         first_province_turn: seat.first_province_turn,
                         replay: available.then(|| game.id.clone()),

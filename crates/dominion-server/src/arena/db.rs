@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS agent_transcript (
 CREATE INDEX IF NOT EXISTS agent_transcript_game ON agent_transcript (game, sequence);
 CREATE INDEX IF NOT EXISTS agent_transcript_usage ON agent_transcript (game, sequence)
     WHERE json_type(activity, '$.usage') = 'object';
+CREATE INDEX IF NOT EXISTS agent_transcript_batch ON agent_transcript (game, sequence)
+    WHERE json_type(activity, '$.batch') = 'object';
 -- An account's picture: a small image its owner uploaded, PNG, JPEG or WebP.
 CREATE TABLE IF NOT EXISTS avatars (
     user INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
@@ -260,7 +262,7 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 11;
+const SCHEMA_VERSION: i32 = 12;
 
 const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
                     rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties, \
@@ -275,12 +277,12 @@ fn avatar_set(conn: &Connection, id: &str) -> rusqlite::Result<Option<u64>> {
         .map(|t| t.map(|t| t as u64))
 }
 
-fn id_of(row: i64) -> String {
+pub(super) fn id_of(row: i64) -> String {
     format!("u{row}")
 }
 
 /// The row of account `id` (`u<row>`); no row has -1.
-fn row_of(id: &str) -> i64 {
+pub(super) fn row_of(id: &str) -> i64 {
     let row = id.strip_prefix('u').and_then(|n| n.parse().ok());
     row.unwrap_or(-1)
 }
@@ -448,17 +450,21 @@ impl Db {
         // Someone looking into the file with another program holds it only briefly.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(super::series::SCHEMA)?;
         add_venues(&conn)?;
         add_rated_wins(&conn)?;
         add_rated_ties(&conn)?;
         add_allowed_cards(&conn)?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS games_venue ON games (venue, ended DESC)")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        let has_usage = conn
-            .prepare(
-                "SELECT 1 FROM agent_transcript WHERE json_type(activity, '$.usage') = 'object'",
-            )?
-            .exists([])?;
+        let mut has_usage = false;
+        for field in ["usage", "batch"] {
+            has_usage |= conn
+                .prepare(&format!(
+                    "SELECT 1 FROM agent_transcript WHERE json_type(activity, '$.{field}') = 'object'"
+                ))?
+                .exists([])?;
+        }
         Ok(Db {
             has_usage: AtomicBool::new(has_usage),
             conn: Mutex::new(conn),
@@ -491,7 +497,7 @@ impl Db {
                     entry.offset,
                     text
                 ])?;
-                added_usage |= inserted > 0 && !entry.usage.is_empty();
+                added_usage |= inserted > 0 && (!entry.usage.is_empty() || entry.batch.is_some());
             }
         }
         let late = added_usage && recorded(&tx, game)?;
@@ -506,7 +512,8 @@ impl Db {
         self.has_usage.load(Ordering::Acquire)
     }
 
-    /// The partial index visits only entries carrying usage, including backfilled rows.
+    /// The partial indexes visit only entries carrying usage, including backfilled rows,
+    /// or a batch's outcome.
     pub fn game_usage(
         &self,
         game: &str,
@@ -515,19 +522,28 @@ impl Db {
         use dominion_protocol::transcript::{TranscriptInput, UsageLedger};
         let entries = {
             let conn = lock(&self.conn);
-            let mut query = conn.prepare_cached(
-                "SELECT seat, activity FROM agent_transcript
-                WHERE game=?1 AND json_type(activity, '$.usage') = 'object' ORDER BY sequence",
-            )?;
-            query
-                .query_map([game], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+            let mut entries = vec![];
+            for field in ["usage", "batch"] {
+                let mut query = conn.prepare_cached(&format!(
+                    "SELECT seat, activity FROM agent_transcript
+                    WHERE game=?1 AND json_type(activity, '$.{field}') = 'object' ORDER BY sequence"
+                ))?;
+                let rows = query
+                    .query_map([game], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                entries.extend(rows.into_iter().map(|(seat, text)| (field, seat, text)));
+            }
+            entries
         };
         let mut ledger = UsageLedger::default();
-        for (seat, text) in entries {
+        for (field, seat, text) in entries {
             let entry: TranscriptInput =
                 serde_json::from_str(&text).map_err(|e| Error::Storage(e.to_string()))?;
-            ledger.add(seat, &entry.attempt, entry.kind, entry.offset, entry.usage);
+            match (field, entry.batch) {
+                ("batch", Some(batch)) => ledger.add_batch(seat, &batch),
+                ("batch", None) => {}
+                _ => ledger.add(seat, &entry.attempt, entry.kind, entry.offset, entry.usage),
+            }
         }
         Ok(ledger.summaries_with(|s| prices.breakdown(s)))
     }
@@ -702,6 +718,58 @@ impl Db {
                 })
             },
         )?)
+    }
+
+    /// Every pinned house agent's account name and model.
+    pub fn all_house_models(&self) -> Result<Vec<(String, HouseModelPin)>> {
+        let conn = lock(&self.conn);
+        let mut stmt = conn.prepare(
+            "SELECT u.name, h.program, h.model, h.effort \
+             FROM house_models h JOIN users u ON u.id = h.user",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    HouseModelPin {
+                        program: r.get(1)?,
+                        model: r.get(2)?,
+                        effort: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The model id each of the server's agents without a pinned model played, by account
+    /// name, as its transcripts' usage reports it.
+    pub fn unpinned_agent_models(&self) -> Result<Vec<(String, String)>> {
+        use dominion_protocol::transcript::UsageRole;
+        let seats: Vec<(String, String, u8)> = {
+            let conn = lock(&self.conn);
+            let mut query = conn.prepare(
+                "SELECT DISTINCT u.name, t.game, t.seat FROM users u \
+                 JOIN game_players p ON p.user = u.id \
+                 JOIN agent_transcript t ON t.game = p.game AND t.agent = u.name \
+                 WHERE u.id NOT IN (SELECT user FROM house_models) \
+                 AND json_type(t.activity, '$.usage') = 'object' \
+                 ORDER BY p.ended",
+            )?;
+            let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut models: Vec<(String, String)> = vec![];
+        for (name, game, seat) in seats {
+            if models.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            let usage = self.game_usage(&game, &Default::default())?;
+            let played =
+                (usage.into_iter()).find(|u| u.seat == seat && u.role == UsageRole::Player);
+            models.extend(played.map(|u| (name, u.model)));
+        }
+        Ok(models)
     }
 
     /// A new account. `now` in seconds since the Unix epoch.
@@ -978,6 +1046,14 @@ impl Db {
         drop(conn);
         self.changed();
         Ok(out)
+    }
+
+    /// Runs `read`, which changes nothing.
+    pub(super) fn read<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        Ok(read(&lock(&self.conn))?)
     }
 
     /// Allocates a lobby identity that will never be reused after restart.
@@ -1389,6 +1465,7 @@ mod transcript_tests {
             let entry = TranscriptInput {
                 usage: Default::default(),
                 evaluation: None,
+                batch: None,
                 attempt: "attempt".into(),
                 offset,
                 time: offset,
@@ -1414,6 +1491,86 @@ mod transcript_tests {
     }
 
     #[test]
+    fn batches_count_for_the_model_that_did_most_of_the_seats_playing() {
+        use dominion_protocol::transcript::{BatchOutcome, TokenUsage, Usage};
+        let db = Db::open(None).unwrap();
+        let entry =
+            |offset, model: Option<(&str, u64)>, batch: Option<BatchOutcome>| TranscriptInput {
+                usage: Usage {
+                    samples: (model.into_iter())
+                        .map(|(model, output)| TokenUsage {
+                            model: model.into(),
+                            speed: dominion_protocol::lobby::InferenceSpeed::Standard,
+                            turn: Some(1),
+                            player: Some(0),
+                            uncached: 0,
+                            cached: 0,
+                            written: 0,
+                            output,
+                            reasoning: 0,
+                            estimated_micros: None,
+                        })
+                        .collect(),
+                    reported_micros: None,
+                },
+                evaluation: None,
+                batch,
+                attempt: "attempt".into(),
+                offset,
+                time: offset,
+                kind: TranscriptKind::Status,
+                block: format!("b{offset}"),
+                append: false,
+                text: "x".into(),
+            };
+        let outcome = |completed, reason: Option<&str>| BatchOutcome {
+            queued: 2,
+            completed,
+            shorthand: true,
+            refused: false,
+            reason: reason.map(Into::into),
+        };
+        let entries = [
+            entry(1, Some(("small", 5)), None),
+            entry(2, Some(("big", 50)), Some(outcome(2, None))),
+            entry(3, None, Some(outcome(1, Some("the deck was shuffled")))),
+        ];
+        assert!(!db.append_transcript("g1", 0, "Agent", &entries).unwrap());
+        db.append_transcript(
+            "g1",
+            1,
+            "Agent",
+            &[entry(1, None, Some(outcome(0, Some("x"))))],
+        )
+        .unwrap();
+        let rows = db
+            .game_usage("g1", &crate::usage::Prices::default())
+            .unwrap();
+        let batching = |seat, model: &str| {
+            (rows.iter())
+                .find(|r| r.seat == seat && r.model == model)
+                .map(|r| r.batching.clone())
+                .unwrap()
+        };
+        assert!(batching(0, "small").is_empty());
+        let big = batching(0, "big");
+        assert_eq!(
+            (big.steps, big.queued, big.completed, big.stopped),
+            (2, 4, 3, 1)
+        );
+        assert_eq!(big.stops["the deck was shuffled"], 1);
+        assert_eq!(batching(1, "Unknown").steps, 1);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.model == "big")
+                .unwrap()
+                .totals
+                .output,
+            50
+        );
+    }
+
+    #[test]
     fn the_notes_page_keeps_only_what_notes_are_worked_out_from() {
         let db = Db::open(None).unwrap();
         let kinds = [
@@ -1428,6 +1585,7 @@ mod transcript_tests {
             let entry = TranscriptInput {
                 usage: Default::default(),
                 evaluation: None,
+                batch: None,
                 attempt: "attempt".into(),
                 offset,
                 time: offset,
@@ -1486,12 +1644,14 @@ mod venue_tests {
             started: 0,
             ended,
             source,
+            series: None,
             rated: false,
             voided: None,
             reason: String::new(),
             kingdom: vec![],
             landscapes: vec![],
             others: vec![],
+            featured: None,
             emptied: vec![],
             players: vec![],
             seed: None,

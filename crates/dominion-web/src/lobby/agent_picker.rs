@@ -130,11 +130,19 @@ pub fn AgentPicker(
             for program in programs {
                 optgroup { key: "{program}", label: "{program}",
                     for (i, m) in models.iter().enumerate().filter(|(_, m)| m.program == program) {
-                        option {
-                            key: "{i}",
-                            value: "{i}",
-                            selected: current.as_ref() == Some(&(m.program.clone(), m.model.clone())),
-                            "{m.name}"
+                        {
+                            let shown = m.choices.first().map_or_else(
+                                || m.name.clone(),
+                                |c| dominion_protocol::lobby::SeatAgent::from_house(m, c).model_title(),
+                            );
+                            rsx! {
+                                option {
+                                    key: "{i}",
+                                    value: "{i}",
+                                    selected: current.as_ref() == Some(&(m.program.clone(), m.model.clone())),
+                                    "{shown}"
+                                }
+                            }
                         }
                     }
                 }

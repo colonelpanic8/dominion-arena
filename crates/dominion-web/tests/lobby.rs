@@ -7,12 +7,12 @@ mod common;
 use common::card_db;
 use dominion_protocol::api::{DealSlot, GameSummary, Progress, SeatProgress};
 use dominion_protocol::lobby::{
-    Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo, Searching, SeatAgent, SeatEdit,
-    SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
+    FeaturedPreset, Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo, Searching,
+    SeatAgent, SeatEdit, SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
 };
 use dominion_web::lobby::rules::{
-    KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
-    free_seat_name, search, seat_edits, selectable, waiting_for,
+    Featured, KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
+    featurable, free_seat_name, search, seat_edits, selectable, sets_with_removed, waiting_for,
 };
 use dominion_web::lobby::tables::{Action, SeatMark, TableSort, TablesOrder, listing, sort_lines};
 
@@ -94,6 +94,162 @@ fn a_tables_rules_are_the_servers_spec_and_back() {
     t.turn_limit.clear();
     t.sets.clear();
     assert!(t.spec(&all).is_err(), "random cards need an expansion");
+}
+
+#[test]
+fn removed_cards_are_off_until_turned_on_for_an_expansion() {
+    let db = card_db();
+    let all = sets();
+    let with_removed = sets_with_removed(&db, &all);
+    assert_eq!(
+        with_removed,
+        [
+            "Base",
+            "Intrigue",
+            "Seaside",
+            "Prosperity",
+            "Cornucopia & Guilds",
+            "Hinterlands"
+        ]
+    );
+    let mut t = table();
+    assert!(t.spec(&all).unwrap().removed_from.is_empty());
+
+    t.sets = ["Base", "Seaside"].map(String::from).into();
+    t.toggle_removed("Prosperity");
+    assert!(t.sets.contains("Prosperity"));
+    let spec = t.spec(&all).unwrap();
+    assert_eq!(spec.removed_from, ["Prosperity"]);
+    assert_eq!(TableRules::from_spec(&spec, &all), t);
+    assert_eq!(
+        t.deal_request(&all, 2, &[]).unwrap().removed_from,
+        ["Prosperity"]
+    );
+
+    t.include_removed(&with_removed);
+    assert_eq!(t.removed_from, t.sets);
+    // An expansion turned off and on again deals its current cards.
+    t.toggle_set("Seaside");
+    t.toggle_set("Seaside");
+    assert!(!t.removed_from.contains("Seaside"));
+    t.toggle_removed("Prosperity");
+    assert!(t.sets.contains("Prosperity") && !t.removed_from.contains("Prosperity"));
+    t.clear_selection(&all);
+    assert!(t.removed_from.is_empty());
+}
+
+#[test]
+fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts() {
+    let db = card_db();
+    let all = sets();
+    let mut t = table();
+    assert_eq!(t.featured, Featured::default());
+    assert_eq!(t.spec(&all).unwrap().featured, None);
+
+    assert_eq!(t.featured.add_set(&db, "Arcana"), 13);
+    let arcana = t.featured.cards.clone();
+    assert!(arcana.iter().all(|n| featurable(db.get(n).unwrap())));
+    for left_out in [
+        "Witch's Tower",
+        "Herb Garden",
+        "Adept",
+        "Hunting",
+        "Art of Memory",
+        "Pottery",
+    ] {
+        assert!(!t.featured.has(left_out), "{left_out}");
+    }
+    assert_eq!(t.featured.counts(&db), (8, 5));
+    assert_eq!(t.featured.shortfall(&db), None);
+    assert_eq!(t.featured.add_set(&db, "Arcana"), 0);
+    assert!(
+        t.featured
+            .apply_text(&db, "Footman, hunting, POTTERY, Art of Memory")
+            .is_empty()
+    );
+    assert_eq!(t.featured.cards, arcana);
+    assert!(!t.featured.add(&db, "Lab Rats"));
+    assert!(!t.featured.add(&db, "Copper"));
+    assert!(!t.featured.add(&db, "Possession"));
+    t.featured.remove("Lab Rats");
+    assert!(!t.featured.has("Lab Rats"));
+
+    let unknown = t
+        .featured
+        .apply_text(&db, "lab rats, Alms, Nonsense, promos");
+    assert_eq!(unknown, ["Nonsense"]);
+    assert!(t.featured.has("Lab Rats") && t.featured.has("Alms") && t.featured.has("Stash"));
+
+    t.featured.kingdom = 2;
+    t.featured.landscapes = 2;
+    let spec = t.spec(&all).unwrap();
+    let pool = spec.featured.clone().unwrap();
+    assert_eq!(pool.cards, t.featured.cards);
+    assert_eq!((pool.kingdom, pool.landscapes), (Some(2), Some(2)));
+    assert_eq!(TableRules::from_spec(&spec, &all), t);
+    assert_eq!(t.deal_request(&all, 2, &[]).unwrap().featured, Some(pool));
+
+    t.featured.landscapes = 3;
+    assert!(t.spec(&all).unwrap_err().contains("2 landscape slots"));
+    t.featured.landscapes = 1;
+    t.featured.kingdom = 11;
+    assert!(t.spec(&all).is_err());
+
+    let mut small = Featured::default();
+    small.add(&db, "Scribe");
+    assert_eq!(
+        small.shortfall(&db).as_deref(),
+        Some("The pool has only 1 Kingdom pile and 0 landscapes: only those are dealt from it.")
+    );
+    small.landscapes = 0;
+    small.kingdom = 1;
+    assert_eq!(small.shortfall(&db), None);
+
+    t.featured.kingdom = 3;
+    t.take_deal(&dominion_protocol::api::Dealt::default());
+    assert_eq!(t.spec(&all).unwrap().featured, None);
+}
+
+#[test]
+fn a_preset_fills_the_pool_and_its_counts_and_stays_named_until_its_cards_change() {
+    let db = card_db();
+    let all = sets();
+    let mut t = table();
+    let preset = FeaturedPreset {
+        name: "Arcana Preview".into(),
+        about: String::new(),
+        cards: vec!["Scribe".into(), "Cairn".into(), "Geology".into()],
+        kingdom: 3,
+        landscapes: 1,
+    };
+    t.featured.kingdom = 0;
+    t.featured.add(&db, "Alms");
+    t.featured.apply_preset(&preset);
+    assert_eq!(t.featured.cards, preset.cards);
+    assert_eq!((t.featured.kingdom, t.featured.landscapes), (3, 1));
+    t.featured.kingdom = 1;
+    let spec = t.spec(&all).unwrap();
+    let pool = spec.featured.clone().unwrap();
+    assert_eq!(pool.preset.as_deref(), Some("Arcana Preview"));
+    assert_eq!((pool.kingdom, pool.landscapes), (Some(1), Some(1)));
+    assert_eq!(TableRules::from_spec(&spec, &all), t);
+
+    t.featured.remove("Nothing");
+    assert!(t.featured.preset.is_some());
+    t.featured.remove("Cairn");
+    assert_eq!(t.featured.preset, None);
+    t.featured.apply_preset(&preset);
+    t.featured.add(&db, "Alms");
+    assert_eq!(t.featured.preset, None);
+    assert_eq!(t.spec(&all).unwrap().featured.unwrap().preset, None);
+
+    let named: TableSpec =
+        serde_json::from_value(serde_json::json!({"featured": {"preset": "Arcana Preview"}}))
+            .unwrap();
+    let t = TableRules::from_spec(&named, &all);
+    assert_eq!(t.featured.preset.as_deref(), Some("Arcana Preview"));
+    assert_eq!((t.featured.kingdom, t.featured.landscapes), (3, 1));
+    assert!(t.spec(&all).unwrap().featured.is_some());
 }
 
 #[test]
@@ -379,6 +535,11 @@ fn the_kingdom_text_is_dominion_games_and_typing_it_rebuilds_the_table() {
     b.sort();
     assert_eq!(a, b);
     assert_eq!(u.landscapes, ["Delve"]);
+
+    let mut played = table();
+    assert!(played.apply_text(&db, "footman, hunting").is_empty());
+    assert_eq!(played.required_piles(), ["Footman"]);
+    assert!(played.landscapes.is_empty());
     assert_eq!((u.colonies, u.shelters), (Ternary::Yes, Ternary::No));
     assert_eq!(u.apply_text(&db, "throne room, nonsense"), ["nonsense"]);
     assert!(u.required_piles().contains(&"Throne Room"));
@@ -394,7 +555,7 @@ fn the_selector_ranks_names_initials_and_prefixes_as_dominion_games() {
             .map(|c| c.name.clone())
             .collect()
     };
-    assert_eq!(&names("wit")[..2], ["Witch", "Witch's Hut"]);
+    assert_eq!(&names("wit")[..2], ["Witch", "Witch's Apprentice"]);
     assert_eq!(names("cotr")[0], "Coin of the Realm");
     assert!(names("tr").iter().take(5).any(|n| n == "Throne Room"));
     assert_eq!(names("mouse")[0], "Way of the Mouse");
@@ -794,12 +955,161 @@ fn leaderboard_versions_belong_to_the_model_and_qualifiers_to_the_caption() {
             "Claude Code",
             Some("high"),
         );
-        assert_eq!(row.title, "Claude Opus 5.5");
+        assert_eq!(row.title, "Opus 5.5");
         assert_eq!(row.caption, caption);
     }
+    let opus_api = lines(
+        "Opus API High",
+        "claude-opus-5-5",
+        "claude-opus-5-5",
+        "Claude API",
+        Some("high"),
+    );
+    assert_eq!(opus_api.title, "Opus 5.5");
+    assert_eq!(opus_api.effort.as_deref(), Some("High"));
+    assert_eq!(opus_api.caption, "Anthropic · Claude API");
+
     let id = "gemini-4-argon-high";
     let row = lines("Argon High", id, id, "Antigravity", None);
-    assert_eq!(row.title, "Gemini 4 Argon");
+    assert_eq!(row.title, "Argon");
     assert_eq!(row.effort.as_deref(), Some("High"));
     assert_eq!(row.caption, "Google · Antigravity");
+
+    let helium = lines(
+        "Gemini Helium High",
+        "gemini-helium",
+        "Gemini Helium",
+        "Antigravity",
+        Some("high"),
+    );
+    assert_eq!(helium.title, "Helium");
+    assert_eq!(helium.effort.as_deref(), Some("High"));
+    assert_eq!(helium.caption, "Google · Antigravity");
+}
+
+#[test]
+fn versioned_model_names_carry_through_history_and_tables() {
+    use dominion_protocol::lobby::{House, HouseChoice, HouseModel, PastPlayer, PlayedBy, Venue};
+    use dominion_web::lobby::who::{agent_title, seat_caption, seat_lines};
+
+    let astra = SeatAgent {
+        agent: "Astra High".into(),
+        program: Some("OpenAI".into()),
+        model: Some("gpt-6.2-astra".into()),
+        name: Some("GPT-6.2-Astra".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    let argon = SeatAgent {
+        agent: "Argon High".into(),
+        program: Some("Antigravity".into()),
+        model: Some("gemini-4-argon-high".into()),
+        name: Some("gemini-4-argon-high".into()),
+        effort: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        agent_title(&argon),
+        "Argon · High effort · Google · Antigravity"
+    );
+
+    let arena_seat = PastPlayer {
+        seat: 0,
+        name: "Astra High".into(),
+        account: Some("Astra High".into()),
+        played_by: PlayedBy::Agent(astra.clone()),
+        vp: 42,
+        rank: 1,
+        turns: 14,
+        resigned: false,
+        rating: None,
+        level: None,
+        agent: None,
+        model: None,
+        held_by: None,
+    };
+    assert_eq!(arena_seat.display_name(Venue::Arena), "GPT-6.2-Astra High");
+    assert_eq!(seat_caption(Venue::Arena, &arena_seat), "OpenAI");
+
+    let official_seat = PastPlayer {
+        name: "AstraDominion".into(),
+        ..arena_seat.clone()
+    };
+    assert_eq!(official_seat.display_name(Venue::Official), "AstraDominion");
+    assert_eq!(
+        seat_caption(Venue::Official, &official_seat),
+        "GPT-6.2-Astra · High"
+    );
+
+    let argon_seat = PastPlayer {
+        name: "Argon High".into(),
+        account: Some("Argon High".into()),
+        played_by: PlayedBy::Agent(argon),
+        ..arena_seat
+    };
+    let lines = seat_lines(&argon_seat);
+    assert_eq!(lines.title, "Argon");
+    assert_eq!(lines.effort.as_deref(), Some("High"));
+    assert_eq!(lines.caption, "Google · Antigravity");
+
+    let lobby = Lobby {
+        version: 1,
+        you: None,
+        online: 1,
+        searching: Searching::default(),
+        tables: vec![TableInfo {
+            id: "t1".into(),
+            host: "Ada".into(),
+            spec: TableSpec::default(),
+            seats: vec![
+                TableSeat {
+                    kind: SeatKind::Player,
+                    user: Some(user("Ada")),
+                    name: None,
+                    ready: true,
+                    here: true,
+                    by: None,
+                    options: Default::default(),
+                },
+                TableSeat {
+                    kind: SeatKind::Agent,
+                    user: Some(user("Astra High")),
+                    name: None,
+                    ready: true,
+                    here: true,
+                    by: Some("Ada".into()),
+                    options: Default::default(),
+                },
+            ],
+            spectators: vec![],
+            host_ready: false,
+            game: None,
+            last_game: None,
+        }],
+        table: None,
+        queue: None,
+        games: vec![],
+        house: House {
+            models: vec![HouseModel {
+                program: "OpenAI".into(),
+                model: "gpt-6.2-astra".into(),
+                name: "GPT-6.2-Astra".into(),
+                choices: vec![HouseChoice {
+                    agent: "Astra High".into(),
+                    effort: Some("high".into()),
+                    fast_mode: false,
+                    supplements: vec![],
+                    supports_clock_aware: false,
+                    speeds: vec![],
+                }],
+            }],
+            ..House::default()
+        },
+        official: vec![],
+    };
+    let listed = listing(&lobby, &[], &|_| false);
+    assert_eq!(
+        listed[0].seats[1].display_name().as_deref(),
+        Some("GPT-6.2-Astra High")
+    );
 }

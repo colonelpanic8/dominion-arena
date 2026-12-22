@@ -6,10 +6,10 @@
 //! Accounts, sessions and records are the database's ([`db`]); `state` holds only what
 //! is live: tables, the queue, who is connected, chat.
 //!
-//! Lock order: `state`, then the database, then anything of the hub's. The hub calls
-//! back (a game ended, naming accounts) with no lock of its own held; the first of those
-//! callbacks locks `state`, so no hub method that can end a game is called with `state`
-//! locked.
+//! Lock order: `series`, then `state`, then the database, then anything of the hub's. The hub calls
+//! back (a game ended, naming accounts, describing agents) with no lock of its own held.
+//! A game's end and describing agents lock `state`, so no hub method that can end a game,
+//! list games or give a seat's view with its meta is called with `state` locked.
 
 mod accounts;
 mod chat;
@@ -21,7 +21,10 @@ mod matching;
 mod official;
 mod records;
 mod rerate;
+mod series;
 mod tables;
+#[cfg(test)]
+mod tests;
 pub(crate) mod transcripts;
 pub use transcripts::{is_official, uploaded};
 
@@ -32,7 +35,7 @@ use db::Db;
 use dominion_protocol::lobby::{
     ChatMessage, Lobby, Me, RatingInfo, Searching, Stats, UserKind, UserRef,
 };
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -42,6 +45,8 @@ pub use accounts::SESSION_COOKIE;
 pub(crate) use chat::line as chat_line;
 pub use house::RunnerId;
 pub use rerate::{Rerated, Seating, VoidHow, Voided};
+pub use series::CoachReply;
+pub(crate) use series::tools as coach_tools;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -250,7 +255,9 @@ struct State {
     tables: BTreeMap<String, tables::Table>,
     /// The table each account sits at.
     seated: HashMap<String, String>,
-    queue: Vec<matching::Entry>,
+    queue: Vec<Arc<matching::Entry>>,
+    /// Players committed to a match or a table start while the hub sets it up.
+    launching: HashSet<String>,
     /// Accounts an automatch found a game for, until they have seen it.
     matched: HashMap<String, matching::Matched>,
     presence: HashMap<String, Presence>,
@@ -303,7 +310,8 @@ impl Default for Limits {
             deal: Limiter::new(60, minutes(1)),
             chat: Limiter::new(8, Duration::from_secs(10)),
             lobby: Limiter::new(60, minutes(1)),
-            stats: Limiter::new(60, minutes(1)),
+            // The Stats page asks twice per change of filters.
+            stats: Limiter::new(120, minutes(1)),
         }
     }
 }
@@ -322,6 +330,10 @@ pub struct Arena {
     history: history::HistoryModel,
     /// Which of the official accounts' games have recordings to replay.
     official_replays: Arc<OnceLock<official::Replayable>>,
+    /// dominion.games' leaderboards and the hosted accounts' ratings.
+    official_ratings: OnceLock<crate::online::Ratings>,
+    /// What agents from before models were recorded played ([`Db::unpinned_agent_models`]).
+    unpinned: OnceLock<HashMap<String, dominion_protocol::lobby::AgentSetup>>,
     leaderboard: Mutex<records::Visibility>,
     settings: Settings,
     state: Mutex<State>,
@@ -341,8 +353,18 @@ pub struct Arena {
     /// Bumped whenever finished games or cached `game_stats` change.
     stats_generation: std::sync::atomic::AtomicU64,
     /// Cached snapshot of finished games (via `history`) + `game_stats` for fast stats queries.
-    stats_cache: Mutex<Option<records::StatsCache>>,
-    pub(crate) prices: crate::usage::PriceCache,
+    stats_cache: Mutex<Option<Arc<records::StatsCache>>>,
+    /// Held while the snapshot is rebuilt, so that requests share one rebuild.
+    stats_build: Mutex<()>,
+    /// Asks the stats thread to rebuild the snapshot.
+    stats_stale: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    pub(crate) prices: Arc<crate::usage::PriceCache>,
+    /// The coached series under way. Locked before `state`.
+    series: Mutex<series::Live>,
+    /// What their coaches have to do now, for the runner. Nothing is locked under it.
+    coaching: Mutex<Vec<crate::house::CoachJob>>,
+    /// Bumped whenever a series changes.
+    series_changes: watch::Sender<u64>,
 }
 
 pub(crate) type StartCheck = dyn Fn(&dominion_engine::GameConfig, &crate::hub::Meta) -> std::result::Result<(), String>
@@ -411,6 +433,8 @@ impl Arena {
             db,
             history,
             official_replays,
+            official_ratings: OnceLock::new(),
+            unpinned: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
             settings,
             state: Mutex::default(),
@@ -423,9 +447,15 @@ impl Arena {
             start_checks: Mutex::default(),
             stats_generation: std::sync::atomic::AtomicU64::new(0),
             stats_cache: Mutex::new(None),
+            stats_build: Mutex::default(),
+            stats_stale: Mutex::default(),
             prices: Default::default(),
+            series: Mutex::default(),
+            coaching: Mutex::default(),
+            series_changes: watch::channel(0).0,
         });
-        let (on_end, users, ratings, announce) = (
+        let (on_end, users, ratings, announce, complete) = (
+            Arc::downgrade(&arena),
             Arc::downgrade(&arena),
             Arc::downgrade(&arena),
             Arc::downgrade(&arena),
@@ -451,21 +481,47 @@ impl Arena {
                 }
             },
         );
+        hub.set_agent_completer(move |agents| {
+            if let Some(arena) = complete.upgrade() {
+                arena.complete_seat_agents(agents);
+            }
+        });
         arena.restore_model_hosts().map_err(failed)?;
+        arena.restore_series().map_err(failed)?;
+        arena.refresh_agent_limits().map_err(failed)?;
         for ended in hub.unrecorded() {
             arena.record(ended);
         }
         if store.is_some() {
             let indexer = Arc::downgrade(&arena);
+            let (stale, rebuild) = std::sync::mpsc::channel();
+            *lock(&arena.stats_stale) = Some(stale);
             let _ = std::thread::Builder::new()
                 .name("stats-index".into())
                 .spawn(move || {
+                    let mut prices = None;
                     if let Some(arena) = indexer.upgrade() {
+                        // Reads old transcripts the first time.
+                        arena.agent_setups();
                         match arena.index_game_stats() {
                             Ok(0) => {}
                             Ok(n) => eprintln!("dominion: indexed advanced stats for {n} games"),
                             Err(e) => eprintln!("dominion: indexing game stats: {e}"),
                         }
+                        prices = arena.db.has_usage().then(|| arena.prices.clone());
+                        arena.warm_stats();
+                    }
+                    if prices.is_some_and(|p| p.refresh())
+                        && let Some(arena) = indexer.upgrade()
+                    {
+                        arena.invalidate_stats();
+                    }
+                    while rebuild.recv().is_ok() {
+                        while rebuild.try_recv().is_ok() {}
+                        let Some(arena) = indexer.upgrade() else {
+                            return;
+                        };
+                        arena.warm_stats();
                     }
                 });
         }
@@ -660,7 +716,10 @@ impl Arena {
         self.expire_sessions();
         let expired = (self.hub).expire(self.settings.keep_finished, self.settings.keep_idle);
         if expired > 0 {
+            self.release_expired_tables();
             self.forget_chats();
+            self.bump();
+            self.dispatch();
         }
         let l = &self.limits;
         l.register.sweep();

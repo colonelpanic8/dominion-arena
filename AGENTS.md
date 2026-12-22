@@ -23,6 +23,7 @@ The other crate prefixes work the same way. Paths starting with `crates/` or
 | A local answer, undo or replay | `server/hub.rs` for admission, `server/hub/persistence.rs` for commits, `agent/table.rs` for the answer history, `engine/game.rs` for execution. | Read [recording and replay](docs/recording.md) before changing how play is saved or randomness is consumed. |
 | Official games | [Official protocol](docs/code-map.md#official-protocol). `server/online/` connects **to** dominion.games. | `server/official_host/` goes the other way, serving Arena games to a compatible client. Check `online/catalog.rs` for the separate live and host pins. |
 | HTTP, lobby, history or stats | [Server map](docs/code-map.md#server). `server/http.rs` routes to `server/arena/` and the hub. Wire types live in `protocol/{api,lobby,stats}.rs`. | `web/api.rs` and `web/lobby/`. Use `server/arena/history.rs` for finished games. Bump `STATS_VERSION` when changing what `extract` in `server/stats.rs` stores. |
+| Coached series | README "Coached series". `server/arena/series.rs` drives one, `server/arena/series/` has its saved state, boards and coach's tools, and `server/runner/coach.rs` runs its coaches. Wire types are in `protocol/series.rs`. | `web/lobby/series.rs` and `server/mcp/browse.rs`. What coaches read is `server/arena/series/coach.md` and the playbook's `coach-series` skill. |
 | MCP play or sharing a seat | Put shared tool behavior in `server/mcp/play/seat.rs` over `PlaySeat`. `server/model_control.rs` owns who holds a shared seat and who may answer. | Check Arena and official adapters. `server/arena/house.rs` assigns jobs, `server/house.rs` carries them over the socket, `server/runner.rs` runs them. |
 | Model behavior or transcripts | `server/runner/{strategy,provider}.rs` for openings and provider roles, `server/harness/` for native processes, `server/runner/direct.rs` for shared tool calls and `server/{openai,anthropic}.rs` for provider APIs. | `server/archive.rs` keeps the attempt locally. Follow published activity through `server/transcript.rs`, `server/arena/transcripts.rs` and `web/{transcript,notes}.rs`. |
 | Game UI | [Web map](docs/code-map.md#web-client) and [DESIGN.md](DESIGN.md). Shared features go in `web/game/mod.rs`'s `GameShell` over `GameCtx`. | `web/game/state.rs` merges updates, `web/game/{board,interaction}.rs` model the table, and `web/game/table/` renders it. Check Plain, replay and official sources where applicable. Use `crates/dominion-web/assets/tokens.css` and shared controls. |
@@ -112,3 +113,72 @@ cargo test -p dominion-web --test lobby --test style
   [entry.rs](crates/dominion-web/src/game/entry.rs) and the agent splits turns in
   [turns.rs](crates/dominion-agent/src/turns.rs). Check these consumers when
   changing either producer's text.
+
+## Working here
+
+- Changes reach `master` through PRs on `colonelpanic8/dominion-arena`. Put worktrees
+  in `.worktrees/<branch>`.
+- For a throwaway local server, run `cargo run -p dominion-server -- serve --ephemeral
+  --port <random high port>`. It keeps games in memory. Add `--listen 0.0.0.0` to reach
+  it over Tailscale, or use `just web-serve --port <port>` to include the web client.
+  Test there, never on production.
+- Neighbouring repos live in `~/projects`. `dominion-playbook` owns the schema and the
+  playbook the server's agents read. `dominion-navigator` is the dominion.games Chrome
+  extension. `dominion-bench` holds the cases for `dominion bench`. `tgg-dominion` and
+  `dominion-zero` are the external TGG and Tactician bots that production offers.
+
+## Production
+
+- Production runs on `jimi-hendnix`, a NixOS machine on Ivan's tailnet, and is public
+  at <https://dominion-arena.duckdns.org>. nginx terminates TLS and proxies to the
+  server on `127.0.0.1:47317`.
+- Nix deploys it. `/srv/dotfiles/nixos/dominion-arena-jimi.nix` imports this flake's
+  `nixosModules.default` (`nix/module.nix`) and sets `services.dominion`: the settings,
+  the official accounts, the agent profiles and the playbook revision. The dotfiles
+  flake input `dominion-arena` pins the commit. The pin is often a `deploy/<topic>`
+  commit rather than `master`. Read the live one with
+  `jq -r '.nodes["dominion-arena"].locked.rev' /srv/dotfiles/nixos/flake.lock`.
+- To deploy, repin that input, then commit and push the dotfiles ("Pin Dominion Arena
+  <rev> for ..."). Then run `just switch` there, after reading `/srv/dotfiles/AGENTS.md`
+  and `nixos/AGENTS.md`. The host rebuilds hourly from the pushed dotfiles, so an
+  unpushed switch reverts. Deploy only when asked.
+- The services are `dominion` (the server, user `dominion`), `dominion-agents` (the
+  runner, as `imalison`), `dominion-assets` (asset sync at boot) and
+  `dominion-tactician` (the Tactician inference socket). Read logs with
+  `journalctl -u dominion -u dominion-agents`.
+- Games, event streams and `dominion.sqlite` are in `/var/lib/dominion/games`. The
+  official accounts' state is in `/var/lib/dominion/online`. `sudo dominion-games
+  list|retire|void ...` uses the control socket. Don't restart or change the services
+  unless asked: people and agents may be mid-game.
+- Registration and guests are closed. Accounts come from invite codes made by the admin
+  `colonelpanic8`. Finished games never expire, and there is no decision timeout.
+  `AstraDominion`, `SolDominion` and `colonelpanic8` play dominion.games through the
+  server.
+
+## Using the MCP server
+
+- `dominion serve` speaks MCP over streamable HTTP. `/mcp` serves Arena, and
+  `/mcp/online` serves an official dominion.games account to its owner. Production's
+  endpoint is `https://dominion-arena.duckdns.org/mcp`. Add it with
+  `claude mcp add --transport http dominion <url>`.
+- Most read-only tools need no auth, but a game that isn't watchable is open only to its
+  seats. To act as a seat or account, send its seat token, a bot's `dk_...` key or an
+  Arena session as `Authorization: Bearer ...`. Admin tools need an admin's session.
+- The server's `instructions` describe the play loop: call `state`, `step` with
+  `decision`, `indices` and `expect`, and `wait` while `decision` is null, until
+  `view.game.running` is false. README "Playing over the agent protocol" has the
+  details. Don't start games on production to test something.
+- To investigate production without playing, start with `game_history`. Then use
+  `game_report`, `game_transcript` (agent notes, tool calls and tokens), `game_watch`
+  (a live board or any replay `step`) and `game_recording` (a finished game's events@1
+  stream). `chat_log`, `lobby_state`, `list_games`, `leaderboard`, `player_profile`,
+  `player_stats`, `head_to_head`, `matchup_stats` and `global_stats` cover the rest.
+  `/api` serves the same data, for example `curl -s
+  https://dominion-arena.duckdns.org/api/lobby`.
+- To use the server without an MCP client, POST `initialize` and keep the
+  `mcp-session-id` header. Then POST `notifications/initialized` and use `tools/list`
+  or `tools/call`. Send `accept: application/json, text/event-stream` with each request.
+  Replies arrive as SSE `data:` lines.
+- `dominion_lab` is a separate stdio MCP server for private local experiments
+  (`~/.local/bin/dominion-lab`). Its source is only in the `partial-policies`
+  worktree's `crates/dominion-lab`. It touches no live games.

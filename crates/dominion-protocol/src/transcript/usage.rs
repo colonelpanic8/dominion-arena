@@ -1,5 +1,5 @@
 //! Shared accounting rules for the transcript, finished games and statistics.
-use super::{TokenUsage, TranscriptKind, Usage};
+use super::{BatchOutcome, TokenUsage, TranscriptKind, Usage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -28,6 +28,116 @@ pub struct SeatUsage {
     pub role: UsageRole,
     pub model: String,
     pub totals: UsageTotals,
+    /// The player's batched steps, on its seat's Player row.
+    #[serde(default, skip_serializing_if = "BatchTotals::is_empty")]
+    pub batching: BatchTotals,
+}
+
+/// Steps that queued answers after their first, and how far they went.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BatchTotals {
+    pub steps: u32,
+    /// Steps queued with `then_play`.
+    pub shorthand: u32,
+    pub refused: u32,
+    /// Answers queued after the first, by steps that were not refused.
+    pub queued: u32,
+    pub completed: u32,
+    /// Steps that stopped before their last queued answer.
+    pub stopped: u32,
+    /// Why steps stopped early.
+    pub stops: BTreeMap<String, u32>,
+    /// Why steps were refused.
+    pub refusals: BTreeMap<String, u32>,
+}
+
+impl BatchTotals {
+    pub fn is_empty(&self) -> bool {
+        self.steps == 0
+    }
+
+    pub fn add(&mut self, outcome: &BatchOutcome) {
+        self.steps += 1;
+        self.shorthand += u32::from(outcome.shorthand);
+        let reason = outcome.reason.clone().unwrap_or_default();
+        if outcome.refused {
+            self.refused += 1;
+            *self.refusals.entry(reason).or_default() += 1;
+            return;
+        }
+        self.queued += outcome.queued;
+        self.completed += outcome.completed;
+        if outcome.completed < outcome.queued {
+            self.stopped += 1;
+            *self.stops.entry(reason).or_default() += 1;
+        }
+    }
+
+    /// One line: how many steps batched, how much they queued and how far they went.
+    pub fn summary(&self) -> String {
+        fn reasons(counts: &BTreeMap<String, u32>) -> String {
+            let mut top: Vec<_> = counts.iter().collect();
+            top.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            let mut parts: Vec<String> = (top.iter().take(3))
+                .map(|(reason, n)| format!("{reason} ×{n}"))
+                .collect();
+            if top.len() > 3 {
+                parts.push(format!("{} more", top.len() - 3));
+            }
+            parts.join("; ")
+        }
+        let accepted = self.steps - self.refused;
+        let mut parts = vec![format!(
+            "{} batched step{}",
+            self.steps,
+            if self.steps == 1 { "" } else { "s" }
+        )];
+        if self.shorthand > 0 {
+            parts.push(format!("{} by then_play", self.shorthand));
+        }
+        if accepted > 0 {
+            parts.push(format!(
+                "{:.1} answers queued after the first",
+                f64::from(self.queued) / f64::from(accepted)
+            ));
+        }
+        if let Some(made) = (self.completed * 100).checked_div(self.queued) {
+            parts.push(format!("{made}% of queued answers made"));
+        }
+        if self.stopped > 0 {
+            parts.push(format!(
+                "{} stopped early ({})",
+                self.stopped,
+                reasons(&self.stops)
+            ));
+        }
+        if self.refused > 0 {
+            parts.push(format!(
+                "{} refused ({})",
+                self.refused,
+                reasons(&self.refusals)
+            ));
+        }
+        parts.join(" · ")
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.steps += other.steps;
+        self.shorthand += other.shorthand;
+        self.refused += other.refused;
+        self.queued += other.queued;
+        self.completed += other.completed;
+        self.stopped += other.stopped;
+        for (mine, theirs) in [
+            (&mut self.stops, &other.stops),
+            (&mut self.refusals, &other.refusals),
+        ] {
+            for (reason, n) in theirs {
+                *mine.entry(reason.clone()).or_default() += n;
+            }
+        }
+    }
 }
 
 /// Current list prices in millionths of a dollar. The hypothetical uncached
@@ -139,7 +249,10 @@ impl UsageTotals {
 
 // Player reports cover an attempt. Each auxiliary reply has its own total.
 #[derive(Clone, Default)]
-pub struct UsageLedger(BTreeMap<(u8, String, UsageRole, u64), Usage>);
+pub struct UsageLedger {
+    usage: BTreeMap<(u8, String, UsageRole, u64), Usage>,
+    batches: BTreeMap<u8, BatchTotals>,
+}
 
 impl UsageLedger {
     pub fn add(
@@ -159,15 +272,19 @@ impl UsageLedger {
             _ => (UsageRole::Player, 0),
         };
         let usage = self
-            .0
+            .usage
             .entry((seat, attempt.to_owned(), role, reply))
             .or_default();
         usage.samples.extend(delta.samples);
         usage.reported_micros = delta.reported_micros.or(usage.reported_micros);
     }
 
+    pub fn add_batch(&mut self, seat: u8, outcome: &BatchOutcome) {
+        self.batches.entry(seat).or_default().add(outcome);
+    }
+
     pub fn samples(&self, seat: u8) -> impl Iterator<Item = (UsageRole, &TokenUsage)> {
-        self.0
+        self.usage
             .iter()
             .filter(move |((p, ..), _)| *p == seat)
             .flat_map(|((_, _, role, _), usage)| usage.samples.iter().map(move |s| (*role, s)))
@@ -182,7 +299,7 @@ impl UsageLedger {
         price: impl Fn(&TokenUsage) -> Option<ListCost>,
     ) -> Vec<SeatUsage> {
         let mut rows = BTreeMap::<_, UsageTotals>::new();
-        for ((seat, _, role, _), usage) in &self.0 {
+        for ((seat, _, role, _), usage) in &self.usage {
             let mut row = |model: &str, delta| {
                 rows.entry((*seat, *role, model.to_owned()))
                     .or_default()
@@ -212,14 +329,34 @@ impl UsageLedger {
                 );
             }
         }
-        rows.into_iter()
+        let mut rows: Vec<SeatUsage> = rows
+            .into_iter()
             .map(|((seat, role, model), totals)| SeatUsage {
                 seat,
                 role,
                 model,
                 totals,
+                batching: BatchTotals::default(),
             })
-            .collect()
+            .collect();
+        // Batches go to the model that did most of the seat's playing.
+        for (seat, batching) in &self.batches {
+            let player = (rows.iter_mut())
+                .filter(|r| r.seat == *seat && r.role == UsageRole::Player)
+                .max_by_key(|r| r.totals.tokens());
+            match player {
+                Some(row) => row.batching.merge(batching),
+                None => rows.push(SeatUsage {
+                    seat: *seat,
+                    role: UsageRole::Player,
+                    model: "Unknown".into(),
+                    totals: UsageTotals::default(),
+                    batching: batching.clone(),
+                }),
+            }
+        }
+        rows.sort_by(|a, b| (a.seat, a.role, &a.model).cmp(&(b.seat, b.role, &b.model)));
+        rows
     }
 }
 

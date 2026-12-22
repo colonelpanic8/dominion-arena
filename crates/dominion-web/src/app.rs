@@ -29,6 +29,12 @@ pub enum Route {
     Leaderboard {},
     #[route("/stats?:player")]
     Stats { player: Option<String> },
+    #[route("/series")]
+    SeriesList {},
+    #[route("/series/:id/coaches")]
+    Coaches { id: String },
+    #[route("/series/:id")]
+    Series { id: String },
     #[route("/history")]
     History {},
     #[route("/history/:pattern?:focus&:model&:boards")]
@@ -40,6 +46,8 @@ pub enum Route {
     },
     #[route("/account")]
     Account {},
+    #[route("/about")]
+    About {},
     #[route("/invite/:code")]
     Invited { code: String },
     #[route("/user/:name")]
@@ -181,6 +189,21 @@ fn Stats(player: Option<String>) -> Element {
 }
 
 #[component]
+fn SeriesList() -> Element {
+    rsx! { crate::lobby::SeriesTab {} }
+}
+
+#[component]
+fn Series(id: String) -> Element {
+    rsx! { crate::lobby::SeriesTab { picked: id } }
+}
+
+#[component]
+fn Coaches(id: String) -> Element {
+    rsx! { for id in [id] { crate::transcript::CoachesPage { key: "{id}", id } } }
+}
+
+#[component]
 fn History() -> Element {
     rsx! { crate::lobby::HistoryTab {} }
 }
@@ -206,6 +229,11 @@ fn PatternHistory(
 #[component]
 fn Account() -> Element {
     rsx! { crate::lobby::AccountTab {} }
+}
+
+#[component]
+fn About() -> Element {
+    rsx! { crate::lobby::AboutTab {} }
 }
 
 /// An invite link: the Account tab, its invite code filled in.

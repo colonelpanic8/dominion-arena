@@ -10,7 +10,7 @@
 
 use crate::cards;
 use crate::frame::{Frame, Input};
-use crate::game::{CardDeck, ExtraLimit, ExtraTurn, Mark, Mat, Phase, Token, Turn, Until, Zone};
+use crate::game::{CardDeck, ExtraLimit, ExtraTurn, Mark, Mat, Phase, Token, Until, Zone};
 use crate::setup;
 use crate::{
     Card, CardId, DecisionKind, Game, GameConfig, Kind, PileId, PileKind, PileStructure, PlayerId,
@@ -645,7 +645,7 @@ impl PositionTemplate {
         });
 
         // Configure current turn state.
-        let mut turn = Turn::new(self.turn_player);
+        let mut turn = g.new_turn(self.turn_player);
         turn.phase = self.phase;
         turn.extra = self.extra;
         turn.actions = self.actions;

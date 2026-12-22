@@ -1,15 +1,21 @@
 //! Browsing, analytics, catalog, lobby, and chat MCP tools:
 //! `game_history`, `leaderboard`, `player_profile`, `head_to_head`,
-//! `global_stats`, `player_stats`, `list_cards`, `deal_kingdom`,
+//! `global_stats`, `player_stats`, `series`, `series_leaderboard`, `official_leaderboard`, `official_rating`,
+//! `list_cards`, `deal_kingdom`,
 //! `lobby_state`, `my_games`, `table_info`, `chat_log`, and `send_chat`.
 
 use dominion_engine::Card;
-use dominion_protocol::api::Dealt;
+use dominion_protocol::api::{Dealt, OnlineLeaderboard, OnlineRating, OnlineRatingType};
 use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
-    Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
+    Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue, house_display_name,
 };
-use dominion_protocol::stats::{AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery};
+use dominion_protocol::series::{
+    SeriesLeaderboard, SeriesList, SeriesStage, SeriesSummary, SeriesView,
+};
+use dominion_protocol::stats::{
+    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -92,6 +98,57 @@ impl LeaderboardParams {
     }
 }
 
+/// One of dominion.games' ratings, as `/api/online/...?type=` names them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, schemars::JsonSchema)]
+pub enum RatingTypeParam {
+    #[default]
+    #[serde(rename = "2p")]
+    TwoPlayer,
+    #[serde(rename = "3p")]
+    ThreePlayer,
+    #[serde(rename = "2p-blitz")]
+    TwoPlayerBlitz,
+    #[serde(rename = "3p-blitz")]
+    ThreePlayerBlitz,
+}
+
+impl From<RatingTypeParam> for OnlineRatingType {
+    fn from(t: RatingTypeParam) -> Self {
+        match t {
+            RatingTypeParam::TwoPlayer => Self::TwoPlayer,
+            RatingTypeParam::ThreePlayer => Self::ThreePlayer,
+            RatingTypeParam::TwoPlayerBlitz => Self::TwoPlayerBlitz,
+            RatingTypeParam::ThreePlayerBlitz => Self::ThreePlayerBlitz,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfficialLeaderboardParams {
+    /// `"2p"` (default), `"3p"`, `"2p-blitz"` or `"3p-blitz"`.
+    #[serde(default)]
+    pub rating_type: RatingTypeParam,
+    /// Only players whose name contains this (case-insensitive).
+    pub name: Option<String>,
+    /// Skip this many of the matching players.
+    #[serde(default)]
+    pub offset: usize,
+    /// Maximum players to return (default 50).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfficialRatingParams {
+    /// The hosted official account: its id or its dominion.games name. Omit for the
+    /// primary account.
+    pub account: Option<String>,
+    /// `"2p"` (default), `"3p"`, `"2p-blitz"` or `"3p-blitz"`.
+    #[serde(default)]
+    pub rating_type: RatingTypeParam,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileParams {
@@ -131,6 +188,9 @@ pub struct GlobalStatsParams {
     /// Rated games only.
     #[serde(default)]
     pub rated: bool,
+    /// Count coached series' games too, whose kingdoms and openings were chosen.
+    #[serde(default)]
+    pub series: bool,
     /// Restrict to games with this exact player count (e.g. 2, 3, 4).
     pub players: Option<u8>,
     /// Board tags every game must have or lack (`!tag` excludes), e.g. `["trashing", "!curser"]`.
@@ -156,6 +216,9 @@ pub struct PlayerStatsParams {
     /// Rated games only.
     #[serde(default)]
     pub rated: bool,
+    /// Count coached series' games too, whose kingdoms and openings were chosen.
+    #[serde(default)]
+    pub series: bool,
     /// Restrict to games with this exact player count (e.g. 2, 3, 4).
     pub players: Option<u8>,
     /// Board tags every game must have or lack (`!tag` excludes).
@@ -189,6 +252,7 @@ impl GlobalStatsParams {
         StatsQuery {
             venue: self.venue,
             rated: self.rated,
+            series: self.series,
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
@@ -201,6 +265,7 @@ impl PlayerStatsParams {
         StatsQuery {
             venue: self.venue,
             rated: self.rated,
+            series: self.series,
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
@@ -270,7 +335,7 @@ pub fn render_history(history: &History) -> (Value, String) {
             .players
             .iter()
             .map(|p| {
-                let mut s = format!("{} {}VP ({}t", p.name, p.vp, p.turns);
+                let mut s = format!("{} {}VP ({}t", p.display_name(g.venue), p.vp, p.turns);
                 if p.resigned {
                     s.push_str(", res");
                 }
@@ -308,9 +373,17 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
     let mut text = String::new();
     let _ = writeln!(text, "LEADERBOARD ({} players)", board.players.len());
     for l in &board.players {
+        let model = l
+            .agent
+            .as_ref()
+            .filter(|a| a.model.is_some())
+            .map(|a| a.display_name(&l.user.name))
+            .filter(|m| !m.eq_ignore_ascii_case(&l.user.name))
+            .map(|m| format!(" [{m}]"))
+            .unwrap_or_default();
         let _ = writeln!(
             text,
-            "  #{:<3} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T){}",
+            "  #{:<3} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T){}{model}",
             l.rank,
             l.user.name,
             l.rating.rating,
@@ -324,6 +397,251 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
     }
     let value = serde_json::to_value(board).expect("Leaderboard serializes");
     (value, text)
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SeriesParams {
+    /// The series to read. Omit to list the series being played and the latest that ended.
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelSeriesParams {
+    /// The series to end, unrated, with the games it is playing.
+    pub id: String,
+}
+
+fn series_line(s: &SeriesSummary) -> String {
+    let [a, b] = [0, 1].map(|i| s.contestants.get(i).map(|c| c.label()).unwrap_or_default());
+    let score = |i: usize| s.score.get(i).copied().unwrap_or_default();
+    let stage = match (s.stage, s.winner) {
+        (SeriesStage::Pick, _) => format!("round {}, choosing kingdoms", s.round),
+        (SeriesStage::Respond, _) => format!("round {}, briefing", s.round),
+        (SeriesStage::Play, _) => format!("round {}, playing", s.round),
+        (SeriesStage::Cancelled, _) => "cancelled".into(),
+        (SeriesStage::Finished, None) => "drawn".into(),
+        (SeriesStage::Finished, Some(0)) => format!("won by {a}"),
+        (SeriesStage::Finished, Some(_)) => format!("won by {b}"),
+    };
+    format!(
+        "{}: {a} {} - {} {b} ({}; {stage})",
+        s.id,
+        score(0),
+        score(1),
+        s.settings.label()
+    )
+}
+
+pub fn render_series_list(list: &SeriesList) -> (Value, String) {
+    let mut text = format!("SERIES ({})\n", list.series.len());
+    for s in &list.series {
+        let _ = writeln!(text, "  {}", series_line(s));
+    }
+    let value = serde_json::to_value(list).expect("SeriesList serializes");
+    (value, text)
+}
+
+pub fn render_series(view: &SeriesView) -> (Value, String) {
+    let mut text = format!("SERIES {}\n", series_line(&view.summary));
+    if let Some(waiting) = &view.waiting {
+        let _ = writeln!(text, "WAITING: {waiting}");
+    }
+    let player = |side: usize| {
+        let contestant = view.summary.contestants.get(side);
+        contestant.map_or("?", |c| c.player.as_str())
+    };
+    for (n, round) in view.rounds.iter().enumerate() {
+        let _ = writeln!(text, "ROUND {}", n + 1);
+        for b in &round.boards {
+            let picker = usize::from(b.picker);
+            let cards: Vec<&str> = (b.kingdom.iter().chain(&b.landscapes))
+                .map(String::as_str)
+                .collect();
+            let _ = writeln!(
+                text,
+                "  side {picker} ({}, second){}: {}",
+                player(picker),
+                if b.dealt { ", dealt at random" } else { "" },
+                cards.join(", ")
+            );
+            if !b.opening.is_empty() {
+                let _ = writeln!(text, "    opening: {}", b.opening.join(", "));
+            }
+            match &b.game {
+                Some(g) if g.running => {
+                    let _ = writeln!(text, "    game {}: running", g.id);
+                }
+                Some(g) => {
+                    let _ = writeln!(
+                        text,
+                        "    game {}: points {:?}, VP {:?}, turns {:?}, {}",
+                        g.id, g.points, g.vp, g.turns, g.reason
+                    );
+                }
+                None => {}
+            }
+            for (side, reason) in b.reasons.iter().enumerate() {
+                if let Some(reason) = reason {
+                    let _ = writeln!(text, "    {}'s coach: {reason}", player(side));
+                }
+            }
+        }
+    }
+    let value = serde_json::to_value(view).expect("SeriesView serializes");
+    (value, text)
+}
+
+pub fn render_series_leaderboard(board: &SeriesLeaderboard) -> (Value, String) {
+    let mut text = format!(
+        "SERIES LEADERBOARD ({} contestants)\n",
+        board.contestants.len()
+    );
+    for (i, c) in board.contestants.iter().enumerate() {
+        let Some(r) = &c.rating else { continue };
+        let _ = writeln!(
+            text,
+            "  #{:<3} {} {:.0} (±{:.0})  {} series ({}W-{}L-{}D)",
+            i + 1,
+            c.label(),
+            r.rating,
+            r.deviation,
+            r.games,
+            r.wins,
+            r.games.saturating_sub(r.wins + r.ties),
+            r.ties,
+        );
+    }
+    let value = serde_json::to_value(board).expect("SeriesLeaderboard serializes");
+    (value, text)
+}
+
+fn rating_type_name(t: OnlineRatingType) -> String {
+    serde_json::to_value(t)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+/// dominion.games' leaderboard: the players matching `p`'s name filter, paged. The value
+/// is the leaderboard with only that page of players, plus how many matched (`total`).
+pub fn render_official_leaderboard(
+    board: &OnlineLeaderboard,
+    p: &OfficialLeaderboardParams,
+) -> (Value, String) {
+    let needle = p.name.as_deref().map(str::to_lowercase);
+    let matching: Vec<_> = (board.players.iter())
+        .filter(|l| {
+            needle
+                .as_deref()
+                .is_none_or(|n| l.name.to_lowercase().contains(n))
+        })
+        .collect();
+    let total = matching.len();
+    let page: Vec<_> = (matching.into_iter())
+        .skip(p.offset)
+        .take(p.limit.unwrap_or(50))
+        .cloned()
+        .collect();
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "DOMINION.GAMES LEADERBOARD {} ({} of {total} players from {})",
+        rating_type_name(board.rating_type),
+        page.len(),
+        p.offset,
+    );
+    for l in &page {
+        let rank = l.rank.map_or("-".into(), |r| format!("#{r}"));
+        let _ = writeln!(
+            text,
+            "  {rank:<6} {:<24} level {:>5.2} ({:+.2})  skill {:.1} ±{:.1}  {}g ({}W-{}L-{}T){}",
+            l.name,
+            l.level,
+            l.level_change,
+            l.skill,
+            l.deviation,
+            l.games,
+            l.wins,
+            l.losses,
+            l.ties,
+            if l.hosted { " [hosted]" } else { "" },
+        );
+    }
+    let mut value = serde_json::to_value(OnlineLeaderboard {
+        players: page,
+        ..board.clone()
+    })
+    .expect("OnlineLeaderboard serializes");
+    value["total"] = json!(total);
+    (value, text)
+}
+
+pub fn render_official_rating(r: &OnlineRating) -> (Value, String) {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "{} on dominion.games, {}: level {:.2}{} (skill {:.1} ±{:.1}, n={}){}",
+        r.account,
+        rating_type_name(r.rating_type),
+        r.level,
+        if r.provisional { " provisional" } else { "" },
+        r.skill,
+        r.deviation,
+        r.games,
+        r.rank.map_or(String::new(), |n| format!(", rank #{n}")),
+    );
+    let _ = writeln!(
+        text,
+        "  record {}W-{}L-{}T  best level {:.2}{}  best streaks: {} wins, {} losses",
+        r.wins,
+        r.losses,
+        r.ties,
+        r.best_level,
+        r.best_rank
+            .map_or(String::new(), |n| format!(", best rank #{n}")),
+        r.best_win_streak,
+        r.best_loss_streak,
+    );
+    if let Some(period) = &r.period {
+        let _ = writeln!(
+            text,
+            "  open period: {} games vs {} opponents, score {:.1} (expected {:.1}), from level {:.2}",
+            period.results,
+            period.distinct_opponents,
+            period.score,
+            period.expected_score,
+            period.start_level,
+        );
+    }
+    if !r.results.is_empty() {
+        let _ = writeln!(text, "  recent games (newest first):");
+        for g in r.results.iter().take(15) {
+            let opponents: Vec<_> = g.opponents.iter().map(|o| o.name.as_str()).collect();
+            let _ = writeln!(
+                text,
+                "    {} {:?} vs {} score {} (level {:.2} vs {:.2}, expected {:.2}){}",
+                g.game,
+                g.outcome,
+                opponents.join(", "),
+                g.score,
+                g.level,
+                g.opponent_level,
+                g.expected_score,
+                if g.rated { "" } else { " unrated" },
+            );
+        }
+    }
+    let value = serde_json::to_value(r).expect("OnlineRating serializes");
+    (value, text)
+}
+
+/// How many points of a rating's history a tool shows a model.
+const HISTORY_SHOWN: usize = 30;
+
+fn latest<T: Clone>(points: &[T]) -> Vec<T> {
+    points[points.len().saturating_sub(HISTORY_SHOWN)..].to_vec()
 }
 
 pub fn render_profile(p: &Profile) -> (Value, String) {
@@ -364,12 +682,16 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
             let scores: Vec<String> = g
                 .players
                 .iter()
-                .map(|pl| format!("{} {}VP", pl.name, pl.vp))
+                .map(|pl| format!("{} {}VP", pl.display_name(g.venue), pl.vp))
                 .collect();
             let _ = writeln!(text, "    {} ({}): {}", g.id, g.reason, scores.join(" vs "));
         }
     }
-    let value = serde_json::to_value(p).expect("Profile serializes");
+    let shown = Profile {
+        rating_history: latest(&p.rating_history),
+        ..p.clone()
+    };
+    let value = serde_json::to_value(shown).expect("Profile serializes");
     (value, text)
 }
 
@@ -394,26 +716,41 @@ pub fn render_official_player(p: &OfficialPlayer) -> (Value, String) {
     if !p.played_by.is_empty() {
         text.push_str("  played by:\n");
         for s in &p.played_by {
-            let _ = writeln!(
-                text,
-                "    {} ({}/{} wins)",
-                s.seat.account.as_deref().unwrap_or(&s.seat.name),
-                s.wins,
-                s.games
-            );
+            let account = s.seat.account.as_deref().unwrap_or(&s.seat.name);
+            let label = match &s.seat.played_by {
+                dominion_protocol::lobby::PlayedBy::Agent(a) if a.model.is_some() => {
+                    let display = a.display_name(account);
+                    if display.eq_ignore_ascii_case(account) {
+                        display
+                    } else {
+                        format!("{account} [{display}]")
+                    }
+                }
+                _ => account.to_string(),
+            };
+            let _ = writeln!(text, "    {label} ({}/{} wins)", s.wins, s.games);
         }
     }
     if !p.opponents.is_empty() {
         text.push_str("  top opponents:\n");
         for m in p.opponents.iter().take(15) {
+            let model = m
+                .model
+                .as_deref()
+                .map(|s| format!(" [{s}]"))
+                .unwrap_or_default();
             let _ = writeln!(
                 text,
-                "    {} — {}g ({}W-{}L-{}T)",
+                "    {}{model} — {}g ({}W-{}L-{}T)",
                 m.key, m.games, m.wins, m.losses, m.ties
             );
         }
     }
-    let value = serde_json::to_value(p).expect("OfficialPlayer serializes");
+    let mut shown = p.clone();
+    for series in &mut shown.recorded_levels {
+        series.points = latest(&series.points);
+    }
+    let value = serde_json::to_value(shown).expect("OfficialPlayer serializes");
     (value, text)
 }
 
@@ -543,9 +880,17 @@ pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Va
                 .rating
                 .map(|r| format!("{r:.0}"))
                 .unwrap_or_else(|| "-".into());
+            let model = p
+                .agent
+                .as_ref()
+                .filter(|a| a.model.is_some())
+                .map(|a| a.display_name(&p.user.name))
+                .filter(|m| !m.eq_ignore_ascii_case(&p.user.name))
+                .map(|m| format!(" [{m}]"))
+                .unwrap_or_default();
             let _ = writeln!(
                 text,
-                "    {:<24} r={:<4} {}g ({:.1}% W) turns={} vpDiff={}",
+                "    {:<24} r={:<4} {}g ({:.1}% W) turns={} vpDiff={}{model}",
                 p.user.name,
                 rating,
                 p.games,
@@ -590,8 +935,18 @@ pub fn render_global_stats(stats: &GlobalStats, top_cards: Option<usize>) -> (Va
             stats.usage.all.totals.tokens()
         );
     }
+    batching(&mut text, &stats.usage);
     let value = serde_json::to_value(stats).expect("GlobalStats serializes");
     (value, text)
+}
+
+/// Each model's batched steps, for those that batched.
+fn batching(text: &mut String, usage: &UsageStats) {
+    for (model, group) in &usage.models {
+        if !group.batching.is_empty() {
+            let _ = writeln!(text, "  batching {model}: {}", group.batching.summary());
+        }
+    }
 }
 
 pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Value, String) {
@@ -648,6 +1003,7 @@ pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Va
             );
         }
     }
+    batching(&mut text, &stats.usage);
     let value = serde_json::to_value(stats).expect("PlayerStats serializes");
     (value, text)
 }
@@ -801,7 +1157,14 @@ pub fn render_lobby(lobby: &Lobby, banned: &[String], allowed: &[String]) -> (Va
             .house
             .agents
             .iter()
-            .map(|a| format!("{} ({} playing)", a.user.name, a.playing))
+            .map(|a| {
+                let shown = house_display_name(&lobby.house.models, &a.user.name);
+                let model = match shown.eq_ignore_ascii_case(&a.user.name) {
+                    true => String::new(),
+                    false => format!(" [{shown}]"),
+                };
+                format!("{}{model} ({} playing)", a.user.name, a.playing)
+            })
             .collect();
         let _ = writeln!(text, "  house agents: {}", names.join(", "));
     }

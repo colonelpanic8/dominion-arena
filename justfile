@@ -29,6 +29,10 @@ test-web-finalizer:
 
 check: fmt-check clippy test-web-finalizer test
 
+# Check the TLA+ models, or replay the original failures with --traces.
+model-check *args:
+    nix shell --inputs-from . nixpkgs#tlaplus --command bash tools/tla/check.sh {{args}}
+
 # Write the example streams of protocol/events.md again from the current code.
 events-examples:
     EVENTS_EXAMPLES=write cargo test -p dominion-agent --test spec_examples the_examples_are_what_the_generator_writes

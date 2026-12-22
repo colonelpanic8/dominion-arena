@@ -511,6 +511,24 @@ async fn onlookers_can_watch_without_an_account() {
 }
 
 #[tokio::test]
+async fn stats_come_whole_or_in_two_parts_and_compressed() {
+    let server = start().await;
+    let whole: Value = server.get("/api/stats", None).await.ok().json();
+    let mut parts: Value = server.get("/api/stats/summary", None).await.ok().json();
+    parts["cards"] = server.get("/api/stats/cards", None).await.ok().json();
+    assert_eq!(parts, whole);
+    let reply = (server
+        .http
+        .get(format!("{}/api/stats/summary", server.base)))
+    .header("accept-encoding", "br")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(reply.headers()["content-encoding"], "br");
+    assert_eq!(reply.headers()["content-type"], "application/json");
+}
+
+#[tokio::test]
 async fn anonymous_watching_works_with_guest_accounts_disabled_and_cannot_act() {
     let server = start_with(Options {
         arena: dominion_server::arena::Settings {

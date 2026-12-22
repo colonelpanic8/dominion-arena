@@ -766,6 +766,7 @@ mod tests {
         let entry = |kind, block: &str, text: &str, append| TranscriptInput {
             usage: Default::default(),
             evaluation: None,
+            batch: None,
             attempt: "a".into(),
             offset: 0,
             time: 0,

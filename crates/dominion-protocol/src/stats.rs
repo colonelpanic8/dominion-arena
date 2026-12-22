@@ -17,6 +17,9 @@ pub struct StatsQuery {
     /// Rated games only (never voided).
     #[serde(default, skip_serializing_if = "is_false")]
     pub rated: bool,
+    /// Coached series' games too, whose kingdoms and openings were chosen.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub series: bool,
     /// Restrict to games with this exact number of players (e.g. 2, 3, 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub players: Option<u8>,
@@ -689,6 +692,8 @@ impl FilterRecords {
 pub struct UsageGroup {
     pub games: u32,
     pub totals: crate::transcript::UsageTotals,
+    #[serde(default)]
+    pub batching: crate::transcript::BatchTotals,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,7 +703,8 @@ pub struct UsageStats {
     pub models: std::collections::BTreeMap<String, UsageGroup>,
 }
 
-/// `GET /api/stats`.
+/// `GET /api/stats`. `/api/stats/summary` is the same with `cards` empty, and
+/// `/api/stats/cards` only the cards.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalStats {

@@ -348,6 +348,8 @@ struct CardMeta {
 
 /// Precomputed O(1) lookup tables over the static card catalog, initialized once.
 struct CardIndex {
+    /// By the exact name games are recorded with, which needs no normalizing.
+    by_exact: HashMap<&'static str, Card>,
     by_name: HashMap<String, Card>,
     pile_members: HashMap<Card, Vec<Card>>,
     pile_of: HashMap<Card, Card>,
@@ -366,6 +368,7 @@ fn normalize_name(name: &str) -> String {
 fn card_index() -> &'static CardIndex {
     static INDEX: OnceLock<CardIndex> = OnceLock::new();
     INDEX.get_or_init(|| {
+        let mut by_exact = HashMap::with_capacity(Card::ALL.len());
         let mut by_name = HashMap::with_capacity(Card::ALL.len());
         let mut pile_members: HashMap<Card, Vec<Card>> = HashMap::with_capacity(Card::ALL.len());
         let mut pile_of: HashMap<Card, Card> = HashMap::with_capacity(Card::ALL.len());
@@ -374,6 +377,7 @@ fn card_index() -> &'static CardIndex {
 
         for &c in Card::ALL {
             by_name.insert(normalize_name(c.name()), c);
+            by_exact.insert(c.name(), c);
             if let Some(pile) = c.def().pile {
                 pile_members.entry(pile).or_default().push(c);
                 pile_of.insert(c, pile);
@@ -405,7 +409,8 @@ fn card_index() -> &'static CardIndex {
             potion_cost.insert(c, has_potion);
         }
 
-        // Heirlooms and side piles (Pasture, Demesne) score for the card that brings them.
+        // Heirlooms, starting cards and side piles (Pasture, Demesne) score for the card
+        // that brings them.
         let alt_vp: Vec<(Card, u8)> = Card::ALL
             .iter()
             .map(|&c| {
@@ -414,6 +419,7 @@ fn card_index() -> &'static CardIndex {
                     .heirloom
                     .iter()
                     .chain(related.piles)
+                    .chain(related.starting)
                     .fold(0, |bits, r| bits | tags.get(r).copied().unwrap_or(0));
                 (c, bits & TAG_ALT_VP)
             })
@@ -422,7 +428,13 @@ fn card_index() -> &'static CardIndex {
             *tags.entry(c).or_default() |= bits;
         }
 
+        // Cards sharing a normalized name resolve as `by_name` has them.
+        for (name, card) in &mut by_exact {
+            *card = by_name[&normalize_name(name)];
+        }
+
         CardIndex {
+            by_exact,
             by_name,
             pile_members,
             pile_of,
@@ -435,7 +447,9 @@ fn card_index() -> &'static CardIndex {
 
 impl CardIndex {
     fn get(&self, name: &str) -> Option<Card> {
-        self.by_name.get(&normalize_name(name)).copied()
+        (self.by_exact.get(name))
+            .or_else(|| self.by_name.get(&normalize_name(name)))
+            .copied()
     }
 
     fn members(&self, card: Card) -> &[Card] {
@@ -1445,30 +1459,54 @@ struct CardAcc {
     more_copies_score_sum: f64,
 }
 
-impl CardAcc {
-    fn add_game(
-        &mut self,
-        card_name: &str,
-        buyable: bool,
-        game: &PastGame,
-        activity: Option<&GameActivity>,
-    ) {
-        self.board_games += 1;
+/// What every card on a game's board counts alike.
+struct GameFacts<'a> {
+    game: &'a PastGame,
+    three_pile: bool,
+    /// The seats' average turns, in a game that ended on its own.
+    avg_turns: Option<f64>,
+    /// Each recorded seat's activity and score, once the game's log is indexed.
+    seats: Option<Vec<(&'a PastPlayer, &'a SeatActivity, f64)>>,
+}
+
+impl<'a> GameFacts<'a> {
+    fn new(game: &'a PastGame, activity: Option<&'a GameActivity>) -> Self {
         let ending = classify_ending(game);
-        if ending == EndingKind::ThreePile {
+        let players = &game.players;
+        GameFacts {
+            game,
+            three_pile: ending == EndingKind::ThreePile,
+            avg_turns: (is_decided(ending) && !players.is_empty()).then(|| {
+                players.iter().map(|p| f64::from(p.turns)).sum::<f64>() / players.len() as f64
+            }),
+            seats: activity.map(|act| {
+                (players.iter())
+                    .filter_map(|p| {
+                        let seat = act.seats.iter().find(|s| s.seat == p.seat)?;
+                        Some((p, seat, seat_outcome(players, p).1))
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
+
+impl CardAcc {
+    fn add_game(&mut self, card_name: &str, buyable: bool, facts: &GameFacts<'_>) {
+        let game = facts.game;
+        self.board_games += 1;
+        if facts.three_pile {
             self.three_pile_games += 1;
         }
         if pile_was_emptied(game, card_name) {
             self.emptied_games += 1;
         }
-        if is_decided(ending) && !game.players.is_empty() {
-            let avg_t = game.players.iter().map(|p| f64::from(p.turns)).sum::<f64>()
-                / game.players.len() as f64;
-            self.turns_sum += avg_t;
+        if let Some(turns) = facts.avg_turns {
+            self.turns_sum += turns;
             self.turns_n += 1;
         }
 
-        let Some(act) = activity else {
+        let Some(seats) = &facts.seats else {
             return;
         };
         self.detailed_board_games += 1;
@@ -1477,12 +1515,8 @@ impl CardAcc {
         }
 
         let mut seat_gained: Vec<(u8, u32, f64)> = Vec::with_capacity(game.players.len());
-        for player in &game.players {
-            let Some(seat) = act.seats.iter().find(|s| s.seat == player.seat) else {
-                continue;
-            };
+        for &(player, seat, score) in seats {
             let (bought, gained, opened) = seat_card_counts(seat, card_name);
-            let (_, score) = seat_outcome(&game.players, player);
             self.seats_total += 1;
             self.bought_sum += u64::from(bought);
             self.gained_sum += u64::from(gained);
@@ -1575,26 +1609,19 @@ impl CardAcc {
 }
 
 /// Canonical board cards/landscapes/basics present in `game`, paired with `buyable`.
-fn board_entries(game: &PastGame) -> Vec<(String, bool)> {
+fn board_entries(game: &PastGame) -> Vec<(&str, bool)> {
     let idx = card_index();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut out = Vec::with_capacity(game.kingdom.len() + game.landscapes.len() + 9);
-    for name in game.kingdom.iter().chain(&game.landscapes) {
-        let (canonical, buyable) = match idx.get(name) {
-            Some(c) => (
-                c.name().to_string(),
-                idx.meta.get(&c).is_none_or(|m| m.buyable),
-            ),
-            None => (name.clone(), true),
-        };
-        if seen.insert(canonical.clone()) {
-            out.push((canonical, buyable));
-        }
-    }
-    for c in basic_cards_for(game) {
-        let canonical = c.name().to_string();
-        if seen.insert(canonical.clone()) {
-            out.push((canonical, true));
+    let named = game.kingdom.iter().chain(&game.landscapes).map(|name| {
+        idx.get(name).map_or((name.as_str(), true), |c| {
+            (c.name(), idx.meta.get(&c).is_none_or(|m| m.buyable))
+        })
+    });
+    let basics = basic_cards_for(game).into_iter().map(|c| (c.name(), true));
+    let mut out: Vec<(&str, bool)> =
+        Vec::with_capacity(game.kingdom.len() + game.landscapes.len() + 10);
+    for entry in named.chain(basics) {
+        if !out.iter().any(|(name, _)| *name == entry.0) {
+            out.push(entry);
         }
     }
     out
@@ -1603,6 +1630,7 @@ fn board_entries(game: &PastGame) -> Vec<(String, bool)> {
 fn matches_game(game: &PastGame, query: &StatsQuery) -> bool {
     query.venue.is_none_or(|v| v == game.venue)
         && (!query.rated || game.rated)
+        && (query.series || game.series.is_none())
         && query
             .players
             .is_none_or(|n| game.players.len() == usize::from(n))
@@ -1720,16 +1748,46 @@ fn add_usage(usage: &mut UsageStats, game: &PastGame, seat: Option<u8>) {
             group.games += 1;
         }
         group.totals.merge(row.totals);
+        group.batching.merge(&row.batching);
         usage.all.totals.merge(row.totals);
+        usage.all.batching.merge(&row.batching);
     }
     if !seen.is_empty() {
         usage.all.games += 1;
     }
 }
 
+/// [`GlobalStats::cards`] over the games [`compute_summary`] counts.
+pub fn compute_cards(
+    games: &[PastGame],
+    activities: &HashMap<String, GameActivity>,
+    query: &StatsQuery,
+) -> Vec<CardStat> {
+    let mut cards: HashMap<&str, CardAcc> = HashMap::new();
+    let boards = (games.iter())
+        .filter(|g| matches_game(g, query))
+        .filter_map(|g| Board::new(g, &query.cards));
+    for board in boards.filter(|b| b.matches_tags(&query.tags, None)) {
+        let facts = GameFacts::new(board.game, activities.get(&board.game.id));
+        for (card, buyable) in board_entries(board.game) {
+            (cards.entry(card).or_default()).add_game(card, buyable, &facts);
+        }
+    }
+    let mut rows: Vec<CardStat> = cards
+        .into_iter()
+        .map(|(name, acc)| acc.finish(name.to_string()))
+        .collect();
+    rows.sort_by(|a, b| {
+        b.board_games
+            .cmp(&a.board_games)
+            .then_with(|| a.card.cmp(&b.card))
+    });
+    rows
+}
+
 /// Computes [`GlobalStats`] over `PastGame`s from the history read model plus cached
-/// [`GameActivity`] keyed by `game.id`.
-pub fn compute_global(
+/// [`GameActivity`] keyed by `game.id`, all but the cards ([`compute_cards`]).
+pub fn compute_summary(
     games: &[PastGame],
     activities: &HashMap<String, GameActivity>,
     query: &StatsQuery,
@@ -1745,7 +1803,6 @@ pub fn compute_global(
     let mut usage = UsageStats::default();
     let mut overview = ShapeAcc::default();
     let mut playstyle = PlaystyleAcc::default();
-    let mut cards: HashMap<String, CardAcc> = HashMap::new();
     // Per account, and for an agent account per model it played under.
     let mut by_player: HashMap<(String, Option<String>), PlayerAcc> = HashMap::new();
 
@@ -1765,13 +1822,6 @@ pub fn compute_global(
             }
         }
 
-        for (card_name, buyable) in board_entries(game) {
-            cards
-                .entry(card_name.clone())
-                .or_default()
-                .add_game(&card_name, buyable, game, activity);
-        }
-
         // Per-account comparison stats (skipping duplicate accounts in one game and
         // seats where someone else took over the model's seat).
         let mut seen_accounts: BTreeSet<String> = BTreeSet::new();
@@ -1785,10 +1835,27 @@ pub fn compute_global(
             }
             let entry = by_player.entry((key, player.model_key())).or_default();
             entry.0.add_player(game, player);
-            if entry.2.is_none()
-                && let PlayedBy::Agent(a) = &player.played_by
-            {
-                entry.2 = Some(a.clone());
+            if let PlayedBy::Agent(a) = &player.played_by {
+                match &mut entry.2 {
+                    None => entry.2 = Some(a.clone()),
+                    Some(existing) => {
+                        if (existing.name.is_none() || existing.name == existing.model)
+                            && a.name.is_some()
+                            && a.name != a.model
+                        {
+                            existing.name.clone_from(&a.name);
+                        }
+                        if existing.program.is_none() && a.program.is_some() {
+                            existing.program.clone_from(&a.program);
+                        }
+                        if existing.effort.is_none() && a.effort.is_some() {
+                            existing.effort.clone_from(&a.effort);
+                        }
+                        if existing.supplements.is_empty() && !a.supplements.is_empty() {
+                            existing.supplements.clone_from(&a.supplements);
+                        }
+                    }
+                }
             }
             if let Some(act) = activity
                 && let Some(seat) = act.seats.iter().find(|s| s.seat == player.seat)
@@ -1867,22 +1934,12 @@ pub fn compute_global(
             })
     });
 
-    let mut card_rows: Vec<CardStat> = cards
-        .into_iter()
-        .map(|(name, acc)| acc.finish(name))
-        .collect();
-    card_rows.sort_by(|a, b| {
-        b.board_games
-            .cmp(&a.board_games)
-            .then_with(|| a.card.cmp(&b.card))
-    });
-
     GlobalStats {
         usage,
         overview: overview.finish().0,
         playstyle: playstyle.finish(),
         players,
-        cards: card_rows,
+        cards: vec![],
         board_tags,
     }
 }
@@ -1949,7 +2006,7 @@ pub fn compute_player(
 
     // Global baseline strictly excluding this player's own seats.
     let mut field_playstyle = PlaystyleAcc::default();
-    let mut field_card_bought: HashMap<String, (u32, u32)> = HashMap::new();
+    let mut field_card_bought: HashMap<&str, (u32, u32)> = HashMap::new();
     for board in boards
         .iter()
         .filter(|b| matches_game(b.game, &effective) && b.matches_tags(&effective.tags, None))
@@ -1975,9 +2032,9 @@ pub fn compute_player(
             if !buyable {
                 continue;
             }
-            let entry = field_card_bought.entry(card_name.clone()).or_default();
+            let entry = field_card_bought.entry(card_name).or_default();
             for &(_, seat) in &other_seats {
-                let (bought, _, _) = seat_card_counts(seat, &card_name);
+                let (bought, _, _) = seat_card_counts(seat, card_name);
                 entry.1 += 1;
                 if bought > 0 {
                     entry.0 += 1;
@@ -1989,7 +2046,7 @@ pub fn compute_player(
     let mut usage = UsageStats::default();
     let mut overview = ShapeAcc::default();
     let mut playstyle = PlaystyleAcc::default();
-    let mut cards: HashMap<String, PlayerCardAcc> = HashMap::new();
+    let mut cards: HashMap<&str, PlayerCardAcc> = HashMap::new();
 
     for (board, me) in player_boards
         .into_iter()
@@ -2010,7 +2067,7 @@ pub fn compute_player(
                 if !buyable {
                     continue;
                 }
-                let (bought, gained, opened) = seat_card_counts(seat, &card_name);
+                let (bought, gained, opened) = seat_card_counts(seat, card_name);
                 let acc = cards.entry(card_name).or_default();
                 acc.board_games += 1;
                 acc.board_score_sum += score;
@@ -2031,10 +2088,10 @@ pub fn compute_player(
     let mut card_rows: Vec<PlayerCardStat> = cards
         .into_iter()
         .map(|(card, acc)| {
-            let meta = idx.card_meta(&card);
-            let field_bought_rate = field_card_bought.get(&card).and_then(|&(b, n)| ratio(b, n));
+            let meta = idx.card_meta(card);
+            let field_bought_rate = field_card_bought.get(card).and_then(|&(b, n)| ratio(b, n));
             PlayerCardStat {
-                card,
+                card: card.to_string(),
                 kind: meta.kind,
                 set: meta.set,
                 cost: meta.cost,
@@ -2075,6 +2132,20 @@ pub fn compute_player(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`GlobalStats`] whole, as `Arena::global_stats` puts it together.
+    fn compute_global(
+        games: &[PastGame],
+        activities: &HashMap<String, GameActivity>,
+        query: &StatsQuery,
+        lookup: impl Fn(&str) -> Option<(UserRef, Option<SeatAgent>, Option<f64>)>,
+    ) -> GlobalStats {
+        GlobalStats {
+            cards: compute_cards(games, activities, query),
+            ..compute_summary(games, activities, query, lookup)
+        }
+    }
+
     use dominion_agent::{Answer, Table};
     use dominion_engine::GameConfig;
     use dominion_protocol::lobby::{Arranged, UserKind};
@@ -2086,6 +2157,7 @@ mod tests {
             id: id.into(),
             venue: Venue::Arena,
             arranged: Some(Arranged::Table),
+            series: None,
             official_id: None,
             open: false,
             replayable: false,
@@ -2108,6 +2180,7 @@ mod tests {
             ],
             landscapes: vec!["Alms".into(), "Way of the Pig".into(), "Museum".into()],
             others: vec![],
+            featured: None,
             emptied: emptied.iter().map(|s| (*s).into()).collect(),
             players,
             seed: Some(1),
@@ -2156,6 +2229,7 @@ mod tests {
         let row = |seat, role, output| SeatUsage {
             seat,
             role,
+            batching: Default::default(),
             model: "shared".into(),
             totals: UsageTotals {
                 output,

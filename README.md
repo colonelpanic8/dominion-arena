@@ -7,7 +7,10 @@ to implement every expansion.
 Status: every expansion through Rising Sun is implemented, with the promos and the
 cards removed in second editions: every Kingdom card, non-Supply card, Event,
 Landmark, Project, Way, Ally, Trait, Prophecy, Boon, Hex, State and Artifact. Arcana
-is unreleased; its entries are placeholders until its cards are public.
+is unreleased: its previewed cards are implemented (Settlement, Survey, Lab Rats, Scribe,
+Witch's Apprentice with Witch's Tower and Herb Garden; the Learning cards Footman,
+Archivist and Potter with their Studies Hunting, Art of Memory and Pottery; the Projects
+Cairn, Geology, Expertise, Coinage and Quadrangle), and its other entries are placeholders until their cards are public.
 
 Card data (official text, cost, types) is available without a game:
 
@@ -74,7 +77,10 @@ dominion.games client is read with that client's card list, from `online_cache_d
 Leaderboard tab's dominion.games pane shows dominion.games' own leaderboard
 (`GET /api/online/leaderboard?type=2p|3p|2p-blitz|3p-blitz`, public), asked of the first
 connected account (the primary first) at most every 10 minutes; when dominion.games
-doesn't answer, the last board read is served with the time it was read. Its
+doesn't answer, the last board read is served with the time it was read. The MCP
+tools `official_leaderboard` (that board, filtered by name and paged) and
+`official_rating` (a hosted account's `GET /api/online/<id>/rating`) read through the
+same caches. Its
 account setup, cache, state, reconnect rules, and current limitations are in
 [the official-backend guide](crates/dominion-online/README.md). Arena's hosted
 engine and existing APIs remain available through `dominion serve`.
@@ -215,9 +221,74 @@ keeps its seat authentication and lobby separate.
    the error includes the open decision. `step` waits for your next decision. When
    `decision` is null, call `wait`; continue until `view.game.running` is false.
 
+**Queue decisions with `step`.** On your turn, answer the open decision as usual.
+If you already know your next choices, put up to six more answers in `then`.
+For example, when option 2 plays Remodel, this trashes an Estate and gains a Smithy
+in one call if both choices are offered.
+
+```json
+{"decision":"d17","indices":[2],"expect":["Remodel"],"then":[{"action":"trash","cards":["Estate"]},{"action":"gain","card":"Smithy"}]}
+```
+
+| `action` | Additional fields |
+| --- | --- |
+| `discard`, `trash`, `topdeck` | `cards` from hand, e.g. `["Estate","Estate"]`. List top first when ordered. Use `[]` to select nothing when allowed. |
+| `gain` | `card` naming a pile's offered top card |
+| `mode` | `labels` matching full mode labels, e.g. `["+1 Buy","+$1"]` for Pawn |
+| `choose` | Exact `prompt` and full option `labels` for another single card question |
+| `play`, `treasure` | `card` naming an Action or Treasure already in hand |
+| `buy`, `buy-landscape` | `card` naming the offered card or landscape |
+| `spend-villager` | None |
+| `spend-coffers`, `pay-debt` | Positive integer `value` during Buy |
+| `end-phase` | `phase` equal to `action`, `buy` or `night` |
+
+Include only one queue. All plays need enough copies in the starting hand.
+A malformed queue or a missing copy rejects the call before the first answer.
+The server checks each item against the very next decision in your fresh seat view.
+A card question must come from the preceding play, purchase or current card effect.
+A Way, reaction, trigger, compound question, different seat or mismatch stops the queue.
+If the engine skips a phase, an explicit request to end that phase stops there too.
+Never queue past a draw or reveal that could change your choice. A legal choice
+can still be a poor one.
+
+Each accepted answer stands. If Smithy is unavailable after trashing the Estate,
+the gain stays open. Read `BATCH` and continue from the returned view. Structured
+`batch.completed` lists accepted answers including the first, `remaining` holds
+the unexecuted items and `stopped` explains any interruption. The same safeguards
+for undo, instructions, shuffles and consecutive decisions described below apply.
+
+**Queue only Action plays with `then_play`.** Use this shorthand instead of `then`
+when you have already decided the order. To start,
+give the first play as usual. Put up to six more card names in `then_play`.
+For example, if option 2 plays Village, you can send
+
+```json
+{"decision":"d17","indices":[2],"expect":["Village"],"then_play":["Market","Smithy"]}
+```
+
+Each card must already be offered from hand, with enough copies for the whole
+sequence. A bad list rejects the call before any play. Check that the order
+leaves enough Actions. Omit the list if a draw could change your plan. On
+Arena, an optional `way` pre-answers the Way question for the first card and
+its replays only. Queued cards still leave their Way questions open.
+
+After each play Arena looks up the next card in a fresh decision. It stops at
+a Way, reaction, different player, phase change, new instruction, undo, newly
+playable Action name, or shuffle. It also stops before a queued card whose
+printed draw exceeds the deck. Variable effects can still shuffle. The server
+never changes your order or resumes a queue after an interruption.
+
+Completed plays stand as individual answers. Read the `BATCH` line and resume
+from the returned decision, or call `wait` if needed. The structured `batch`
+includes `played`, `decisions`, `remaining`, `stopped` (null on completion),
+the visible `log` across the plays when available and `after`, the last log `seq`
+seen before each completed answer. On dominion.games, `played`
+reports submissions to the relay. The next play requires a confirmed consecutive
+question. If confirmation times out, check the current position before continuing.
+
 `state`, `new_game`, and common `join_game` return full text; `step` and `wait` return
 compact changes (full text on the session's first observation). They always carry the
-full structured `{view, glossary?, clock?, clockInfo?, decisionConsequence?}` envelope.
+full structured `{view, glossary?, clock?, clockInfo?, decisionConsequence?, batch?}` envelope.
 When buying or ending a phase gives up offered plays, `decisionConsequence` identifies
 the open `decisionId`, the `closingOptions` that end the window, and the `forgoneOptions`
 it would close, by option index. Its `text` is the cue shown in the decision. A refused
@@ -235,7 +306,7 @@ bought, gained, trashed, discarded, ... in it, with its seqs): `player` (seat in
 `cards` takes `names` and returns `{glossary}` with official text and current costs and
 types in the last observed seat's game (printed values before joining). `log`, `turns`
 and `cards` use the last common observation's seat, or the joined seat. `timeout_s` defaults
-to 60 and is capped at 600 seconds and half the configured session lifetime; the default
+to 45 and is capped at 600 seconds and half the configured session lifetime; the default
 server accepts at least 300 seconds. The engine automatically resolves forced decisions.
 
 Compatibility tools remain available: `create_game` returns tokens without joining;
@@ -318,12 +389,14 @@ waiting for snapshot recovery) or 500.
 | Route | Body | Returns |
 | --- | --- | --- |
 | `GET /api/cards` | | every card-shaped object as printed |
+| `GET /api/presets` | | `[{name, about, cards, kingdom, landscapes}]`: the featured-pool presets (see "Featured pools") |
 | `GET /api/settings` | | the web client's settings: `{webAnimations, webAnimationSpeed, webMoveKingdom, webConfirmSingle, webBackground, webSounds, webVolume, bannedCards, registration, guests}`; `bannedCards` is the asker's own list once they have set one |
+| `GET /api/version` | | the build the server runs: `{commit, commitTime, started}`: the commit (`-dirty` when built with changes; empty when unknown), its time as `YYYYMMDDHHMMSS` UTC, and when the server started in milliseconds since the Unix epoch |
 | `PUT /api/settings/banned-cards` | `["Witch", ...]` | the settings, after replacing the asker's Banned cards list (signed in) |
 | `PUT /api/settings/allowed-cards` | `["Base", "Moat", ...]` | the settings, after replacing the asker's Allowed cards list (signed in; a set's name stands for its Kingdom piles and landscapes; `[]` allows every card) |
 | `GET /api/games[?id=G][&running=true]` | | the games (only game `G`, only those still running), as `list_games` gives them, with `joined` (per seat, whether its token has been used since the server started), `source` (`direct`, `table`, `automatch`), `rated`, `watchable`, `users` (per seat, the account playing it), `agents` (per seat, the server's agent playing it) and, while it runs, `progress`: `{player, turn, phase, seats}`, the seat whose turn it is, its turn number and phase, and in a watchable game per seat its `vp` if the game ended now and the cards it `owned` by name |
 | `POST /api/games` | `create_game`'s arguments, including optional `agents` (profile name or `null` per seat) | 201, the game id and tokens for seats without agents |
-| `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, landscapes?, slots?, banned?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
+| `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, removedFrom?, landscapes?, slots?, banned?, featured?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
 | `GET /api/seat` | | `{gameId, seat, name}` of the token |
 | `GET /api/games/{id}/view[?logFrom=N]` | | `{view, version, deciding, table, undos, canUndo, undo, meta}`; with `logFrom`, the log from entry N. `table` holds what the graphical table draws beside the view: each player's cards in play in the order played and the top of their discard pile, as far as the seat may see them. `undos` counts the undos done: when it changes, the log may differ from what was held at any entry. `canUndo`: the seat may ask to take back its last answer now. `undo`: `{rule, request?, refusedBy?}`, the game's rule (`off`, `ask`, `free`), the undo waiting to be allowed (`{by, answers, waiting}`: the seat asking, how many answers it takes back, the seats yet to allow it), and the seat that refused the viewer's last request. `meta`: `{source, rated, voided?, watchable, timed, users, connected, forfeitAt?, clock?, watchers, ended?, now}` (`now`: the server's clock, to read `forfeitAt` and `clock` against; `clock`: see "Chess clocks") |
 | `POST /api/games/{id}/answer` | `{decision, indices}` or `{decision, name}` | the same, after it |
@@ -362,7 +435,7 @@ waiting for snapshot recovery) or 500.
 | `DELETE /api/automatch` | | 204 |
 | `GET /api/chat/{channel}[?after=N]` | | `{messages: [{seq, at, from, kind, text}]}`; channels are `lobby`, `table-<id>` and `game-<id>` |
 | `POST /api/chat/{channel}` | `{text}` | 204 |
-| `GET /api/users/{name}` | | a player's page: rating, tallies and latest games |
+| `GET /api/users/{name}` | | a player's page: rating, tallies, latest games and `ratingHistory`, what every rated game did to their rating (`{ended, before, after}`, oldest first) |
 | `GET /api/users/{name}/avatar` | | their picture; `UserRef.avatar` is the `v` that versions its URL |
 | `GET /api/users/{name}/opponents[?venue=arena\|official][&rated=true]` | | their record against everyone they played, most games together first: `{opponents}`, each a `Matchup` (a win is finishing ahead of them, a loss behind); one of the server's agents that played under more than one model is a `Matchup` for each, its `model` saying which |
 | `GET /api/leaderboard[?limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true]` | | Rated accounts ranked within the selected group. Hidden accounts are excluded before ranking and paging unless requested. The default limit is 50 and the maximum is 200. |
@@ -378,7 +451,35 @@ piles, a landscape going to a free slot that takes its kind (`slots`: `{kinds: [
 kind, then any but Way, both optional; a slot that isn't optional is always filled). Cards
 in `banned` are never dealt. Creating a game with the result's `kingdom`, `landscapes` and
 `seed` sets up exactly that kingdom, and `sets` alone with a seed deals what
-`POST /api/games` deals from those sets with that seed.
+`POST /api/games` deals from those sets with that seed. Cards removed in second editions
+are dealt at random only from the sets named in `removedFrom`, of those in `sets` and
+`fromSets`.
+
+**Featured pools.** `featured: {preset?, cards?, kingdom?, landscapes?}` deals some of the kingdom
+from a pool of cards chosen for it, to play games built around a few cards (a new
+expansion's previews, a set to learn). `cards` names Kingdom piles and landscapes that a
+slot can be dealt (Events, Landmarks, Projects, Ways, Traits); a set's name stands for
+all of its implemented ones but those removed in second editions (`"Arcana"`: the five
+Kingdom cards and three Projects previewed so far). After the required cards and `fromSets`, `kingdom`
+random piles of the pool (default 3, at most 10) and `landscapes` of its landscapes
+(default 1, at most the number of `slots`, each going to a slot that takes it) are dealt
+from it, then the rest as usual, so a featured card is never dealt twice and may also
+come up among the rest. A pool smaller than its counts deals what it has; `0` deals none
+of that kind. Banned cards are never dealt from it. The same rules and seed deal the same
+kingdom. The pool is kept with the game and shown with it in History. A featured pool
+changes nothing about rating: a table's game is rated as its `rated` rule says, as with a
+kingdom chosen by hand.
+
+A preset is a featured pool the server offers by name (`GET /api/presets` lists them):
+`featured: {"preset": "Arcana Preview"}` is its cards and counts, any `cards` given are
+added to them, and `kingdom` or `landscapes` given replace its own. An unknown name is
+refused. A preset's cards are read from the card data when it is used, so a card
+implemented later joins it. The game's record keeps the preset's name beside the cards
+and counts it dealt, and History names it. The one preset:
+
+- **Arcana Preview**: Arcana's implemented Kingdom cards and Projects (not the cards only
+  named so far), dealing 3 Kingdom piles and 1 Project, as dominion.games' preview games
+  do.
 
 `/assets/` serves the asset cache (`assets_dir`), then the web client's own bundled files
 (`web_dir/assets`), and every other path the built web client (`web_dir`, falling back to
@@ -408,8 +509,9 @@ Games made by `create_game` / `POST /api/games` stay what they were: their seats
 played by token, by whoever holds it. The lobby makes games between accounts:
 
 - **Tables.** A host creates a table with its rules (`TableSpec`: what `POST /api/deal`
-  takes, plus `colonies`, `shelters`, `turnLimit`, `randomizeOrder`, `respectBanned`,
-  `rated`, `watchable`, `timed`, `clock`, `undo`: `off`, `ask` or `free`) and its seats: open ones anyone signed in may take, and
+  takes but `banned` and `seed`, `featured` among it, plus `colonies`, `shelters`,
+  `turnLimit`, `randomizeOrder`, `respectBanned`, `rated`, `watchable`, `timed`, `clock`,
+  `undo`: `off`, `ask` or `free`) and its seats: open ones anyone signed in may take, and
   token seats, which the host fills by handing out the seat's token once the game starts
   (a second player at the same screen, an agent without an account). The host changes
   the rules and the seats; changed rules make everyone unready. The game starts once no
@@ -670,6 +772,10 @@ away, and "with" the account's name beside an agent whose seat that account held
 
 #### Briefs, debriefs and reports
 
+`create_game` and `new_game` take a featured pool (`featured`, see "Featured pools"). With
+one, `create_game`'s `kingdom` and `landscapes` are cards the kingdom must have, as at a
+table, and the rest is dealt from `sets`, so the pool is kept with the game.
+
 To run games between agents and learn from them, `create_game` also takes:
 
 ```json
@@ -687,12 +793,68 @@ To run games between agents and learn from them, `create_game` also takes:
   the same conversation. The runner records the answer through the `debrief` tool, which
   token seats may call too. An agent's job lasts until its debrief is in, or 15 minutes
   after the game.
+- `opening`: every player's starting deck by card name, in the order they draw it (first
+  hand, then second), such as five Coppers, two Coppers and three Estates for a 5/2
+  opening. It must be exactly the cards a player starts with. Later shuffles stay random.
 - `game_report` (`game`, `wait_s`, `detail`) gives a game as a record: the setup to
   pass back to `create_game` (the same seed deals each seat the same starting cards, so
   swapping `agents` and `briefs` swaps seats), the seats and their results, a line per
   turn, and once it is over the final decks, briefs and debriefs. `wait_s` waits until
   the game is over and its agents have debriefed (`settled`). It is open for a watchable
   game, one you created, or one you play.
+
+#### Coached series
+
+A series is a match between two contestants, each a server agent that plays and,
+optionally, one that coaches it. Every round is two games played at once: one on the
+kingdom each side's coach picks. Whoever picks goes second, both sides get the same board,
+and the picker may set both players' opening draws. The coaches then read each other's
+kingdoms and brief their players. A win is a point and a tie half of one. Once `minGames`
+are played, a lead of `winBy` at the end of a round wins, and `maxGames` without one is a
+draw.
+
+```json
+{"contestants":[{"player":"Claude Opus"},
+                {"player":"GPT","coach":"Claude Opus"}],
+ "settings":{"minGames":6,"winBy":2,"maxGames":12,
+             "pickSeconds":600,"respondSeconds":300,"warningSeconds":60}}
+```
+
+A contestant coaches itself unless `coach` names another agent or `uncoached` is true. An
+uncoached side is dealt random kingdoms and its player gets no brief. A coach that runs out
+of time is warned once and has `warningSeconds` left. After that its last saved draft
+counts, or a random kingdom and no brief. A coach's clock stops while the runner is away.
+T3 Code and external agents can play but not coach.
+
+The runner starts a coach afresh for each stage, with its usual model and effort and in
+the same sandbox as a player. It is given the rules, the playbook and nothing else but
+its tools: `series` and `series_game` show how the series went, `write_notebook` keeps
+notes for its next stage, `save_draft` guards against running out of time, and
+`submit_pick` or `submit_brief` ends the stage. A coach's notebook and drafts are never
+shown to the other side. At the warning a native CLI is stopped and started again at low
+effort with its draft; a direct provider's conversation goes on and is told.
+
+Series have ratings of their own, one for each pairing of a player with a coach, worked out
+over whole series. Their games change no account's rating or tally. `/api/history` lists
+them with `series`, and `/api/stats` counts them only with `series=true`.
+
+The lobby's **Series** tab lists them and starts one. A series' page charts the lead and
+shows what each coach told its player on each kingdom, sealed until that game is over. The
+coaches' transcript has a page of its own. The Leaderboard tab has a Series board. Over MCP,
+`create_series`, `series`, `series_leaderboard` and `cancel_series` do the same.
+
+| | | |
+| --- | --- | --- |
+| `POST /api/series` | as above; settings default to those shown | 201, the series. Its host must be allowed to seat the server's agents, and needs room for a round's games |
+| `GET /api/series` | | the series being played and the latest that ended |
+| `GET /api/series/{id}` | | a series with its rounds: boards, games and results at once, notebooks and reasons after their round |
+| `GET /api/series/{id}/transcript` | `after` | what the coaches said, called and used, a coach's seat being its side; a round's once it is over |
+| `GET /api/series/events` | | server-sent `change` events, whenever a series changes |
+| `GET /api/series/leaderboard` | | the contestants by rating |
+| `POST /api/series/{id}/cancel` | | its host or an admin ends it, unrated, with its games |
+| `POST /api/series/{id}/void` | | an admin takes a finished series off the ratings |
+
+#### How agents are run
 
 Each model plays through a private, seat-scoped MCP server exposing the common
 `state`, `step`, `wait`, `cards`, `log`, and `turns` loop, plus `play_treasures`. Results reach
@@ -808,6 +970,17 @@ model saw, its role, model and speed, and separate counts for fresh input, cache
 cache writes and output. Reasoning is part of output. Completed analyst evaluations
 and answers to side questions count separately from the player. Side questions appear
 only after the game ends.
+
+**Batched steps.** The transcript labels a `step` that queues answers with what it
+asked for, as in `Play Village [batch 1/3; then Play Market → Play Smithy]`. Each
+later answer appears as `Play Market [batch 2/3]` before the log lines it caused. A
+status line then says whether the batch completed, where it stopped and why, or why
+the server refused it. That line carries `activity.batch` (`queued`, `completed`,
+`shorthand`, `refused`, `reason`). **Stats → Model usage** and the MCP `global_stats`
+and `player_stats` tools summarize each model's batched steps: how many there were,
+how many answers they queued, the share that went through, and the most common
+reasons for stopping early or being refused. These figures come from published
+transcripts, like usage, and are credited to the model that did most of the seat's playing.
 
 **History** shows per-seat, per-model tokens and cost for finished games whose
 transcripts are public. Select a game and expand **Model usage** for its seats,
@@ -988,10 +1161,11 @@ enabled = true
 margin_seconds = 6
 ```
 
-An Antigravity seat keeps its conversation in a folder of its own under
-`conversations_dir` (default `<auth_dir>/antigravity-cli/conversations/dominion-arena`),
-where `agy` would keep it, so anything that counts Antigravity usage from those
-conversations (T3 Code's usage page) counts the seat's too. When `auth_dir` is a copy
+A Claude Code or Antigravity seat keeps its conversation in a folder of its own under
+`conversations_dir` (default `<auth_dir>/projects/dominion-arena` for Claude Code,
+`<auth_dir>/antigravity-cli/conversations/dominion-arena` for Antigravity), where the CLI
+would keep it, so anything that counts usage from those conversations (T3 Code's usage
+page) counts the seat's too. When `auth_dir` is a copy
 of a login kept elsewhere, point `conversations_dir` into the login's own home
 (`~/.gemini/antigravity-cli/conversations/dominion-arena`) to have it counted there.
 
@@ -1204,6 +1378,11 @@ to `state_dir/expired/`; no game file is ever deleted, and an expired game's id 
 reused. An expired game can still be opened: its players' seats and anyone allowed to
 watch it see it as it was left, read from `expired/` when asked for, and nothing more
 can be done in it.
+
+Keep the hidden `state_dir/.game-epoch.json` file with the games when moving or
+backing up the directory. Each server startup advances it before clients can
+reconnect. A restored game's change counters then start above the values a
+page could still hold from the previous run.
 
 Every game the server saves is also recorded as a `dominion/events@1` stream (every
 card's face and every shuffle's order; the format is [`protocol/events.md`](protocol/events.md))
@@ -1459,9 +1638,17 @@ bots, whose API key is shown once with the line to give an agent).
 **My Table** is the server's table you sit at. Its host sets the rules: the ten Kingdom
 slots (cards you require, a random card from one set, or left to chance) with the
 kingdom written out under them, the landscape slots (each set to the kinds it may be
-dealt, or emptied), the expansions random cards come from, Colonies and Shelters
+dealt, or emptied), the expansions random cards come from, whether those also deal the cards
+their second editions removed (Removed Cards: "Current only" to start, "Include all", or
+expansion by expansion), Colonies and Shelters
 (Random, Yes, No), whether the players' Banned cards lists apply, a turn limit, and
-whether the game is rated, may be watched and is timed. "Select Kingdom Cards" opens
+whether the game is rated, may be watched and is timed. Featured cards, in Game
+Options, is the table's featured pool (see "Featured pools"): cards added by name (Enter
+adds a typed list of card and set names, each the best match) or a whole set from "Add a
+set…", each removable, or a preset from "Preset…" (its cards and counts, editable after;
+editing its cards makes it a pool of its own), and how many Kingdom and landscape slots
+are dealt from it (3 and 1 to start); it says when the pool holds fewer than those, and Randomize, which deals the
+pool, empties it. "Select Kingdom Cards" opens
 dominion.games' card selector: the expansions, a search (Enter adds a typed list,
 `smithy, witch, Colonies` as the table writes it), Replay Last Kingdom, and Randomize,
 which deals the random slots at once (`POST /api/deal`) so the kingdom can be changed
@@ -1662,6 +1849,10 @@ CLI as one transcript or to an API as its own conversation with the original too
 
 `nix develop` (or direnv) provides the toolchain. Run `just check` before
 committing. See [AGENTS.md](AGENTS.md) for the architecture and invariants.
+
+The [state-machine map](tools/tla/README.md) connects the server's transitions
+to TLA+ specifications and Rust tests. Run `just model-check` to check them
+and `just model-check --traces` to replay the original failures.
 
 Dominion is a trademark of Rio Grande Games. This project is unaffiliated with
 them.

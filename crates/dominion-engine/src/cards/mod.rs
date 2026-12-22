@@ -511,6 +511,11 @@ sets! {
     Promos => promos,
 }
 
+/// How many cards a hand is ([`Game::hand_size`]).
+pub(crate) fn hand_size(g: &Game) -> usize {
+    arcana::hand_size(g)
+}
+
 /// The turn player's Duration effects (from [`CardFrame::add_duration`]), if `occ` is a
 /// `StartTurn`: what happens "at the start of each of your turns" (Hireling) does so on
 /// every one, the turn it is played at the start of included.

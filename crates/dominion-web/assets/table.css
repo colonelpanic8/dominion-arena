@@ -51,6 +51,7 @@ body:has(.dt-root) .topbar { display: none; }
 .dt-t-way { color: #bbddff; }
 .dt-t-trait { color: #b3adc6; }
 .dt-t-prophecy { color: #4eb0cc; }
+.dt-t-study { color: #8c74a3; }
 .dt-t-none { color: inherit; }
 .dt-name { cursor: help; }
 

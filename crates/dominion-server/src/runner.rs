@@ -1,13 +1,14 @@
 //! The server's agent runner. Each native harness receives game observations and
 //! returns structured actions; only Dominion's bridge holds the seat credentials.
 
-use crate::house::{FromRunner, Job, Offer, ToRunner};
+use crate::house::{CoachJob, FromRunner, Job, Offer, ToRunner};
 pub use clock_guard::ClockGuardSettings;
 pub use dominion_protocol::lobby::RunnerStrategy;
 use dominion_protocol::lobby::{AgentSetup, InferenceSpeed};
 pub(crate) mod analyst;
 pub(crate) mod aside;
 pub(crate) mod clock_guard;
+pub(crate) mod coach;
 pub(crate) mod direct;
 pub(crate) mod provider;
 pub(crate) mod strategy;
@@ -175,9 +176,10 @@ pub struct AgentSpec {
     /// `supplements/<name>/` (`harness::compose`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playbook_supplements: Vec<String>,
-    /// antigravity: where seats keep their conversations, a folder each, so what counts
-    /// Antigravity's usage from them counts the seats' (default
-    /// `<auth_dir>/antigravity-cli/conversations/dominion-arena`).
+    /// claude, antigravity: where seats keep their conversations, a folder each, so what
+    /// counts the CLI's usage from them counts the seats' (default
+    /// `<auth_dir>/projects/dominion-arena` for claude,
+    /// `<auth_dir>/antigravity-cli/conversations/dominion-arena` for antigravity).
     pub conversations_dir: Option<PathBuf>,
     /// T3 Code's provider instance (account), when program is t3code.
     pub provider_instance: Option<String>,
@@ -197,6 +199,11 @@ pub struct AgentSpec {
 }
 
 impl Program {
+    /// Whether its CLI's own conversations are kept after a seat ends.
+    pub(crate) fn keeps_conversations(self) -> bool {
+        matches!(self, Self::Claude | Self::Antigravity)
+    }
+
     /// Whether its seats are given the playbook.
     pub(crate) fn reads_playbook(self) -> bool {
         !matches!(self, Self::T3Code | Self::External)
@@ -365,9 +372,9 @@ impl AgentSpec {
                 self.name
             ));
         }
-        if self.program != Program::Antigravity && self.conversations_dir.is_some() {
+        if !self.program.keeps_conversations() && self.conversations_dir.is_some() {
             return Err(format!(
-                "{}: conversations_dir requires program = \"antigravity\"",
+                "{}: conversations_dir requires program = \"claude\" or \"antigravity\"",
                 self.name
             ));
         }
@@ -451,6 +458,13 @@ pub struct Settings {
 
 type Key = (String, u8);
 
+/// A coach at work, by its job's token.
+struct Coaching {
+    warned: tokio::sync::watch::Sender<bool>,
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+
 struct Playing {
     job: Job,
     stop: CancellationToken,
@@ -514,6 +528,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
     // Every agent offered since it started, by name: a game goes on with one no longer offered.
     let mut known: HashMap<String, AgentSpec> = HashMap::new();
     let mut playing: HashMap<Key, Playing> = HashMap::new();
+    let mut coaching: HashMap<String, Coaching> = HashMap::new();
     let mut stopping: Vec<JoinHandle<()>> = vec![];
     let mut said_unreachable = false;
     let connected = async {
@@ -547,15 +562,18 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
             let mut lines = BufReader::new(read).lines();
             // The jobs the server told last: an agent offered later may play one it skipped.
             let mut told: Vec<Job> = vec![];
+            let mut coaches: Vec<CoachJob> = vec![];
             loop {
                 tokio::select! {
                     line = lines.next_line() => {
                         let Ok(Some(line)) = line else { break };
                         match serde_json::from_str::<ToRunner>(&line) {
-                            Ok(ToRunner::Jobs { jobs }) => {
+                            Ok(ToRunner::Jobs { jobs, coaching: wanted }) => {
                                 told = jobs;
+                                coaches = wanted;
                                 stopping.retain(|task| !task.is_finished());
                                 stopping.extend(reconcile(&settings, &known, &mut playing, told.clone(), &logs, &report));
+                                stopping.extend(coach::reconcile(&settings, &known, &mut coaching, &coaches, &logs));
                             }
                             Ok(ToRunner::Refused { agent, reason }) => {
                                 eprintln!("dominion agents: the server refused {agent}: {reason}");
@@ -569,6 +587,7 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
                         }
                         let agents = remember(&mut known, &offers.borrow_and_update());
                         stopping.extend(reconcile(&settings, &known, &mut playing, told.clone(), &logs, &report));
+                        stopping.extend(coach::reconcile(&settings, &known, &mut coaching, &coaches, &logs));
                         if send(&mut write, &FromRunner::Offers { agents }).await.is_err() {
                             break;
                         }
@@ -592,7 +611,14 @@ pub async fn run_until(settings: Settings, stop: CancellationToken) -> Result<()
     for p in playing.values() {
         p.stop.cancel();
     }
-    for task in playing.into_values().map(|p| p.task).chain(stopping) {
+    for c in coaching.values() {
+        c.stop.cancel();
+    }
+    let coaches = coaching.into_values().map(|c| c.task);
+    for task in (playing.into_values().map(|p| p.task))
+        .chain(coaches)
+        .chain(stopping)
+    {
         let _ = task.await;
     }
     Ok(())
@@ -624,6 +650,8 @@ async fn discover(
     stop: CancellationToken,
 ) {
     let mut listed: Vec<Option<Vec<crate::catalog::Found>>> = vec![None; settings.catalogs.len()];
+    let mut dropped_warned: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     let mut first = true;
     let has_metadata_files = settings.agents.iter().any(|a| a.metadata_file.is_some());
     let mut next_catalog_refresh = tokio::time::Instant::now();
@@ -632,7 +660,10 @@ async fn discover(
         if first || now >= next_catalog_refresh {
             let catalogs = settings.catalogs.clone();
             let read = tokio::task::spawn_blocking(move || {
-                catalogs.iter().map(|c| c.discover()).collect::<Vec<_>>()
+                catalogs
+                    .iter()
+                    .map(|c| c.discover_all())
+                    .collect::<Vec<_>>()
             })
             .await
             .unwrap_or_default();
@@ -649,8 +680,29 @@ async fn discover(
             .iter()
             .map(AgentSpec::with_external_metadata)
             .collect();
+        let raw_catalogs: Vec<_> = settings
+            .catalogs
+            .iter()
+            .cloned()
+            .zip(listed.iter().map(|l| l.as_deref()))
+            .collect();
+        let (agents, dropped) = crate::catalog::available_profiles(agents, &raw_catalogs);
+        let dropped_now: std::collections::HashSet<(String, String)> =
+            dropped.into_iter().collect();
+        for (name, model) in &dropped_now {
+            if !dropped_warned.contains(&(name.clone(), model.clone())) {
+                eprintln!(
+                    "dominion agents: {name} not offered: Antigravity no longer lists {model}"
+                );
+            }
+        }
+        dropped_warned = dropped_now;
         let catalogs: Vec<_> = (settings.catalogs.iter().cloned())
             .zip(listed.iter().map(|l| l.clone().unwrap_or_default()))
+            .map(|(spec, found)| {
+                let filtered = spec.filter(found);
+                (spec, filtered)
+            })
             .collect();
         let offers = crate::catalog::offers(&agents, &catalogs);
         offered.send_if_modified(|old| {
@@ -738,20 +790,15 @@ async fn keep_playing(
     stop: CancellationToken,
     report: UnboundedSender<FromRunner>,
 ) {
+    let whole = settings.clone();
     let Settings {
         server,
         t3code,
         analysis,
-        mut sandbox,
         clock_guard,
         dir,
         ..
     } = settings;
-    if let Some(dir) = spec.playbook_dir.clone() {
-        sandbox.playbook = Some(dir);
-    }
-    let source = sandbox.playbook.clone();
-    let playbooks = dir.join("playbooks");
     let notices = clock_guard::Notices::default();
     let guarding = stop.child_token();
     let _guarding = guarding.clone().drop_guard();
@@ -779,17 +826,7 @@ async fn keep_playing(
                 job.game_id,
                 archive.dir.display()
             );
-            let mut sandbox = sandbox.clone();
-            if let Some(source) = source.as_ref().filter(|_| spec.program.reads_playbook()) {
-                let supplements = spec.playbook_supplements.clone();
-                let (source, cache) = (source.clone(), playbooks.clone());
-                let given = tokio::task::spawn_blocking(move || {
-                    crate::harness::compose(&source, &supplements, &cache)
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                sandbox.playbook = Some(given);
-            }
+            let (sandbox, source) = given_sandbox(&spec, &whole).await?;
             let setup = setup(&spec, &sandbox, source.as_deref(), job.options).await;
             archive.record("setup", serde_json::to_value(&setup).expect("serializable"))?;
             archived = (archive.dir.file_name())
@@ -852,13 +889,11 @@ async fn keep_playing(
                 error: error.clone(),
             });
         }
-        // Only a seat that broke its sandbox's rules is stopped. Anything else (a provider
-        // error, the server away, a model that ended its conversation early) is retried
-        // for as long as the game wants the seat: one that never recovers forfeits by the
-        // server's timing, which ends the job.
-        if error.contains("native harness attempted a forbidden tool")
-            || error.contains("native harness exposed forbidden tools")
-        {
+        // Stop retrying only on deterministic, non-recoverable failures (a sandbox rule
+        // violation or a retired/unrecognized model ID). Transient failures (provider
+        // outages, quota resets, a model ending its turn early) keep retrying for as long
+        // as the game wants the seat.
+        if permanent_harness_error(&error) {
             eprintln!(
                 "dominion agents: {} in {}: {error}; stopped",
                 spec.name, job.game_id
@@ -880,6 +915,26 @@ async fn keep_playing(
             false => (retry * 2).min(max_retry),
         };
     }
+}
+
+/// What `spec`'s sessions run in, with its playbook and supplements put together, and the
+/// checkout the playbook is from.
+async fn given_sandbox(
+    spec: &AgentSpec,
+    settings: &Settings,
+) -> Result<(crate::harness::Sandbox, Option<PathBuf>), String> {
+    let mut sandbox = settings.sandbox.clone();
+    let source = (spec.playbook_dir.clone()).or_else(|| sandbox.playbook.clone());
+    sandbox.playbook = source.clone();
+    if let Some(source) = source.clone().filter(|_| spec.program.reads_playbook()) {
+        let supplements = spec.playbook_supplements.clone();
+        let cache = settings.dir.join("playbooks");
+        let given = tokio::task::spawn_blocking(move || {
+            crate::harness::compose(&source, &supplements, &cache)
+        });
+        sandbox.playbook = Some(given.await.map_err(|e| e.to_string())??);
+    }
+    Ok((sandbox, source))
 }
 
 /// What plays a seat: the agent's profile, this build, and the playbook it is given.
@@ -920,5 +975,32 @@ async fn setup(
         effort: spec.effort.clone(),
         version: spec.model_version.clone().or_else(crate::commit),
         playbook,
+    }
+}
+
+fn permanent_harness_error(error: &str) -> bool {
+    error.contains("native harness attempted a forbidden tool")
+        || error.contains("native harness exposed forbidden tools")
+        || error.contains("is not recognized as a known model")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permanent_harness_error;
+
+    #[test]
+    fn stops_retrying_on_unrecognized_model_and_sandbox_violations() {
+        assert!(permanent_harness_error(
+            "Antigravity: Antigravity failed: {\"event\":\"result\",\"result\":{\"error\":\"invalid model selection (--model \\\"gemini-4-argon-high\\\" --effort \\\"\\\"): model gemini-4-argon-high is not recognized as a known model or custom model in settings\"}}"
+        ));
+        assert!(permanent_harness_error(
+            "native harness attempted a forbidden tool"
+        ));
+        assert!(permanent_harness_error(
+            "native harness exposed forbidden tools"
+        ));
+        assert!(!permanent_harness_error(
+            "Antigravity failed: Individual quota reached. Resets in 1h44m."
+        ));
     }
 }

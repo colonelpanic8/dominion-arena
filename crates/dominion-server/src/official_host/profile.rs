@@ -468,8 +468,10 @@ pub(crate) fn assess_setup(
             .chain(related.artifacts)
             .chain(related.trash)
             .chain(related.states)
+            .chain(related.starting)
             .copied()
             .chain(related.heirloom)
+            .chain(related.study)
             .chain(card.def().pile);
         for dependency in closure {
             if !cards.contains(&dependency) {

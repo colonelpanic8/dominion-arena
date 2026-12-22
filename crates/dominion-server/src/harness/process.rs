@@ -46,7 +46,7 @@ pub struct Harness {
     _proxy: sandbox::Proxy,
     /// Codex's usage, for what counts it: `--ephemeral` keeps no rollout of its own.
     usage: Option<UsageLog>,
-    /// Antigravity's conversations, kept for what counts its usage from them.
+    /// Claude's or Antigravity's conversations, kept for what counts usage from them.
     conversations: Option<PathBuf>,
 }
 
@@ -89,6 +89,40 @@ pub fn executable(name: &str) -> Result<PathBuf, String> {
     })
 }
 
+/// A new folder for the seat's conversations, named after its archive and kept after it
+/// ends. The seat can read it, so one already there (a benchmark reuses names) is never
+/// shared. One that can't be made is reported and the seat plays on without it.
+fn conversations_dir(
+    spec: &AgentSpec,
+    auth: &Path,
+    native: &str,
+    archive: &Path,
+) -> Option<PathBuf> {
+    let base = (spec.conversations_dir.clone())
+        .unwrap_or_else(|| auth.join(native).join("dominion-arena"));
+    let name = archive.file_name()?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let mut create = || {
+        builder.recursive(true).create(&base)?;
+        builder.recursive(false);
+        let dir = base.join(name);
+        match builder.create(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let mut name = name.to_os_string();
+                name.push(format!("-{:016x}", rand::random::<u64>()));
+                let dir = base.join(name);
+                builder.create(&dir).map(|()| dir)
+            }
+            made => made.map(|()| dir),
+        }
+    };
+    create()
+        .inspect_err(|e| eprintln!("dominion agents: conversations in {}: {e}", base.display()))
+        .ok()
+}
+
 impl Harness {
     pub fn new(spec: &AgentSpec, settings: &Sandbox, archive: &Path) -> Result<Self, String> {
         if matches!(
@@ -123,7 +157,10 @@ impl Harness {
         let mut usage = None;
         let mut conversations = None;
         let mut launch = match spec.program {
-            Program::Claude => claude::launch(spec, playbook),
+            Program::Claude => {
+                conversations = conversations_dir(spec, &auth, claude::CONVERSATIONS, archive);
+                claude::launch(spec, playbook)
+            }
             Program::Codex => {
                 let model = codex::catalog(&auth, &work, spec.model.as_deref(), playbook)?;
                 usage = Some(UsageLog::open(&auth, &model));
@@ -133,7 +170,7 @@ impl Harness {
             }
             Program::Antigravity => {
                 antigravity::settings(&work, playbook, &brief)?;
-                conversations = antigravity::conversations(spec, &auth, archive);
+                conversations = conversations_dir(spec, &auth, antigravity::CONVERSATIONS, archive);
                 antigravity::launch(spec)
             }
             Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
@@ -187,6 +224,7 @@ impl Harness {
         spec: &AgentSpec,
         url: &str,
         records: tokio::sync::mpsc::Receiver<super::bridge::Record>,
+        tools: &[&str],
     ) -> Result<(), String> {
         write_json(&self.work.join("seat-mcp.json"), &json!({"url":url}))?;
         match spec.program {
@@ -224,10 +262,10 @@ impl Harness {
                 }
             }
             Program::Antigravity => {
-                self.brief.push_str(&antigravity::tool_names());
+                self.brief.push_str(&antigravity::tool_names(tools));
                 write(&self.work.join("instructions.txt"), self.brief.as_bytes())?;
                 antigravity::write_agent(&self.work, self.playbook, &self.brief)?;
-                antigravity::enable_mcp(&self.work, url, self.playbook)?
+                antigravity::enable_mcp(&self.work, url, tools, self.playbook)?
             }
             Program::T3Code | Program::OpenAi | Program::Anthropic | Program::External => {
                 unreachable!("only CLI agents have a native harness")
@@ -317,6 +355,13 @@ impl Harness {
         }
         if spec.program == Program::Codex {
             cmd.env("CODEX_HOME", home);
+        }
+        if spec.program == Program::Claude
+            && let Some(dir) = &self.conversations
+        {
+            cmd.arg("--bind")
+                .arg(dir)
+                .arg(Path::new(home).join(claude::CONVERSATIONS));
         }
         if spec.program == Program::Antigravity {
             antigravity::mounts(&mut cmd, &self.work, self.conversations.as_deref());
@@ -615,7 +660,7 @@ fn private_file(path: &Path) -> Result<File, String> {
 fn allowed_tool(name: &str, playbook: bool) -> bool {
     name.strip_prefix("mcp__dominion__")
         .or_else(|| name.strip_prefix("mcp_dominion_"))
-        .is_some_and(|tool| super::bridge::TOOLS.contains(&tool))
+        .is_some_and(super::bridge::served)
         || name == "call_mcp_tool"
         || name == "finish"
         || name == "StructuredOutput"
@@ -663,7 +708,7 @@ fn called_tool(event: &Value) -> Option<&str> {
 /// (Antigravity's `wait`, which only lets time pass), and the seat can call the right one
 /// next. Nothing a sandboxed seat could misuse has such a name.
 fn misnamed_game_tool(event: &Value) -> Option<&str> {
-    called_tool(event).filter(|name| super::bridge::TOOLS.contains(name))
+    called_tool(event).filter(|name| super::bridge::served(name))
 }
 
 /// Whether an event shows a seat using a tool it may not. A call to a tool its CLI
@@ -704,7 +749,7 @@ fn tool_event(event: &Value, playbook: bool, exposed: Option<&[String]>) -> bool
                 "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
             );
         }
-        return event["item"]["server"] != "dominion" || !super::bridge::TOOLS.contains(&tool);
+        return event["item"]["server"] != "dominion" || !super::bridge::served(tool);
     }
     if event["item"]["type"] == "command_execution" {
         return !playbook;
@@ -724,8 +769,23 @@ fn tool_event(event: &Value, playbook: bool, exposed: Option<&[String]>) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::tool_event;
+    use super::{conversations_dir, tool_event};
     use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn seats_whose_archives_share_a_name_keep_separate_conversations() {
+        let auth = tempfile::tempdir().unwrap();
+        let spec = crate::runner::default_agents().remove(0);
+        let made = |archive: &str| {
+            conversations_dir(&spec, auth.path(), "projects", Path::new(archive)).unwrap()
+        };
+        let first = made("/one/case");
+        assert_eq!(first, auth.path().join("projects/dominion-arena/case"));
+        let second = made("/two/case");
+        assert_ne!(first, second);
+        assert!(second.is_dir());
+    }
 
     #[test]
     fn antigravity_playbook_tools_and_refusals() {

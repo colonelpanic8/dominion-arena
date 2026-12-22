@@ -1361,11 +1361,12 @@ fn a_landscape_is_named_by_the_card_in_its_zone() {
 }
 
 #[test]
-fn only_a_bought_landscape_has_a_cost() {
+fn landscapes_have_their_kind_and_only_bought_ones_a_cost() {
     let mut catalog = (*catalog()).clone();
     for (key, name, kind) in [
         ("ALMS", "Alms", "Event"),
         ("WAY_OF_THE_OX", "Way of the Ox", "Way"),
+        ("HUNTING", "Hunting", "Study"),
     ] {
         catalog.cards.push(CardInfo {
             key: key.into(),
@@ -1376,7 +1377,7 @@ fn only_a_bought_landscape_has_a_cost() {
         });
     }
     let mut snap = snapshot();
-    for (i, name) in [4, 5].into_iter().enumerate() {
+    for (i, name) in [4, 5, 6].into_iter().enumerate() {
         let id = 8 + i as i32;
         snap.state.cards.push(model::Card {
             id,
@@ -1396,18 +1397,20 @@ fn only_a_bought_landscape_has_a_cost() {
     }
     let mut r = Reducer::new(Arc::new(catalog), 42);
     r.replace(snap).unwrap();
-    let shown: Vec<_> = r
+    assert!(!r.name_choices().iter().any(|(_, n)| n == "Hunting"));
+    let shown: Vec<(String, String, Option<view::Cost>)> = r
         .view()
         .unwrap()
         .landscapes
         .into_iter()
-        .map(|l| (l.card, l.cost))
+        .map(|l| (l.card, l.kind, l.cost))
         .collect();
     assert_eq!(
         shown,
         [
-            ("Alms".into(), Some(view::Cost::default())),
-            ("Way of the Ox".into(), None)
+            ("Alms".into(), "event".into(), Some(view::Cost::default())),
+            ("Way of the Ox".into(), "way".into(), None),
+            ("Hunting".into(), "study".into(), None)
         ]
     );
     sound(&r);

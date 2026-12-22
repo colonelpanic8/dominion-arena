@@ -328,6 +328,7 @@ mod tests {
             id: format!("{venue:?}{ended}"),
             venue,
             arranged: None,
+            series: None,
             official_id: None,
             open: false,
             replayable: false,
@@ -339,6 +340,7 @@ mod tests {
             kingdom: vec![card.into()],
             landscapes: vec![],
             others: vec![],
+            featured: None,
             emptied: vec![],
             players: (players.iter().enumerate())
                 .map(|(i, name)| PastPlayer {

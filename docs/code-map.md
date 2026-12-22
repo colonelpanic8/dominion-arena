@@ -162,6 +162,17 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           its jobs (every seat they hold in a running game, sent when they
                           change), each player's agent seats a day, and the agent
                           games an account `agent_limits` names (with its bots) has at once
+    series.rs             coached series (README "Coached series"): the API and the driver
+                          (`drive_series`, every second) that takes each from picking to
+                          briefing to playing, saved before every step and safe to repeat.
+                          Its games carry `Meta::series`, by which one made just before a
+                          crash is found again
+    series/state.rs       a series as saved, its stages and score
+    series/board.rs       a pick checked, dealt at random or shown
+    series/coach.rs       what a coach is told (`coach.md`) and what its tools do
+                          (`coach_tool`, called over HTTP with its stage's token)
+    series/tools.rs       those tools as a model is offered them, for the runner
+    series/store.rs       series and their contestants' ratings in the database
   src/rating.rs           Glicko-2 (pure)
   src/limits.rs           token-bucket rate limits (pure)
   src/model_control.rs    a seat a person and a model share (`ModelControl`): who holds it,
@@ -194,7 +205,11 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           `codex exec` or T3 Code conversation playing each job's seat
   src/runner/provider.rs  player and analyst adapters
   src/runner/direct.rs    direct providers' shared tools, prompt delivery, nudges and debriefs.
-                          The seat's advertised game tools also govern dispatch
+                          The seat's advertised game tools also govern dispatch. A
+                          provider talks to any `Conversation`: a seat's (`Direct`) or a
+                          coach's
+  src/runner/coach.rs     a series' coaches: one conversation for each stage, told or started
+                          over when its time runs out
   src/runner/strategy.rs  opening and timing policy
   src/runner/analyst.rs   analyst advice and delivery
   src/archive.rs          local record of a runner attempt and its tool calls
@@ -230,7 +245,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           and `games.rs` runs paired Arena games. `journal.rs` keeps the
                           local evidence used for resuming and `report.rs` exports it.
   src/stats.rs            per-game `GameActivity` extraction from `dominion_engine::Game` and
-                          aggregation over the history read model (`PastGame`) for `/api/stats`,
+                          aggregation over the history read model (`PastGame`) for `/api/stats`
+                          (`/summary` and `/cards` serve its two halves),
                           `/api/users/{name}/stats` and `/api/dominion.games/{name}/stats`.
                           `Arena::index_game_stats` retries missing, unreadable and invalid
                           snapshots on the next run, including older skipped rows
@@ -296,7 +312,7 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
 ```text
 crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for wasm32); depends
                           only on dominion-protocol (engine crates are dev-dependencies)
-  build.rs                the commit and its time that the Account tab's About box shows:
+  build.rs                the commit and its time that the About tab shows:
                           from git, or from the flake (its source has no .git)
   src/app.rs              routes and application context
   src/api.rs              typed client for /api and the SSE change feed
@@ -314,6 +330,11 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/gallery.rs          /gallery: every card through the renderer, with filters
   src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
                           and the Stats pane tab on players' profile pages
+  src/lobby/series.rs     the Series tab: the list, the form that starts one, and how a
+                          contestant is named (`Shown`)
+  src/lobby/series/page.rs
+                          a series' page: the lead by round, both coaches' briefs on each
+                          kingdom, and how agents' Markdown is laid out (`Prose`)
   src/lobby/stats/actions.rs
                           Action, coin and gain curves by progress or turn, examples and
                           comparisons against the field
@@ -524,6 +545,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           sheet's pane has a Head to head tab (`Rivals`), whose pick
                           narrows the games to those against that opponent
     cardlists.rs          Cardlists: the account's Banned list
+    about.rs              About: the commit and time of this page's build and of the
+                          server's (`/api/version`), and when the server started
     who.rs                who played a seat, the same wherever a player is shown: `Face`
                           (a picture, else what played it on a disc), `SeatIcon` (that
                           mark alone, inline with text), the caption, an agent's maker,

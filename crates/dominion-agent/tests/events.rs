@@ -26,10 +26,8 @@ fn seeds(default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-fn released() -> Vec<Set> {
-    (Set::ALL.iter().copied())
-        .filter(|&s| s != Set::Arcana)
-        .collect()
+fn all_sets() -> Vec<Set> {
+    Set::ALL.to_vec()
 }
 
 /// The table as the engine has it.
@@ -1365,11 +1363,18 @@ fn check_causes(events: &[Event], what: &str) {
                         }
                         | What::Derived { .. }
                         | What::Kept { .. }
+                        | What::Counter(events::CounterChange {
+                            counter: CounterKey {
+                                name: CounterName::NextHand,
+                                ..
+                            },
+                            ..
+                        })
                 ) =>
             {
                 fail(
-                    "only phases, start-of-turn abilities, effects expiring and the turn's end \
-                     happen directly in a turn",
+                    "only phases, start-of-turn abilities, effects expiring, a changed next hand and \
+                     the turn's end happen directly in a turn",
                 );
             }
             _ if matches!(by, Some(What::TurnEnd { .. }))
@@ -1497,7 +1502,7 @@ fn check_causes(events: &[Event], what: &str) {
 
 #[test]
 fn the_fold_of_the_full_stream_is_the_engines_table() {
-    let sets = released();
+    let sets = all_sets();
     for seed in 0..seeds(40) {
         let players = 2 + (seed % 3) as u8;
         let mut config = GameConfig::random(players, &sets, seed);
@@ -1577,7 +1582,7 @@ fn the_fold_follows_effects_and_turns() {
 
 #[test]
 fn the_fold_keeps_up_with_boons_tokens_holdings_and_derived_values() {
-    let sets = released();
+    let sets = all_sets();
     let card = |name: &&str| Card::from_name(name).unwrap_or_else(|| panic!("{name}"));
     for seed in 0..seeds(40) {
         let (kingdom, landscapes) = FOCUS[seed as usize % FOCUS.len()];
@@ -1619,7 +1624,7 @@ fn folded(events: &[Event]) -> Table {
 /// replays the same up to there and no further.
 #[test]
 fn a_replay_finds_where_a_stream_was_changed() {
-    let sets = released();
+    let sets = all_sets();
     for seed in 0..seeds(20) {
         let mut config = GameConfig::random(2 + (seed % 3) as u8, &sets, seed);
         config.turn_limit = Some(40);
@@ -1757,6 +1762,11 @@ fn a_tables_stream_replays() {
         let mut config = GameConfig::new(2, kingdom, seed);
         config.landscapes = vec![WayOfTheOx, WayOfTheSheep];
         config.turn_limit = Some(30);
+        if seed % 2 == 0 {
+            let mut opening = vec![Copper; 5];
+            opening.extend([Estate, Copper, Estate, Copper, Estate]);
+            config.opening = Some(opening);
+        }
         let names = vec!["Ann".to_string(), "Bo".to_string()];
         let mut table = Table::new_recorded("g", config, names).unwrap();
         while !table.is_over() {
@@ -1885,7 +1895,7 @@ fn a_stalled_game_ends_in_the_stream() {
 /// neither needs nor checks the seed.
 #[test]
 fn a_replay_fails_cleanly_and_in_order() {
-    let config = GameConfig::random(2, &released(), 5);
+    let config = GameConfig::random(2, &all_sets(), 5);
     let events = follow(config, 5, eager_response);
     let ask = (events.iter())
         .position(|e| matches!(e.what, What::Ask(_)))

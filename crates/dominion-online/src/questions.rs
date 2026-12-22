@@ -1,6 +1,9 @@
 //! Typed question trees for the hash-pinned 2.3.7 client. Choice answers are
 //! positions; only Name answers contain global card-name ordinals.
-use crate::{Error, Result, wire::Reader};
+use crate::{
+    Error, Result,
+    wire::{Limits, Reader},
+};
 use dominion_protocol::{AgentDecision, AgentOption, Answer, DecisionGroup};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +62,12 @@ const TYPE_NAMES: &[&str] = &[
     "OVERPAY_POTIONS",
     "REJECT_ABILITY",
     "REVEAL_SELECT",
+    "REMOVE_FROM_SCORING",
 ];
+/// The live client puts REMOVE_FROM_SCORING before REVEAL_SELECT; questions keep the
+/// pinned client's ordinals, with it last.
+const LIVE_SWAPPED: (i32, i32) = (50, 51);
+const _: () = assert!(Limits::LIVE.question_types as usize == TYPE_NAMES.len());
 fn protocol(message: impl Into<String>) -> Error {
     Error::Protocol(message.into())
 }
@@ -279,9 +287,14 @@ pub struct QuestionDescription {
 impl QuestionDescription {
     fn parse(r: &mut Reader<'_>) -> Result<Self> {
         let question_type = r.int()?;
-        if question_type < 0 || question_type as usize >= TYPE_NAMES.len() {
+        if !(0..r.limits().question_types).contains(&question_type) {
             return Err(protocol(format!("unknown question type {question_type}")));
         }
+        let question_type = match (r.is_live(), question_type) {
+            (true, t) if t == LIVE_SWAPPED.0 => LIVE_SWAPPED.1,
+            (true, t) if t == LIVE_SWAPPED.1 => LIVE_SWAPPED.0,
+            (_, t) => t,
+        };
         Ok(Self {
             question_type,
             association: r.int()?,
@@ -1826,6 +1839,32 @@ mod tests {
         }));
         assert_eq!(encode(&delayed, vec![0]), [1]);
         assert_eq!(encode(&delayed, vec![1]), [0]);
+    }
+    #[test]
+    fn live_question_types_keep_the_pinned_ordinals() {
+        let bytes = |last| {
+            root(2, |w| {
+                description(w, 18);
+                w.int(2);
+                w.int(0);
+                choice(w, 50, 1, 1, &[]);
+                w.int(0);
+                choice(w, last, 1, 1, &[]);
+            })
+        };
+        let types = |q: &Question| {
+            let QuestionKind::Complex(children) = &q.kind else {
+                panic!("not complex")
+            };
+            children.iter().map(Question::type_name).collect::<Vec<_>>()
+        };
+        let pinned = parse(&bytes(49));
+        assert_eq!(types(&pinned), ["REVEAL_SELECT", "REJECT_ABILITY"]);
+        assert!(Question::parse(&mut Reader::new(&bytes(51))).is_err());
+        let live = Question::parse(&mut Reader::live(&bytes(51))).unwrap();
+        assert_eq!(types(&live), ["REMOVE_FROM_SCORING", "REVEAL_SELECT"]);
+        assert_eq!(live.type_name(), "COMPLEX_OR");
+        assert!(Question::parse(&mut Reader::live(&bytes(52))).is_err());
     }
     #[test]
     fn nested_and_or_lengths_and_unselected_defaults() {

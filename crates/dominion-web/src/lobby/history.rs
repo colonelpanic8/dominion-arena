@@ -5,14 +5,14 @@
 mod turns;
 
 use super::rules::{Pick, TableRules, Ternary};
-use super::who::{SeatIcon, agent_title, caption, seat_lines};
+use super::who::{SeatIcon, agent_title, seat_caption, seat_lines};
 use super::{
     Fieldset, LobbyCtx, LobbyFrame, Oval, Tab, clock, create_table, day, flash, store, use_lobby,
     use_toast,
 };
 use crate::account::{Account, use_account};
 use crate::api;
-use crate::app::Route;
+use crate::app::{Route, use_cards};
 use crate::card::{CardHover, CardSize, CardView};
 use crate::platform;
 use dioxus::prelude::*;
@@ -116,6 +116,7 @@ pub fn GameBrowser(
     let mut main_pane = use_signal(|| MainPane::Game);
     let mut rivals_venue = use_signal(|| None::<Venue>);
     let mut rivals_rated = use_signal(|| true);
+    let mut rivals_sort = use_signal(RivalsOrder::default);
     let mut who = use_signal(String::new);
     // The opponent picked in Head to head: its key, model (empty for none) and name as the
     // chip shows it.
@@ -282,7 +283,7 @@ pub fn GameBrowser(
                             }
                             if scoped {
                                 span { class: "lb-actions-note",
-                                    "{user.as_deref().unwrap_or_default()} {scope} · Stats filters"
+                                    "{user.as_deref().unwrap_or_default()} {dominion_protocol::lobby::format_model_id(&scope)} · Stats filters"
                                 }
                                 Link {
                                     class: "lb-style-link",
@@ -293,7 +294,7 @@ pub fn GameBrowser(
                         }
                         if let (Some(name), Some((_, _, against))) = (&user, vs()) {
                             div { class: "lb-h2h-chip", "data-vs": "{against}",
-                                "{name} vs "
+                                "{profile.as_deref().unwrap_or(name)} vs "
                                 b { "{against}" }
                                 button {
                                     class: "lb-h2h-clear",
@@ -388,12 +389,14 @@ pub fn GameBrowser(
                                 venue: rivals_venue(),
                                 rated: rivals_rated(),
                                 who: who(),
+                                order: rivals_sort(),
+                                onsort: move |by| rivals_sort.set(rivals_sort().toggle(by)),
                                 onpick: move |m: Matchup| {
-                                    let lines = seat_lines(&m.seat);
-                                    let against = match (&m.model, lines.effort) {
-                                        (Some(_), Some(e)) => format!("{} {e} ({})", lines.title, m.seat.name),
-                                        (Some(_), None) => format!("{} ({})", lines.title, m.seat.name),
-                                        (None, _) => m.seat.name.clone(),
+                                    let against = match &m.seat.played_by {
+                                        PlayedBy::Agent(a) if m.model.is_some() => {
+                                            a.display_name(m.seat.account.as_deref().unwrap_or(&m.seat.name))
+                                        }
+                                        _ => m.seat.name.clone(),
                                     };
                                     vs.set(Some((m.key, m.model.unwrap_or_default(), against)));
                                     venue.set(rivals_venue());
@@ -447,8 +450,6 @@ pub fn GameBrowser(
     }
 }
 
-/// Player `name`'s record against each opponent, most games together first; a pick
-/// narrows the games to those against them.
 /// Tabs in a fieldset's title, in place of its title.
 #[component]
 pub(super) fn PaneTabs(tabs: Vec<String>, on: usize, onpick: EventHandler<usize>) -> Element {
@@ -468,24 +469,107 @@ pub(super) fn PaneTabs(tabs: Vec<String>, on: usize, onpick: EventHandler<usize>
     }
 }
 
+/// Which column orders a player's head-to-head table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RivalsSort {
+    WinRate,
+    #[default]
+    Games,
+}
+
+/// How a player's head-to-head table is ordered: which column and whether smallest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RivalsOrder {
+    pub by: RivalsSort,
+    pub ascending: bool,
+}
+
+impl Default for RivalsOrder {
+    fn default() -> Self {
+        Self {
+            by: RivalsSort::Games,
+            ascending: false,
+        }
+    }
+}
+
+impl RivalsOrder {
+    /// Click a column header: flip direction if already active, else sort highest first.
+    pub fn toggle(self, by: RivalsSort) -> Self {
+        if self.by == by {
+            Self {
+                by,
+                ascending: !self.ascending,
+            }
+        } else {
+            Self {
+                by,
+                ascending: false,
+            }
+        }
+    }
+}
+
+/// Score share in percent, ties counting as half a win.
+fn win_pct(m: &Matchup) -> f64 {
+    (f64::from(m.wins) + f64::from(m.ties) / 2.0) * 100.0 / f64::from(m.games.max(1))
+}
+
+/// Exact comparison of `(wins + ties/2) / games`, without floating-point drift.
+fn cmp_win_rate(a: &Matchup, b: &Matchup) -> std::cmp::Ordering {
+    let score = |m: &Matchup| u128::from(m.wins) * 2 + u128::from(m.ties);
+    let denom = |m: &Matchup| u128::from(m.games.max(1));
+    (score(a) * denom(b)).cmp(&(score(b) * denom(a)))
+}
+
+/// Orders head-to-head matchups by `order`, breaking ties by games played (when sorting
+/// by win percentage), latest met, opponent key and model.
+pub fn sort_rivals(matchups: &mut [Matchup], order: RivalsOrder) {
+    matchups.sort_by(|a, b| {
+        let primary = match order.by {
+            RivalsSort::WinRate => cmp_win_rate(a, b),
+            RivalsSort::Games => a.games.cmp(&b.games),
+        };
+        let primary = if order.ascending {
+            primary
+        } else {
+            primary.reverse()
+        };
+        let tie = match order.by {
+            RivalsSort::WinRate => b.games.cmp(&a.games),
+            RivalsSort::Games => std::cmp::Ordering::Equal,
+        };
+        primary
+            .then(tie)
+            .then_with(|| b.last.cmp(&a.last))
+            .then_with(|| a.key.cmp(&b.key))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+}
+
+/// Player `name`'s record against each opponent, sortable by win percentage or games
+/// played; a pick narrows the games to those against them.
 #[component]
 fn Rivals(
     name: String,
     venue: Option<Venue>,
     rated: bool,
     who: String,
+    order: RivalsOrder,
+    onsort: EventHandler<RivalsSort>,
     onpick: EventHandler<Matchup>,
 ) -> Element {
     let found = use_resource(use_reactive!(|name, venue, rated| async move {
         api::head_to_head(&name, &HeadToHeadQuery { venue, rated }).await
     }));
     let who = who.trim().to_lowercase();
-    let shown: Vec<Matchup> = match &*found.read() {
+    let mut shown: Vec<Matchup> = match &*found.read() {
         Some(Ok(h)) => (h.opponents.iter())
             .filter(|m| {
                 let title = seat_lines(&m.seat).title;
+                let shown = m.seat.display_name(Venue::Arena);
                 who.is_empty()
-                    || [&m.seat.name, &title]
+                    || [&m.seat.name, &title, &shown]
                         .iter()
                         .any(|n| n.to_lowercase().contains(&who))
             })
@@ -493,6 +577,7 @@ fn Rivals(
             .collect(),
         _ => vec![],
     };
+    sort_rivals(&mut shown, order);
     let total = match &*found.read() {
         Some(Ok(h)) => h.opponents.len(),
         _ => 0,
@@ -507,13 +592,71 @@ fn Rivals(
         Some(Ok(_)) if shown.is_empty() => Some("No opponent matches.".to_string()),
         Some(Ok(_)) => None,
     };
+    let head_sort = |col: RivalsSort, label: &'static str| {
+        let active = order.by == col;
+        let arrow = if active {
+            if order.ascending { "▲" } else { "▼" }
+        } else {
+            ""
+        };
+        let aria_sort = if active {
+            if order.ascending {
+                "ascending"
+            } else {
+                "descending"
+            }
+        } else {
+            "none"
+        };
+        let title = match (col, active, order.ascending) {
+            (RivalsSort::WinRate, true, false) => {
+                "Sorted by win percentage (highest first) — click for lowest first"
+            }
+            (RivalsSort::WinRate, true, true) => {
+                "Sorted by win percentage (lowest first) — click for highest first"
+            }
+            (RivalsSort::WinRate, false, _) => "Sort by win percentage",
+            (RivalsSort::Games, true, false) => {
+                "Sorted by games played (most first) — click for fewest first"
+            }
+            (RivalsSort::Games, true, true) => {
+                "Sorted by games played (fewest first) — click for most first"
+            }
+            (RivalsSort::Games, false, _) => "Sort by games played",
+        };
+        let data_sort = match col {
+            RivalsSort::WinRate => "win-rate",
+            RivalsSort::Games => "games",
+        };
+        let class = if active {
+            "lb-h2h-sort on"
+        } else {
+            "lb-h2h-sort"
+        };
+        rsx! {
+            span { class: "lb-h2h-num", "aria-sort": aria_sort,
+                button {
+                    r#type: "button",
+                    class,
+                    title,
+                    "data-sort": data_sort,
+                    "aria-pressed": "{active}",
+                    onclick: move |_| onsort.call(col),
+                    "{label}"
+                    if !arrow.is_empty() {
+                        span { class: "lb-h2h-arrow", "aria-hidden": "true", "{arrow}" }
+                    }
+                }
+            }
+        }
+    };
     rsx! {
         div { class: "lb-h2h-line lb-h2h-head lb-list-head",
             span {}
             span { "Opponent" }
             span { "Won – Lost – Tied" }
-            span { class: "lb-h2h-num", "Win %" }
-            span { class: "lb-h2h-num", "Games" }
+            {head_sort(RivalsSort::WinRate, "Win %")}
+            {head_sort(RivalsSort::Games, "Games")}
         }
         div { class: "lb-list lb-h2h-list",
             if let Some(n) = note {
@@ -560,7 +703,7 @@ fn Rival(matchup: Matchup, onpick: EventHandler<Matchup>) -> Element {
             f64::from(n) * 100.0 / f64::from(games.max(1))
         )
     };
-    let won = (f64::from(wins) + f64::from(ties) / 2.0) * 100.0 / f64::from(games.max(1));
+    let won = win_pct(&matchup);
     let tone = match won {
         w if w >= 60.0 => "lb-h2h-num lb-h2h-pct high",
         w if w <= 40.0 => "lb-h2h-num lb-h2h-pct low",
@@ -701,6 +844,7 @@ fn how(game: &PastGame) -> String {
         (Some(Arranged::Table), _) => parts.push("Table".into()),
         (Some(Arranged::Tokens), _) => parts.push("By token".into()),
         (Some(Arranged::Agents), _) => parts.push("Agents".into()),
+        (Some(Arranged::Series), _) => parts.push("Series".into()),
         (None, Some(p)) => parts.push(format!("as {}", p.name)),
         (None, None) => {}
     }
@@ -768,7 +912,7 @@ fn ending(game: &PastGame) -> Ending {
         .players
         .iter()
         .find(|p| p.resigned)
-        .map(|p| p.name.as_str());
+        .map(|p| p.display_name(game.venue));
     let end = |word: &str, tone, glyph, title: &str| Ending {
         word: word.into(),
         tone,
@@ -868,6 +1012,7 @@ fn facts(game: &PastGame, why: Option<String>) -> String {
         (Some(Arranged::Table), _) => parts.push("Table".into()),
         (Some(Arranged::Tokens), _) => parts.push("By token".into()),
         (Some(Arranged::Agents), _) => parts.push("Agents".into()),
+        (Some(Arranged::Series), _) => parts.push("Series".into()),
         (None, Some(p)) => parts.push(format!("as {}", p.name)),
         (None, None) => {}
     }
@@ -906,11 +1051,11 @@ fn seat_rating(game: &PastGame, p: &PastPlayer) -> Option<SeatRating> {
                 RatingKind::Arena(..) => o.rating.map(|r| r.0),
                 RatingKind::Level(_) => o.level,
             };
-            going_in.map(|r| (o.name.clone(), r))
+            going_in.map(|r| (o.display_name(game.venue), r))
         })
         .collect();
     Some(SeatRating {
-        name: p.name.clone(),
+        name: p.display_name(game.venue),
         kind,
         against,
         voided: game.voided.is_some(),
@@ -1049,7 +1194,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
     let last_title = last
         .as_ref()
         .and_then(|t| seated.get(t.seat))
-        .map(|p| format!("Turn taken through {}", p.name))
+        .map(|p| format!("Turn taken through {}", p.display_name(game.venue)))
         .unwrap_or_default();
     let end = ending(&game);
     let piles =
@@ -1269,6 +1414,8 @@ fn Seated(
     };
     let to = name_route(venue, &player);
     let behind = behind(&player).filter(|_| venue == Venue::Official);
+    let display = player.display_name(venue);
+    let cap = seat_caption(venue, &player);
     rsx! {
         span { class,
             SeatIcon { played_by: player.played_by.clone() }
@@ -1282,10 +1429,10 @@ fn Seated(
                             span {
                                 onclick: |e| e.stop_propagation(),
                                 onkeydown: |e| e.stop_propagation(),
-                                Link { class: "lb-seat-link", to, "{player.name}" }
+                                Link { class: "lb-seat-link", to, "{display}" }
                             }
                         },
-                        None => rsx! { "{player.name}" },
+                        None => rsx! { "{display}" },
                     }
                 }
                 match behind {
@@ -1298,11 +1445,11 @@ fn Seated(
                                 class: "lb-seat-link",
                                 to: Route::User { name: name.clone() },
                                 title: "Played by {name}",
-                                "{caption(&player)}"
+                                "{cap}"
                             }
                         }
                     },
-                    None => rsx! { span { class: "lb-caption lb-seat-caption", "{caption(&player)}" } },
+                    None => rsx! { span { class: "lb-caption lb-seat-caption", "{cap}" } },
                 }
                 if rating.is_some() || !usage.is_empty() {
                     span { class: "lb-seat-rating",
@@ -1328,11 +1475,38 @@ fn Seated(
     }
 }
 
+/// What a featured pool dealt: "Arcana Preview (3 Kingdom piles, 1 landscape)".
+pub fn featured_counts(pool: &dominion_protocol::lobby::FeaturedPool) -> String {
+    use dominion_protocol::lobby::FeaturedPool;
+    let plural = |n: u8, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let counts = format!(
+        "{}, {}",
+        plural(
+            pool.kingdom.unwrap_or(FeaturedPool::KINGDOM),
+            "Kingdom pile",
+            "Kingdom piles"
+        ),
+        plural(
+            pool.landscapes.unwrap_or(FeaturedPool::LANDSCAPES),
+            "landscape",
+            "landscapes"
+        )
+    );
+    match &pool.preset {
+        Some(preset) => format!("{preset} ({counts})"),
+        None => counts,
+    }
+}
+
 /// A kingdom as the table lays it out: its piles in two rows, its landscapes beside them
 /// and what else it was set up with under them, headed "Also in the game"; each card in
 /// full while hovered.
 #[component]
-fn KingdomCards(kingdom: Vec<String>, landscapes: Vec<String>, others: Vec<String>) -> Element {
+pub(super) fn KingdomCards(
+    kingdom: Vec<String>,
+    landscapes: Vec<String>,
+    others: Vec<String>,
+) -> Element {
     rsx! {
         div { class: "lb-setup-cards",
             div { class: "lb-sheet-kingdom",
@@ -1410,13 +1584,18 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
         _ if winners.len() > 1 => {
             let names = winners
                 .iter()
-                .map(|p| p.name.as_str())
+                .map(|p| p.display_name(game.venue))
                 .collect::<Vec<_>>()
                 .join(" and ");
             format!("{names} tied, {}", winners[0].vp)
         }
-        Some(w) if losers.is_empty() => format!("{} won, {}", w.name, w.vp),
-        Some(w) => format!("{} won, {} to {}", w.name, w.vp, losers.join(" and ")),
+        Some(w) if losers.is_empty() => format!("{} won, {}", w.display_name(game.venue), w.vp),
+        Some(w) => format!(
+            "{} won, {} to {}",
+            w.display_name(game.venue),
+            w.vp,
+            losers.join(" and ")
+        ),
         None => String::new(),
     };
     let turns = game.players.iter().map(|p| p.turns).max().unwrap_or(0);
@@ -1437,10 +1616,13 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
         Venue::Arena => "Arena",
         Venue::Official => "dominion.games",
     };
+    let cards = use_cards();
     let replay = {
+        // Learning cards bring their Studies.
+        let study = |n: &String| cards.get(n).is_some_and(|c| c.kind == "study");
         let setup = (
             game.kingdom.clone(),
-            game.landscapes.clone(),
+            (game.landscapes.iter().filter(|n| !study(n)).cloned()).collect(),
             game.others.clone(),
         );
         move |_| {
@@ -1468,7 +1650,7 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                                 .players
                                 .iter()
                                 .find(|p| p.seat == s.seat)
-                                .map(|p| p.name.clone())
+                                .map(|p| p.display_name(game.venue))
                                 .unwrap_or_default()
                         })
                         .collect::<Vec<_>>(),
@@ -1478,6 +1660,12 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                 kingdom: game.kingdom.clone(),
                 landscapes: game.landscapes.clone(),
                 others: game.others.clone(),
+            }
+            if let Some(pool) = &game.featured {
+                p { class: "lb-sheet-featured", "data-featured": "{pool.cards.len()}",
+                    span { class: "lb-setup-label", "Featured pool" }
+                    " {featured_counts(pool)}: {pool.cards.join(\", \")}"
+                }
             }
             div { class: "lb-sheet-line lb-sheet-head",
                 span { class: "lb-sheet-place", "Place" }
@@ -1502,8 +1690,8 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                                     Crown {}
                                 }
                                 match own {
-                                    Some(to) => rsx! { Link { to, "{p.name}" } },
-                                    None => rsx! { "{p.name}" },
+                                    Some(to) => rsx! { Link { to, "{p.display_name(game.venue)}" } },
+                                    None => rsx! { "{p.display_name(game.venue)}" },
                                 }
                                 if p.resigned {
                                     span { class: "lb-sheet-resigned", "resigned" }
@@ -1559,6 +1747,9 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                     Link { class: "lb-button lb-copper", "data-action": "replay", to: Route::GameReplay { id: game.id.clone() }, "Replay" }
                 }
                 button { class: "lb-button lb-copper", "data-action": "play-kingdom", onclick: replay, "Play this kingdom" }
+                if let Some(series) = &game.series {
+                    Link { class: "lb-button lb-copper", to: Route::Series { id: series.id.clone() }, "Series, round {series.round}" }
+                }
                 if let Some(number) = game.official_id.clone() {
                     span { class: "lb-sheet-official",
                         "dominion.games game "
@@ -1644,6 +1835,7 @@ mod tests {
             id: "g".into(),
             venue,
             arranged: None,
+            series: None,
             official_id: None,
             open: false,
             replayable: false,
@@ -1655,6 +1847,7 @@ mod tests {
             kingdom: vec![],
             landscapes: vec![],
             others: vec![],
+            featured: None,
             emptied: vec![],
             players,
             seed: None,
@@ -1700,5 +1893,109 @@ mod tests {
         assert_eq!(ending(&timed).why.as_deref(), Some("b ran out of time"));
         let piles = game(Venue::Arena, "piles-empty", vec![player(0, "a", 9, false)]);
         assert_eq!(ending(&piles).word, "Three pile");
+    }
+
+    fn matchup(key: &str, wins: u32, losses: u32, ties: u32, last: u64) -> Matchup {
+        Matchup {
+            key: key.into(),
+            seat: player(1, key, 10, false),
+            model: None,
+            games: wins + losses + ties,
+            wins,
+            losses,
+            ties,
+            last,
+        }
+    }
+
+    #[test]
+    fn rivals_order_toggles_direction_and_resets_on_new_column() {
+        let order = RivalsOrder::default();
+        assert_eq!(
+            order,
+            RivalsOrder {
+                by: RivalsSort::Games,
+                ascending: false
+            }
+        );
+        let asc_games = order.toggle(RivalsSort::Games);
+        assert_eq!(
+            asc_games,
+            RivalsOrder {
+                by: RivalsSort::Games,
+                ascending: true
+            }
+        );
+        let desc_win = asc_games.toggle(RivalsSort::WinRate);
+        assert_eq!(
+            desc_win,
+            RivalsOrder {
+                by: RivalsSort::WinRate,
+                ascending: false
+            }
+        );
+        let asc_win = desc_win.toggle(RivalsSort::WinRate);
+        assert_eq!(
+            asc_win,
+            RivalsOrder {
+                by: RivalsSort::WinRate,
+                ascending: true
+            }
+        );
+        assert_eq!(asc_win.toggle(RivalsSort::Games), order);
+    }
+
+    #[test]
+    fn sort_rivals_orders_by_games_and_win_rate_in_both_directions() {
+        let base = vec![
+            // 1/3 = 33.3% (3 games)
+            matchup("ada", 1, 2, 0, 100),
+            // 2/6 = 33.3% (6 games, exact tie with ada on win rate)
+            matchup("bo", 2, 4, 0, 50),
+            // (1 + 0.5)/2 = 75% (2 games)
+            matchup("cy", 1, 0, 1, 200),
+            // 0/4 = 0% (4 games)
+            matchup("di", 0, 4, 0, 150),
+            // 2/2 = 100% (2 games, older than cy)
+            matchup("ed", 2, 0, 0, 80),
+        ];
+        let keys = |order: RivalsOrder| {
+            let mut rows = base.clone();
+            sort_rivals(&mut rows, order);
+            rows.into_iter().map(|m| m.key).collect::<Vec<_>>()
+        };
+
+        // Games descending: 6, 4, 3, then 2 (cy newer than ed).
+        assert_eq!(
+            keys(RivalsOrder {
+                by: RivalsSort::Games,
+                ascending: false
+            }),
+            ["bo", "di", "ada", "cy", "ed"]
+        );
+        // Games ascending: 2 (cy newer than ed), 3, 4, 6.
+        assert_eq!(
+            keys(RivalsOrder {
+                by: RivalsSort::Games,
+                ascending: true
+            }),
+            ["cy", "ed", "ada", "di", "bo"]
+        );
+        // Win % descending: 100%, 75%, 33.3% (bo has 6g > ada's 3g), 0%.
+        assert_eq!(
+            keys(RivalsOrder {
+                by: RivalsSort::WinRate,
+                ascending: false
+            }),
+            ["ed", "cy", "bo", "ada", "di"]
+        );
+        // Win % ascending: 0%, 33.3% (bo has 6g > ada's 3g), 75%, 100%.
+        assert_eq!(
+            keys(RivalsOrder {
+                by: RivalsSort::WinRate,
+                ascending: true
+            }),
+            ["di", "bo", "ada", "cy", "ed"]
+        );
     }
 }

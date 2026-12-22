@@ -4,7 +4,7 @@
 //! acts for the seats it plays.
 
 use crate::Options;
-use crate::arena::{self, Arena, Ident, SESSION_COOKIE};
+use crate::arena::{self, Arena, CoachReply, Ident, SESSION_COOKIE};
 use crate::hub::{Hub, HubError, Seat};
 use axum::Router;
 use axum::body::Bytes;
@@ -18,7 +18,7 @@ use dominion_agent::{AnswerError, WayChoice};
 use dominion_engine::{Card, Kind, PlayerId};
 use dominion_protocol::api::{
     AnswerRequest, ApiError, CardCost, CardInfo, Change, DealRequest, Dealt, NewGame, SeatInfo,
-    SeatView, UndoAsk, ViewQuery, WebSettings,
+    SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
     BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
@@ -26,7 +26,8 @@ use dominion_protocol::lobby::{
     LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
     OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
-use dominion_protocol::stats::{GlobalStats, PlayerStats, StatsQuery};
+use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
+use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -36,10 +37,14 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+use tower_http::CompressionLevel;
+use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 /// A year: asset files never change under their path.
 const ASSETS_CACHE: &str = "public, max-age=31536000, immutable";
+/// Revalidate on every load: `dominion assets sync` rewrites `manifest.json` in place.
+const MANIFEST_CACHE: &str = "no-cache";
 /// No request body is longer.
 pub(crate) const MAX_BODY: usize = 64 * 1024;
 /// Sixty days, as long as a session lasts unused.
@@ -87,10 +92,13 @@ pub fn router(
         native_web_dir: options.web_dir.clone(),
         cards_json,
         cards_etag,
+        started: crate::hub::now_ms(),
     };
     let api = Router::new()
         .route("/cards", get(cards))
+        .route("/presets", get(presets))
         .route("/settings", get(settings))
+        .route("/version", get(version))
         .route("/settings/banned-cards", put(set_banned_cards))
         .route("/settings/allowed-cards", put(set_allowed_cards))
         .route("/games", get(list).post(create))
@@ -141,13 +149,28 @@ pub fn router(
         .route("/users/{name}", get(profile))
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
-        .route("/users/{name}/stats", get(player_stats))
         .route("/leaderboard", get(leaderboard))
+        .route("/series", get(series_list).post(new_series))
+        .route("/series/leaderboard", get(series_leaderboard))
+        .route("/series/events", get(series_events))
+        .route("/series/coach/transcript", post(publish_coaching))
+        .route("/series/coach/{tool}", post(coach_tool))
+        .route("/series/{id}", get(series))
+        .route("/series/{id}/transcript", get(series_transcript))
+        .route("/series/{id}/cancel", post(cancel_series))
+        .route("/series/{id}/void", post(void_series))
         .route("/leaderboard/visibility", put(set_leaderboard_visibility))
-        .route("/stats", get(global_stats))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
-        .route("/dominion.games/{name}/stats", get(official_player_stats))
+        .merge(
+            Router::new()
+                .route("/stats", get(global_stats))
+                .route("/stats/summary", get(stats_summary))
+                .route("/stats/cards", get(card_stats))
+                .route("/users/{name}/stats", get(player_stats))
+                .route("/dominion.games/{name}/stats", get(official_player_stats))
+                .layer(CompressionLayer::new().quality(CompressionLevel::Precise(5))),
+        )
         .fallback(|| async { Error::new(StatusCode::NOT_FOUND, "no such route") })
         .method_not_allowed_fallback(|| async {
             Error::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
@@ -180,8 +203,7 @@ pub fn router(
         (Some(only), None) | (None, Some(only)) => Router::new().fallback_service(dir(only)),
         (None, None) => Router::new(),
     }
-    .layer(middleware::map_response(cache_forever))
-    .layer(middleware::from_fn(no_manifest));
+    .layer(middleware::from_fn(asset_headers));
     let site = Router::new()
         .nest("/api", api)
         .nest_service("/assets", assets);
@@ -234,22 +256,27 @@ async fn no_client() -> &'static str {
 }
 
 /// Without an asset cache the manifest is 204 No Content rather than 404, so that a
-/// browser asking for it has no failed request to report.
-async fn no_manifest(req: Request, next: Next) -> Response {
+/// browser asking for it has no failed request to report. The manifest itself changes
+/// whenever `dominion assets sync` runs, so browsers must revalidate it instead of
+/// caching it as immutable like the asset files it points to.
+async fn asset_headers(req: Request, next: Next) -> Response {
     let manifest = req.uri().path() == "/manifest.json";
-    let res = next.run(req).await;
+    let mut res = next.run(req).await;
     if manifest && res.status() == StatusCode::NOT_FOUND {
-        return StatusCode::NO_CONTENT.into_response();
+        let mut empty = StatusCode::NO_CONTENT.into_response();
+        empty
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return empty;
     }
-    res
-}
-
-async fn cache_forever(mut res: Response) -> Response {
     if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
-        res.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(ASSETS_CACHE),
-        );
+        let cache = if manifest {
+            MANIFEST_CACHE
+        } else {
+            ASSETS_CACHE
+        };
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     }
     res
 }
@@ -580,6 +607,7 @@ struct Api {
     native_web_dir: Option<std::path::PathBuf>,
     cards_json: Bytes,
     cards_etag: HeaderValue,
+    started: u64,
 }
 
 pub(crate) struct Error {
@@ -714,6 +742,18 @@ pub(crate) fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Api {
+    /// Prices the usage in a page of a transcript, or leaves it out.
+    async fn price(&self, page: &mut dominion_protocol::transcript::TranscriptPage, usage: bool) {
+        if !usage {
+            for entry in &mut page.entries {
+                entry.activity.usage = Default::default();
+            }
+        } else if (page.entries.iter()).any(|e| !e.activity.usage.samples.is_empty()) {
+            self.arena.refresh_prices().await;
+            self.arena.prices.snapshot().price(page);
+        }
+    }
+
     /// The session token or API key a request carries.
     fn credential<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         bearer(headers).or_else(|| cookie(headers))
@@ -858,11 +898,16 @@ pub(crate) fn card_info(card: Card, online: &crate::online::OnlineCards) -> Card
         kingdom: d.kingdom,
         basic: d.basic,
         removed: d.removed,
+        unimplemented: d.unimplemented,
         pile: d.pile.map(|p| p.name().into()),
         text: d.text.into(),
         online_text: online.texts.get(card.name()).cloned(),
         online_production: online.productions.get(card.name()).cloned(),
     }
+}
+
+async fn presets() -> axum::Json<Vec<dominion_protocol::lobby::FeaturedPreset>> {
+    axum::Json(crate::presets::presets())
 }
 
 async fn cards(State(api): State<Api>, headers: HeaderMap) -> Response {
@@ -911,6 +956,14 @@ fn web_settings(api: &Api, ident: Option<&Ident>) -> WebSettings {
 
 async fn settings(State(api): State<Api>, headers: HeaderMap) -> axum::Json<WebSettings> {
     axum::Json(web_settings(&api, api.ident(&headers).as_ref()))
+}
+
+async fn version(State(api): State<Api>) -> axum::Json<ServerVersion> {
+    axum::Json(ServerVersion {
+        commit: env!("DOMINION_COMMIT").into(),
+        commit_time: env!("DOMINION_COMMIT_TIME").into(),
+        started: api.started,
+    })
 }
 
 /// Replaces the asker's Banned cards list.
@@ -1284,18 +1337,7 @@ async fn transcript(
         })
         .await?
     };
-    if !usage || notes {
-        for entry in &mut page.entries {
-            entry.activity.usage = Default::default();
-        }
-    } else if page
-        .entries
-        .iter()
-        .any(|e| !e.activity.usage.samples.is_empty())
-    {
-        api.arena.refresh_prices().await;
-        api.arena.prices.snapshot().price(&mut page);
-    }
+    api.price(&mut page, usage && !notes).await;
     Ok(axum::Json(page))
 }
 
@@ -1841,6 +1883,116 @@ async fn set_leaderboard_visibility(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn series_list(State(api): State<Api>) -> Json<SeriesList> {
+    Ok(axum::Json(blocking(move || api.arena.series_list()).await?))
+}
+
+async fn series_leaderboard(State(api): State<Api>) -> Json<SeriesLeaderboard> {
+    Ok(axum::Json(
+        blocking(move || api.arena.series_leaderboard()).await?,
+    ))
+}
+
+async fn new_series(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {
+    let ident = api.signed_in(&headers)?;
+    let new: NewSeries = body(&req)?;
+    let series = blocking(move || api.arena.create_series(&ident, &new)).await?;
+    Ok((StatusCode::CREATED, axum::Json(series)).into_response())
+}
+
+async fn series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    game(move || {
+        let ident = api.ident(&headers);
+        Ok(axum::Json(api.arena.series(ident.as_ref(), &id)?))
+    })
+    .await
+}
+
+async fn cancel_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_series(&ident, &id)).await?,
+    ))
+}
+
+async fn void_series(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<SeriesView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.void_series(&ident, &id)).await?,
+    ))
+}
+
+/// A feed of `change` events, one whenever any series changes.
+async fn series_events(State(api): State<Api>) -> Events {
+    let changes = api.arena.subscribe_series();
+    let (held, idle) = tokio::sync::watch::channel(0);
+    feed(&api, changes, idle, held, |version, _| Change {
+        version,
+        chat: 0,
+    })
+}
+
+/// What the coaches of a series said, a page at a time.
+async fn series_transcript(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    cursor: Queried<TranscriptQuery>,
+) -> Json<dominion_protocol::transcript::TranscriptPage> {
+    let TranscriptQuery { after, usage, .. } = query(cursor)?;
+    let arena = api.arena.clone();
+    let mut page = blocking(move || arena.series_transcript(&id, after)).await?;
+    api.price(&mut page, usage).await;
+    Ok(axum::Json(page))
+}
+
+async fn publish_coaching(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<StatusCode> {
+    let token = coach_token(&headers)?;
+    let inputs = crate::arena::uploaded(&req).map_err(|e| {
+        Error::new(
+            StatusCode::BAD_REQUEST,
+            format!("invalid request body: {e}"),
+        )
+    })?;
+    blocking(move || api.arena.append_coaching(&token, &inputs)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn coach_token(headers: &HeaderMap) -> Result<String> {
+    bearer(headers)
+        .map(String::from)
+        .ok_or_else(|| Error::new(StatusCode::UNAUTHORIZED, "a coach's token is needed"))
+}
+
+/// A coach's tool, called with the token of its stage of a series.
+async fn coach_tool(
+    State(api): State<Api>,
+    Path(tool): Path<String>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<CoachReply> {
+    let token = coach_token(&headers)?;
+    let args: serde_json::Value = body_or_default(&req)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.coach_tool(&token, &tool, args)).await?,
+    ))
+}
+
 async fn opponents(
     State(api): State<Api>,
     Path(name): Path<String>,
@@ -1867,17 +2019,68 @@ async fn history(State(api): State<Api>, q: Queried<HistoryQuery>) -> Json<Histo
     Ok(axum::Json(blocking(move || arena.history(&q)).await?))
 }
 
+/// JSON with fractions rounded to five places: finer than any stat is shown, and much
+/// smaller to send.
+struct StatsJson<T>(T);
+
+struct RoundFractions;
+
+impl serde_json::ser::Formatter for RoundFractions {
+    fn write_f64<W: ?Sized + std::io::Write>(&mut self, w: &mut W, v: f64) -> std::io::Result<()> {
+        serde_json::ser::CompactFormatter.write_f64(w, (v * 1e5).round() / 1e5)
+    }
+}
+
+impl<T: serde::Serialize> IntoResponse for StatsJson<T> {
+    fn into_response(self) -> Response {
+        let mut body = vec![];
+        let mut out = serde_json::Serializer::with_formatter(&mut body, RoundFractions);
+        match self.0.serialize(&mut out) {
+            Ok(()) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+            Err(e) => Error::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    }
+}
+
+async fn stats<T: Send + 'static>(
+    api: Api,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+    read: impl FnOnce(&Arena, &StatsQuery) -> crate::arena::Result<T> + Send + 'static,
+) -> Result<StatsJson<T>> {
+    api.arena.may_stats(api.ip(&headers, peer(info)))?;
+    let q = query(q)?;
+    api.arena.refresh_prices().await;
+    let arena = api.arena.clone();
+    Ok(StatsJson(blocking(move || read(&arena, &q)).await?))
+}
+
 async fn global_stats(
     State(api): State<Api>,
     info: Peer,
     headers: HeaderMap,
     q: Queried<StatsQuery>,
-) -> Json<GlobalStats> {
-    api.arena.may_stats(api.ip(&headers, peer(info)))?;
-    let q = query(q)?;
-    api.arena.refresh_prices().await;
-    let arena = api.arena.clone();
-    Ok(axum::Json(blocking(move || arena.global_stats(&q)).await?))
+) -> Result<StatsJson<GlobalStats>> {
+    stats(api, info, headers, q, Arena::global_stats).await
+}
+
+async fn stats_summary(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<GlobalStats>> {
+    stats(api, info, headers, q, Arena::stats_summary).await
+}
+
+async fn card_stats(
+    State(api): State<Api>,
+    info: Peer,
+    headers: HeaderMap,
+    q: Queried<StatsQuery>,
+) -> Result<StatsJson<Vec<CardStat>>> {
+    stats(api, info, headers, q, Arena::card_stats).await
 }
 
 async fn player_stats(
@@ -1886,14 +2089,11 @@ async fn player_stats(
     headers: HeaderMap,
     Path(name): Path<String>,
     q: Queried<StatsQuery>,
-) -> Json<PlayerStats> {
-    api.arena.may_stats(api.ip(&headers, peer(info)))?;
-    let q = query(q)?;
-    api.arena.refresh_prices().await;
-    let arena = api.arena.clone();
-    Ok(axum::Json(
-        blocking(move || arena.player_stats(&name, &q)).await?,
-    ))
+) -> Result<StatsJson<PlayerStats>> {
+    stats(api, info, headers, q, move |arena, q| {
+        arena.player_stats(&name, q)
+    })
+    .await
 }
 
 async fn official_player_stats(
@@ -1902,12 +2102,9 @@ async fn official_player_stats(
     headers: HeaderMap,
     Path(name): Path<String>,
     q: Queried<StatsQuery>,
-) -> Json<PlayerStats> {
-    api.arena.may_stats(api.ip(&headers, peer(info)))?;
-    let q = query(q)?;
-    api.arena.refresh_prices().await;
-    let arena = api.arena.clone();
-    Ok(axum::Json(
-        blocking(move || arena.official_player_stats(&name, &q)).await?,
-    ))
+) -> Result<StatsJson<PlayerStats>> {
+    stats(api, info, headers, q, move |arena, q| {
+        arena.official_player_stats(&name, q)
+    })
+    .await
 }

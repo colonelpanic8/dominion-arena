@@ -1,0 +1,960 @@
+use super::*;
+use crate::game::Phase;
+
+fn give_project(g: &mut Game, p: PlayerId, project: Card) {
+    g.players[p.index()].projects.push(project);
+}
+
+fn in_play_kinds(g: &Game, p: PlayerId) -> Vec<Card> {
+    kinds(g, g.in_play(p))
+}
+
+fn discard_kinds(g: &Game, p: PlayerId) -> Vec<Card> {
+    kinds(g, &g.player(p).discard)
+}
+
+fn trash_kinds(g: &Game) -> Vec<Card> {
+    kinds(g, g.trash())
+}
+
+fn clear_trash(g: &mut Game) {
+    for c in std::mem::take(&mut g.trash) {
+        g.zones[c.index()] = Zone::SetAside(P1);
+        g.players[1].set_aside.push(c);
+    }
+}
+
+fn to_buy(g: &mut Game) {
+    if let Some(DecisionKind::Turn {
+        phase: Phase::Action,
+        ..
+    }) = g.pending().map(|d| &d.kind)
+    {
+        end_phase(g);
+    }
+}
+
+/// Accepts the pending trigger of `card`.
+fn trigger(g: &mut Game, card: Card) {
+    let d = g.pending().expect("a decision is pending");
+    assert_eq!(d.purpose, Purpose::Trigger, "{d:?}");
+    let DecisionKind::Choose {
+        options, labels, ..
+    } = &d.kind
+    else {
+        panic!("expected a Choose decision")
+    };
+    let i = labels
+        .iter()
+        .position(|l| l.starts_with(card.name()))
+        .unwrap_or_else(|| panic!("no {card} trigger among {labels:?}"));
+    respond(g, Response::option(options[i]));
+}
+
+fn moves(g: &Game) -> Vec<Move> {
+    match &g.pending().expect("a decision is pending").kind {
+        DecisionKind::Turn { moves, .. } => moves.clone(),
+        other => panic!("expected Turn decision, got {other:?}"),
+    }
+}
+
+fn choose_mode(g: &mut Game, mode: u8) {
+    respond(g, Response::option(Opt::Mode(mode)));
+}
+
+fn turn_starts(g: &Game) -> usize {
+    g.log()
+        .iter()
+        .filter(|e| matches!(e, Event::TurnStart { .. }))
+        .count()
+}
+
+fn next_turn(g: &mut Game) {
+    let n = turn_starts(g);
+    while turn_starts(g) == n {
+        end_phase(g);
+    }
+}
+
+#[test]
+fn settlement_gives_another_action_once_anyone_has_gained_a_province() {
+    let mut g = setup(&[Card::Settlement]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Settlement,
+            Card::Gold,
+            Card::Gold,
+            Card::Gold,
+            Card::Copper,
+        ],
+    );
+    hand(
+        &mut g,
+        P1,
+        &[
+            Card::Settlement,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+        ],
+    );
+    g.start();
+    play(&mut g, Card::Settlement);
+    assert_eq!(g.turn.actions, 1);
+    to_buy(&mut g);
+    for _ in 0..3 {
+        play(&mut g, Card::Gold);
+    }
+    // The last Buy used, the turn ends by itself.
+    buy(&mut g, Card::Province);
+    assert_eq!(g.turn.player, P1);
+    play(&mut g, Card::Settlement);
+    assert_eq!(g.turn.actions, 2);
+}
+
+#[test]
+fn survey_trashes_itself_and_comes_back_when_a_victory_card_is_gained() {
+    let mut g = setup(&[Card::Survey]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Survey,
+            Card::Copper,
+            Card::Copper,
+            Card::Estate,
+            Card::Estate,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper, Card::Copper, Card::Copper]);
+    g.start();
+    clear_trash(&mut g);
+    play(&mut g, Card::Survey);
+    assert_eq!(g.hand(P0).len(), 7);
+    assert_eq!(g.turn.actions, 1);
+    assert_eq!(trash_kinds(&g), [Card::Survey]);
+    to_buy(&mut g);
+    play(&mut g, Card::Copper);
+    play(&mut g, Card::Copper);
+    buy(&mut g, Card::Estate);
+    trigger(&mut g, Card::Survey);
+    assert!(trash_kinds(&g).is_empty());
+    assert_eq!(g.count_owned(P0, Card::Survey), 1);
+}
+
+#[test]
+fn survey_replayed_is_trashed_once() {
+    let mut g = setup(&[Card::Survey, Card::ThroneRoom]);
+    hand(&mut g, P0, &[Card::ThroneRoom, Card::Survey]);
+    deck(&mut g, P0, &[Card::Copper; 6]);
+    g.start();
+    clear_trash(&mut g);
+    play(&mut g, Card::ThroneRoom);
+    choose_kinds(&mut g, &[Card::Survey]);
+    assert_eq!(g.hand(P0).len(), 6);
+    assert_eq!(g.turn.actions, 2);
+    assert_eq!(trash_kinds(&g), [Card::Survey]);
+}
+
+#[test]
+fn lab_rats_trashed_other_than_in_cleanup_is_played() {
+    let mut g = setup(&[Card::LabRats]);
+    hand(&mut g, P0, &[Card::LabRats, Card::LabRats]);
+    deck(
+        &mut g,
+        P0,
+        &[Card::Copper, Card::Estate, Card::Copper, Card::Silver],
+    );
+    g.start();
+    clear_trash(&mut g);
+    play(&mut g, Card::LabRats);
+    choose_kinds(&mut g, &[Card::LabRats]);
+    // The trashed Lab Rats is played from the trash: +2 Cards, then a trash of its own.
+    assert_eq!(in_play_kinds(&g, P0), [Card::LabRats, Card::LabRats]);
+    assert_eq!(g.hand(P0).len(), 4);
+    choose_kinds(&mut g, &[Card::Estate]);
+    assert_eq!(trash_kinds(&g), [Card::Estate]);
+}
+
+#[test]
+fn lab_rats_trashed_in_cleanup_stays_in_the_trash() {
+    let mut g = setup(&[Card::LabRats]);
+    let rats = hand(&mut g, P0, &[Card::LabRats])[0];
+    g.start();
+    clear_trash(&mut g);
+    g.turn.phase = Phase::Cleanup;
+    g.stack.push(crate::frame::Frame::trash(P0, vec![rats]));
+    g.pending = None;
+    g.run(crate::frame::Input::Start);
+    assert_eq!(trash_kinds(&g), [Card::LabRats]);
+}
+
+#[test]
+fn scribe_draws_another_card_once_a_card_has_been_gained_this_turn() {
+    let mut g = setup(&[Card::Scribe, Card::Village, Card::Workshop]);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Village, Card::Scribe, Card::Workshop, Card::Scribe],
+    );
+    deck(&mut g, P0, &[Card::Copper; 6]);
+    g.start();
+    play(&mut g, Card::Village);
+    play(&mut g, Card::Scribe);
+    assert_eq!(g.hand(P0).len(), 4);
+    assert_eq!(g.turn.buys, 2);
+    play(&mut g, Card::Workshop);
+    choose_pile(&mut g, Card::Silver);
+    play(&mut g, Card::Scribe);
+    assert_eq!(g.hand(P0).len(), 4);
+}
+
+#[test]
+fn scribe_counts_its_players_gains_on_another_players_turn() {
+    let mut g = setup(&[Card::Ambassador, Card::Gondola, Card::Scribe]);
+    hand(&mut g, P0, &[Card::Ambassador, Card::Gondola]);
+    hand(&mut g, P1, &[Card::Scribe]);
+    deck(&mut g, P1, &[Card::Copper, Card::Silver]);
+    g.start();
+    play_on_another_players_turn(&mut g);
+    assert_eq!(hand_kinds(&g, P1), [Card::Copper, Card::Silver]);
+}
+
+#[test]
+fn witchs_apprentice_games_start_with_its_cards_and_six_card_hands() {
+    let mut g = setup(&[Card::WitchsApprentice]);
+    for p in [P0, P1] {
+        assert_eq!(g.hand(p).len(), 6);
+        assert_eq!(g.player(p).owned().count(), 12);
+        assert_eq!(g.count_owned(p, Card::WitchsTower), 1);
+        assert_eq!(g.count_owned(p, Card::HerbGarden), 1);
+        assert_eq!(g.count_owned(p, Card::Copper), 7);
+    }
+    g.start();
+    next_turn(&mut g);
+    assert_eq!(g.hand(P0).len(), 6);
+}
+
+#[test]
+fn outpost_still_draws_three_cards_with_six_card_hands() {
+    let mut g = setup(&[Card::WitchsApprentice, Card::Outpost]);
+    hand(&mut g, P0, &[Card::Outpost]);
+    g.start();
+    play(&mut g, Card::Outpost);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert_eq!(g.hand(P0).len(), 3);
+}
+
+#[test]
+fn witchs_apprentice_curses_only_with_four_cards_in_play() {
+    let mut g = setup(&[Card::WitchsApprentice, Card::Village]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::Village,
+            Card::WitchsApprentice,
+            Card::WitchsApprentice,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 6]);
+    g.start();
+    play(&mut g, Card::Village);
+    play(&mut g, Card::Village);
+    play(&mut g, Card::WitchsApprentice);
+    assert_eq!(g.count_owned(P1, Card::Curse), 0);
+    assert_eq!(g.turn.buys, 2);
+    play(&mut g, Card::WitchsApprentice);
+    assert_eq!(g.count_owned(P1, Card::Curse), 1);
+}
+
+#[test]
+fn witchs_tower_draws_and_discards_only_with_an_attack_in_play() {
+    let mut g = setup(&[Card::WitchsApprentice]);
+    hand(
+        &mut g,
+        P0,
+        &[Card::WitchsTower, Card::WitchsApprentice, Card::WitchsTower],
+    );
+    deck(
+        &mut g,
+        P0,
+        &[Card::Copper, Card::Estate, Card::Copper, Card::Copper],
+    );
+    g.start();
+    play(&mut g, Card::WitchsTower);
+    assert_eq!(g.hand(P0).len(), 2);
+    assert_eq!(g.turn.actions, 1);
+    play(&mut g, Card::WitchsApprentice);
+    // A Witch's Apprentice can't play the second Tower: the Village-less turn has no
+    // Actions left, so the Tower is played as an effect would.
+    play_out_of_turn(&mut g, P0, Card::WitchsTower);
+    assert_eq!(g.hand(P0).len(), 4);
+    assert_eq!(purpose(&g), Purpose::Discard);
+    choose_kinds(&mut g, &[Card::Estate]);
+    assert_eq!(g.hand(P0).len(), 3);
+    assert_eq!(discard_kinds(&g, P0), [Card::Estate]);
+}
+
+#[test]
+fn herb_garden_is_worth_five_without_silver_or_gold() {
+    let mut g = setup(&[Card::WitchsApprentice]);
+    assert_eq!(g.score(P0), 3 + 5);
+    discard(&mut g, P0, &[Card::Silver]);
+    assert_eq!(g.score(P0), 3);
+}
+
+#[test]
+fn cairn_draws_a_card_for_each_card_trashed() {
+    let mut g = setup(&[Card::Chapel]);
+    give_project(&mut g, P0, Card::Cairn);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Chapel, Card::Estate, Card::Estate, Card::Copper],
+    );
+    deck(&mut g, P0, &[Card::Silver, Card::Silver, Card::Silver]);
+    g.start();
+    play(&mut g, Card::Chapel);
+    choose_kinds(&mut g, &[Card::Estate, Card::Estate]);
+    assert_eq!(
+        hand_kinds(&g, P0),
+        [Card::Copper, Card::Silver, Card::Silver]
+    );
+}
+
+#[test]
+fn geology_gains_a_gold_with_the_first_treasure_each_turn() {
+    let mut g = setup(&[Card::Village]);
+    give_project(&mut g, P0, Card::Geology);
+    hand(&mut g, P0, &[Card::Gold, Card::Gold, Card::Silver]);
+    deck(&mut g, P0, &[Card::Copper; 5]);
+    g.start();
+    g.turn.buys = 2;
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    play(&mut g, Card::Gold);
+    play(&mut g, Card::Silver);
+    buy(&mut g, Card::Silver);
+    assert_eq!(discard_kinds(&g, P0), [Card::Silver, Card::Gold]);
+    buy(&mut g, Card::Silver);
+    assert_eq!(g.count_owned(P0, Card::Gold), 3);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    to_buy(&mut g);
+    for _ in 0..3 {
+        play(&mut g, Card::Copper);
+    }
+    buy(&mut g, Card::Silver);
+    assert_eq!(g.count_owned(P0, Card::Gold), 4);
+}
+
+#[test]
+fn expertise_draws_first_for_an_action_from_an_empty_pile() {
+    let mut g = setup(&[Card::Village, Card::Smithy]);
+    give_project(&mut g, P0, Card::Expertise);
+    hand(&mut g, P0, &[Card::Village, Card::Smithy]);
+    deck(&mut g, P0, &[Card::Copper; 8]);
+    let villages = g.supply_pile(Card::Village).unwrap();
+    for c in g.pile(villages).cards.clone() {
+        g.move_card(c, Zone::Trash, crate::game::Pos::Top);
+    }
+    g.start();
+    play(&mut g, Card::Village);
+    assert_eq!(g.hand(P0).len(), 3);
+    play(&mut g, Card::Smithy);
+    assert_eq!(g.hand(P0).len(), 5);
+}
+
+#[test]
+fn learning_cards_put_out_their_studies_and_share_the_two_project_cubes() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Fair, Card::Coinage],
+        ..GameConfig::new(2, vec![Card::Footman, Card::Archivist, Card::Potter], 1)
+    });
+    assert!(g.landscapes().contains(&Card::Hunting));
+    assert!(g.landscapes().contains(&Card::ArtOfMemory));
+    assert!(g.landscapes().contains(&Card::Pottery));
+
+    // P0 already holds two Projects: booking Footman cannot place a third cube.
+    give_project(&mut g, P0, Card::Fair);
+    give_project(&mut g, P0, Card::Coinage);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::Village,
+            Card::Village,
+            Card::Village,
+            Card::Footman,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 6]);
+    g.start();
+    for _ in 0..4 {
+        play(&mut g, Card::Village);
+    }
+    play(&mut g, Card::Footman);
+    choose_mode(&mut g, 0);
+    assert!(!g.player(P0).projects.contains(&Card::Hunting));
+    assert_eq!(g.player(P0).projects.len(), 2);
+
+    // A Study uses one of the two cubes, leaving room for only one Project.
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Fair, Card::Coinage],
+        ..GameConfig::new(2, vec![Card::Footman], 2)
+    });
+    give_project(&mut g, P0, Card::Hunting);
+    give_project(&mut g, P0, Card::Fair);
+    hand(&mut g, P0, &[Card::Gold, Card::Gold]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    assert!(!moves(&g).contains(&Move::BuyLandscape(Card::Coinage)));
+}
+
+#[test]
+fn footman_modes_elder_and_hunting() {
+    let mut g = setup(&[Card::Footman, Card::Village, Card::Townsfolk, Card::Smithy]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::Village,
+            Card::Village,
+            Card::Footman,
+            Card::Elder,
+            Card::Footman,
+            Card::Footman,
+            Card::Smithy,
+            Card::Estate,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    clear_trash(&mut g);
+    // 3 Villages + 1st Footman = 4 cards in play: no Hunting yet.
+    for _ in 0..3 {
+        play(&mut g, Card::Village);
+    }
+    play(&mut g, Card::Footman);
+    choose_mode(&mut g, 0); // +1 Buy
+    assert_eq!(g.turn.buys, 2);
+    assert!(!g.player(P0).projects.contains(&Card::Hunting));
+
+    // Elder plays 2nd Footman (6 cards in play): pick 2 modes (trash + gain Silver),
+    // then learn Hunting.
+    play(&mut g, Card::Elder);
+    choose_kinds(&mut g, &[Card::Footman]);
+    respond(&mut g, Response::Options(vec![Opt::Mode(1), Opt::Mode(2)]));
+    choose_kinds(&mut g, &[Card::Estate]);
+    assert_eq!(trash_kinds(&g), [Card::Estate]);
+    assert_eq!(discard_kinds(&g, P0), [Card::Silver]);
+    assert!(g.player(P0).projects.contains(&Card::Hunting));
+
+    // Hunting: playing an Action costing up to $2 draws 1 card first; $4 does not.
+    let before = g.hand(P0).len();
+    play(&mut g, Card::Footman);
+    // Before Footman even asks its mode, Hunting already drew 1 card (net 0 with Footman leaving hand).
+    assert_eq!(g.hand(P0).len(), before);
+    choose_mode(&mut g, 0);
+    let before = g.hand(P0).len();
+    play(&mut g, Card::Smithy);
+    assert_eq!(g.hand(P0).len(), before - 1 + 3);
+}
+
+#[test]
+fn archivist_learns_art_of_memory_on_gold_and_draws_with_empty_hand() {
+    let mut g = setup(&[Card::Archivist, Card::Village]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::Archivist,
+            Card::Archivist,
+            Card::Copper,
+        ],
+    );
+    deck(
+        &mut g,
+        P0,
+        &[
+            Card::Gold,
+            Card::Estate,
+            Card::Silver,
+            Card::Copper,
+            Card::Copper,
+        ],
+    );
+    g.start();
+    play(&mut g, Card::Village);
+    // Discard Copper: +2 Cards, no Art of Memory.
+    play(&mut g, Card::Archivist);
+    choose_kinds(&mut g, &[Card::Copper]);
+    assert!(!g.player(P0).projects.contains(&Card::ArtOfMemory));
+    // Discard Gold: +2 Cards, then learn Art of Memory (the Gold stays in discard).
+    play(&mut g, Card::Archivist);
+    choose_kinds(&mut g, &[Card::Gold]);
+    assert!(g.player(P0).projects.contains(&Card::ArtOfMemory));
+    assert!(g.player(P0).set_aside.is_empty());
+    assert!(discard_kinds(&g, P0).contains(&Card::Gold));
+
+    // Empty hand: Archivist still draws +2 Cards.
+    let mut g = setup(&[Card::Archivist]);
+    hand(&mut g, P0, &[Card::Archivist]);
+    deck(&mut g, P0, &[Card::Silver, Card::Gold]);
+    g.start();
+    play(&mut g, Card::Archivist);
+    assert_eq!(g.hand(P0).len(), 2);
+    assert!(!g.player(P0).projects.contains(&Card::ArtOfMemory));
+}
+
+#[test]
+fn art_of_memory_sets_aside_action_phase_discards_only_and_returns_next_turn() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::CropRotation],
+        ..GameConfig::new(2, vec![Card::Archivist, Card::Cellar, Card::Militia], 3)
+    });
+    give_project(&mut g, P0, Card::ArtOfMemory);
+    give_project(&mut g, P0, Card::CropRotation);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Cellar,
+            Card::Gold,
+            Card::Silver,
+            Card::Estate,
+            Card::Copper,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 12]);
+    hand(
+        &mut g,
+        P1,
+        &[
+            Card::Militia,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+        ],
+    );
+    g.start();
+    // Skip Crop Rotation at start of turn 1.
+    assert_eq!(purpose(&g), Purpose::Trigger);
+    respond(&mut g, Response::option(Opt::No));
+    // Discard Gold and Silver in Action phase -> both set aside for next turn.
+    play(&mut g, Card::Cellar);
+    choose_kinds(&mut g, &[Card::Gold, Card::Silver]);
+    assert_eq!(
+        kinds(&g, &g.player(P0).set_aside),
+        [Card::Gold, Card::Silver]
+    );
+    assert!(discard_kinds(&g, P0).is_empty());
+
+    // End P0's turn (Clean-up discards do NOT trigger Art of Memory).
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P1);
+    assert_eq!(
+        kinds(&g, &g.player(P0).set_aside),
+        [Card::Gold, Card::Silver]
+    );
+    // P1 plays Militia: P0's 5 Coppers are identical, so discarding 2 is forced;
+    // discards on P1's turn do NOT trigger Art of Memory (5 from Clean-up + 2 from Militia).
+    play(&mut g, Card::Militia);
+    assert_eq!(
+        kinds(&g, &g.player(P0).set_aside),
+        [Card::Gold, Card::Silver]
+    );
+    assert_eq!(g.player(P0).discard.len(), 7);
+
+    // P0's next turn starts: Art of Memory returns Gold & Silver to P0's 3-card hand (5 total).
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert!(g.player(P0).set_aside.is_empty());
+    assert!(hand_kinds(&g, P0).contains(&Card::Gold));
+    assert!(hand_kinds(&g, P0).contains(&Card::Silver));
+    assert_eq!(g.hand(P0).len(), 5);
+}
+
+#[test]
+fn art_of_memory_returns_can_be_ordered_around_guide() {
+    let mut g = setup(&[Card::Archivist, Card::Guide, Card::Cellar]);
+    give_project(&mut g, P0, Card::ArtOfMemory);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Guide, Card::Cellar, Card::Estate, Card::Gold],
+    );
+    deck(&mut g, P0, &[Card::Copper; 16]);
+    g.start();
+    play(&mut g, Card::Guide);
+    play(&mut g, Card::Cellar);
+    choose_kinds(&mut g, &[Card::Estate, Card::Gold]);
+    next_turn(&mut g);
+    next_turn(&mut g);
+
+    // Return the Estate, discard it to Guide, then return the Gold.
+    trigger(&mut g, Card::ArtOfMemory);
+    assert!(hand_kinds(&g, P0).contains(&Card::Estate));
+    assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::Gold]);
+    trigger(&mut g, Card::Guide);
+    assert!(hand_kinds(&g, P0).contains(&Card::Gold));
+    assert_eq!(g.hand(P0).len(), 6);
+    assert!(kinds(&g, &g.player(P0).set_aside).contains(&Card::Estate));
+}
+
+#[test]
+fn art_of_memory_takes_discards_from_the_deck_and_exile_but_not_gains() {
+    let mut g = setup(&[
+        Card::Archivist,
+        Card::HuntingParty,
+        Card::Workshop,
+        Card::BountyHunter,
+    ]);
+    give_project(&mut g, P0, Card::ArtOfMemory);
+    hand(&mut g, P0, &[Card::HuntingParty, Card::Workshop]);
+    deck(&mut g, P0, &[Card::Copper, Card::Copper, Card::Gold]);
+    replace(
+        &mut g,
+        Zone::Mat(P0, crate::game::Mat::Exile),
+        &[Card::Silver],
+    );
+    g.start();
+    play(&mut g, Card::HuntingParty);
+    assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::Copper]);
+    play(&mut g, Card::Workshop);
+    choose_pile(&mut g, Card::Silver);
+    respond(&mut g, Response::option(Opt::Trigger(0)));
+    assert_eq!(
+        kinds(&g, &g.player(P0).set_aside),
+        [Card::Copper, Card::Silver]
+    );
+    assert_eq!(discard_kinds(&g, P0), [Card::Silver]);
+}
+
+#[test]
+fn art_of_memory_discard_at_start_of_turn_waits_for_following_turn() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::CropRotation],
+        ..GameConfig::new(2, vec![Card::Archivist], 4)
+    });
+    give_project(&mut g, P0, Card::ArtOfMemory);
+    give_project(&mut g, P0, Card::CropRotation);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Estate,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    // Accept Crop Rotation; the sole Victory card (Estate) is discarded automatically
+    // during StartTurn (which is in the Action phase).
+    trigger(&mut g, Card::CropRotation);
+    // Estate was set aside by Art of Memory and must NOT return during this same StartTurn.
+    assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::Estate]);
+    assert!(!hand_kinds(&g, P0).contains(&Card::Estate));
+    // Wait until P0's next turn: now Estate returns to hand.
+    next_turn(&mut g);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    while purpose(&g) == Purpose::Trigger {
+        let opt = {
+            let d = g.pending().unwrap();
+            let DecisionKind::Choose {
+                options, labels, ..
+            } = &d.kind
+            else {
+                panic!("expected trigger choice");
+            };
+            labels
+                .iter()
+                .position(|l| l.starts_with("Art of Memory"))
+                .map(|i| options[i])
+        };
+        match opt {
+            Some(o) => respond(&mut g, Response::option(o)),
+            None => respond(&mut g, Response::option(Opt::No)),
+        }
+    }
+    assert!(g.player(P0).set_aside.is_empty());
+    assert!(hand_kinds(&g, P0).contains(&Card::Estate));
+}
+
+#[test]
+fn potter_books_pottery_on_third_gain_and_pottery_discounts_only_action_phase() {
+    let mut g = setup(&[Card::Potter, Card::Village]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::Potter,
+            Card::Potter,
+            Card::Gold,
+            Card::Copper,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    play(&mut g, Card::Village);
+    // 1st gain via Potter: sets lasting, not learned yet.
+    play(&mut g, Card::Potter);
+    choose_pile(&mut g, Card::Silver);
+    assert!(!g.player(P0).projects.contains(&Card::Pottery));
+    // 2nd gain via Potter: still only 2 gains.
+    play(&mut g, Card::Potter);
+    choose_pile(&mut g, Card::Silver);
+    assert!(!g.player(P0).projects.contains(&Card::Pottery));
+    // 3rd gain in Buy phase triggers Potter's lasting and learns Pottery.
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    buy(&mut g, Card::Silver);
+    assert!(g.player(P0).projects.contains(&Card::Pottery));
+
+    // Verify Pottery discounts cards by $2 in P0's Action phase, NOT Buy phase or P1's turn.
+    let mut g = setup(&[Card::Potter, Card::Village]);
+    give_project(&mut g, P0, Card::Pottery);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Potter,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+        ],
+    );
+    hand(
+        &mut g,
+        P1,
+        &[
+            Card::Potter,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+            Card::Copper,
+        ],
+    );
+    g.start();
+    // Action phase: Gold ($6) costs $4, so Potter can gain Gold!
+    assert_eq!(g.cost(Card::Gold), Cost::coins(4));
+    play(&mut g, Card::Potter);
+    choose_pile(&mut g, Card::Gold);
+    assert_eq!(discard_kinds(&g, P0), [Card::Gold]);
+    // Buy phase: Gold is back to $6.
+    to_buy(&mut g);
+    assert_eq!(g.cost(Card::Gold), Cost::coins(6));
+    // P1's Action phase: Gold is $6 for P1.
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P1);
+    assert_eq!(g.cost(Card::Gold), Cost::coins(6));
+}
+
+#[test]
+fn potter_counts_nested_gains_on_another_players_turn() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Geology],
+        ..GameConfig::new(2, vec![Card::Ambassador, Card::Gondola, Card::Potter], 7)
+    });
+    give_project(&mut g, P1, Card::Geology);
+    hand(&mut g, P0, &[Card::Ambassador, Card::Gondola]);
+    hand(&mut g, P1, &[Card::Potter]);
+    g.start();
+    play(&mut g, Card::Ambassador);
+    choose(&mut g, &[]);
+    // Gain Gondola, play Potter for a Silver, then take Geology's Gold.
+    trigger(&mut g, Card::Gondola);
+    choose_pile(&mut g, Card::Silver);
+    assert_eq!(
+        discard_kinds(&g, P1),
+        [Card::Gondola, Card::Silver, Card::Gold]
+    );
+    assert_eq!(g.player(P1).projects, [Card::Geology, Card::Pottery]);
+    assert_eq!(g.cost(Card::Gold), Cost::coins(6));
+}
+
+#[test]
+fn potter_books_immediately_when_three_cards_already_gained() {
+    let mut g = setup(&[Card::Potter, Card::Workshop, Card::Village]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::Village,
+            Card::Workshop,
+            Card::Workshop,
+            Card::Potter,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 6]);
+    g.start();
+    play(&mut g, Card::Village);
+    play(&mut g, Card::Village);
+    play(&mut g, Card::Workshop);
+    choose_pile(&mut g, Card::Silver);
+    play(&mut g, Card::Workshop);
+    choose_pile(&mut g, Card::Silver);
+    assert!(!g.player(P0).projects.contains(&Card::Pottery));
+    // Potter's own gain is the 3rd gain this turn -> learns Pottery immediately.
+    play(&mut g, Card::Potter);
+    choose_pile(&mut g, Card::Silver);
+    assert!(g.player(P0).projects.contains(&Card::Pottery));
+}
+
+#[test]
+fn coinage_gives_a_buy_per_silver_played() {
+    let mut g = setup(&[Card::Village]);
+    give_project(&mut g, P0, Card::Coinage);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Silver, Card::Silver, Card::Copper, Card::Gold],
+    );
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Copper);
+    play(&mut g, Card::Gold);
+    assert_eq!(g.turn.buys, 1);
+    play(&mut g, Card::Silver);
+    assert_eq!(g.turn.buys, 2);
+    play(&mut g, Card::Silver);
+    assert_eq!(g.turn.buys, 3);
+}
+
+#[test]
+fn quadrangle_stores_cards_across_turns_and_plays_them_in_chosen_order() {
+    let mut g = setup(&[Card::Village, Card::Smithy]);
+    give_project(&mut g, P0, Card::Quadrangle);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Smithy,
+            Card::Silver,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 20]);
+    g.start();
+    // Turn 1: set aside Smithy.
+    choose_mode(&mut g, 0);
+    choose_kinds(&mut g, &[Card::Smithy]);
+    assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::Smithy]);
+    // Put Silver + 4 Estates on top of P0's deck for turn 2.
+    next_turn(&mut g);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Silver,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+        ],
+    );
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    // Turn 2: set aside Silver too (now Smithy and Silver are set aside).
+    choose_mode(&mut g, 0);
+    // Only 1 Action/Treasure in hand (Silver), so it is forced and set aside automatically.
+    assert_eq!(
+        kinds(&g, &g.player(P0).set_aside),
+        [Card::Smithy, Card::Silver]
+    );
+
+    // Turn 3: P0 has 5 Estates in hand, chooses "Set aside" to keep the set-aside cards.
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Estate; 5]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    choose_mode(&mut g, 0);
+    assert_eq!(
+        kinds(&g, &g.player(P0).set_aside),
+        [Card::Smithy, Card::Silver]
+    );
+
+    // Turn 4: play the set-aside cards in chosen order (Silver first, then Smithy).
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Estate; 5]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    choose_mode(&mut g, 1);
+    choose_kinds(&mut g, &[Card::Silver]);
+    // Smithy is the only card left, so it plays automatically.
+    assert!(g.player(P0).set_aside.is_empty());
+    assert_eq!(in_play_kinds(&g, P0), [Card::Silver, Card::Smithy]);
+    assert_eq!(g.turn.coins, 2);
+    assert_eq!(g.hand(P0).len(), 8);
+
+    // Turn 5: with nothing set aside, choosing "Play (none)" skips setting aside.
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Copper; 5]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    choose_mode(&mut g, 1);
+    assert!(g.player(P0).set_aside.is_empty());
+    assert_eq!(g.hand(P0).len(), 5);
+}
+
+#[test]
+fn art_of_memory_respects_stop_moving_with_faithful_hound() {
+    let mut g = setup(&[Card::Archivist, Card::Cellar, Card::FaithfulHound]);
+    give_project(&mut g, P0, Card::ArtOfMemory);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Cellar, Card::FaithfulHound, Card::Copper],
+    );
+    deck(&mut g, P0, &[Card::Copper; 5]);
+    g.start();
+    play(&mut g, Card::Cellar);
+    choose_kinds(&mut g, &[Card::FaithfulHound]);
+    // Both Art of Memory (mandatory) and Faithful Hound (optional) trigger.
+    // Choose Faithful Hound first -> Art of Memory loses track of it!
+    trigger(&mut g, Card::FaithfulHound);
+    assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::FaithfulHound]);
+    assert!(g.lasting().iter().all(|l| l.card != Card::ArtOfMemory));
+    // At end of turn, Faithful Hound returns it to hand (not next turn).
+    next_turn(&mut g);
+    assert!(g.player(P0).set_aside.is_empty());
+}
+
+#[test]
+fn archivist_with_way_of_the_chameleon_gains_coins_and_still_books() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::WayOfTheChameleon],
+        ..GameConfig::new(2, vec![Card::Archivist], 7)
+    });
+    hand(&mut g, P0, &[Card::Archivist, Card::Gold]);
+    deck(&mut g, P0, &[Card::Copper; 5]);
+    g.start();
+    play(&mut g, Card::Archivist);
+    // Choose Way of the Chameleon.
+    respond(&mut g, Response::option(Opt::Card(Card::WayOfTheChameleon)));
+    // Gold is the only card in hand -> discarded automatically; +2 Cards becomes +$2,
+    // and discarding Gold still learns Art of Memory.
+    assert_eq!(g.turn.coins, 2);
+    assert_eq!(g.hand(P0).len(), 0);
+    assert!(g.player(P0).projects.contains(&Card::ArtOfMemory));
+}

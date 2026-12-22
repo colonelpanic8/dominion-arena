@@ -1,5 +1,6 @@
 use super::{Feed, Show};
 use dioxus::prelude::*;
+use dominion_protocol::lobby::model_id_label;
 use dominion_protocol::transcript::{TokenUsage, UsageTotals, usage_totals};
 
 fn tokens(s: &TokenUsage) -> u128 {
@@ -86,7 +87,7 @@ pub(super) fn Panel(feed: Feed, show: Show) -> Element {
                                     tr {
                                         th { scope:"row", "{position(s)}" }
                                         td { "{source.label()}" }
-                                        td { "{s.model}" }
+                                        td { title: "{s.model}", "{model_id_label(&s.model)}" }
                                         td { "{s.speed.label()}" }
                                         for n in [s.uncached, s.cached, s.written, s.output, s.reasoning] {
                                             td { "{number(n)}" }

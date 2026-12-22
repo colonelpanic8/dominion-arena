@@ -6,6 +6,11 @@ use dominion_protocol::view::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+/// A cost as cards print it: "$5", "$2P".
+pub fn cost(cost: &Cost) -> String {
+    cost_text(cost)
+}
+
 fn write_entry(out: &mut String, entry: &GlossaryEntry, indent: &str) {
     let _ = write!(
         out,
@@ -70,6 +75,9 @@ fn present_names(active: &BTreeSet<Card>, pred: impl Fn(Card) -> bool) -> Vec<&'
     names.dedup();
     names
 }
+
+const BOOKING: &str = "to book is to put one of your two Project cubes, shared by Projects and \
+                       Studies, on the Study, whose ability you then have";
 
 fn pile_triggers(card: Card, view: &AgentView, active: &BTreeSet<Card>) -> Vec<String> {
     let mut notes = vec![];
@@ -138,6 +146,9 @@ fn pile_triggers(card: Card, view: &AgentView, active: &BTreeSet<Card>) -> Vec<S
             heirloom.name()
         ));
     }
+    if let Some(study) = card.related().study {
+        notes.push(format!("uses Study: {}; {BOOKING}", study.name()));
+    }
     let artifacts: Vec<&'static str> = card.related().artifacts.iter().map(|c| c.name()).collect();
     if !artifacts.is_empty() {
         notes.push(format!("uses Artifact: {}", artifacts.join(", ")));
@@ -145,6 +156,10 @@ fn pile_triggers(card: Card, view: &AgentView, active: &BTreeSet<Card>) -> Vec<S
     if !card.related().trash.is_empty() {
         let cards: Vec<_> = card.related().trash.iter().map(|c| c.name()).collect();
         notes.push(format!("puts {} into the trash at setup", cards.join(", ")));
+    }
+    if !card.related().starting.is_empty() {
+        let cards: Vec<_> = card.related().starting.iter().map(|c| c.name()).collect();
+        notes.push(format!("each player starts with {} too", cards.join(", ")));
     }
     notes.extend(setup_descriptions(card.name(), view));
     notes
@@ -234,7 +249,9 @@ fn direct_companions(card: Card, view: &AgentView) -> Vec<Card> {
         .filter(|pile| pile.pile_sources().all(|source| source == card))
         .collect();
     related.extend(card.related().heirloom);
+    related.extend(card.related().study);
     related.extend(card.related().trash);
+    related.extend(card.related().starting);
     related.extend(card.related().artifacts);
     related.extend(
         view.notes
@@ -426,6 +443,16 @@ pub fn reference(view: &AgentView, entries: &[GlossaryEntry]) -> String {
                             present_names(&active, |c| c.related().artifacts.contains(&card));
                         if !srcs.is_empty() {
                             let _ = write!(out, "\n  [Setup: used by {}]", srcs.join(", "));
+                        }
+                    }
+                    Kind::Study => {
+                        let srcs = present_names(&active, |c| c.related().study == Some(card));
+                        if !srcs.is_empty() {
+                            let _ = write!(
+                                out,
+                                "\n  [Setup: added for {}; {BOOKING}]",
+                                srcs.join(", ")
+                            );
                         }
                     }
                     Kind::Trait => {

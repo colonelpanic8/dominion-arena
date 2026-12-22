@@ -30,6 +30,10 @@ prompt = sys.stdin.read()
 if "--input-format" in sys.argv: prompt = json.loads(prompt)["message"]["content"]
 if 'GEMINI_HOME' in os.environ:
     Path(os.environ['GEMINI_HOME'], 'antigravity-cli/conversations/fixture.db').write_text('')
+if '--setting-sources' in sys.argv:
+    assert '--no-session-persistence' not in sys.argv
+    assert os.listdir('/home/agent/.claude/projects') == []
+    Path('/home/agent/.claude/projects/fixture.jsonl').write_text('')
 assert 'test-credential' not in prompt
 if not Path('/work/seat-mcp.json').exists() and ('preliminary plan' in prompt or 'provisional opening' in prompt or 'STRATEGY NOTE:' in prompt):
     assert not Path('/playbook').exists()
@@ -96,7 +100,7 @@ if Path('/work/seat-mcp.json').exists():
     rpc('initialize',{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
     rpc('notifications/initialized',{},None)
     tools = rpc('tools/list',{})['result']['tools']
-    assert sorted(t['name'] for t in tools)==['cards','log','play_treasures','state','step','turns','wait']
+    assert sorted(t['name'] for t in tools)==['advise','cards','log','play_treasures','resign','state','step','turns','wait']
     assert all('token' not in t['inputSchema'].get('properties',{}) for t in tools)
     assert 'error' in rpc('tools/call',{'name':'create_game','arguments':{'players':2}})
     assert 'error' in rpc('tools/call',{'name':'view','arguments':{'token':'another-seat'}})
@@ -327,7 +331,7 @@ fn request() -> NewGame {
 fn dispatched(jobs: &mut tokio::sync::mpsc::UnboundedReceiver<ToRunner>) -> Vec<Job> {
     let mut result = vec![];
     while let Ok(message) = jobs.try_recv() {
-        if let ToRunner::Jobs { jobs } = message {
+        if let ToRunner::Jobs { jobs, .. } = message {
             result = jobs;
         }
     }
@@ -546,10 +550,14 @@ async fn all_native_adapters_play_watchable_games_and_preserve_complete_logs() {
                 .find(|r| r["kind"] == "request" && r["data"]["tool"] == "join_game")
                 .unwrap();
             assert_eq!(joined["data"]["arguments"]["token"], "[redacted]");
-            if program == "antigravity" {
-                let kept = h._dir.path().join(format!(
-                    "auth/antigravity-cli/conversations/dominion-arena/seat-{seat}/fixture.db"
-                ));
+            let kept = match program {
+                "claude" => Some(("projects", "fixture.jsonl")),
+                "antigravity" => Some(("antigravity-cli/conversations", "fixture.db")),
+                _ => None,
+            };
+            if let Some((native, file)) = kept {
+                let kept = (h._dir.path().join("auth").join(native))
+                    .join(format!("dominion-arena/seat-{seat}/{file}"));
                 assert!(kept.is_file(), "{}", kept.display());
             }
         }
@@ -726,13 +734,13 @@ async fn runner_game(transient_failure: bool, compare_strategies: bool) {
                     .unwrap()["data"]["prompt"];
                 let aware = setup["runnerStrategy"] == "clock_aware";
                 let attempt = path.file_name().unwrap().to_str().unwrap();
-                let preliminary = path.join(format!("preliminary-{attempt}"));
-                assert_eq!(preliminary.join("interactions.jsonl").is_file(), aware);
+                let analyst = path.join(format!("analyst-{attempt}"));
+                assert_eq!(analyst.join("interactions.jsonl").is_file(), aware);
                 assert_eq!(
                     prompt
                         .as_str()
                         .unwrap()
-                        .contains("Compare Village with Silver."),
+                        .contains("A separate analyst is studying the kingdom"),
                     aware
                 );
             }
@@ -1093,6 +1101,7 @@ async fn history_and_stats_include_late_public_usage_once_and_exclude_private_ga
             append: false,
             text: "move".into(),
             evaluation: None,
+            batch: None,
             usage: Usage {
                 samples: vec![TokenUsage {
                     model: "example".into(),
@@ -1153,6 +1162,7 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     let input = TranscriptInput {
         usage: Default::default(),
         evaluation: None,
+        batch: None,
         attempt: "attempt-1".into(),
         offset: 1,
         time: 10,
@@ -1285,4 +1295,168 @@ async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries(
     );
     let feed = http.get(format!("{url}/events")).send().await.unwrap();
     assert_eq!(feed.status(), reqwest::StatusCode::OK);
+}
+
+/// A CLI that coaches or plays by what its tools say it is: a coach picks and briefs, one
+/// told `fixture:slow` thinks until it is warned, and a player resigns.
+const SERIES_FIXTURE: &str = r#"
+import json, re, sys, time, urllib.request
+from pathlib import Path
+prompt = sys.stdin.read()
+rules = Path('/work/instructions.txt').read_text()
+url = json.loads(Path('/work/seat-mcp.json').read_text())['url']
+headers = {'Content-Type':'application/json', 'Accept':'application/json, text/event-stream'}
+count = 0
+def rpc(method, params, notify=False):
+    global count
+    body = {'jsonrpc':'2.0','method':method,'params':params}
+    if not notify:
+        count += 1
+        body['id'] = count
+    req = urllib.request.Request(url, json.dumps(body).encode(), headers)
+    with urllib.request.urlopen(req, timeout=60) as response:
+        if response.headers.get('Mcp-Session-Id'): headers['Mcp-Session-Id'] = response.headers['Mcp-Session-Id']
+        if notify: return None
+        if 'text/event-stream' in response.headers.get('Content-Type',''):
+            for line in response:
+                if line.startswith(b'data:') and line[5:].strip(): return json.loads(line[5:])
+        return json.load(response)
+def call(tool, args):
+    result = rpc('tools/call', {'name':tool,'arguments':args})['result']
+    assert not result.get('isError', False), result
+    return result['content'][0]['text']
+rpc('initialize',{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
+rpc('notifications/initialized',{},True)
+names = [t['name'] for t in rpc('tools/list',{})['result']['tools']]
+print(json.dumps({'type':'system','subtype':'init','tools':['mcp__dominion__'+n for n in names]}), flush=True)
+effort = sys.argv[sys.argv.index('--effort')+1]
+if 'submit_pick' in names or 'submit_brief' in names:
+    assert '# You are the coach' in rules and '# context/strategy.md' in rules and 'Strategy here.' in rules
+    assert 'Buy Provinces.' not in prompt + rules
+    late = 'TIME IS UP' in prompt
+    assert effort == ('low' if late else 'high')
+if 'submit_pick' in names:
+    pick = {'kingdom':['Cellar','Chapel','Moat','Village','Smithy','Militia','Market','Mine','Witch','Laboratory'],'brief':'Open Silver.','reason':'It is simple.'}
+    if 'coach Slow' in rules and not late:
+        call('save_draft', {'kingdom':pick['kingdom'],'brief':'A draft.'})
+        time.sleep(60)
+    if late: assert 'A draft.' in prompt
+    call('write_notebook', {'text':'Remember this.'})
+    assert 'You are done' in call('submit_pick', pick)
+elif 'submit_brief' in names:
+    assert 'Remember this.' in prompt
+    assert 'You are done' in call('submit_brief', {'brief':'Buy Gold.','reason':'It is quick.'})
+else:
+    assert "Your coach's brief:" in prompt
+    if 'you go first' in prompt: call('resign', {'why':'The fixture always loses going first.'})
+    text = call('state', {})
+    while 'GAME OVER' not in text: text = call('wait', {'timeout_s':2})
+print(json.dumps({'type':'result','is_error':False,'result':'It went as planned.'}))
+"#;
+
+#[tokio::test]
+#[ignore = "requires bubblewrap and Linux user namespaces"]
+async fn the_runner_coaches_and_plays_a_series_and_warns_a_slow_coach() {
+    use dominion_protocol::series::{NewContestant, NewSeries, SeriesSettings, SeriesStage};
+    let mut h = setup("claude").await;
+    let command = h._dir.path().join("fixture");
+    let fixture = std::fs::read_to_string(&command).unwrap();
+    let python = fixture.lines().next().unwrap();
+    std::fs::write(&command, format!("{python}\n{SERIES_FIXTURE}")).unwrap();
+    let playbook = h._dir.path().join("playbook");
+    std::fs::create_dir_all(playbook.join("context")).unwrap();
+    std::fs::write(playbook.join("context/strategy.md"), "Strategy here.").unwrap();
+    let agents = h.config.agents.as_mut().unwrap();
+    agents[0].effort = Some("high".into());
+    agents[0].playbook_dir = Some(playbook);
+    agents[0].response_seconds = Some(90);
+    let mut slow = agents[0].clone();
+    slow.name = "Slow".into();
+    agents.push(slow);
+    let socket = h._dir.path().join("agents.sock");
+    h.config.agent_socket = Some(socket.clone());
+    let (arena, stop) = (h.arena.clone(), h.stop.clone());
+    let mut listening = Box::pin(async move {
+        dominion_server::house::listen(arena, &socket, stop)
+            .await
+            .unwrap();
+    });
+    assert!(futures_util::poll!(listening.as_mut()).is_pending());
+    let listening = tokio::spawn(listening);
+    let (mut changes, _) = h.arena.subscribe();
+    let runner_stop = CancellationToken::new();
+    let mut settings = h.config.runner().unwrap();
+    settings.sandbox = sandbox();
+    let logs = settings.dir.join("archives");
+    let runner = tokio::spawn(dominion_server::runner::run_until(
+        settings,
+        runner_stop.clone(),
+    ));
+    let second = std::time::Duration::from_secs(1);
+    (tokio::time::timeout(10 * second, changes.changed()).await)
+        .unwrap()
+        .unwrap();
+
+    let contestants = ["Test", "Slow"].map(|name| NewContestant {
+        player: dominion_protocol::lobby::AgentSelection::from(name.to_string()),
+        coach: None,
+        uncoached: false,
+    });
+    let new = NewSeries {
+        contestants: contestants.into(),
+        settings: SeriesSettings {
+            min_games: 2,
+            max_games: 2,
+            pick_seconds: 10,
+            warning_seconds: 20,
+            ..SeriesSettings::default()
+        },
+    };
+    let id = h.arena.create_series(&h.who, &new).unwrap().summary.id;
+    let over = async {
+        loop {
+            h.arena.drive_series(dominion_server::hub::now_ms());
+            let view = h.arena.series(None, &id).unwrap();
+            if !view.summary.stage.running() {
+                return view;
+            }
+            tokio::time::sleep(second / 10).await;
+        }
+    };
+    let view = tokio::time::timeout(60 * second, over).await.unwrap();
+    assert_eq!(view.summary.stage, SeriesStage::Finished);
+    assert_eq!(view.summary.score, [1.0, 1.0]);
+    for board in &view.rounds[0].boards {
+        assert!(!board.dealt);
+        let picker = usize::from(board.picker);
+        assert_eq!(board.briefs[picker].as_deref(), Some("Open Silver."));
+        assert_eq!(board.briefs[1 - picker].as_deref(), Some("Buy Gold."));
+        let debriefed = |d: &Option<String>| d.as_deref() == Some("It went as planned.");
+        assert!(board.debriefs.iter().all(debriefed), "{board:?}");
+    }
+    let transcript = h.arena.series_transcript(&id, 0).unwrap();
+    for (side, name) in ["Test", "Slow"].into_iter().enumerate() {
+        let own = |e: &&dominion_protocol::transcript::TranscriptEntry| e.seat as usize == side;
+        let mut own = transcript.entries.iter().filter(own);
+        assert!(own.all(|e| e.agent == name));
+    }
+    runner_stop.cancel();
+    (tokio::time::timeout(40 * second, runner).await)
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    // The slow coach's first session ended with its warning, and another turned in its pick.
+    let coaching = |path: std::path::PathBuf| {
+        let records = records(&path);
+        let seat = records.iter().find(|r| r["kind"] == "seat")?["data"].clone();
+        let end = records.iter().find(|r| r["kind"] == "seat_finished")?["data"].clone();
+        (seat["coaching"]["agent"] == "Slow" && seat["coaching"]["stage"] == "pick")
+            .then(|| end["result"]["Ok"].as_str().unwrap_or("failed").to_string())
+    };
+    let mut ends: Vec<String> = (std::fs::read_dir(logs).unwrap())
+        .filter_map(|entry| coaching(entry.unwrap().path()))
+        .collect();
+    ends.sort();
+    assert_eq!(ends, ["Done", "Late"]);
+    listening.abort();
 }
