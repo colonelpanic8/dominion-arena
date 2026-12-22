@@ -6,6 +6,7 @@
 mod about;
 mod account;
 pub mod agent_picker;
+pub mod assessments;
 pub mod avatar;
 mod cardlists;
 mod chat;

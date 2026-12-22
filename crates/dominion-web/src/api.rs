@@ -69,6 +69,11 @@ pub async fn running_games() -> Result<Vec<GameSummary>> {
     Ok(games.into_iter().filter(|g| g.running).collect())
 }
 
+/// How the models in the running games judge their games, by game id.
+pub async fn assessments() -> Result<dominion_protocol::transcript::Assessments> {
+    imp::get("/api/assessments", None).await
+}
+
 /// Game `id`'s summary, if the server has the game.
 pub async fn game_summary(id: &str) -> Result<Option<GameSummary>> {
     let games: Vec<GameSummary> = imp::get(&format!("/api/games?id={id}"), None).await?;

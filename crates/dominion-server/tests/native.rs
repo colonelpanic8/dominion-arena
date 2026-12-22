@@ -1154,6 +1154,60 @@ async fn history_and_stats_include_late_public_usage_once_and_exclude_private_ga
 }
 
 #[tokio::test]
+async fn assessments_are_listed_only_for_running_games_anyone_may_watch() {
+    use dominion_protocol::transcript::{
+        Assessment, Assessments, SeatAssessments, TranscriptInput, TranscriptKind,
+    };
+    let mut h = setup("codex").await;
+    let base = h.config.server().trim_end_matches("/mcp").to_string();
+    let http = common::http_client();
+    let input = |offset, kind, text: &str| TranscriptInput {
+        usage: Default::default(),
+        evaluation: None,
+        batch: None,
+        attempt: "attempt-1".into(),
+        offset,
+        time: 10,
+        kind,
+        block: format!("b{offset}"),
+        append: false,
+        text: text.into(),
+    };
+    let said = [
+        input(1, TranscriptKind::Game, "Astra starts turn 2"),
+        input(2, TranscriptKind::Standing, "slightly ahead"),
+        input(3, TranscriptKind::Read, "Thinner deck."),
+    ];
+    let listed = async || -> Assessments {
+        let reply = http.get(format!("{base}/api/assessments")).send().await;
+        serde_json::from_str(&reply.unwrap().text().await.unwrap()).unwrap()
+    };
+    for watchable in [false, true] {
+        let mut request = request();
+        request.watchable = Some(watchable);
+        let created = h.arena.create_game(Some(&h.who), &request).unwrap();
+        let jobs = dispatched(&mut h.jobs);
+        let seat = h.arena.hub.claim(&created.game_id, &jobs[0].token).unwrap();
+        h.arena.append_transcript(&seat, said.to_vec()).unwrap();
+        let expected = SeatAssessments {
+            seat: seat.seat.0,
+            history: vec![Assessment {
+                turn: 2,
+                standing: "slightly ahead".into(),
+            }],
+            read: "Thinner deck.".into(),
+        };
+        let shown = listed().await;
+        assert_eq!(
+            shown.get(&created.game_id),
+            watchable.then(|| vec![expected]).as_ref()
+        );
+        h.arena.hub.resign(&seat, "finished").unwrap();
+        assert!(listed().await.is_empty(), "over");
+    }
+}
+
+#[tokio::test]
 async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries() {
     use dominion_protocol::transcript::{TranscriptInput, TranscriptKind, TranscriptPage};
     let mut h = setup("codex").await;

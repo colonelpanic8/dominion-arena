@@ -137,6 +137,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           marks games voided before records kept it; rating unrated or
                           voided games (`dominion games rate`), token seats given accounts
     transcripts.rs        validates uploads and serves transcript pages
+    assessments.rs        how the models in running games judge their games, read on from
+                          their transcripts for `/api/assessments`
     official.rs           the official accounts as the lobby lists them; their finished
                           games' records (no rating or tally), `OfficialRecords`
     history.rs            the history read model: `/api/history` and players' pages read
@@ -488,6 +490,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
     tables.rs             Tables: `listing` (pure) of the lobby's tables, the games
                           without one and the official accounts' running games, with
                           Join / Open / Play / Watch
+    assessments.rs        a model's view of its own game on Tables: `Lean`, the gauge on its
+                          seat, and `Outlook`, the chart and notes beside the hovered cards
     leaderboard.rs        the Leaderboard tab and a player's page (`/user/:name`): their
                           profile in a tab beside their games (the left pane is one or
                           the other), with the names they played under on
