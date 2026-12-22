@@ -4,6 +4,7 @@
 use super::super::{Arena, Error, Result, bad};
 use super::board::{self, outline};
 use super::state::{Series, Side, other};
+use super::tools::submit as submit_tool;
 use super::{Response, points};
 use crate::hub::lock;
 use dominion_engine::Card;
@@ -168,13 +169,6 @@ fn time_left(series: &Series, side: Side, now: u64) -> String {
              your last draft is used."
         ),
         false => format!("Time left: {left}."),
-    }
-}
-
-fn submit_tool(stage: SeriesStage) -> &'static str {
-    match stage {
-        SeriesStage::Pick => "submit_pick",
-        _ => "submit_brief",
     }
 }
 
@@ -429,19 +423,15 @@ impl Arena {
     }
 
     /// A coach's tool call, by the token of its stage. Besides the tools a coach is
-    /// offered, `context` gives its runner what to tell it first.
+    /// offered, `rules` gives its runner what to instruct it with.
     pub fn coach_tool(&self, token: &str, tool: &str, given: Value) -> Result<CoachReply> {
         let now = crate::hub::now_ms();
         let (series, side) = self.coached(token)?;
         let mut done = false;
         let mut text = match tool {
-            "context" => {
+            "rules" => {
                 return Ok(CoachReply {
-                    text: format!(
-                        "{}\n# Now\n\n{}",
-                        rules(&series, side),
-                        state(&series, side, now)
-                    ),
+                    text: rules(&series, side),
                     done: series.turns[side].done,
                 });
             }

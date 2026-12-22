@@ -10,6 +10,9 @@ fn is_false(b: &bool) -> bool {
     !b
 }
 
+/// Before a series' id: what its coaches' transcript is kept under, among the games'.
+pub const COACHES_PREFIX: &str = "series:";
+
 /// How long a series is and how much time its coaches have.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -228,6 +231,9 @@ pub struct SeriesView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
     pub rounds: Vec<SeriesRound>,
+    /// What the coaches used, a coach's seat being its side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<crate::transcript::SeatUsage>,
     /// The server's time, in milliseconds since the Unix epoch.
     pub now: u64,
     /// Whoever asked may cancel or void it.

@@ -46,6 +46,7 @@ pub(crate) use chat::line as chat_line;
 pub use house::RunnerId;
 pub use rerate::{Rerated, Seating, VoidHow, Voided};
 pub use series::CoachReply;
+pub(crate) use series::tools as coach_tools;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

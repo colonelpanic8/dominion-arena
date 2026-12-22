@@ -188,6 +188,7 @@ impl PlayerAdapter for PlayerProvider {
                     seat.spec,
                     &bridge.url,
                     bridge.records.take().expect("new bridge"),
+                    &bridge.tools,
                 )?;
                 let answer = session.reply(seat.spec, &opening.message, archive).await?;
                 harness::session_end(&seat.client, archive, seat.job).await?;

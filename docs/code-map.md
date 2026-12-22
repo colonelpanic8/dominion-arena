@@ -156,7 +156,9 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           crash is found again
     series/state.rs       a series as saved, its stages and score
     series/board.rs       a pick checked, dealt at random or shown
-    series/coach.rs       what a coach is told (`coach.md`) and its tools (`coach_tool`)
+    series/coach.rs       what a coach is told (`coach.md`) and what its tools do
+                          (`coach_tool`, called over HTTP with its stage's token)
+    series/tools.rs       those tools as a model is offered them, for the runner
     series/store.rs       series and their contestants' ratings in the database
   src/rating.rs           Glicko-2 (pure)
   src/limits.rs           token-bucket rate limits (pure)
@@ -190,7 +192,11 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           `codex exec` or T3 Code conversation playing each job's seat
   src/runner/provider.rs  player and analyst adapters
   src/runner/direct.rs    direct providers' shared tools, prompt delivery, nudges and debriefs.
-                          The seat's advertised game tools also govern dispatch
+                          The seat's advertised game tools also govern dispatch. A
+                          provider talks to any `Conversation`: a seat's (`Direct`) or a
+                          coach's
+  src/runner/coach.rs     a series' coaches: one conversation for each stage, told or started
+                          over when its time runs out
   src/runner/strategy.rs  opening and timing policy
   src/runner/analyst.rs   analyst advice and delivery
   src/archive.rs          local record of a runner attempt and its tool calls

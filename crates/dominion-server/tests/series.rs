@@ -7,6 +7,7 @@ use dominion_protocol::series::{
     NewContestant, NewSeries, SeriesSettings, SeriesStage, SeriesView,
 };
 use dominion_protocol::stats::StatsQuery;
+use dominion_protocol::transcript::{TranscriptInput, TranscriptKind};
 use dominion_server::arena::{Arena, CoachReply, Error, Ident, Settings};
 use dominion_server::house::{CoachJob, Offer, OfferedModel, ToRunner};
 use dominion_server::hub::{Hub, Seat, now_ms};
@@ -125,6 +126,12 @@ impl World {
         self.arena.coach_tool(&job.token, tool, args)
     }
 
+    /// All a coach is told before it calls a tool.
+    fn told(&self, job: &CoachJob) -> String {
+        let text = |tool: &str| self.call(job, tool, Value::Null).unwrap().text;
+        format!("{}\n{}", text("rules"), text("series"))
+    }
+
     fn drive(&self) {
         self.arena.drive_series(now_ms());
     }
@@ -230,7 +237,7 @@ fn a_round_is_picked_answered_played_at_once_and_counted() {
     assert!(w.view(&id).rounds[0].boards.is_empty());
     let sol = w.job(1);
     assert!(!w.jobs().iter().any(|j| j.side == 0));
-    let context = w.call(&sol, "context", Value::Null).unwrap().text;
+    let context = w.told(&sol);
     assert!(!context.contains("Open Chapel") && !context.contains("Trashing decides"));
     w.call(&sol, "submit_pick", pick("Open Witch.")).unwrap();
     w.drive();
@@ -238,7 +245,7 @@ fn a_round_is_picked_answered_played_at_once_and_counted() {
     // The answer's coach sees the kingdom, its cards and opening, and not the brief.
     assert_eq!(w.stage(&id), SeriesStage::Respond);
     let sol = w.job(1);
-    let context = w.call(&sol, "context", Value::Null).unwrap().text;
+    let context = w.told(&sol);
     assert!(context.contains("Trash up to 4 cards from your hand"));
     assert!(context.contains("hand 1: Copper x5"));
     assert!(!context.contains("Open Chapel") && !context.contains("Trashing decides"));
@@ -300,7 +307,7 @@ fn a_coach_sees_its_own_side_of_the_games_so_far_and_never_the_other() {
 
     assert_eq!(w.stage(&id), SeriesStage::Pick);
     let job = w.job(0);
-    let context = w.call(&job, "context", Value::Null).unwrap().text;
+    let context = w.told(&job);
     for told in [
         "At least 4 games",
         "lead by 3",
@@ -340,6 +347,66 @@ fn a_coach_sees_its_own_side_of_the_games_so_far_and_never_the_other() {
     );
     let round = &w.view(&id).rounds[0];
     assert_eq!(round.notebooks, ["Sol rushes.", "Opus stalls."]);
+}
+
+#[test]
+fn what_coaches_say_shows_once_their_round_is_over() {
+    let mut w = World::open(None);
+    let id = w.start([player(ADA), player(SOL)], short());
+    let say = |w: &World, job: &CoachJob, offset: u64| {
+        let entry = TranscriptInput {
+            attempt: format!("coach-{}", job.side),
+            offset,
+            time: now_ms(),
+            kind: TranscriptKind::Message,
+            block: format!("m{offset}"),
+            append: false,
+            text: "I like Chapel.".into(),
+            evaluation: None,
+            usage: Default::default(),
+            batch: None,
+        };
+        w.arena.append_coaching(&job.token, &[entry])
+    };
+    let ada = w.job(0);
+    say(&w, &ada, 1).unwrap();
+    w.coach_both();
+    // Its stage is over, and its last words still arrive.
+    say(&w, &ada, 2).unwrap();
+    let nobody = CoachJob {
+        token: "nobody".into(),
+        ..ada
+    };
+    assert!(matches!(say(&w, &nobody, 3), Err(Error::Forbidden(_))));
+    assert!(
+        w.arena
+            .series_transcript(&id, 0)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+
+    w.coach_both();
+    w.play(&id, [0, 1]);
+    assert_eq!(w.view(&id).summary.round, 2);
+    let sol = w.job(1);
+    std::thread::sleep(Duration::from_millis(2));
+    say(&w, &sol, 1).unwrap();
+    let page = w.arena.series_transcript(&id, 0).unwrap();
+    let said: Vec<_> = page
+        .entries
+        .iter()
+        .map(|e| (e.seat, e.agent.as_str()))
+        .collect();
+    assert_eq!(said, [(0, ADA), (0, ADA)]);
+    // The page ends where what is hidden starts, so that it is read later.
+    w.arena.cancel_series(&w.host, &id).unwrap();
+    let rest = w.arena.series_transcript(&id, page.next).unwrap();
+    assert_eq!(rest.entries.len(), 1);
+    assert!(matches!(
+        w.arena.series_transcript("s9", 0),
+        Err(Error::NotFound(_))
+    ));
 }
 
 #[test]
