@@ -15,9 +15,10 @@ the dividing line), and as applicable `cost` (`coins`, `potions`, `debt`, `varia
 `villagers`, `coffers`, `favors`), `coins` (a Treasure's value), `potions`, `vp`,
 `kingdom`, `unimplemented`, `basic`, `removed`, and `pile` (the randomizer or top card
 of its mixed or split pile). `related` holds engine-owned card relationships:
-`heirloom`, `piles` (extra piles, not ordinary Supply gains), `artifacts`, `trash` (setup
-cards), `states`, and `starting` (cards each player starts with besides the usual ten:
-Witch's Apprentice's). Setup and reference renderers use `Card::related`, `uses_pile`,
+`heirloom`, `study` (a Learning card's Study), `piles` (extra piles, not ordinary Supply
+gains), `artifacts`, `trash` (setup cards), `states`, and `starting` (cards each player
+starts with besides the usual ten: Witch's Apprentice's). Setup and reference renderers
+use `Card::related`, `uses_pile`,
 and `pile_sources`, never their own lists or searches of printed text. Card behavior
 such as Traveller exchange targets stays in the card scripts; Prize and Reward
 categories use the cards' types. Game-specific choices still

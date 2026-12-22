@@ -53,8 +53,8 @@
   background: rgba(255,255,255,.62);
   border-radius: 1.5cqw;
 }
-.dc-fb-panel.dc-dark { background: rgba(10,14,22,.55); }
 .dc-landscape .dc-fb-panel { background: rgba(255,255,255,.7); }
+.dc-fb-panel.dc-dark { background: rgba(10,14,22,.55); }
 
 .dc-name, .dc-types {
   z-index: 6;
@@ -121,6 +121,7 @@
 .dc-ol-huge { font-size: 2em; }
 .dc-ol-italic { font-style: italic; }
 .dc-ol-heirloom { position: absolute; bottom: -18%; width: 80%; font-style: italic; font-size: .8em; color: #000; }
+.dc-ol-heirloom.dc-light { color: #ddd; }
 .dc-ol-block { display: flex; align-items: center; justify-content: center; margin: 0 .1em; }
 .dc-ol-block.dc-nl { margin-left: 0; }
 .dc-ol-block.dc-nr { margin-right: 0; }
@@ -140,7 +141,8 @@
   text-indent: -.1em;
 }
 .dc-ol .dc-potion { width: auto; height: 1em; aspect-ratio: 3 / 4; }
-.dc-ol .dc-sun, .dc-ol .dc-shield { width: auto; height: 1em; aspect-ratio: 1; }
+.dc-ol .dc-sun, .dc-ol .dc-shield, .dc-ol .dc-book { width: auto; height: 1em; aspect-ratio: 1; }
+.dc-ol .dc-book { margin: 0 .1em; }
 .dc-ol-vp { display: flex; }
 .dc-ol-vp-n { display: flex; justify-content: center; height: 1em; font-family: var(--dc-num); }
 
@@ -188,6 +190,12 @@
   height: 1em;
   margin: 0 .05em;
   background-image: var(--dc-sun, radial-gradient(circle, #f59a2a 0 50%, transparent 52%));
+}
+.dc-book {
+  width: 1em;
+  height: 1em;
+  margin: 0 .05em;
+  background-image: var(--dc-book, linear-gradient(90deg, #6d5a8a 0 46%, #f3ead2 46% 54%, #6d5a8a 54%));
 }
 .dc-vp { white-space: nowrap; }
 .dc-vp-n {

@@ -47,6 +47,8 @@ pub enum Piece {
     /// `N VP`; `None` for a bare `VP`.
     Vp(Option<i32>),
     Sun,
+    /// The "book" symbol.
+    Book,
 }
 
 impl Line {
@@ -86,7 +88,7 @@ fn parse_line(line: &str) -> Line {
     if line == "---" {
         return Line::Separator;
     }
-    if line.starts_with("(Heirloom:") {
+    if line.starts_with("(Heirloom:") || line.starts_with("(Study:") {
         return Line::Text {
             kind: LineKind::Heirloom,
             pieces: restyle(inline(line), Style::Italic),
@@ -369,6 +371,8 @@ fn blocks(mut s: &str, style: Style) -> Vec<Piece> {
             (Piece::Vp(t.parse().ok()), len)
         } else if s.starts_with("<sun>") {
             (Piece::Sun, "<sun>".len())
+        } else if s.starts_with("<book>") {
+            (Piece::Book, "<book>".len())
         } else {
             break;
         };
@@ -396,12 +400,12 @@ fn online_cost(t: &str) -> Piece {
 
 /// Whether dominion.games keeps a block's margin on its left and right: a text block
 /// starting or ending with one of `+-,;.` drops that side's, a coin, Potion or Debt keeps
-/// both, VP and Sun have none.
+/// both, a book its own, VP and Sun have none.
 pub fn block_margins(p: &Piece) -> (bool, bool) {
     let keeps = |c: Option<char>| !c.is_some_and(|c| "+-,;.".contains(c));
     match p {
         Piece::Text(t, _) => (keeps(t.chars().next()), keeps(t.chars().last())),
-        Piece::Coin(_) | Piece::Debt(_) | Piece::Potion => (true, true),
+        Piece::Coin(_) | Piece::Debt(_) | Piece::Potion | Piece::Book => (true, true),
         Piece::Vp(_) | Piece::Sun => (false, false),
     }
 }
@@ -452,6 +456,7 @@ mod tests {
             Vp(v) => v.map_or("VP".into(), |v| format!("{v} VP")),
             Potion => "Potion".into(),
             Sun => "Sun".into(),
+            Book => "book".into(),
         }
     }
 
@@ -656,7 +661,7 @@ mod tests {
     fn online_lines_keep_their_breaks_and_blocks() {
         use LineKind::*;
         let lines = parse_online(
-            "|+1 Action|////Choose one: |+|[2]; or trash//a card costing [P] or [4D], %if any%.//---//{!2}//[!1]//%(Not in the Supply.)%//%%(Heirloom: Goat)%%//+<sun> and {-1}, [] [D] {}",
+            "|+1 Action|////Choose one: |+|[2]; or trash//a card costing [P] or [4D], %if any%.//---//{!2}//[!1]//%(Not in the Supply.)%//%%(Heirloom: Goat)%%//+<sun> and {-1}, [] [D] {}//If so, <book>.",
         );
         assert_eq!(
             lines,
@@ -699,6 +704,7 @@ mod tests {
                         Vp(None),
                     ],
                 ),
+                line(Normal, vec![t("If so, "), Book, t(".")]),
             ]
         );
         assert_eq!(

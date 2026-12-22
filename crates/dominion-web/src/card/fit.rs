@@ -104,7 +104,7 @@ pub fn piece_width(p: &Piece, m: &dyn Measure) -> f32 {
         Piece::Coin(_) => COIN_WIDTH,
         Piece::Debt(_) => DEBT_WIDTH,
         Piece::Potion => POTION_WIDTH,
-        Piece::Sun => SUN_WIDTH,
+        Piece::Sun | Piece::Book => SUN_WIDTH,
         Piece::Vp(n) => {
             SHIELD_WIDTH + n.map_or(0.0, |n| m.width(&n.to_string(), Font::Number) + 0.05)
         }

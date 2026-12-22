@@ -146,6 +146,8 @@ impl Plus {
 pub struct CardRelations {
     /// Replaces a starting Copper in games using this card.
     pub heirloom: Option<Card>,
+    /// Study landscape put out in games using this Learning card.
+    pub study: Option<Card>,
     /// Additional piles used by this card (not ordinary Supply gains).
     pub piles: &'static [Card],
     /// Artifacts brought into the game by this card.

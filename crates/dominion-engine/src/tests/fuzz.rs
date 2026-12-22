@@ -544,7 +544,7 @@ fn fam_costs(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
     }
 }
 
-/// Arcana's cards, with trashers, gainers and Throne Rooms for them to meet.
+/// Arcana's cards, with trashers, discarders, gainers, Elder and Throne Rooms for them to meet.
 fn fam_arcana(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
     let arcana: Vec<Card> = pool()
         .into_iter()
@@ -553,11 +553,15 @@ fn fam_arcana(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
     let mut core = with_text(&[
         "trash a card",
         "trash up to",
+        "discard a card",
         "gain a card",
         "play an action",
     ]);
     core.extend([
         Card::ThroneRoom,
+        Card::Townsfolk,
+        Card::Cellar,
+        Card::FaithfulHound,
         Card::Lurker,
         Card::Graverobber,
         Card::Necromancer,
@@ -566,9 +570,9 @@ fn fam_arcana(rng: &mut ChaCha8Rng, _: u64) -> Kingdom {
         .into_iter()
         .filter(|c| c.set() == Set::Arcana)
         .collect::<Vec<_>>();
-    let n = rng.random_range(0..=2);
+    let n = rng.random_range(1..=2);
     Kingdom {
-        cards: kingdom(rng, &arcana, &core, 3),
+        cards: kingdom(rng, &arcana, &core, 4),
         landscapes: deal_landscapes(rng, &projects, &landscapes(DEALT), n),
         ..Kingdom::default()
     }
@@ -1204,7 +1208,7 @@ fn enrich(g: &mut Game, rng: &mut ChaCha8Rng, level: u8) {
             }
         }
         for l in g.landscapes.clone() {
-            if l.kind() == Kind::Project && rng.random_bool(0.35) {
+            if matches!(l.kind(), Kind::Project | Kind::Study) && rng.random_bool(0.35) {
                 g.players[p].projects.push(l);
             }
         }

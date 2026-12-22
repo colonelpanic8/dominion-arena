@@ -471,6 +471,7 @@ pub(crate) fn assess_setup(
             .chain(related.starting)
             .copied()
             .chain(related.heirloom)
+            .chain(related.study)
             .chain(card.def().pile);
         for dependency in closure {
             if !cards.contains(&dependency) {

@@ -114,6 +114,7 @@ pub(crate) fn component_sources(view: &AgentView) -> std::collections::BTreeSet<
             related
                 .heirloom
                 .into_iter()
+                .chain(related.study)
                 .chain(related.starting.iter().copied())
         })
         .collect();

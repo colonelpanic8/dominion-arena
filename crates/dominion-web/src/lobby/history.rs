@@ -12,7 +12,7 @@ use super::{
 };
 use crate::account::{Account, use_account};
 use crate::api;
-use crate::app::Route;
+use crate::app::{Route, use_cards};
 use crate::card::{CardHover, CardSize, CardView};
 use crate::platform;
 use dioxus::prelude::*;
@@ -1610,10 +1610,13 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
         Venue::Arena => "Arena",
         Venue::Official => "dominion.games",
     };
+    let cards = use_cards();
     let replay = {
+        // Learning cards bring their Studies.
+        let study = |n: &String| cards.get(n).is_some_and(|c| c.kind == "study");
         let setup = (
             game.kingdom.clone(),
-            game.landscapes.clone(),
+            (game.landscapes.iter().filter(|n| !study(n)).cloned()).collect(),
             game.others.clone(),
         );
         move |_| {

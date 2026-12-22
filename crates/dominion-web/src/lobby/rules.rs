@@ -640,6 +640,10 @@ impl TableRules {
                 "no shelters" => self.shelters = Ternary::No,
                 _ => {
                     let name = part.split('(').next().unwrap_or_default().trim();
+                    // A played game's kingdom names its Studies, which their Learning cards bring.
+                    if kind(db, name) == "study" {
+                        continue;
+                    }
                     let all: Vec<&CardInfo> = db.all().iter().filter(|c| selectable(c)).collect();
                     let found = search(db, &all, name)
                         .into_iter()
