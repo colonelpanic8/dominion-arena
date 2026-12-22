@@ -149,12 +149,25 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     assert_eq!(t.featured.add_set(&db, "Arcana"), 13);
     let arcana = t.featured.cards.clone();
     assert!(arcana.iter().all(|n| featurable(db.get(n).unwrap())));
-    for left_out in ["Witch's Tower", "Herb Garden", "Adept"] {
+    for left_out in [
+        "Witch's Tower",
+        "Herb Garden",
+        "Adept",
+        "Hunting",
+        "Art of Memory",
+        "Pottery",
+    ] {
         assert!(!t.featured.has(left_out), "{left_out}");
     }
     assert_eq!(t.featured.counts(&db), (8, 5));
     assert_eq!(t.featured.shortfall(&db), None);
     assert_eq!(t.featured.add_set(&db, "Arcana"), 0);
+    assert!(
+        t.featured
+            .apply_text(&db, "Footman, hunting, POTTERY, Art of Memory")
+            .is_empty()
+    );
+    assert_eq!(t.featured.cards, arcana);
     assert!(!t.featured.add(&db, "Lab Rats"));
     assert!(!t.featured.add(&db, "Copper"));
     assert!(!t.featured.add(&db, "Possession"));

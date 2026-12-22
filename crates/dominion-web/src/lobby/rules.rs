@@ -340,6 +340,10 @@ impl Featured {
                 self.add_set(db, set);
                 continue;
             }
+            // Studies come with Learning cards. A fuzzy match can turn Hunting into Hunting Party.
+            if kind(db, &part) == "study" {
+                continue;
+            }
             let found = search(db, &all, &part)
                 .into_iter()
                 .find(|c| c.name.eq_ignore_ascii_case(&part))

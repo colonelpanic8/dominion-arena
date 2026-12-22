@@ -250,6 +250,7 @@ fn inline(line: &str) -> Vec<Piece> {
                 "VP" => Some(Piece::Vp(None)),
                 "Debt" => Some(Piece::Debt(None)),
                 "Sun" => Some(Piece::Sun),
+                "book" => Some(Piece::Book),
                 "Potion" if !["a", "an", "the", "A", "The"].contains(&st.previous_word()) => {
                     Some(Piece::Potion)
                 }
@@ -547,6 +548,13 @@ mod tests {
                         )],
                     ),
                     line(Heirloom, vec![i("(Heirloom: Goat)")]),
+                ],
+            ),
+            (
+                "If you discarded a Gold, book.\n(Study: Art of Memory)",
+                vec![
+                    line(Normal, vec![t("If you discarded a Gold, "), Book, t(".")]),
+                    line(Heirloom, vec![i("(Study: Art of Memory)")]),
                 ],
             ),
             (
