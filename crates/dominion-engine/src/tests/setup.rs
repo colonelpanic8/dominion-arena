@@ -31,6 +31,7 @@ fn card_relationships_match_the_components_added_by_setup() {
         let related = source.related();
         if (!source.def().kingdom && !source.kind().is_landscape())
             || (related.heirloom.is_none()
+                && related.study.is_none()
                 && related.piles.is_empty()
                 && related.artifacts.is_empty()
                 && related.trash.is_empty()
@@ -45,6 +46,9 @@ fn card_relationships_match_the_components_added_by_setup() {
         };
         for &pile in Card::ALL.iter().filter(|&&c| source.uses_pile(c)) {
             assert!(g.pile_of(pile).is_some(), "{source} requires {pile}");
+        }
+        if let Some(study) = related.study {
+            assert!(g.has_landscape(study), "{source}: {study}");
         }
         for &artifact in related.artifacts {
             assert!(

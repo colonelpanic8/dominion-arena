@@ -213,6 +213,17 @@ fn scribe_draws_another_card_once_a_card_has_been_gained_this_turn() {
 }
 
 #[test]
+fn scribe_counts_its_players_gains_on_another_players_turn() {
+    let mut g = setup(&[Card::Ambassador, Card::Gondola, Card::Scribe]);
+    hand(&mut g, P0, &[Card::Ambassador, Card::Gondola]);
+    hand(&mut g, P1, &[Card::Scribe]);
+    deck(&mut g, P1, &[Card::Copper, Card::Silver]);
+    g.start();
+    play_on_another_players_turn(&mut g);
+    assert_eq!(hand_kinds(&g, P1), [Card::Copper, Card::Silver]);
+}
+
+#[test]
 fn witchs_apprentice_games_start_with_its_cards_and_six_card_hands() {
     let mut g = setup(&[Card::WitchsApprentice]);
     for p in [P0, P1] {
@@ -569,29 +580,66 @@ fn art_of_memory_sets_aside_action_phase_discards_only_and_returns_next_turn() {
     // P0's next turn starts: Art of Memory returns Gold & Silver to P0's 3-card hand (5 total).
     next_turn(&mut g);
     assert_eq!(g.turn.player, P0);
-    while purpose(&g) == Purpose::Trigger {
-        let opt = {
-            let d = g.pending().unwrap();
-            let DecisionKind::Choose {
-                options, labels, ..
-            } = &d.kind
-            else {
-                panic!("expected trigger choice");
-            };
-            labels
-                .iter()
-                .position(|l| l.starts_with("Art of Memory"))
-                .map(|i| options[i])
-        };
-        match opt {
-            Some(o) => respond(&mut g, Response::option(o)),
-            None => respond(&mut g, Response::option(Opt::No)),
-        }
-    }
     assert!(g.player(P0).set_aside.is_empty());
     assert!(hand_kinds(&g, P0).contains(&Card::Gold));
     assert!(hand_kinds(&g, P0).contains(&Card::Silver));
     assert_eq!(g.hand(P0).len(), 5);
+}
+
+#[test]
+fn art_of_memory_returns_can_be_ordered_around_guide() {
+    let mut g = setup(&[Card::Archivist, Card::Guide, Card::Cellar]);
+    give_project(&mut g, P0, Card::ArtOfMemory);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Guide, Card::Cellar, Card::Estate, Card::Gold],
+    );
+    deck(&mut g, P0, &[Card::Copper; 16]);
+    g.start();
+    play(&mut g, Card::Guide);
+    play(&mut g, Card::Cellar);
+    choose_kinds(&mut g, &[Card::Estate, Card::Gold]);
+    next_turn(&mut g);
+    next_turn(&mut g);
+
+    // Return the Estate, discard it to Guide, then return the Gold.
+    trigger(&mut g, Card::ArtOfMemory);
+    assert!(hand_kinds(&g, P0).contains(&Card::Estate));
+    assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::Gold]);
+    trigger(&mut g, Card::Guide);
+    assert!(hand_kinds(&g, P0).contains(&Card::Gold));
+    assert_eq!(g.hand(P0).len(), 6);
+    assert!(kinds(&g, &g.player(P0).set_aside).contains(&Card::Estate));
+}
+
+#[test]
+fn art_of_memory_takes_discards_from_the_deck_and_exile_but_not_gains() {
+    let mut g = setup(&[
+        Card::Archivist,
+        Card::HuntingParty,
+        Card::Workshop,
+        Card::BountyHunter,
+    ]);
+    give_project(&mut g, P0, Card::ArtOfMemory);
+    hand(&mut g, P0, &[Card::HuntingParty, Card::Workshop]);
+    deck(&mut g, P0, &[Card::Copper, Card::Copper, Card::Gold]);
+    replace(
+        &mut g,
+        Zone::Mat(P0, crate::game::Mat::Exile),
+        &[Card::Silver],
+    );
+    g.start();
+    play(&mut g, Card::HuntingParty);
+    assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::Copper]);
+    play(&mut g, Card::Workshop);
+    choose_pile(&mut g, Card::Silver);
+    respond(&mut g, Response::option(Opt::Trigger(0)));
+    assert_eq!(
+        kinds(&g, &g.player(P0).set_aside),
+        [Card::Copper, Card::Silver]
+    );
+    assert_eq!(discard_kinds(&g, P0), [Card::Silver]);
 }
 
 #[test]
@@ -716,6 +764,29 @@ fn potter_books_pottery_on_third_gain_and_pottery_discounts_only_action_phase() 
     // P1's Action phase: Gold is $6 for P1.
     next_turn(&mut g);
     assert_eq!(g.turn.player, P1);
+    assert_eq!(g.cost(Card::Gold), Cost::coins(6));
+}
+
+#[test]
+fn potter_counts_nested_gains_on_another_players_turn() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Geology],
+        ..GameConfig::new(2, vec![Card::Ambassador, Card::Gondola, Card::Potter], 7)
+    });
+    give_project(&mut g, P1, Card::Geology);
+    hand(&mut g, P0, &[Card::Ambassador, Card::Gondola]);
+    hand(&mut g, P1, &[Card::Potter]);
+    g.start();
+    play(&mut g, Card::Ambassador);
+    choose(&mut g, &[]);
+    // Gain Gondola, play Potter for a Silver, then take Geology's Gold.
+    trigger(&mut g, Card::Gondola);
+    choose_pile(&mut g, Card::Silver);
+    assert_eq!(
+        discard_kinds(&g, P1),
+        [Card::Gondola, Card::Silver, Card::Gold]
+    );
+    assert_eq!(g.player(P1).projects, [Card::Geology, Card::Pottery]);
     assert_eq!(g.cost(Card::Gold), Cost::coins(6));
 }
 

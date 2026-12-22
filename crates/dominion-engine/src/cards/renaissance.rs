@@ -316,8 +316,7 @@ impl SetRules for Rules {
     }
 
     fn can_buy(g: &Game, p: PlayerId, card: Card) -> bool {
-        let projects = &g.player(p).projects;
-        card.kind() != Kind::Project || (projects.len() < 2 && !projects.contains(&card))
+        card.kind() != Kind::Project || g.player(p).can_place_cube(card)
     }
 
     fn ensure(g: &mut Game, _s: &mut Setup) {

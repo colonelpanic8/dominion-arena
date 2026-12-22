@@ -1208,7 +1208,10 @@ fn enrich(g: &mut Game, rng: &mut ChaCha8Rng, level: u8) {
             }
         }
         for l in g.landscapes.clone() {
-            if matches!(l.kind(), Kind::Project | Kind::Study) && rng.random_bool(0.35) {
+            if matches!(l.kind(), Kind::Project | Kind::Study)
+                && rng.random_bool(0.35)
+                && g.players[p].can_place_cube(l)
+            {
                 g.players[p].projects.push(l);
             }
         }
@@ -1911,6 +1914,11 @@ fn check_invariants(g: &Game, flags: &mut Flags) {
         if pl.vp_tokens < 0 {
             flags.bug("negative-vp-tokens", || {
                 format!("{pid}: {}; {}", pl.vp_tokens, ctx(g))
+            });
+        }
+        if pl.projects.len() > 2 {
+            flags.bug("too-many-project-cubes", || {
+                format!("{pid}: {:?}; {}", pl.projects, ctx(g))
             });
         }
         if !unique(&pl.projects) {

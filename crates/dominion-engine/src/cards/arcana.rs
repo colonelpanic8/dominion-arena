@@ -21,9 +21,9 @@ pub(crate) struct State {
     /// Each player's first gain of a Treasure this turn, by when it was gained (Geology).
     #[serde(default)]
     first_treasure: Vec<(PlayerId, Mark)>,
-    /// Each player's gains this turn: count so far and the mark of their third gain (Potter).
+    /// Turn::gained covers the turn player. Scribe and Potter also count off-turn gains.
     #[serde(default)]
-    gains_this_turn: Vec<(PlayerId, u32, Option<Mark>)>,
+    off_turn_gains: Vec<(PlayerId, Mark)>,
 }
 
 pub(crate) struct Rules;
@@ -36,6 +36,13 @@ const ART_OF_MEMORY_RETURN: u8 = 1;
 const EFFECT: u8 = 0;
 
 impl SetRules for Rules {
+    fn plain_effect(l: &mut Lasting, _p: PlayerId) {
+        // With only Art of Memory returns pending, their order makes no difference.
+        if l.card == Card::ArtOfMemory {
+            l.data.cards.clear();
+        }
+    }
+
     fn lasting_ends(_g: &Game, l: &Lasting) -> Option<Until> {
         (l.card == Card::Quadrangle).then_some(Until::Removed)
     }
@@ -102,8 +109,11 @@ impl SetRules for Rules {
             (Card::Survey, _) => survey(g, f),
             (Card::LabRats, _) => lab_rats(g, f, input),
             (Card::Scribe, _) => {
-                let gained = f.player == g.turn.player && !g.turn.gained.is_empty();
-                if gained { draw_once(f) } else { Flow::done() }
+                if gains_count(g, f.player) > 0 {
+                    draw_once(f)
+                } else {
+                    Flow::done()
+                }
             }
             (Card::WitchsApprentice, _) => witchs_apprentice(g, f),
             (Card::WitchsTower, _) => witchs_tower(g, f, input),
@@ -255,7 +265,7 @@ impl SetRules for Rules {
         match *event {
             Event::TurnStart { .. } => {
                 g.ext.arcana.first_treasure.clear();
-                g.ext.arcana.gains_this_turn.clear();
+                g.ext.arcana.off_turn_gains.clear();
             }
             Event::Gained { player, card, .. } => {
                 if card == Card::Province {
@@ -278,19 +288,8 @@ impl SetRules for Rules {
                 if first && is_treasure {
                     g.ext.arcana.first_treasure.push((player, at));
                 }
-                if let Some((_, count, third)) = g
-                    .ext
-                    .arcana
-                    .gains_this_turn
-                    .iter_mut()
-                    .find(|(p, _, _)| *p == player)
-                {
-                    *count += 1;
-                    if *count == 3 {
-                        *third = Some(at);
-                    }
-                } else {
-                    g.ext.arcana.gains_this_turn.push((player, 1, None));
+                if player != g.turn.player {
+                    g.ext.arcana.off_turn_gains.push((player, at));
                 }
             }
             _ => {}
@@ -312,10 +311,8 @@ fn has(g: &Game, p: PlayerId, landscape: Card) -> bool {
     g.player(p).projects.contains(&landscape)
 }
 
-/// Whether `p` can place a cube on `study`: it is in the game, `p` doesn't have a cube on
-/// it yet, and `p` has fewer than 2 cubes placed across Projects and Studies.
 fn can_learn(g: &Game, p: PlayerId, study: Card) -> bool {
-    g.landscapes.contains(&study) && !has(g, p, study) && g.player(p).projects.len() < 2
+    g.has_landscape(study) && g.player(p).can_place_cube(study)
 }
 
 /// Places one of `p`'s Project cubes on `study`, if possible (booking).
@@ -329,13 +326,20 @@ fn learn(g: &mut Game, p: PlayerId, study: Card) {
     }
 }
 
-fn gains_count(g: &Game, p: PlayerId) -> u32 {
+fn off_turn_gains(g: &Game, p: PlayerId) -> impl Iterator<Item = Mark> + '_ {
     g.ext
         .arcana
-        .gains_this_turn
+        .off_turn_gains
         .iter()
-        .find(|&&(q, _, _)| q == p)
-        .map_or(0, |&(_, n, _)| n)
+        .filter_map(move |&(q, at)| (q == p).then_some(at))
+}
+
+fn gains_count(g: &Game, p: PlayerId) -> usize {
+    if p == g.turn.player {
+        g.turn.gained.len()
+    } else {
+        off_turn_gains(g, p).count()
+    }
 }
 
 /// Whether `card`, whose gain by `p` is in progress, is `p`'s third card gained this turn.
@@ -348,11 +352,11 @@ fn is_third_gain(g: &Game, p: PlayerId, card: CardId) -> bool {
     else {
         return false;
     };
-    g.ext
-        .arcana
-        .gains_this_turn
-        .iter()
-        .any(|&(q, _, third)| q == p && third == Some(gain.at))
+    if p == g.turn.player {
+        gain.turn_index == Some(2)
+    } else {
+        off_turn_gains(g, p).nth(2) == Some(gain.at)
+    }
 }
 
 fn survey_in_trash(g: &Game) -> Option<CardId> {
@@ -578,29 +582,12 @@ fn art_of_memory_set_aside(g: &mut Game, f: &mut CardFrame) -> Flow {
     }
     f.pc = 1;
     g.set_aside(card, p);
-    let turn = g.player(p).turns_taken;
-    if let Some(id) = g
-        .lasting()
-        .iter()
-        .find(|l| {
-            l.card == Card::ArtOfMemory
-                && l.owner == p
-                && l.turn == turn
-                && l.until == Until::Removed
-        })
-        .map(|l| l.id)
-    {
-        if let Some(l) = g.lasting_mut(id) {
-            l.data.cards.push(card);
-        }
-        g.hold(id, card);
-    } else {
-        let data = Scratch {
-            cards: vec![card],
-            ..Scratch::default()
-        };
-        g.add_lasting(Card::ArtOfMemory, p, None, vec![], Until::Removed, data);
-    }
+    // Each discard can return separately, interleaved with other start-of-turn effects.
+    let data = Scratch {
+        cards: vec![card],
+        ..Scratch::default()
+    };
+    g.add_lasting(Card::ArtOfMemory, p, None, vec![], Until::Removed, data);
     Flow::done()
 }
 
