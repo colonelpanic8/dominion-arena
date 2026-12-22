@@ -29,6 +29,10 @@ pub enum Route {
     Leaderboard {},
     #[route("/stats?:player")]
     Stats { player: Option<String> },
+    #[route("/round-robins")]
+    RoundRobins {},
+    #[route("/round-robins/:id")]
+    RoundRobin { id: String },
     #[route("/series")]
     SeriesList {},
     #[route("/series/:id/coaches")]
@@ -186,6 +190,16 @@ fn Leaderboard() -> Element {
 #[component]
 fn Stats(player: Option<String>) -> Element {
     rsx! { crate::lobby::StatsTab { player } }
+}
+
+#[component]
+fn RoundRobins() -> Element {
+    rsx! { crate::lobby::SeriesTab { round_robins: true } }
+}
+
+#[component]
+fn RoundRobin(id: String) -> Element {
+    rsx! { crate::lobby::SeriesTab { round_robins: true, picked: id } }
 }
 
 #[component]

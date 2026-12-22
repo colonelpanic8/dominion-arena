@@ -2912,7 +2912,7 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
 .lb-series-form .lb-series-notes .lb-history-filters { margin-top: .6rem; }
 .lb-series-entries { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--gap); margin-bottom: var(--gap); }
 .lb-series-entry { display: flex; flex-direction: column; gap: .6rem; min-width: 0; padding: .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); }
-.lb-series-entry .lb-history-filters { margin: 0; }
+.lb-series-entry .lb-history-filters { margin: 0; gap: .45rem; font: 500 .92rem var(--ui); color: var(--text-soft); }
 .lb-series-agent { display: flex; flex-wrap: wrap; gap: .4rem; }
 .lb-series-agent select { min-width: 0; max-width: 100%; }
 .lb-series-entry h4 { margin: 0; font: 700 1rem var(--ui); color: var(--text); }
@@ -3083,4 +3083,106 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   .lb-match-ahead[data-side="1"] { bottom: -1.6rem; }
   .lb-match-game { grid-template: "board" auto "a" auto "b" auto / minmax(0, 1fr); }
   .lb-match-notebooks { grid-template-columns: 1fr; }
+}
+
+/* Coach’s Pick formats and round robins. */
+.lb-series .lb-pane-tabs { flex: none; margin-bottom: var(--gap); }
+.lb-series-entry h4, .lb-robin-size, .lb-robin-line strong, .lb-robin-entrants {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap);
+}
+.lb-series-entry h4, .lb-robin-line strong { justify-content: space-between; }
+.lb-robin-remove { color: var(--gold-pale); background: none; padding: 0; border: 0; font: 500 .9rem var(--ui); }
+.lb-robin-remove:hover { text-decoration: underline; }
+.lb-robin-size { margin: 0 0 .7rem; color: var(--text-soft); font-size: .92rem; }
+.lb-robin-size .lb-button, .lb-robin .lb-button { margin: 0; padding: .5rem .9rem; font-size: .95rem; }
+.lb-robin-line strong { font: 700 1.05rem var(--ui); }
+.lb-robin-line strong > span { font: 600 .92rem var(--ui); color: var(--gold-pale); }
+.lb-robin-entrants { margin-block: .35rem; font: 500 .95rem var(--ui); gap: .5rem 1rem; }
+.lb-robin-entrants span { display: flex; align-items: center; gap: .45rem; overflow-wrap: anywhere; }
+
+.lb-robin {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  container-type: inline-size;
+  font: var(--ui-size)/1.45 var(--ui);
+}
+.lb-robin > * { max-width: 95rem; margin-inline: auto; }
+.lb-robin :is(p, h1, h3) { margin: 0; }
+.lb-robin-head, .lb-robin-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  padding-block: var(--inset);
+}
+.lb-robin-head h1 { color: var(--parchment); font: 700 clamp(1.6rem, 3.2cqw, 2.35rem)/1.25 var(--title); }
+.lb-robin-head p { color: var(--text-soft); }
+.lb-robin-head .lb-robin-winners { font: 700 1.25rem var(--ui); color: var(--gold-pale); overflow-wrap: anywhere; }
+.lb-robin-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(19rem, 27%); gap: var(--inset); align-items: start; }
+.lb-robin .lb-seat-mark { flex: none; width: 1.2rem; height: 1.2rem; }
+.lb-robin .lb-note { margin-top: var(--gap); font: .93rem/1.45 var(--ui); color: var(--text-soft); max-width: 76ch; }
+.lb-robin-scroll { overflow: auto; max-height: 66vh; }
+.lb-robin-toggle { display: none; }
+.lb-robin-scroll:focus-visible { outline: 2px solid var(--gold-pale); }
+.lb-robin-board table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.lb-robin-board th, .lb-robin-board td { border-bottom: 1px solid var(--line-soft); padding: .6rem .45rem; text-align: center; }
+.lb-robin-board th { background: var(--bg); }
+.lb-robin-board th:first-child { position: sticky; left: 0; z-index: 1; text-align: left; padding-left: .35rem; }
+.lb-robin-board thead th { position: sticky; top: 0; z-index: 2; font: 600 .9rem var(--ui); color: var(--text-soft); border-bottom-color: var(--line); }
+.lb-robin-board thead th:first-child { z-index: 3; }
+.lb-robin-column span { display: block; margin-inline: auto; max-width: 8.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-robin-player { display: flex; align-items: center; gap: .55rem; min-width: 10rem; max-width: 21rem; font: 600 1rem/1.25 var(--ui); overflow-wrap: anywhere; }
+.lb-robin-player b { flex: none; min-width: 1.3em; text-align: center; color: var(--text-muted); font: 600 1rem var(--num); }
+.lb-robin-board [data-first=true] b { color: var(--gold); }
+.lb-robin-player small, .lb-robin-identity small { display: block; color: var(--text-muted); font: .83rem/1.35 var(--ui); }
+.lb-robin-board td { font: 500 1rem var(--num); color: var(--text-soft); }
+.lb-robin-board .lb-robin-total { font: 700 1.35rem var(--num); color: var(--gold-pale); }
+.lb-robin-board .lb-robin-cell { padding: .2rem; }
+.lb-robin-cell a, .lb-robin-cell > span {
+  display: grid;
+  align-items: center;
+  min-width: 3.75rem;
+  min-height: 2.65rem;
+  border-radius: var(--radius);
+  font-size: .96rem;
+  white-space: nowrap;
+}
+.lb-robin-self { background: repeating-linear-gradient(-45deg, transparent 0 5px, var(--line-soft) 5px 6px); }
+.lb-robin-future { color: var(--text-muted); font: 500 .86rem var(--ui); }
+.lb-robin-cell a { --ink: var(--text-soft); font-weight: 700; text-decoration: none; color: var(--ink); background: color-mix(in srgb, var(--ink) 11%, transparent); }
+.lb-robin-cell a[data-result=win] { --ink: var(--good); }
+.lb-robin-cell a[data-result=loss] { --ink: var(--bad); }
+.lb-robin-cell a[data-result=live] { --ink: var(--gold); box-shadow: inset 0 0 0 1px var(--gold-deep); }
+.lb-robin-cell a:hover { background: color-mix(in srgb, var(--ink) 23%, transparent); text-decoration: underline; }
+.lb-robin-rounds { display: flex; flex-wrap: wrap; gap: .35rem; }
+.lb-robin-rounds button { padding: 0; border-radius: var(--radius); background: var(--stone-face); color: var(--text); border: 1px solid var(--line); width: 2.3rem; height: 2.3rem; font: 700 1rem var(--num); }
+.lb-robin-rounds button:is(:hover, [aria-current]) { border-color: var(--gold); }
+.lb-robin-rounds button[aria-pressed=true] { background: var(--gold-face); color: var(--brand-ink); }
+.lb-robin-schedule h3 { margin-top: 1rem; font: 600 1.1rem var(--ui); color: var(--gold-pale); }
+.lb-robin-schedule .lb-series-line { border-left: 0; padding-inline: 0; gap: .65rem; }
+.lb-robin-identity { overflow-wrap: anywhere; }
+.lb-robin-schedule .lb-caption { white-space: normal; font-size: .88rem; overflow-wrap: anywhere; }
+.lb-robin-foot { font-size: .92rem; color: var(--text-soft); }
+.lb-robin-foot p { max-width: 80ch; }
+.lb-robin-cancel { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); }
+@container (max-width: 68rem) {
+  .lb-robin-layout { grid-template-columns: 100%; }
+}
+@container (max-width: 38rem) {
+  .lb-robin-layout .lb-fieldset { padding: .75rem; }
+  .lb-robin-toggle { display: flex; order: 1; }
+  .lb-robin-toggle .lb-oval { margin: 0; font-size: .9rem; }
+  .lb-robin-board[data-by-opponent=false] :is(.lb-robin-column, .lb-robin-cell, .lb-robin-guide),
+  .lb-robin-board[data-by-opponent=true] .lb-robin-stat { display: none; }
+  .lb-robin-board[data-by-opponent=false] .lb-robin-player { width: auto; }
+  .lb-robin-board th, .lb-robin-board td { padding-inline: .3rem; }
+  .lb-robin-player { width: 36cqw; min-width: 6.2rem; gap: .25rem; font-size: .9rem; }
+  .lb-robin-player b { min-width: 1em; font-size: .86rem; }
+  .lb-robin-player .lb-seat-mark { display: none; }
+  .lb-robin-board .lb-robin-total { font-size: 1.12rem; }
 }

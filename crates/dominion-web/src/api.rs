@@ -11,6 +11,7 @@ use dominion_protocol::lobby::{
     MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer,
     Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
 };
+use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{
     COACHES_PREFIX, NewSeries, SeriesLeaderboard, SeriesList, SeriesView,
 };
@@ -804,8 +805,25 @@ mod imp {
 
 // Coached series.
 
-pub async fn series_list() -> Result<SeriesList> {
-    imp::get("/api/series", None).await
+pub async fn round_robins() -> Result<RoundRobinList> {
+    imp::get("/api/round-robins", None).await
+}
+
+pub async fn round_robin(id: &str) -> Result<RoundRobinView> {
+    imp::get(&format!("/api/round-robins/{}", encode(id)), None).await
+}
+
+pub async fn new_round_robin(new: &NewRoundRobin) -> Result<RoundRobinView> {
+    imp::post("/api/round-robins", None, new).await
+}
+
+pub async fn cancel_round_robin(id: &str) -> Result<RoundRobinView> {
+    let url = format!("/api/round-robins/{}/cancel", encode(id));
+    imp::send("POST", &url, None, None::<&()>).await
+}
+
+pub async fn standalone_series() -> Result<SeriesList> {
+    imp::get("/api/series?standalone=true", None).await
 }
 
 pub async fn series(id: &str) -> Result<SeriesView> {
