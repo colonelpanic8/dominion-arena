@@ -130,6 +130,9 @@ pub struct Job {
 pub struct CoachJob {
     /// The series' id.
     pub series: String,
+    /// The coach can scout completed event rounds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub round_robin: bool,
     /// From 1.
     pub round: u32,
     pub stage: SeriesStage,

@@ -45,6 +45,7 @@ pub(crate) struct Answer {
 
 /// The coach's tools on the server, as the coach of one stage.
 pub(crate) struct CoachClient {
+    pub round_robin: bool,
     url: String,
     token: String,
     agent: ureq::Agent,
@@ -58,6 +59,7 @@ impl CoachClient {
             .ok_or("coaching requires the server's /mcp endpoint")?;
         Ok(Self {
             url: format!("{base}/api/series/coach"),
+            round_robin: job.round_robin,
             token: job.token.clone(),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(20)))
@@ -173,7 +175,7 @@ impl Coach<'_> {
 
 impl Conversation for Coach<'_> {
     fn tools(&self) -> Vec<Value> {
-        let mut tools = coach_tools::tools(self.job.stage);
+        let mut tools = coach_tools::tools(self.job.stage, self.client.round_robin);
         if self.sandbox.playbook.is_some() {
             tools.extend(direct::playbook_tools());
         }
@@ -517,6 +519,7 @@ mod tests {
     async fn a_direct_coach_is_warned_once_as_it_thinks_and_ends_when_it_submits() {
         let job = CoachJob {
             series: "s1".into(),
+            round_robin: false,
             round: 1,
             stage: SeriesStage::Pick,
             side: 0,

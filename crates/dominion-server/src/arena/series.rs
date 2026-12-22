@@ -11,6 +11,8 @@
 
 mod board;
 mod coach;
+mod round_robin;
+mod scout;
 mod state;
 mod store;
 pub(crate) mod tools;
@@ -21,23 +23,22 @@ pub(super) use store::SCHEMA;
 use super::db::{id_of, row_of};
 use super::{Arena, Error, Ident, Result, bad, conflict};
 use crate::house::CoachJob;
-use crate::hub::{ClockState, Meta, NewGame, Seat, lock, now_ms, token};
+use crate::hub::{ClockState, Meta, NewGame, lock, now_ms, token};
 use crate::runner::Program;
-use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{LaunchOptions, RatingInfo, Source, UndoRule};
 use dominion_protocol::series::{
-    COACHES_PREFIX, Coaching, Contestant, NewSeries, Response, SeriesBoard, SeriesGame,
-    SeriesLeaderboard, SeriesList, SeriesResult, SeriesRound, SeriesStage, SeriesSummary,
-    SeriesView,
+    COACHES_PREFIX, Coaching, Contestant, NewContestant, NewSeries, Response, SeriesBoard,
+    SeriesGame, SeriesLeaderboard, SeriesList, SeriesResult, SeriesRound, SeriesSettings,
+    SeriesStage, SeriesSummary, SeriesView,
 };
 use dominion_protocol::transcript::{TranscriptInput, TranscriptPage};
 use rand::Rng;
 use state::{Account, Board, Contender, Outcome, Series, Side, other};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use store::{Kept, Standing};
+use store::{Kept, SeriesFilter, Standing};
 
 /// Which version of the coaches' instructions series are played with.
-const COACH_RULES: u32 = 1;
+const COACH_RULES: u32 = 2;
 /// How often a kingdom is played before a game its player never finished counts.
 const TRIES: usize = 3;
 /// How many coaches' tokens are remembered for their transcripts.
@@ -54,6 +55,7 @@ kingdom or one like it?";
 #[derive(Default)]
 pub(super) struct Live {
     running: BTreeMap<String, Entry>,
+    events: BTreeMap<String, round_robin::Event>,
     /// The latest coaches sent for, newest last: what one says may arrive after its stage.
     sent: VecDeque<CoachJob>,
 }
@@ -106,7 +108,7 @@ impl Arena {
     pub(super) fn restore_series(&self) -> Result<()> {
         let now = now_ms();
         let mut live = lock(&self.series);
-        for Kept { mut series, .. } in self.db.all_series(true, usize::MAX >> 1)? {
+        for Kept { mut series, .. } in self.db.all_series(SeriesFilter::Running, usize::MAX >> 1)? {
             // Its coaches start over, with the time they had left when it was last saved.
             let away = now.saturating_sub(series.saved);
             for turn in &mut series.turns {
@@ -115,8 +117,9 @@ impl Arena {
             live.running
                 .insert(series.id.clone(), Entry::new(series, now));
         }
+        self.restore_round_robins(&mut live)?;
         for (id, tag) in self.hub.series_games() {
-            if !live.running.contains_key(&tag.id) && self.hub.holds_table(&id) {
+            if !live.running.contains_key(&tag.id) {
                 self.end_series_game(&id);
             }
         }
@@ -125,99 +128,23 @@ impl Arena {
     }
 
     fn end_series_game(&self, id: &str) {
-        let seat = Seat {
-            game: id.into(),
-            seat: PlayerId(0),
-            model: false,
-        };
-        if let Err(e) = self.hub.resign(&seat, "cancelled") {
+        if let Err(e) = self.hub.cancel_series_game(id) {
             eprintln!("dominion: ending {id}, a cancelled series' game: {e}");
         }
     }
 
     /// Starts a series between two of the server's agents and their coaches.
     pub fn create_series(&self, who: &Ident, new: &NewSeries) -> Result<SeriesView> {
-        let host = self.user(&who.user)?;
-        if !self.may_seat_agents(&host) {
-            return Err(super::house::no_agents());
-        }
-        let settings = &new.settings;
-        settings.check().map_err(Error::BadRequest)?;
-        let sample = board::deal(settings, 0).map_err(Error::BadRequest)?;
-        if sample.kingdom.len() < dominion_engine::KINGDOM_PILES {
-            return bad("these sets have fewer than 10 Kingdom piles");
-        }
-        let [a, b] = new.contestants.as_slice() else {
+        if new.contestants.len() != 2 {
             return bad("a series has two contestants");
-        };
-        let mut sides = vec![];
-        for c in [a, b] {
-            if c.uncoached && c.coach.is_some() {
-                return bad("an uncoached contestant has no coach");
-            }
-            let (player, options) = (c.player.name(), c.player.options());
-            let player = self.series_agent(player, Some(options))?;
-            let coach = match (&c.coach, c.uncoached) {
-                (_, true) => None,
-                (Some(name), _) => Some(self.series_agent(name, None)?),
-                (None, _) => Some(self.series_agent(&player.name, None)?),
-            };
-            sides.push((player, options, coach));
         }
-        let key = |i: usize| {
-            let (player, _, coach) = &sides[i];
-            (
-                row_of(&player.user),
-                coach.as_ref().map_or(0, |c| row_of(&c.user)),
-            )
-        };
-        if key(0) == key(1) {
-            return bad("the two contestants are the same: give one another player or coach");
-        }
-        let keys = [key(0), key(1)];
-        self.check_series_allowance(&who.user, settings.min_games)?;
-
-        let same = sides[0].0.user == sides[1].0.user;
+        let mut sides =
+            self.contenders(who, &new.contestants, &new.settings, new.settings.min_games)?;
         let now = now_ms();
-        let mut sides = sides.into_iter().enumerate().map(|(i, side)| {
-            let (player, options, coach) = side;
-            Contender {
-                contestant: 0,
-                seat_name: match same {
-                    false => player.name.clone(),
-                    true => {
-                        let name: String =
-                            (player.name.chars().take(crate::hub::MAX_NAME_CHARS - 4)).collect();
-                        format!("{} ({})", name.trim_end(), i + 1)
-                    }
-                },
-                player,
-                options,
-                coach,
-                notebook: String::new(),
-            }
-        });
-        let sides = [sides.next(), sides.next()].map(|s| s.expect("two sides"));
-        let series = self.db.add_series(keys, |id, contestants| {
-            let mut series = Series {
-                id,
-                host: who.user.clone(),
-                created: now,
-                saved: now,
-                settings: settings.clone(),
-                sides,
-                stage: SeriesStage::Pick,
-                turns: Default::default(),
-                rounds: vec![],
-                ended: None,
-                winner: None,
-                coach_rules: COACH_RULES,
-            };
-            for (side, contestant) in series.sides.iter_mut().zip(contestants) {
-                side.contestant = contestant;
-            }
-            series.begin_round(seeds(), tokens(), now);
-            series
+        let series = self.db.transaction(|tx| {
+            store::register(tx, &mut sides)?;
+            let sides = sides.try_into().expect("two sides");
+            store::start(tx, &who.user, sides, new.settings.clone(), None, now)
         })?;
         let id = series.id.clone();
         lock(&self.series)
@@ -226,6 +153,73 @@ impl Arena {
         self.drive_series(now);
         self.series_changes.send_modify(|v| *v += 1);
         self.series(Some(who), &id)
+    }
+
+    /// Resolves names to accounts before checking for duplicate player and coach pairs.
+    fn contenders(
+        &self,
+        who: &Ident,
+        contestants: &[NewContestant],
+        settings: &SeriesSettings,
+        games: u32,
+    ) -> Result<Vec<Contender>> {
+        let host = self.user(&who.user)?;
+        if !self.may_seat_agents(&host) {
+            return Err(super::house::no_agents());
+        }
+        settings.check().map_err(Error::BadRequest)?;
+        let sample = board::deal(settings, 0).map_err(Error::BadRequest)?;
+        if sample.kingdom.len() < dominion_engine::KINGDOM_PILES {
+            return bad("these sets have fewer than 10 Kingdom piles");
+        }
+        let mut keys = HashSet::new();
+        let mut players = HashSet::new();
+        let mut repeated = HashSet::new();
+        let mut sides = vec![];
+        for c in contestants {
+            if c.uncoached && c.coach.is_some() {
+                return bad("an uncoached contestant has no coach");
+            }
+            let options = c.player.options();
+            let player = self.series_agent(c.player.name(), Some(options))?;
+            let coach = match (&c.coach, c.uncoached) {
+                (_, true) => None,
+                (Some(name), _) => Some(self.series_agent(name, None)?),
+                (None, _) => Some(self.series_agent(&player.name, None)?),
+            };
+            let key = (
+                row_of(&player.user),
+                coach.as_ref().map_or(0, |c| row_of(&c.user)),
+            );
+            if !keys.insert(key) {
+                return bad("two contestants are the same: give one another player or coach");
+            }
+            if !players.insert(key.0) {
+                repeated.insert(key.0);
+            }
+            sides.push(Contender {
+                contestant: 0,
+                seat_name: player.name.clone(),
+                player,
+                options,
+                coach,
+                notebook: String::new(),
+            });
+        }
+        for (i, side) in sides.iter_mut().enumerate() {
+            if repeated.contains(&row_of(&side.player.user)) {
+                let suffix = format!(" ({})", i + 1);
+                let name: String = side
+                    .player
+                    .name
+                    .chars()
+                    .take(crate::hub::MAX_NAME_CHARS - suffix.len())
+                    .collect();
+                side.seat_name = format!("{}{suffix}", name.trim_end());
+            }
+        }
+        self.check_series_allowance(&who.user, games)?;
+        Ok(sides)
     }
 
     /// The server's agent `name`, to play with `options` or, without any, to coach.
@@ -252,7 +246,7 @@ impl Arena {
         })
     }
 
-    /// Whether `host` may seat the agents of a series' fewest games.
+    /// Whether `host` may seat the agents for at least this many games.
     fn check_series_allowance(&self, host: &str, games: u32) -> Result<()> {
         let user = self.user(host)?;
         if let Some((_, limit)) = self.agent_limit(&user)?
@@ -273,8 +267,7 @@ impl Arena {
         if per_day != 0 && left < 2 * games {
             return Err(Error::TooMany(
                 format!(
-                    "a series of at least {games} games fills {} agent seats, and you have \
-                     {left} left for today",
+                    "{games} games require {} agent seats, and you have {left} left for today",
                     2 * games
                 ),
                 std::time::Duration::from_secs(3600),
@@ -286,7 +279,7 @@ impl Arena {
     /// Moves every series on as far as it goes at `now`.
     pub fn drive_series(&self, now: u64) {
         let mut live = lock(&self.series);
-        if live.running.is_empty() {
+        if live.running.is_empty() && live.events.is_empty() {
             return;
         }
         let offered: HashSet<String> = {
@@ -304,6 +297,7 @@ impl Arena {
             changed |= waited != entry.waiting;
             entry.driven = now;
         }
+        changed |= self.drive_round_robins(&mut live, now);
         live.running
             .retain(|_, e| e.unsaved || e.series.stage.running());
         let told = self.publish_coaching(&mut live);
@@ -324,6 +318,7 @@ impl Arena {
                 if let Some(coach) = &series.sides[side].coach {
                     jobs.push(CoachJob {
                         series: series.id.clone(),
+                        round_robin: series.round_robin.is_some(),
                         round: series.rounds.len() as u32,
                         stage: series.stage,
                         side: side as u8,
@@ -576,16 +571,18 @@ impl Arena {
         for picker in unmade {
             games.push((picker, self.series_game_setup(&entry.series, picker)?));
         }
-        let reservation = self.reserve(&entry.series.host, 2 * games.len() as u32)?;
         for (picker, (config, names, mut meta)) in games {
+            // A capacity limit can admit one kingdom and delay the other.
+            let reservation = self.reserve(&entry.series.host, 2)?;
             meta.series = Some(tag(picker));
             let game = self.hub.host(config, names, meta)?.game_id;
             let slot = &mut entry.series.round_mut().slots[picker];
             slot.games.push(game);
             slot.playing = true;
-            self.save_entry(entry, now)?;
+            let saved = self.save_entry(entry, now);
+            reservation.keep();
+            saved?;
         }
-        reservation.keep();
         Ok(())
     }
 
@@ -648,26 +645,29 @@ impl Arena {
                     "only whoever created a series cancels it".into(),
                 ));
             }
+            if let Some(meeting) = &entry.series.round_robin {
+                return conflict(format!(
+                    "cancel round robin {} to end its meetings",
+                    meeting.id
+                ));
+            }
             let mut series = entry.series.clone();
-            let now = now_ms();
-            series.stage = SeriesStage::Cancelled;
-            series.ended = Some(now);
-            series.saved = now;
+            series.cancel(now_ms());
             self.db.save_series(&series)?;
             live.running.remove(id);
             self.publish_coaching(&mut live);
-            let slots = series.round().slots.iter();
-            slots
-                .filter(|s| s.playing && s.outcome.is_none())
-                .filter_map(|s| s.games.last().cloned())
-                .collect::<Vec<_>>()
+            series.active_games().collect::<Vec<_>>()
         };
-        for game in games.iter().filter(|g| self.hub.holds_table(g)) {
+        self.end_cancelled_games(&games);
+        self.series(Some(who), id)
+    }
+
+    fn end_cancelled_games(&self, games: &[String]) {
+        for game in games {
             self.end_series_game(game);
         }
         self.dispatch();
         self.series_changes.send_modify(|v| *v += 1);
-        self.series(Some(who), id)
     }
 
     /// Takes a finished series out of the ratings, which become what the others make them.
@@ -735,8 +735,16 @@ impl Arena {
 
     /// The last series, newest first.
     pub fn series_list(&self) -> Result<SeriesList> {
+        self.list_series(SeriesFilter::All)
+    }
+
+    pub(crate) fn standalone_series(&self) -> Result<SeriesList> {
+        self.list_series(SeriesFilter::Standalone)
+    }
+
+    fn list_series(&self, filter: SeriesFilter) -> Result<SeriesList> {
         let ratings = self.series_ratings()?;
-        let kept = self.db.all_series(false, LISTED)?;
+        let kept = self.db.all_series(filter, LISTED)?;
         Ok(SeriesList {
             series: (kept.iter())
                 .map(|k| self.series_summary(k, &ratings))
@@ -768,6 +776,7 @@ impl Arena {
         let s = &kept.series;
         SeriesSummary {
             id: s.id.clone(),
+            round_robin: s.round_robin.clone(),
             contestants: (s.sides.iter())
                 .map(|side| Contestant {
                     player: side.player.name.clone(),
@@ -842,7 +851,11 @@ impl Arena {
                 false => vec![],
             },
             now: now_ms(),
-            manage: self.manages(who, &series.host),
+            manage: if series.round_robin.is_some() && series.stage.running() {
+                false
+            } else {
+                self.manages(who, &series.host)
+            },
         })
     }
 
@@ -865,7 +878,12 @@ impl Arena {
             game: slot.games.last().map(|id| match &slot.outcome {
                 None => SeriesResult {
                     id: id.clone(),
-                    running: true,
+                    running: !over,
+                    reason: if over {
+                        "cancelled".into()
+                    } else {
+                        String::new()
+                    },
                     ..SeriesResult::default()
                 },
                 Some(o) => SeriesResult {
