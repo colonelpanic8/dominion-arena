@@ -3,6 +3,7 @@
 //! here, their record, their games).
 
 use super::history::{GameBrowser, rival_route, seat_of};
+use super::store;
 use super::who::{Face, SeatIcon, agent_title, caption, leaderboard_lines, seat_lines};
 use super::{Fieldset, LobbyFrame, Oval, Switch, Tab};
 use crate::account::use_account;
@@ -55,8 +56,19 @@ pub fn LeaderboardTab() -> Element {
     let mut board = use_resource(move || {
         let include = show_hidden() || (edit() && admin());
         let (only, offset) = (only(), offset());
-        async move { api::leaderboard(only, include, offset, PAGE + 1).await }
+        async move {
+            let board = api::leaderboard(only, include, offset, PAGE + 1).await;
+            if let Ok(board) = &board
+                && only.is_none()
+                && !include
+                && offset == 0
+            {
+                store::set_opening_board(board);
+            }
+            board
+        }
     });
+    let last = use_hook(store::opening_board);
     let change = move |request: LeaderboardVisibility| {
         if saving() {
             return;
@@ -128,7 +140,7 @@ pub fn LeaderboardTab() -> Element {
                         if !error().is_empty() {
                             p { class: "lb-error", role: "alert", "{error}" }
                         }
-                        match &*board.read() {
+                        match (*board.read()).as_ref().map_or(last.as_ref().map(Ok), |b| Some(b.as_ref())) {
                             None => rsx! {},
                             Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
                             Some(Ok(Leaderboard { players })) => rsx! {
