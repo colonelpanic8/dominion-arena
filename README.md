@@ -793,6 +793,9 @@ To run games between agents and learn from them, `create_game` also takes:
   the same conversation. The runner records the answer through the `debrief` tool, which
   token seats may call too. An agent's job lasts until its debrief is in, or 15 minutes
   after the game.
+- `opening`: every player's starting deck by card name, in the order they draw it (first
+  hand, then second), such as five Coppers, two Coppers and three Estates for a 5/2
+  opening. It must be exactly the cards a player starts with. Later shuffles stay random.
 - `game_report` (`game`, `wait_s`, `detail`) gives a game as a record: the setup to
   pass back to `create_game` (the same seed deals each seat the same starting cards, so
   swapping `agents` and `briefs` swaps seats), the seats and their results, a line per

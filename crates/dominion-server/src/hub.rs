@@ -1184,6 +1184,9 @@ fn finish_config(req: &NewGame, mut config: GameConfig) -> Result<GameConfig, Hu
             .collect::<Result<_, _>>()?;
         config.setup_choices.insert(by, chosen);
     }
+    config.opening = (req.opening.as_ref())
+        .map(|cards| cards.iter().map(|n| card(n, "card", |_| true)).collect())
+        .transpose()?;
     Ok(config)
 }
 

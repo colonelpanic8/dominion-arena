@@ -46,6 +46,11 @@ pub struct GameConfig {
     /// Setup only checks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub featured: Option<FeaturedPool>,
+    /// Every player's starting deck in the order they draw it, instead of a shuffled one:
+    /// their first hand, then their second. It is all the cards they start with, whatever
+    /// Shelters, Heirlooms and the like make those. Later shuffles stay random.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<Vec<Card>>,
 }
 
 impl GameConfig {
@@ -60,6 +65,7 @@ impl GameConfig {
             shelters: None,
             setup_choices: BTreeMap::new(),
             featured: None,
+            opening: None,
         }
     }
 
@@ -334,6 +340,8 @@ pub enum SetupError {
     UnusedChoice(Card),
     #[error("a game has at most {MAX_PILES} piles, Supply and non-Supply")]
     TooManyPiles,
+    #[error("the opening must be the {} cards each player starts with: {}", .0.len(), names(.0))]
+    Opening(Vec<Card>),
     #[error("a featured pool names at least one card")]
     EmptyPool,
     #[error(
@@ -345,6 +353,11 @@ pub enum SetupError {
         "a kingdom has {KINGDOM_PILES} Kingdom piles, too few to deal {0} from a featured pool"
     )]
     FeaturedPiles(u8),
+}
+
+fn names(cards: &[Card]) -> String {
+    let names: Vec<&str> = cards.iter().map(|c| c.name()).collect();
+    names.join(", ")
 }
 
 /// The most piles setup makes: what joins mid-game (Divine Wind's new Kingdom piles and
@@ -550,6 +563,9 @@ pub(crate) fn build_with(
         }
         let mut cards = std::mem::take(&mut g.players[p.index()].deck);
         g.shuffle_for(Site::Deck(p), &mut cards);
+        if let Some(opening) = g.config.opening.as_deref().filter(|_| !g.given_chance()) {
+            cards = in_order(&g, &cards, opening)?;
+        }
         g.players[p.index()].deck = cards;
         for _ in 0..g.hand_size() {
             let top = g.players[p.index()].deck.pop().expect("a starting hand");
@@ -568,6 +584,30 @@ pub(crate) fn build_with(
         ));
     }
     Ok(g)
+}
+
+/// The starting deck `cards` (listed bottom first, as decks are kept) so that it is drawn
+/// in `opening`'s order.
+fn in_order(g: &Game, cards: &[CardId], opening: &[Card]) -> Result<Vec<CardId>, SetupError> {
+    let mut left = cards.to_vec();
+    let mut deck = Vec::with_capacity(left.len());
+    for &card in opening.iter().rev() {
+        match left.iter().position(|&c| g.printed(c) == card) {
+            Some(i) => deck.push(left.remove(i)),
+            None => return Err(SetupError::Opening(sorted(g, cards))),
+        }
+    }
+    if left.is_empty() {
+        Ok(deck)
+    } else {
+        Err(SetupError::Opening(sorted(g, cards)))
+    }
+}
+
+fn sorted(g: &Game, cards: &[CardId]) -> Vec<Card> {
+    let mut cards: Vec<Card> = cards.iter().map(|&c| g.printed(c)).collect();
+    cards.sort_by_key(|c| c.name());
+    cards
 }
 
 /// Where the cards, piles, landscapes and Artifacts in the game ended at some point, so

@@ -914,3 +914,70 @@ fn piles_joining_during_play_are_logged_before_what_their_setup_gives() {
     };
     assert!(at(&zombie).is_some(), "{log:#?}");
 }
+
+fn drawn(g: &Game, p: PlayerId) -> Vec<Card> {
+    let player = g.player(p);
+    let named = |c: &CardId| g.printed(*c);
+    (player.hand.iter().map(named))
+        .chain(player.deck.iter().rev().map(named))
+        .collect()
+}
+
+#[test]
+fn a_chosen_opening_is_every_players_first_draws() {
+    use Card::*;
+    let plain = vec![
+        Copper, Copper, Copper, Copper, Copper, Estate, Copper, Estate, Copper, Estate,
+    ];
+    let heirloom = vec![
+        Estate, Goat, Copper, Copper, Estate, Copper, Copper, Copper, Estate, Copper,
+    ];
+    let shelters = vec![
+        Necropolis,
+        Copper,
+        Copper,
+        Copper,
+        Copper,
+        Hovel,
+        OvergrownEstate,
+        Copper,
+        Copper,
+        Copper,
+    ];
+    for (kingdom, sheltered, opening) in [
+        (Village, false, plain),
+        (Pixie, false, heirloom),
+        (Village, true, shelters),
+    ] {
+        for seed in 0..5 {
+            let g = setup_with(GameConfig {
+                shelters: Some(sheltered),
+                opening: Some(opening.clone()),
+                ..GameConfig::new(2, vec![kingdom], seed)
+            });
+            assert_eq!(drawn(&g, P0), opening);
+            assert_eq!(drawn(&g, P1), opening);
+        }
+    }
+}
+
+#[test]
+fn an_opening_is_exactly_the_starting_cards() {
+    use Card::*;
+    let opening = |estates| {
+        let mut cards = vec![Copper; 7];
+        cards.extend(vec![Estate; estates]);
+        cards
+    };
+    for (kingdom, given) in [
+        (Village, opening(2)),
+        (Village, opening(4)),
+        (Pixie, opening(3)),
+    ] {
+        let config = GameConfig {
+            opening: Some(given),
+            ..config(&[kingdom], &[], &[])
+        };
+        assert!(matches!(build(config), Err(SetupError::Opening(_))));
+    }
+}

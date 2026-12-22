@@ -1762,6 +1762,11 @@ fn a_tables_stream_replays() {
         let mut config = GameConfig::new(2, kingdom, seed);
         config.landscapes = vec![WayOfTheOx, WayOfTheSheep];
         config.turn_limit = Some(30);
+        if seed % 2 == 0 {
+            let mut opening = vec![Copper; 5];
+            opening.extend([Estate, Copper, Estate, Copper, Estate]);
+            config.opening = Some(opening);
+        }
         let names = vec!["Ann".to_string(), "Bo".to_string()];
         let mut table = Table::new_recorded("g", config, names).unwrap();
         while !table.is_over() {
