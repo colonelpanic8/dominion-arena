@@ -191,7 +191,7 @@ fn a_table_names_a_preset_and_its_record_keeps_the_name() {
     assert_eq!(record.preset.as_deref(), Some("Arcana Preview"));
     assert_eq!(
         (record.cards.len(), record.kingdom, record.landscapes),
-        (13, Some(3), Some(1))
+        (18, Some(3), Some(1))
     );
 }
 

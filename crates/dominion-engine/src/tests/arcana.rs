@@ -958,3 +958,296 @@ fn archivist_with_way_of_the_chameleon_gains_coins_and_still_books() {
     assert_eq!(g.hand(P0).len(), 0);
     assert!(g.player(P0).projects.contains(&Card::ArtOfMemory));
 }
+
+#[test]
+fn cart_pile_setup_and_play() {
+    assert!(setup(&[Card::Smithy]).pile_of(Card::Cart).is_none());
+
+    for kingdom in [
+        vec![Card::Bourg],
+        vec![Card::CarriageHouse],
+        vec![Card::Trinkets],
+    ] {
+        let g = setup(&kingdom);
+        let cart = g.pile_of(Card::Cart).expect("a Cart pile");
+        assert!(!g.pile(cart).in_supply);
+        assert_eq!(g.pile(cart).cards.len(), 40);
+    }
+
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Transportation],
+        ..GameConfig::new(2, vec![Card::Smithy], 10)
+    });
+    let cart = g.pile_of(Card::Cart).expect("Transportation adds Carts");
+    assert!(!g.pile(cart).in_supply);
+    assert_eq!(g.pile(cart).cards.len(), 40);
+
+    hand(&mut g, P0, &[Card::Cart, Card::Gold, Card::Gold]);
+    deck(&mut g, P0, &[Card::Copper]);
+    g.start();
+    play(&mut g, Card::Cart);
+    assert_eq!(g.turn.actions, 1);
+    assert_eq!(g.turn.coins, 1);
+    assert_eq!(hand_kinds(&g, P0), [Card::Gold, Card::Gold, Card::Copper]);
+    // Cart is not in the Supply, so it cannot be bought even with enough $.
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    assert!(!moves(&g).contains(&Move::Buy(cart)));
+}
+
+#[test]
+fn bourg_modes_and_elder() {
+    let mut g = setup(&[Card::Bourg, Card::Townsfolk]);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Bourg, Card::Bourg, Card::Elder, Card::Bourg],
+    );
+    deck(&mut g, P0, &[Card::Copper; 4]);
+    g.start();
+
+    // Mode 0: +1 Card, +2 Actions.
+    play(&mut g, Card::Bourg);
+    choose_mode(&mut g, 0);
+    assert_eq!(g.turn.actions, 2);
+    assert!(discard_kinds(&g, P0).is_empty());
+
+    // Mode 1: +1 Card, gain a Cart.
+    play(&mut g, Card::Bourg);
+    choose_mode(&mut g, 1);
+    assert_eq!(g.turn.actions, 1);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart]);
+
+    // Elder plays Bourg and chooses both modes (+2 Actions and gain a Cart).
+    play(&mut g, Card::Elder);
+    choose_kinds(&mut g, &[Card::Bourg]);
+    respond(&mut g, Response::Options(vec![Opt::Mode(0), Opt::Mode(1)]));
+    assert_eq!(g.turn.actions, 2);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart, Card::Cart]);
+}
+
+#[test]
+fn trinkets_gives_coin_and_gains_carts_on_gain_and_trash() {
+    let mut g = setup(&[Card::Trinkets, Card::Chapel, Card::Watchtower]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Chapel,
+            Card::Trinkets,
+            Card::Trinkets,
+            Card::Gold,
+            Card::Watchtower,
+        ],
+    );
+    clear_trash(&mut g);
+    g.start();
+
+    // Trashing Trinkets gains a Cart (decline Watchtower on the gained Cart).
+    play(&mut g, Card::Chapel);
+    choose_kinds(&mut g, &[Card::Trinkets]);
+    respond(&mut g, Response::option(Opt::No));
+    assert_eq!(trash_kinds(&g), [Card::Trinkets]);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart]);
+
+    // Playing Trinkets produces $1; buying Trinkets gains a Cart.
+    to_buy(&mut g);
+    play(&mut g, Card::Trinkets);
+    assert_eq!(g.turn.coins, 1);
+    play(&mut g, Card::Gold);
+    assert_eq!(g.turn.coins, 4);
+    buy(&mut g, Card::Trinkets);
+    // Watchtower trashes the gained Trinkets -> both gain and trash triggers fire (2 Carts).
+    trigger(&mut g, Card::Watchtower);
+    choose_mode(&mut g, 0); // Trash it
+    // Decline Watchtower on each of the 2 Carts gained.
+    respond(&mut g, Response::option(Opt::No));
+    respond(&mut g, Response::option(Opt::No));
+    assert_eq!(
+        g.count_owned(P0, Card::Cart),
+        3,
+        "1 from Chapel trash + 1 from gain + 1 from Watchtower trash"
+    );
+    assert_eq!(trash_kinds(&g), [Card::Trinkets, Card::Trinkets]);
+}
+
+#[test]
+fn carriage_house_trashes_cart_for_cards_or_otherwise_gains_cart() {
+    let mut g = setup(&[Card::CarriageHouse, Card::Trinkets]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::CarriageHouse,
+            Card::CarriageHouse,
+            Card::CarriageHouse,
+            Card::Copper,
+            Card::Cart,
+            Card::Trinkets,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Silver; 5]);
+    g.start();
+
+    // Trash Copper -> not a Cart -> gain a Cart, +1 Action.
+    play(&mut g, Card::CarriageHouse);
+    choose_kinds(&mut g, &[Card::Copper]);
+    assert_eq!(g.turn.actions, 1);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart]);
+
+    // Trash Trinkets -> Trinkets gains a Cart AND Carriage House gains a Cart.
+    play(&mut g, Card::CarriageHouse);
+    choose_kinds(&mut g, &[Card::Trinkets]);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart, Card::Cart, Card::Cart]);
+
+    // Trash Cart (only card left in hand, so forced) -> +4 Cards, no Cart gained.
+    play(&mut g, Card::CarriageHouse);
+    assert_eq!(hand_kinds(&g, P0), [Card::Silver; 4]);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart, Card::Cart, Card::Cart]);
+
+    // Empty hand -> didn't trash a Cart -> Otherwise, gain a Cart.
+    let mut g = setup(&[Card::CarriageHouse]);
+    hand(&mut g, P0, &[Card::CarriageHouse]);
+    g.start();
+    play(&mut g, Card::CarriageHouse);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart]);
+
+    // Way of the Chameleon turns trashing a Cart's +4 Cards into +$4.
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::WayOfTheChameleon],
+        ..GameConfig::new(2, vec![Card::CarriageHouse], 11)
+    });
+    hand(&mut g, P0, &[Card::CarriageHouse, Card::Cart]);
+    deck(&mut g, P0, &[Card::Copper; 5]);
+    g.start();
+    play(&mut g, Card::CarriageHouse);
+    respond(&mut g, Response::option(Opt::Card(Card::WayOfTheChameleon)));
+    assert_eq!(g.turn.coins, 4);
+    assert!(g.hand(P0).is_empty());
+}
+
+#[test]
+fn transportation_gains_cart_on_cards_costing_five_or_more() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Transportation],
+        ..GameConfig::new(2, vec![Card::Potter, Card::Festival, Card::Smithy], 12)
+    });
+    give_project(&mut g, P0, Card::Transportation);
+    hand(&mut g, P0, &[Card::Potter, Card::Gold, Card::Gold]);
+    g.start();
+
+    // Pottery discounts Festival ($5 -> $3) in Action phase, so gaining Festival with Potter
+    // does not trigger Transportation.
+    give_project(&mut g, P0, Card::Pottery);
+    play(&mut g, Card::Potter);
+    choose_pile(&mut g, Card::Festival);
+    assert_eq!(g.count_owned(P0, Card::Cart), 0);
+
+    // In Buy phase, Pottery does not apply: buying Festival ($5) triggers Transportation.
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    play(&mut g, Card::Gold);
+    buy(&mut g, Card::Festival);
+    assert_eq!(g.count_owned(P0, Card::Cart), 1);
+
+    // Buying a $4 card (Smithy) does not trigger Transportation.
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Transportation],
+        ..GameConfig::new(2, vec![Card::Smithy], 13)
+    });
+    give_project(&mut g, P0, Card::Transportation);
+    hand(&mut g, P0, &[Card::Gold, Card::Copper]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    play(&mut g, Card::Copper);
+    buy(&mut g, Card::Smithy);
+    assert_eq!(g.count_owned(P0, Card::Cart), 0);
+}
+
+#[test]
+fn chemistry_may_trash_a_treasure_at_start_of_turn_for_a_card() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Chemistry],
+        ..GameConfig::new(2, vec![Card::Trinkets, Card::Smithy], 14)
+    });
+    give_project(&mut g, P0, Card::Chemistry);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Copper,
+            Card::Trinkets,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+        ],
+    );
+    deck(
+        &mut g,
+        P0,
+        &[
+            Card::Gold,
+            Card::Silver,
+            Card::Silver,
+            Card::Silver,
+            Card::Silver,
+            Card::Silver,
+        ],
+    );
+    clear_trash(&mut g);
+    g.start();
+
+    // Accept Chemistry and trash Trinkets -> Trinkets gains a Cart, Chemistry draws Gold.
+    trigger(&mut g, Card::Chemistry);
+    choose_kinds(&mut g, &[Card::Trinkets]);
+    assert_eq!(trash_kinds(&g), [Card::Trinkets]);
+    assert_eq!(discard_kinds(&g, P0), [Card::Cart]);
+    assert_eq!(
+        hand_kinds(&g, P0),
+        [
+            Card::Copper,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+            Card::Gold
+        ]
+    );
+
+    // Next turn of P0: decline Chemistry and keep the Treasures.
+    next_turn(&mut g);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Copper,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+        ],
+    );
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    respond(&mut g, Response::option(Opt::No));
+    assert_eq!(
+        hand_kinds(&g, P0),
+        [
+            Card::Copper,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate,
+            Card::Estate
+        ]
+    );
+
+    // With no Treasures in hand, Chemistry does not ask at start of turn.
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Estate; 5]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert!(matches!(
+        g.pending().unwrap().kind,
+        DecisionKind::Turn { .. }
+    ));
+}

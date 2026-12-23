@@ -31,6 +31,7 @@ pub(crate) struct Rules;
 const SURVEY_GAIN: u8 = 0;
 const LAB_RATS_PLAY: u8 = 0;
 const POTTER_BOOK: u8 = 0;
+const TRINKETS_CART: u8 = 0;
 const ART_OF_MEMORY_SET_ASIDE: u8 = 0;
 const ART_OF_MEMORY_RETURN: u8 = 1;
 const EFFECT: u8 = 0;
@@ -99,6 +100,9 @@ impl SetRules for Rules {
             }
             (Card::Quadrangle, Hook::Ability(EFFECT)) => quadrangle(g, f, input),
             (Card::Geology, Hook::Ability(EFFECT)) => geology(g, f),
+            (Card::Transportation, Hook::Ability(EFFECT)) => gain_cart(g, f),
+            (Card::Chemistry, Hook::Ability(EFFECT)) => chemistry(g, f, input),
+            (Card::Trinkets, Hook::Ability(TRINKETS_CART)) => gain_cart(g, f),
             (_, Hook::Ability(_)) => return None,
             (Card::Settlement, _) => {
                 if g.ext.arcana.province_gained {
@@ -120,6 +124,8 @@ impl SetRules for Rules {
             (Card::Footman, _) => footman(g, f, input),
             (Card::Archivist, _) => archivist(g, f, input),
             (Card::Potter, _) => potter(g, f, input),
+            (Card::Bourg, _) => bourg(g, f, input),
+            (Card::CarriageHouse, _) => carriage_house(g, f, input),
             _ => return None,
         })
     }
@@ -140,6 +146,14 @@ impl SetRules for Rules {
                 {
                     out.push(Trigger::new(player, Card::Quadrangle, EFFECT));
                 }
+                if has(g, player, Card::Chemistry)
+                    && !g.cards_in_hand_where(player, Types::TREASURE).is_empty()
+                {
+                    out.push(
+                        Trigger::new(player, Card::Chemistry, EFFECT)
+                            .optional("trash a Treasure from your hand for +1 Card"),
+                    );
+                }
             }
             Occasion::Trash { player, card } => {
                 if g.card(card) == Card::LabRats
@@ -151,6 +165,9 @@ impl SetRules for Rules {
                             .on(card)
                             .plays(g, card),
                     );
+                }
+                if g.card(card) == Card::Trinkets {
+                    out.push(Trigger::new(player, Card::Trinkets, TRINKETS_CART).on(card));
                 }
                 if has(g, player, Card::Cairn) {
                     out.push(Trigger::new(player, Card::Cairn, EFFECT));
@@ -170,6 +187,9 @@ impl SetRules for Rules {
                 }
             }
             Occasion::Gain { player, card, .. } => {
+                if g.card(card) == Card::Trinkets {
+                    out.push(Trigger::new(player, Card::Trinkets, TRINKETS_CART).on(card));
+                }
                 if g.is(card, Types::VICTORY)
                     && survey_in_trash(g).is_some()
                     && setup::in_game(g, |c| c == Card::Survey)
@@ -182,6 +202,11 @@ impl SetRules for Rules {
                 }
                 if has(g, player, Card::Geology) && first_treasure(g, player, card) {
                     out.push(Trigger::new(player, Card::Geology, EFFECT));
+                }
+                if has(g, player, Card::Transportation)
+                    && g.gain_cost(card).unwrap_or_else(|| g.cost_of(card)).coins >= 5
+                {
+                    out.push(Trigger::new(player, Card::Transportation, EFFECT));
                 }
                 if can_learn(g, player, Card::Pottery) && is_third_gain(g, player, card) {
                     for l in g.lasting() {
@@ -240,6 +265,9 @@ impl SetRules for Rules {
     }
 
     fn ensure(g: &mut Game, _s: &mut Setup) {
+        if setup::in_game(g, |c| c.uses_pile(Card::Cart)) && g.pile_of(Card::Cart).is_none() {
+            setup::add_pile(g, Card::Cart, 40, false);
+        }
         for &source in Card::ALL.iter().filter(|c| c.related().study.is_some()) {
             if let Some(study) = source.related().study
                 && setup::in_game(g, |c| c == source)
@@ -760,4 +788,104 @@ fn geology(g: &mut Game, f: &mut CardFrame) -> Flow {
     };
     f.pc = 1;
     Flow::Call(Frame::gain(f.player, gold, Dest::Discard))
+}
+
+fn gain_cart(g: &mut Game, f: &mut CardFrame) -> Flow {
+    if f.pc > 0 {
+        return Flow::done();
+    }
+    let Some(cart) = g.pile_of(Card::Cart) else {
+        return Flow::done();
+    };
+    f.pc = 1;
+    Flow::Call(Frame::gain(f.player, cart, Dest::Discard))
+}
+
+fn bourg(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    match f.pc {
+        0 => {
+            f.pc = 1;
+            f.ask_modes(&["+2 Actions", "Gain a Cart"], 1, 1)
+        }
+        1 => {
+            f.s.m = mode_mask(input);
+            f.pc = 2;
+            Flow::Continue
+        }
+        2 => match take_mode(f) {
+            Some(0) => {
+                g.add_actions(p, 2);
+                Flow::Continue
+            }
+            Some(_) => {
+                if let Some(cart) = g.pile_of(Card::Cart) {
+                    Flow::Call(Frame::gain(p, cart, Dest::Discard))
+                } else {
+                    Flow::Continue
+                }
+            }
+            None => Flow::done(),
+        },
+        _ => Flow::done(),
+    }
+}
+
+fn carriage_house(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    match f.pc {
+        0 => {
+            let hand = g.hand(p).to_vec();
+            if hand.is_empty() {
+                f.pc = 2;
+                return Flow::Continue;
+            }
+            f.pc = 1;
+            f.ask_cards(hand, 1, 1, Purpose::Trash)
+        }
+        1 => {
+            let cards = input.cards();
+            f.s.pick = cards.first().copied();
+            f.pc = 2;
+            Flow::Call(Frame::trash(p, cards))
+        }
+        2 => {
+            f.pc = 3;
+            if f.s.pick.is_some_and(|c| g.card(c) == Card::Cart) {
+                Flow::Call(Frame::draw(p, 4))
+            } else if let Some(cart) = g.pile_of(Card::Cart) {
+                Flow::Call(Frame::gain(p, cart, Dest::Discard))
+            } else {
+                Flow::done()
+            }
+        }
+        _ => Flow::done(),
+    }
+}
+
+fn chemistry(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    match f.pc {
+        0 => {
+            let treasures = g.cards_in_hand_where(p, Types::TREASURE);
+            if treasures.is_empty() {
+                return Flow::done();
+            }
+            f.pc = 1;
+            f.ask_cards(treasures, 1, 1, Purpose::Trash)
+        }
+        1 => {
+            let chosen = input.cards();
+            if chosen.is_empty() {
+                return Flow::done();
+            }
+            f.pc = 2;
+            Flow::Call(Frame::trash(p, chosen))
+        }
+        2 => {
+            f.pc = 3;
+            Flow::Call(Frame::draw(p, 1))
+        }
+        _ => Flow::done(),
+    }
 }

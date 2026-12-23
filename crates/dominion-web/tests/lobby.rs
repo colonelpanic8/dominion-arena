@@ -146,10 +146,11 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     assert_eq!(t.featured, Featured::default());
     assert_eq!(t.spec(&all).unwrap().featured, None);
 
-    assert_eq!(t.featured.add_set(&db, "Arcana"), 13);
+    assert_eq!(t.featured.add_set(&db, "Arcana"), 18);
     let arcana = t.featured.cards.clone();
     assert!(arcana.iter().all(|n| featurable(db.get(n).unwrap())));
     for left_out in [
+        "Cart",
         "Witch's Tower",
         "Herb Garden",
         "Adept",
@@ -159,7 +160,7 @@ fn the_featured_pool_takes_cards_and_sets_and_goes_to_the_server_with_its_counts
     ] {
         assert!(!t.featured.has(left_out), "{left_out}");
     }
-    assert_eq!(t.featured.counts(&db), (8, 5));
+    assert_eq!(t.featured.counts(&db), (11, 7));
     assert_eq!(t.featured.shortfall(&db), None);
     assert_eq!(t.featured.add_set(&db, "Arcana"), 0);
     assert!(

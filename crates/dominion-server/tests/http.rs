@@ -1086,7 +1086,7 @@ async fn presets_are_listed_and_named_wherever_a_pool_is_taken() {
     let arcana = presets.iter().find(|p| p.name == "Arcana Preview").unwrap();
     assert_eq!(
         (arcana.cards.len(), arcana.kingdom, arcana.landscapes),
-        (13, 3, 1)
+        (18, 3, 1)
     );
     let featured = |cards: &[String]| cards.iter().filter(|c| arcana.cards.contains(c)).count();
     let rules = json!({
@@ -1104,8 +1104,18 @@ async fn presets_are_listed_and_named_wherever_a_pool_is_taken() {
     );
     let created = server.create(rules).await;
     let summary = server.summary(&created.game_id).await;
+    // Setup adds Studies for dealt Learning cards; compare the dealt landscapes.
+    let summary_landscapes: Vec<String> = summary
+        .landscapes
+        .iter()
+        .filter(|name| {
+            dominion_engine::Card::from_name(name)
+                .is_none_or(|c| c.kind() != dominion_engine::Kind::Study)
+        })
+        .cloned()
+        .collect();
     assert_eq!(
-        (&summary.kingdom, &summary.landscapes),
+        (&summary.kingdom, &summary_landscapes),
         (&dealt.kingdom, &dealt.landscapes)
     );
     let unknown = server
