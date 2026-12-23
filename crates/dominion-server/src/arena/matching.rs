@@ -179,11 +179,15 @@ impl Arena {
             if request.opponents != Opponents::Agents {
                 return bad("`agent` names the server's agent for a search of agents");
             }
-            if self.may_seat_agents(&user) {
+            let may = self.may_seat_agents(&user);
+            if may {
                 self.summon(name)?;
             }
             let state = lock(&self.state);
             let found = if let Some(agent) = state.house.agent_named(name) {
+                if !may {
+                    return Err(super::house::no_agents());
+                }
                 state.house.check_options(name, request.options)?;
                 agent.name.clone()
             } else if let Some(bot) = self.bot_named(&state, name, &user)? {

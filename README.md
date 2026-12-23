@@ -542,8 +542,8 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   that leaves out the cards on its players' Banned lists and deals only cards on all
   their Allowed lists (searches whose lists leave fewer than ten Kingdom piles between
   them aren't paired), where an undo needs the other
-  players to allow it. A search ends when its player
-  disconnects.
+  players to allow it. A search naming one of the server's agents is refused for an
+  account that may not seat them. A search ends when its player disconnects.
 - **Ratings and records.** A game counts for ratings (Glicko-2, a game a rating period,
   a day unplayed another) when it says so and every seat is a different registered
   account or bot (one made with `rated: true` has a different one of the server's agents
