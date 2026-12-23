@@ -438,7 +438,7 @@ pub enum SeatKind {
     /// at the host's screen, an agent without an account).
     Token,
     /// One of the server's own agents (`Lobby::house`), which the server starts when the
-    /// game does.
+    /// game does, or a player's connected bot (`Lobby::bots`), whose `user` has an `owner`.
     Agent,
 }
 
@@ -507,7 +507,7 @@ pub struct NewTable {
 
 /// One seat of `PUT /api/tables/{id}/seats`, which lists every seat in order: a seated
 /// player to keep (a seated player left out is removed from the table), an open seat, a
-/// token seat, or one of the server's agents by name.
+/// token seat, or one of the server's agents or a connected bot by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum SeatEdit {
@@ -559,8 +559,8 @@ pub struct MatchRequest {
     /// Accept a rated game. One is rated when everyone in it accepts and is a registered
     /// player or bot.
     pub rated: bool,
-    /// With `opponents: agents`, the server's agent to play (`Lobby::house`) when no other
-    /// agent is searching; any of them when absent.
+    /// With `opponents: agents`, the server's agent (`Lobby::house`) or connected bot
+    /// (`Lobby::bots`) to play when no other agent is searching; any of them when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
@@ -612,6 +612,62 @@ pub struct MyGame {
     pub opponents: Vec<String>,
 }
 
+/// `GET /api/bot/events`, as its query: how a bot offers itself while it is connected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct BotOffer {
+    /// What plays it, for whoever picks an opponent.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// How many games it plays at once.
+    pub games: u32,
+    /// The most players a game it is seated in may have.
+    pub players: u8,
+    /// Only its owner, and their other bots, may play it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub private: bool,
+}
+
+impl Default for BotOffer {
+    fn default() -> BotOffer {
+        BotOffer {
+            about: String::new(),
+            games: 1,
+            players: 2,
+            private: false,
+        }
+    }
+}
+
+/// The data of a bot's `games` events: every seat it holds in a running game, in place of
+/// the last list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotGames {
+    pub games: Vec<MyGame>,
+}
+
+/// The data of a bot's `closed` event, the last one: why the server ended its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", tag = "reason")]
+pub enum BotClosed {
+    /// The bot connected again, somewhere else.
+    Replaced,
+    /// Its API key was replaced, or the bot deleted.
+    Revoked,
+}
+
+/// A player's bot that is connected: a table's `agent` seat takes it by name, and so does
+/// a search of agents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadyBot {
+    pub user: UserRef,
+    pub offer: BotOffer,
+    /// Games it is playing now.
+    pub playing: u32,
+}
+
 /// How many are searching for an automatch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -648,9 +704,33 @@ pub struct Lobby {
     pub games: Vec<MyGame>,
     #[serde(default)]
     pub house: House,
+    /// The players' bots connected now that you may play.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bots: Vec<ReadyBot>,
     /// The dominion.games accounts the server keeps connected, and their games.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub official: Vec<OfficialAccount>,
+}
+
+impl Lobby {
+    /// What you may put in a table's `agent` seat or search for, as the server's agents are
+    /// offered: those, if you may seat any, then the connected bots.
+    pub fn agents_to_seat(&self) -> Vec<HouseModel> {
+        let house = self.house.left.map(|_| self.house.models.clone());
+        let bots = self.bots.iter().map(|b| HouseModel {
+            program: HouseModel::PLAYERS_BOTS.into(),
+            model: b.user.name.clone(),
+            name: match b.playing >= b.offer.games {
+                true => format!("{} (busy)", b.user.name),
+                false => b.user.name.clone(),
+            },
+            choices: vec![HouseChoice {
+                agent: b.user.name.clone(),
+                ..HouseChoice::default()
+            }],
+        });
+        house.into_iter().flatten().chain(bots).collect()
+    }
 }
 
 /// A dominion.games account the server keeps connected: one of the server's agents plays
@@ -879,7 +959,7 @@ impl RunnerStrategy {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HouseChoice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -900,6 +980,9 @@ pub struct HouseChoice {
 }
 
 impl HouseModel {
+    /// The `program` of a player's connected bot in [`Lobby::agents_to_seat`].
+    pub const PLAYERS_BOTS: &str = "Players' bots";
+
     /// The choice seated when only the model is picked: high effort, else the first,
     /// preferring one at standard speed with the plain playbook.
     pub fn default_choice(&self) -> Option<&HouseChoice> {

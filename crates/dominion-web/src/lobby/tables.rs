@@ -481,7 +481,8 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
                         (SeatKind::Agent, Some(u)) => SeatMark::Agent(u.name.clone()),
                         _ => SeatMark::Open,
                     };
-                    let agent = (s.kind == SeatKind::Agent).then(|| {
+                    let bot = s.user.as_ref().is_some_and(|u| u.owner.is_some());
+                    let agent = (s.kind == SeatKind::Agent && !bot).then(|| {
                         let account = s.user.as_ref().map(|u| u.name.clone()).unwrap_or_default();
                         match house_choice(&lobby.house.models, &account) {
                             Some((m, c)) => SeatAgent {

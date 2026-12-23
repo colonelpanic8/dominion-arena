@@ -1003,25 +1003,26 @@ pub fn Players() -> Element {
         .as_ref()
         .map(|l| l.house.clone())
         .unwrap_or_default();
-    // The server's agents a host may seat: those it offers, if the host may seat any,
-    // but those seated (at another seat, for an agent's own picker).
+    // The agents and bots a host may seat, but those seated (at another seat, for an
+    // agent's own picker).
     let seated: Vec<String> = (t.seats.iter())
         .filter(|s| s.kind == SeatKind::Agent)
         .filter_map(|s| s.user.as_ref().map(|u| u.name.clone()))
         .collect();
-    let (models, may_seat) = (house.models.clone(), house.left.is_some());
+    let models = (ctx.lobby.read().as_ref())
+        .map(|l| l.agents_to_seat())
+        .unwrap_or_default();
     let models_but = move |keep: Option<&str>| -> Vec<HouseModel> {
         let taken: Vec<String> = (seated.iter())
             .filter(|s| Some(s.as_str()) != keep)
             .cloned()
             .collect();
-        match may_seat {
-            true => without(&models, &taken),
-            false => vec![],
-        }
+        without(&models, &taken)
     };
     let agents = models_but(None);
-    let left_today = House::left_today(house.left.unwrap_or(0));
+    let left_today = (house.left.filter(|_| !house.models.is_empty()))
+        .map(|left| format!(" (house agents: {})", House::left_today(left)))
+        .unwrap_or_default();
     let spectators = t.spectators.clone();
     rsx! {
         Fieldset { title: "Players ({filled}/{n})", class: "lb-players",
@@ -1065,7 +1066,7 @@ pub fn Players() -> Element {
                                                 none: "Empty Slot",
                                                 class: "lb-agent-select",
                                                 action: "seat-agent",
-                                                title: "Seat one of the server's agents: the server starts it when the game does ({left_today})",
+                                                title: "Seat one of the server's agents or a connected bot: it plays when the game starts{left_today}",
                                                 onpick: move |name: Option<dominion_protocol::lobby::AgentSelection>| {
                                                     if let Some(name) = name {
                                                         spawn(ctx.set_seat(toast, i as u8, SeatEdit::Agent(name)));
@@ -1089,7 +1090,7 @@ pub fn Players() -> Element {
                                                         value: dominion_protocol::lobby::AgentSelection::new(user_name.clone(), seat.options),
                                                         class: "lb-agent-select",
                                                         action: "change-agent",
-                                                        title: "{user_name}: the server starts it when the game does",
+                                                        title: "{user_name}: it plays when the game starts",
                                                         onpick: move |name: Option<dominion_protocol::lobby::AgentSelection>| {
                                                             if let Some(name) = name {
                                                                 spawn(ctx.set_seat(toast, i as u8, SeatEdit::Agent(name)));
@@ -1100,10 +1101,13 @@ pub fn Players() -> Element {
                                                     UserName { user: u }
                                                 }
                                                 span { class: "lb-person-away",
-                                                    match (seat.here, by) {
-                                                        (true, Some(by)) => format!("agent, seated by {by}"),
-                                                        (true, None) => "agent".to_string(),
-                                                        (false, _) => "agent, unavailable".to_string(),
+                                                    {
+                                                        let what = user.as_ref().and_then(|u| u.owner.as_ref()).map_or("agent".to_string(), |o| format!("{o}'s bot"));
+                                                        match (seat.here, by) {
+                                                            (true, Some(by)) => format!("{what}, seated by {by}"),
+                                                            (true, None) => what,
+                                                            (false, _) => format!("{what}, unavailable"),
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1153,9 +1157,12 @@ pub fn Players() -> Element {
                                             class: "{bot} c3",
                                             onmouseenter: {
                                                 let about = house.agents.iter().find(|a| Some(&a.user) == user.as_ref()).map(|a| a.about.clone());
-                                                move |e| show_tooltip(tip, match &about {
-                                                    Some(about) => format!("One of the server's agents ({about}): the server starts it when the game does"),
-                                                    None => "One of the server's agents, which the server can't start now".into(),
+                                                let owner = user.as_ref().and_then(|u| u.owner.clone());
+                                                move |e| show_tooltip(tip, match (&owner, &about) {
+                                                    (Some(owner), _) if seat.here => format!("{owner}'s bot, which plays from its owner's own machine"),
+                                                    (Some(owner), _) => format!("{owner}'s bot, which isn't connected now"),
+                                                    (None, Some(about)) => format!("One of the server's agents ({about}): the server starts it when the game does"),
+                                                    (None, None) => "One of the server's agents, which the server can't start now".into(),
                                                 }, &e)
                                             },
                                             onmouseleave: hide,

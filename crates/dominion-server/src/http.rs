@@ -21,10 +21,11 @@ use dominion_protocol::api::{
     SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
-    BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
-    HistoryQuery, Invite, JoinTable, Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby,
-    LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
-    OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
+    BotClosed, BotGames, BotKey, BotOffer, ChatKind, ChatLog, Credentials, GuestRequest,
+    HeadToHead, HeadToHeadQuery, History, HistoryQuery, Invite, JoinTable, Leaderboard,
+    LeaderboardQuery, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me, MyGame, NewBot,
+    NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit,
+    TableInfo, TableSpec,
 };
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
@@ -135,6 +136,7 @@ pub fn router(
         .route("/me/bots/{name}/key", post(new_bot_key))
         .route("/invites", get(invites).post(new_invite))
         .route("/invites/{code}", delete(revoke_invite))
+        .route("/bot/events", get(bot_events))
         .route("/lobby", get(lobby))
         .route("/lobby/events", get(lobby_events))
         .route("/tables", post(new_table))
@@ -1681,6 +1683,81 @@ async fn lobby_events(State(api): State<Api>, headers: HeaderMap) -> Events {
     let (version, chat) = api.arena.subscribe();
     let change = |version, chat| LobbyChange { version, chat };
     feed(&api, version, chat, held, change)
+}
+
+/// A bot's own feed: while it is open others may play the bot. A `games` event on
+/// connecting and whenever they change lists the seats it holds in running games, and a
+/// `closed` event says why the server ends it.
+async fn bot_events(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    offer: Queried<BotOffer>,
+) -> Result<Events> {
+    let (arena, lobby) = (api.arena.clone(), api.arena.subscribe().0);
+    let (connection, closed) = game(move || {
+        let offer = query(offer)?;
+        let key = bearer(&headers).ok_or_else(|| {
+            Error::new(
+                StatusCode::UNAUTHORIZED,
+                "send the bot's API key as Authorization: Bearer dk_...",
+            )
+        })?;
+        Ok(arena.connect_bot(key, &offer)?)
+    })
+    .await?;
+    let feed = BotFeed {
+        connection: Arc::new(connection),
+        closed: Some(closed),
+        lobby,
+        told: None,
+    };
+    let events = futures_util::stream::unfold(feed, |mut feed| async move {
+        let event = feed.next().await?;
+        Some((Ok::<_, Infallible>(event), feed))
+    });
+    let events = Box::pin(events.take_until(api.stop.clone().cancelled_owned()));
+    Ok(Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
+
+struct BotFeed {
+    connection: Arc<arena::BotConnection>,
+    /// None once it has said why.
+    closed: Option<tokio::sync::oneshot::Receiver<BotClosed>>,
+    lobby: tokio::sync::watch::Receiver<u64>,
+    /// The games it was told of last.
+    told: Option<Vec<MyGame>>,
+}
+
+impl BotFeed {
+    async fn next(&mut self) -> Option<Event> {
+        loop {
+            if self.told.is_some() {
+                tokio::select! {
+                    why = self.closed.as_mut()? => {
+                        self.closed = None;
+                        return Some(bot_event("closed", &why.ok()?));
+                    }
+                    changed = self.lobby.changed() => changed.ok()?,
+                }
+                // A burst of changes is one event.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            self.lobby.borrow_and_update();
+            let bot = self.connection.clone();
+            let games = crate::blocking::run(move || bot.games()).await.ok()?;
+            if self.told.as_ref() != Some(&games) {
+                self.told = Some(games.clone());
+                return Some(bot_event("games", &BotGames { games }));
+            }
+        }
+    }
+}
+
+fn bot_event<T: serde::Serialize>(name: &str, data: &T) -> Event {
+    let data = serde_json::to_string(data).unwrap_or_default();
+    Event::default().event(name).data(data)
 }
 
 async fn new_table(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {

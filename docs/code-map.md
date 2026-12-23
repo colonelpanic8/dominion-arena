@@ -147,6 +147,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           and a player's record against each opponent (`head_to_head`).
                           All sources order by end time descending, then ID ascending.
                           Pass both cursor fields onward even after an empty filtered page
+    bots.rs               players' own bots, connected with their API keys (`docs/bots.md`):
+                          who may play each, its seats booked and those it is told of
     house.rs              the server's own agents: their accounts, the runner connected,
                           its jobs (every seat they hold in a running game, sent when they
                           change), each player's agent seats a day, and the agent

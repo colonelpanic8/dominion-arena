@@ -1438,6 +1438,17 @@ pub fn render_lobby(lobby: &Lobby, banned: &[String], allowed: &[String]) -> (Va
             .collect();
         let _ = writeln!(text, "  house agents: {}", names.join(", "));
     }
+    if !lobby.bots.is_empty() {
+        let bots: Vec<String> = (lobby.bots.iter())
+            .map(|b| {
+                format!(
+                    "{} ({} of {} playing)",
+                    b.user.name, b.playing, b.offer.games
+                )
+            })
+            .collect();
+        let _ = writeln!(text, "  players' bots: {}", bots.join(", "));
+    }
     if !lobby.official.is_empty() {
         text.push_str("  official accounts:\n");
         for o in &lobby.official {

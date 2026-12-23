@@ -13,6 +13,7 @@
 
 mod accounts;
 mod assessments;
+mod bots;
 mod chat;
 mod db;
 pub mod history;
@@ -43,6 +44,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub use accounts::SESSION_COOKIE;
+pub use bots::BotConnection;
 pub(crate) use chat::line as chat_line;
 pub use house::RunnerId;
 pub use rerate::{Rerated, Seating, VoidHow, Voided};
@@ -264,6 +266,7 @@ struct State {
     presence: HashMap<String, Presence>,
     chats: HashMap<String, Chat>,
     house: house::House,
+    bots: bots::Bots,
     /// The official accounts `dominion serve` keeps connected, by id.
     official: BTreeMap<String, official::Official>,
 }
@@ -690,6 +693,7 @@ impl Arena {
             queue: mine.and_then(|id| state.queue_status(id)),
             games,
             house,
+            bots: self.ready_bots(state, user.as_ref()),
             official: self.official_accounts(state),
         }
     }

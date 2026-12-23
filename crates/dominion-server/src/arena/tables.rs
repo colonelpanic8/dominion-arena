@@ -27,9 +27,12 @@ pub(super) enum Seat {
         ready: bool,
     },
     Token(String),
-    /// One of the server's agents, by its account's id, and the account that seated it.
+    /// One of the server's agents or a player's connected bot, by its account's id, and
+    /// the account that seated it.
     Agent {
         user: String,
+        /// The server's own.
+        house: bool,
         options: dominion_protocol::lobby::LaunchOptions,
         by: String,
     },
@@ -78,7 +81,7 @@ impl Table {
         self.players().any(|p| p == user)
     }
 
-    /// The server's agents seated, by account id.
+    /// The server's agents and connected bots seated, by account id.
     fn agents(&self) -> impl Iterator<Item = &str> {
         self.seats.iter().filter_map(|s| match s {
             Seat::Agent { user, .. } => Some(user.as_str()),
@@ -133,13 +136,21 @@ impl Table {
                         here: false,
                         by: None,
                     },
-                    Seat::Agent { user, options, by } => TableSeat {
+                    Seat::Agent {
+                        user,
+                        house,
+                        options,
+                        by,
+                    } => TableSeat {
                         options: *options,
                         kind: SeatKind::Agent,
                         user: db.user_ref(user),
                         name: None,
                         ready: true,
-                        here: state.house.offers(user),
+                        here: match house {
+                            true => state.house.offers(user),
+                            false => state.bots.here(user),
+                        },
                         by: db.user_ref(by).map(|u| u.name),
                     },
                 })
@@ -163,6 +174,21 @@ impl Table {
             },
         }
     }
+}
+
+/// The connected bots seated, each with the account that seated it.
+fn bots(seats: &[Seat]) -> Vec<(String, String)> {
+    (seats.iter())
+        .filter_map(|s| match s {
+            Seat::Agent {
+                user,
+                house: false,
+                by,
+                ..
+            } => Some((user.clone(), by.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a table's rules ask a deal for, for `players` seats.
@@ -210,12 +236,13 @@ fn check_seats(seats: &[Seat]) -> Result<()> {
     Ok(())
 }
 
-/// A seat for the server's agent `name`, set by `by`: one of the table's seats already
-/// (kept as it is, with whoever seated it), else one the runner offers now.
+/// A seat for the server's agent or the connected bot `name`, set by `by`: one of the
+/// table's seats already (kept as it is, with whoever seated it), else one that can be
+/// seated now. `may`: they may seat the server's agents.
 fn agent_seat(
+    arena: &Arena,
     state: &State,
-    db: &Db,
-    by: &str,
+    by: &User,
     may: bool,
     selection: &dominion_protocol::lobby::AgentSelection,
     old: &[Seat],
@@ -223,15 +250,26 @@ fn agent_seat(
     let name = selection.name();
     let key = name.trim().to_lowercase();
     let seated = old.iter().find(|s| match s {
-        Seat::Agent { user, .. } => db
-            .user_ref(user)
-            .is_some_and(|u| u.name.to_lowercase() == key),
+        Seat::Agent { user, .. } => {
+            (arena.db.user_ref(user)).is_some_and(|u| u.name.to_lowercase() == key)
+        }
         _ => false,
     });
     if let Some(seat @ Seat::Agent { options, .. }) = seated
         && *options == selection.options()
     {
         return Ok(seat.clone());
+    }
+    if let Some(bot) = arena.bot_named(state, name, by)? {
+        if selection.options() != Default::default() {
+            return bad(format!("{} has no strategy or speed to choose", bot.name));
+        }
+        return Ok(Seat::Agent {
+            user: bot.id,
+            house: false,
+            options: Default::default(),
+            by: by.id.clone(),
+        });
     }
     if !may {
         return Err(super::house::no_agents());
@@ -240,8 +278,9 @@ fn agent_seat(
         state.house.check_options(name, selection.options())?;
         return Ok(Seat::Agent {
             user: agent.user.clone(),
+            house: true,
             options: selection.options(),
-            by: by.to_string(),
+            by: by.id.clone(),
         });
     }
     match seated {
@@ -405,7 +444,7 @@ impl Arena {
                 SeatEdit::Token(name) => Seat::Token(
                     seat_name(name).map_err(|e| Error::BadRequest(format!("a seat's name {e}")))?,
                 ),
-                SeatEdit::Agent(name) => agent_seat(&state, &self.db, &ident.user, may, name, &[])?,
+                SeatEdit::Agent(name) => agent_seat(self, &state, &host, may, name, &[])?,
                 SeatEdit::Player(_) => return bad("a new table seats only its host"),
             });
         }
@@ -502,9 +541,7 @@ impl Arena {
                 SeatEdit::Token(name) => Seat::Token(
                     seat_name(name).map_err(|e| Error::BadRequest(format!("a seat's name {e}")))?,
                 ),
-                SeatEdit::Agent(name) => {
-                    agent_seat(&state, &self.db, &ident.user, may, name, &old)?
-                }
+                SeatEdit::Agent(name) => agent_seat(self, &state, &host, may, name, &old)?,
                 SeatEdit::Player(name) => {
                     let user = self.db.user_by_name(name)?.map(|u| u.id);
                     let seat = old.iter().find(
@@ -655,8 +692,8 @@ impl Arena {
     }
 
     /// Sets seat `seat` of the table `ident` is at: one of the server's agents in an open
-    /// seat, by anyone at the table who may seat them (and counted as theirs), or an
-    /// agent seat open again, by whoever seated it or the host.
+    /// seat, by anyone at the table who may seat them (and counted as theirs), a
+    /// connected bot, or an agent seat open again, by whoever seated it or the host.
     pub fn set_table_seat(
         &self,
         ident: &Ident,
@@ -675,7 +712,11 @@ impl Arena {
                 may
             }
             SeatEdit::Open => false,
-            _ => return bad("a seat is set to one of the server's agents, or open"),
+            _ => {
+                return bad(
+                    "a seat is set to one of the server's agents, a connected bot, or open",
+                );
+            }
         };
         let mut state = lock(&self.state);
         if state.seated.get(&ident.user).is_none_or(|t| t != id) {
@@ -691,7 +732,7 @@ impl Arena {
         let new = match (old.get(at), edit) {
             (None, _) => return Err(Error::NotFound(format!("the table has no seat {seat}"))),
             (Some(Seat::Open), SeatEdit::Agent(selection)) => {
-                agent_seat(&state, &self.db, &ident.user, may, selection, &[])?
+                agent_seat(self, &state, &user, may, selection, &[])?
             }
             (Some(Seat::Agent { by, .. }), SeatEdit::Open) if host || *by == ident.user => {
                 Seat::Open
@@ -699,7 +740,7 @@ impl Arena {
             (Some(Seat::Agent { by, .. }), SeatEdit::Agent(selection))
                 if host || *by == ident.user =>
             {
-                agent_seat(&state, &self.db, &ident.user, may, selection, &old)?
+                agent_seat(self, &state, &user, may, selection, &old)?
             }
             (Some(Seat::Open), SeatEdit::Open) => Seat::Open,
             _ => return Err(Error::Forbidden("that seat isn't yours to change".into())),
@@ -844,15 +885,19 @@ impl Arena {
         let users: Vec<User> = (table.players().chain(table.agents()))
             .filter_map(|u| self.db.user(u).ok().flatten())
             .collect();
+        let bots = bots(&table.seats);
         let mut banned: BTreeSet<String> = BTreeSet::new();
-        if table.spec.respect_banned {
-            for user in users.iter().filter(|u| !table.agents().any(|a| a == u.id)) {
+        for user in &users {
+            let bot = bots.iter().any(|(bot, _)| *bot == user.id);
+            if table.spec.respect_banned && (bot || table.sits(&user.id)) {
                 banned.extend(self.excluded(user));
+            } else if bot {
+                banned.extend(super::accounts::unlisted(user));
             }
         }
         // A bot against its owner, or two bots of one owner, play for no rating.
-        let owner = |u: &User| u.owner().unwrap_or(&u.id).to_string();
-        let owners: std::collections::HashSet<String> = users.iter().map(owner).collect();
+        let owners: std::collections::HashSet<&str> =
+            users.iter().map(super::bots::owner).collect();
         let rated = table.spec.rated
             && users.len() == table.seats.len()
             && owners.len() == users.len()
@@ -891,9 +936,21 @@ impl Arena {
         if start.spec.randomize_order {
             order.shuffle(&mut rand::rng());
         }
-        let is_agent: Vec<bool> = (order.iter())
-            .map(|&i| matches!(start.seats[i], Seat::Agent { .. }))
-            .collect();
+        let played_by = |by_house: bool| -> Vec<bool> {
+            (order.iter())
+                .map(|&i| matches!(start.seats[i], Seat::Agent { house, .. } if house == by_house))
+                .collect()
+        };
+        let bots = bots(&start.seats);
+        if !bots.is_empty() && !start.spec.timed && start.spec.clock.is_none() {
+            return conflict(
+                "a game with a player's bot is timed or has a clock, so that nobody can leave \
+                 it waiting",
+            );
+        }
+        for (bot, _) in &bots {
+            self.check_bot_cards(bot, &config)?;
+        }
         let (names, owners): (Vec<String>, Vec<Option<String>>) = (order.iter())
             .map(|&i| match &start.seats[i] {
                 Seat::Player { user, .. } => {
@@ -924,7 +981,11 @@ impl Arena {
             timed: start.spec.timed,
             clock: start.spec.clock.map(ClockState::new),
             undo: start.spec.undo,
-            agents: is_agent,
+            agents: played_by(true),
+            remote_agents: match bots.is_empty() {
+                true => vec![],
+                false => played_by(false),
+            },
             launch_options: order
                 .iter()
                 .map(|&i| match &start.seats[i] {
@@ -935,7 +996,9 @@ impl Arena {
             seated_by: order
                 .iter()
                 .map(|&i| match &start.seats[i] {
-                    Seat::Agent { by, .. } => Some(by.clone()),
+                    Seat::Agent {
+                        by, house: true, ..
+                    } => Some(by.clone()),
                     _ => None,
                 })
                 .collect(),
@@ -944,7 +1007,12 @@ impl Arena {
         };
         let mut by: std::collections::BTreeMap<&str, u32> = Default::default();
         for seat in &start.seats {
-            if let Seat::Agent { by: who, .. } = seat {
+            if let Seat::Agent {
+                by: who,
+                house: true,
+                ..
+            } = seat
+            {
                 *by.entry(who).or_default() += 1;
             }
         }
@@ -952,6 +1020,7 @@ impl Arena {
         let reservations = (by.into_iter())
             .map(|(who, seats)| self.reserve(who, seats))
             .collect::<Result<Vec<_>>>()?;
+        let _booked = self.book_bots(&bots, start.seats.len())?;
         let created = self.hub.host(config, names, meta)?;
         let tokens = created
             .seats
