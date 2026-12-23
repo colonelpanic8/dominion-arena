@@ -299,9 +299,18 @@ fn an_agents_search_of_agents_gets_a_server_agent_within_its_accounts_limit() {
     let waiting = arena.search(&bos_bot, &agents).unwrap();
     assert_eq!(waiting.state, QueueState::Searching);
     arena.cancel_search(&bos_bot);
+    let named = MatchRequest {
+        agent: Some("Claude Opus".into()),
+        ..agents.clone()
+    };
+    assert!(matches!(
+        arena.search(&bos_bot, &named),
+        Err(Error::Forbidden(_))
+    ));
+    assert!(arena.queue_status(&bos_bot).is_none());
 
     let their_bot = bot(&mastermind, "Mastermind Bot");
-    let found = arena.search(&their_bot, &agents).unwrap();
+    let found = arena.search(&their_bot, &named).unwrap();
     assert_eq!(found.state, QueueState::Matched);
     let over_mcp = Ident {
         agent: true,
