@@ -1,7 +1,7 @@
 //! Automatch: players search for a game, and the server pairs those whose searches fit
 //! each other, closest in rating first, into a game with a random kingdom.
 
-use super::{Arena, Ident, Result, State, bad, conflict, limited};
+use super::{Arena, Ident, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, Meta, lock, now_ms};
 use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::DealRequest;
@@ -18,6 +18,8 @@ pub(super) struct Entry {
     /// The bot's owner, or the account itself: no game pairs two of one owner's.
     owner: String,
     pub agent: bool,
+    /// A connected bot matched with a search, not one searching itself.
+    connected: bool,
     guest: bool,
     rating: f64,
     request: MatchRequest,
@@ -33,6 +35,13 @@ pub(super) struct Matched {
     request: MatchRequest,
     since: u64,
     at: Instant,
+}
+
+/// An opponent's seat, kept while its game is set up.
+enum Kept<'a> {
+    House(super::house::Reservation<'a>),
+    /// Held until dropped.
+    Bot(#[allow(dead_code)] super::bots::Booking<'a>),
 }
 
 /// How long a found game is shown as the search's result.
@@ -174,11 +183,27 @@ impl Arena {
                 self.summon(name)?;
             }
             let state = lock(&self.state);
-            let Some(agent) = state.house.agent_named(name) else {
+            let found = if let Some(agent) = state.house.agent_named(name) {
+                state.house.check_options(name, request.options)?;
+                agent.name.clone()
+            } else if let Some(bot) = self.bot_named(&state, name, &user)? {
+                if request.options != Default::default() {
+                    return bad(format!("{} has no strategy or speed to choose", bot.name));
+                }
+                let mut excluded = self.excluded(&user);
+                excluded.extend(self.excluded(&bot));
+                if super::accounts::kingdom_left(&excluded) < KINGDOM_PILES {
+                    return conflict(format!(
+                        "your Banned and Allowed cards lists and {}'s leave fewer than \
+                         {KINGDOM_PILES} Kingdom piles to deal",
+                        bot.name
+                    ));
+                }
+                bot.name
+            } else {
                 return conflict(format!("the server has no agent called {name} now"));
             };
-            state.house.check_options(name, request.options)?;
-            request.agent = Some(agent.name.clone());
+            request.agent = Some(found);
         }
         let mut state = lock(&self.state);
         if state.launching.contains(&user.id) || self.hub.in_timed_game(&user.id) {
@@ -187,8 +212,9 @@ impl Arena {
         state.leave_all(&self.db, &user.id);
         state.touch(&user.id);
         let entry = Entry {
-            owner: user.owner().unwrap_or(&user.id).to_string(),
+            owner: super::bots::owner(&user).to_string(),
             agent: ident.agent || user.kind() == UserKind::Bot,
+            connected: false,
             guest: user.kind() == UserKind::Guest,
             rating: user.rating.rating,
             excluded: self.excluded(&user),
@@ -220,7 +246,8 @@ impl Arena {
     }
 
     /// Starts a game for every group in the queue that can play together, then one
-    /// against the server's agents for each search of agents left that may have one.
+    /// against a server's agent or a connected bot for each search of agents left that may
+    /// have one.
     pub(super) fn run_matching(&self) {
         loop {
             let Some(mut group) = lock(&self.state).claim_group() else {
@@ -238,11 +265,52 @@ impl Arena {
         self.match_house();
     }
 
-    /// Pairs the searches of agents that the server's agents may answer, each with the
-    /// agent it asks for, else the one closest in rating: two players, by an account that
-    /// may seat them (a person, or an agent over MCP or a bot's key) within its day's agent
-    /// seats and games at once. Searches that may not have one
-    /// go on waiting for other agents.
+    /// Who may answer the search `entry` of agents, the one it asks for or else every one,
+    /// closest in rating first. The server's agents deal whatever their opponent allows; a
+    /// connected bot's card lists count, and its owner plays it only by asking for it.
+    fn answers(&self, state: &State, entry: &Entry) -> Vec<Entry> {
+        let opponent = |user: User, connected: bool| Entry {
+            owner: super::bots::owner(&user).to_string(),
+            agent: true,
+            connected,
+            guest: false,
+            rating: user.rating.rating,
+            request: entry.request.clone(),
+            since: now_ms(),
+            excluded: match connected {
+                true => self.excluded(&user),
+                false => BTreeSet::new(),
+            },
+            user: user.id,
+        };
+        let named = entry.request.agent.as_deref();
+        let house = (state.house.agents().iter())
+            .filter(|a| named.is_none_or(|n| n == a.name))
+            .filter_map(|a| self.db.user(&a.user).ok().flatten())
+            .map(|user| opponent(user, false));
+        let bots = match (self.user(&entry.user), named) {
+            (Err(_), _) => vec![],
+            (Ok(asker), None) => self.bots_for(state, &asker),
+            (Ok(asker), Some(name)) => {
+                let bot = self.bot_named(state, name, &asker).ok().flatten();
+                bot.into_iter().collect()
+            }
+        };
+        let bots = bots
+            .into_iter()
+            .map(|user| opponent(user, true))
+            .filter(|bot| super::accounts::kingdom_left(&excluded([entry, bot])) >= KINGDOM_PILES);
+        let mut found: Vec<Entry> = house.chain(bots).collect();
+        let far = |e: &Entry| (e.rating - entry.rating).abs();
+        found.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        found
+    }
+
+    /// Pairs the searches of agents, each with the agent it asks for, else the one closest
+    /// in rating that can play it now: one of the server's agents, for an account that may
+    /// seat them (a person, or an agent over MCP or a bot's key) within its day's agent
+    /// seats and games at once, or a connected bot with room for a game. Searches that may
+    /// not have one go on waiting for other agents.
     fn match_house(&self) {
         // With no agent's account made yet, a search for any of them gets the default one.
         let fallback = {
@@ -266,58 +334,47 @@ impl Arena {
         loop {
             let found = {
                 let state = lock(&self.state);
-                let agents = state.house.agents().to_vec();
-                state.queue.iter().find_map(|e| {
-                    if state.launching.contains(&e.user)
-                        || tried.contains(&e.user)
-                        || e.guest
-                        || e.request.opponents != Opponents::Agents
-                        || !e.request.players.contains(&2)
-                    {
-                        return None;
-                    }
-                    let rated = |a: &super::house::Agent| {
-                        let user = self.db.user(&a.user).ok().flatten()?;
-                        Some((a.clone(), user.rating.rating))
-                    };
-                    let candidates: Vec<(super::house::Agent, f64)> =
-                        agents.iter().filter_map(rated).collect();
-                    let pick = match &e.request.agent {
-                        Some(name) => candidates.into_iter().find(|(a, _)| a.name == *name),
-                        None => candidates.into_iter().min_by(|(_, x), (_, y)| {
-                            (x - e.rating).abs().total_cmp(&(y - e.rating).abs())
-                        }),
-                    };
-                    pick.map(|(agent, rating)| (e.clone(), agent, rating))
-                })
+                let waiting = state.queue.iter().find(|e| {
+                    !state.launching.contains(&e.user)
+                        && !tried.contains(&e.user)
+                        && e.request.opponents == Opponents::Agents
+                        && e.request.players.contains(&2)
+                });
+                waiting.map(|e| (e.clone(), self.answers(&state, e)))
             };
-            let Some((entry, agent, rating)) = found else {
+            let Some((entry, answers)) = found else {
                 return;
             };
             tried.push(entry.user.clone());
-            let Ok(reservation) = self.reserve(&entry.user, 1) else {
+            let kept = answers.into_iter().find_map(|agent| {
+                let seat = match agent.connected {
+                    true => {
+                        let seat = [(agent.user.clone(), entry.user.clone())];
+                        Kept::Bot(self.book_bots(&seat, 2).ok()?)
+                    }
+                    false => Kept::House(self.reserve(&entry.user, 1).ok()?),
+                };
+                Some((agent, seat))
+            });
+            let Some((agent, seat)) = kept else {
                 continue;
             };
             if !lock(&self.state).claim_house_match(&entry) {
                 continue;
             }
-            let house = Entry {
-                user: agent.user.clone(),
-                owner: agent.user.clone(),
-                agent: true,
-                guest: false,
-                rating,
-                request: entry.request.clone(),
-                since: now_ms(),
-                excluded: BTreeSet::new(),
-            };
-            let mut group = [entry.clone(), Arc::new(house)];
+            let user = agent.user.clone();
+            let mut group = [entry.clone(), Arc::new(agent)];
             group.shuffle(&mut rand::rng());
-            let started = self.start_match(&group, Some((&entry.user, &agent.user)));
-            lock(&self.state).finish_match(&[entry], started.as_deref().ok());
-            match started {
-                Ok(_) => reservation.keep(),
-                Err(e) => eprintln!("dominion: starting a game against {}: {e}", agent.name),
+            let house = matches!(seat, Kept::House(_)).then_some((&*entry.user, &*user));
+            let started = self.start_match(&group, house);
+            lock(&self.state).finish_match(std::slice::from_ref(&entry), started.as_deref().ok());
+            match (started, seat) {
+                (Ok(_), Kept::House(reservation)) => reservation.keep(),
+                (Ok(_), Kept::Bot(_)) => {}
+                (Err(e), _) => {
+                    let name = self.db.user_ref(&user).map(|u| u.name).unwrap_or_default();
+                    eprintln!("dominion: starting a game against {name}: {e}");
+                }
             }
         }
     }
@@ -355,7 +412,12 @@ impl Arena {
                 .map(|(_, agent)| group.iter().map(|e| e.user == agent).collect())
                 .unwrap_or_default(),
             owners: group.iter().map(|e| Some(e.user.clone())).collect(),
-            rated: group.iter().all(|e| e.request.rated && !e.guest),
+            remote_agents: match group.iter().any(|e| e.connected) {
+                true => group.iter().map(|e| e.connected).collect(),
+                false => vec![],
+            },
+            rated: group.iter().all(|e| e.request.rated && !e.guest)
+                && (1..group.len()).all(|i| group[..i].iter().all(|e| e.owner != group[i].owner)),
             watchable: true,
             timed: true,
             undo: dominion_protocol::lobby::UndoRule::Ask,

@@ -187,7 +187,7 @@ pub struct SignInParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindMatchParams {
-    /// House agent to play when searching for agents.
+    /// House agent or connected bot to play when searching for agents.
     pub agent: Option<String>,
     /// The selected house agent's runner strategy (default classic).
     pub strategy: Option<dominion_protocol::lobby::RunnerStrategy>,
@@ -1928,7 +1928,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Full server and lobby snapshot: online count, open tables, available house agent profiles and models, connected official dominion.games accounts, automatch queue status, and banned/allowed card lists."
+        description = "Full server and lobby snapshot: online count, open tables, available house agent profiles and models, players' connected bots, connected official dominion.games accounts, automatch queue status, and banned/allowed card lists."
     )]
     async fn lobby_state(
         &self,

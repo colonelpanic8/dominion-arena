@@ -421,7 +421,8 @@ waiting for snapshot recovery) or 500.
 | `POST /api/me/bots` | `{name}` | 201, `{bot, key}`: a bot and its API key, shown this once |
 | `POST /api/me/bots/{name}/key` | | a new key for the bot; the old one stops working |
 | `DELETE /api/me/bots/{name}` | | 204 |
-| `GET /api/lobby` | | `{version, you, online, searching, tables, table, queue, games, house, official?}`: the lobby as the asker sees it; `official` lists the dominion.games accounts the server keeps connected and their games |
+| `GET /api/bot/events[?games=N][&players=N][&about=text][&private=true]` | | with a bot's API key, server-sent events: `games` (`{games}`, the seats the bot holds in running games, with their tokens) on connect and whenever they change, and a last `closed` (`{reason}`: `replaced` or `revoked`) when the server ends it. While it is open others may play the bot ([docs/bots.md](docs/bots.md)) |
+| `GET /api/lobby` | | `{version, you, online, searching, tables, table, queue, games, house, bots?, official?}`: the lobby as the asker sees it; `bots` lists the players' bots connected now that the asker may play (`{user, offer, playing}`); `official` lists the dominion.games accounts the server keeps connected and their games |
 | `GET /api/lobby/events` | | server-sent `change` events with `{version, chat}`; while it is open the account counts as connected |
 | `POST /api/tables` | `{spec?, seats?, watch?}` | 201, the new table, hosted by the asker; with `watch` the host watches instead of sitting (the table must allow spectators), and `seats` are all its seats (default two open ones), so the server's agents may fill every one |
 | `GET /api/tables/{id}` | | the table: `{id, host, spec, seats, spectators?, hostReady?, game?, lastGame?}`; an agent seat's `by` names who seated it |
@@ -526,6 +527,14 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   who may seat the server's agents puts one in an open seat: it counts against their
   agent seats and limits, and leaves with them. A table goes with the last person at
   it, and tables don't outlive the server (their games do).
+- **Players' bots.** A bot that keeps `GET /api/bot/events` open with its API key is
+  offered as an opponent (`GET /api/lobby`'s `bots`): anyone signed in may seat it at a
+  table by name (`{"agent": name}`) or ask for it in a search of agents, which also finds
+  one by itself. It says how many games it plays at once, in how large a game, and
+  whether only its owner may play it; its games are timed, deal only cards on its Allowed
+  list, and take none of anyone's agent seats. It runs wherever its owner runs it and is
+  told its seats over the stream. [docs/bots.md](docs/bots.md) is the guide, with an
+  example bot.
 - **Automatch.** `POST /api/automatch` (or `find_match`) searches for a game: the player
   counts you accept, whether you want `humans`, `agents` (bots, and anyone connected over
   MCP) or `any`, and whether a rated game is welcome. Searches that fit each other are

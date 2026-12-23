@@ -440,6 +440,7 @@ fn the_tables_tab_offers_what_each_line_allows() {
         queue: None,
         games: vec![],
         house: Default::default(),
+        bots: vec![],
         official: vec![],
     };
     let games = [
@@ -630,6 +631,7 @@ fn a_running_official_game_is_listed_for_watching() {
         queue: None,
         games: vec![],
         house: Default::default(),
+        bots: vec![],
         official: vec![account("main", true), account("other", false)],
     };
     let lines = listing(&lobby, &[], &|_| false);
@@ -730,6 +732,7 @@ fn tables_sort_by_progress_vp_started_rating_players_and_status() {
         queue: None,
         games: vec![],
         house: Default::default(),
+        bots: vec![],
         official: vec![],
     };
     let games = [g_early, g_mid_buy, g_mid_extra, g_late];
@@ -1106,6 +1109,7 @@ fn versioned_model_names_carry_through_history_and_tables() {
             }],
             ..House::default()
         },
+        bots: vec![],
         official: vec![],
     };
     let listed = listing(&lobby, &[], &|_| false);
@@ -1145,6 +1149,7 @@ fn a_line_finds_what_the_models_say_of_its_game() {
         queue: None,
         games: vec![],
         house: Default::default(),
+        bots: vec![],
         official: vec![],
     };
     let arena = listing(&lobby, &[game("77", &["Ada", "Bob"], true, true)], &|_| {

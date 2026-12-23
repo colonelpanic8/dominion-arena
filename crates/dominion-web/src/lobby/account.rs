@@ -2,7 +2,7 @@
 //! password, the bots (accounts for agents, each with an API key shown once), and for
 //! admins, invite codes.
 
-use super::{Fieldset, LobbyFrame, OptionRow, Tab, UserName};
+use super::{Fieldset, LobbyFrame, OptionRow, Tab, UserName, use_lobby};
 use crate::account::use_account;
 use crate::api;
 use crate::app::Settings;
@@ -327,6 +327,8 @@ fn ChangePassword() -> Element {
     }
 }
 
+const BOT_GUIDE: &str = "https://github.com/colonelpanic8/dominion-arena/blob/master/docs/bots.md";
+
 /// What to tell an agent so it can play as the bot whose key this is.
 pub fn bot_line(origin: &str, key: &str) -> String {
     format!(
@@ -377,9 +379,16 @@ fn Bots(me: Me) -> Element {
         }));
     };
     let origin = platform::origin();
+    let ready = (use_lobby().lobby.read().as_ref())
+        .map(|l| l.bots.clone())
+        .unwrap_or_default();
     rsx! {
         Fieldset { title: "Bots ({me.bots.len()}/5)", class: "lb-bots",
             p { class: "lb-note", "A bot is an account of its own for an agent: it signs in with an API key, searches for games and sits at tables like anyone, and has its own rating." }
+            p { class: "lb-note",
+                "A program of yours can play as one too. While it is connected, others can pick it as an opponent. "
+                a { href: BOT_GUIDE, target: "_blank", rel: "noopener", "How to write one" }
+            }
             div { class: "lb-bots-list",
                 for bot in me.bots.iter().cloned() {
                     {
@@ -388,6 +397,12 @@ fn Bots(me: Me) -> Element {
                         rsx! {
                             div { key: "{bot.name}", class: "lb-bot", "data-bot": "{bot.name}",
                                 UserName { user: bot.clone(), link: true }
+                                if let Some(r) = ready.iter().find(|r| r.user.name == bot.name) {
+                                    span { class: "lb-person-away", "data-connected": "1",
+                                        "connected, playing {r.playing} of {r.offer.games}"
+                                        if r.offer.private { ", only for you" }
+                                    }
+                                }
                                 button {
                                     class: "lb-oval",
                                     "data-action": "new-key",
