@@ -6,11 +6,12 @@ use super::{Error, Login, Result, User};
 use crate::hub::lock;
 use crate::rating::Rating;
 use dominion_protocol::lobby::{GameRecord, Ranked, Source, UserKind, UserRef, Venue};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+use dominion_protocol::transcript::UsageLedger;
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, params};
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(super) const FILE: &str = "dominion.sqlite";
 
@@ -360,9 +361,61 @@ pub(super) struct Tally<'a> {
     pub rating: Option<Rating>,
 }
 
+/// How long to wait for another program that holds the file.
+const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+/// The most read connections kept open between reads.
+const IDLE_READERS: usize = 8;
+
+/// Read-only connections to the file. In WAL mode they never wait for a writer, which
+/// holds `Db::conn` until its commit is on the disk.
+struct Readers {
+    path: PathBuf,
+    idle: Mutex<Vec<Connection>>,
+}
+
+/// A connection to read with: one of `Readers`, or in memory the only one there is.
+enum Reader<'a> {
+    Own(Option<Connection>, &'a Readers),
+    Shared(MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Reader::Own(conn, _) => conn.as_ref().expect("held until dropped"),
+            Reader::Shared(conn) => conn,
+        }
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Reader::Own(conn, readers) = self {
+            let mut idle = lock(&readers.idle);
+            if idle.len() < IDLE_READERS {
+                idle.extend(conn.take());
+            }
+        }
+    }
+}
+
+/// What games' transcripts say was used, by game: its rows lie far apart in a large table.
+#[derive(Default)]
+struct Ledgers {
+    kept: HashMap<String, Arc<UsageLedger>>,
+    /// How often each game gained usage, so that a read begun before isn't kept after.
+    gained: HashMap<String, u64>,
+}
+
 pub(super) struct Db {
     has_usage: AtomicBool,
+    /// The one connection that writes.
     conn: Mutex<Connection>,
+    /// None in memory.
+    readers: Option<Readers>,
+    ledgers: Mutex<Ledgers>,
     /// Accounts as others see them, by id: cleared whenever an account changes.
     refs: Mutex<HashMap<String, Option<UserRef>>>,
 }
@@ -452,7 +505,7 @@ impl Db {
         };
         conn.pragma_update(None, "foreign_keys", true)?;
         // Someone looking into the file with another program holds it only briefly.
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY)?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::series::SCHEMA)?;
         if !conn
@@ -478,8 +531,32 @@ impl Db {
         Ok(Db {
             has_usage: AtomicBool::new(has_usage),
             conn: Mutex::new(conn),
+            readers: dir.map(|dir| Readers {
+                path: dir.join(FILE),
+                idle: Mutex::default(),
+            }),
+            ledgers: Mutex::default(),
             refs: Mutex::default(),
         })
+    }
+
+    /// A connection that sees every change committed so far. Drop it before locking `conn`,
+    /// which it holds in memory.
+    fn reader(&self) -> Result<Reader<'_>> {
+        let Some(readers) = &self.readers else {
+            return Ok(Reader::Shared(lock(&self.conn)));
+        };
+        let idle = lock(&readers.idle).pop();
+        let conn = match idle {
+            Some(conn) => conn,
+            None => {
+                let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+                let conn = Connection::open_with_flags(&readers.path, flags)?;
+                conn.busy_timeout(BUSY)?;
+                conn
+            }
+        };
+        Ok(Reader::Own(Some(conn), readers))
     }
 
     /// Adds `activity` to `game`'s transcript in order, all of it or none; an entry
@@ -514,6 +591,9 @@ impl Db {
         tx.commit()?;
         if added_usage {
             self.has_usage.store(true, Ordering::Release);
+            let mut ledgers = lock(&self.ledgers);
+            ledgers.kept.remove(game);
+            *ledgers.gained.entry(game.to_string()).or_default() += 1;
         }
         Ok(late)
     }
@@ -522,16 +602,37 @@ impl Db {
         self.has_usage.load(Ordering::Acquire)
     }
 
-    /// The partial indexes visit only entries carrying usage, including backfilled rows,
-    /// or a batch's outcome.
     pub fn game_usage(
         &self,
         game: &str,
         prices: &crate::usage::Prices,
     ) -> Result<Vec<dominion_protocol::transcript::SeatUsage>> {
-        use dominion_protocol::transcript::{TranscriptInput, UsageLedger};
+        let ledger = self.ledger(game)?;
+        Ok(ledger.summaries_with(|s| prices.breakdown(s)))
+    }
+
+    fn ledger(&self, game: &str) -> Result<Arc<UsageLedger>> {
+        let gained = {
+            let ledgers = lock(&self.ledgers);
+            if let Some(kept) = ledgers.kept.get(game) {
+                return Ok(kept.clone());
+            }
+            ledgers.gained.get(game).copied()
+        };
+        let ledger = Arc::new(self.read_ledger(game)?);
+        let mut ledgers = lock(&self.ledgers);
+        if ledgers.gained.get(game).copied() == gained {
+            ledgers.kept.insert(game.to_string(), ledger.clone());
+        }
+        Ok(ledger)
+    }
+
+    /// The partial indexes visit only entries carrying usage, including backfilled rows,
+    /// or a batch's outcome.
+    fn read_ledger(&self, game: &str) -> Result<UsageLedger> {
+        use dominion_protocol::transcript::TranscriptInput;
         let entries = {
-            let conn = lock(&self.conn);
+            let conn = self.reader()?;
             let mut entries = vec![];
             for field in ["usage", "batch"] {
                 let mut query = conn.prepare_cached(&format!(
@@ -555,7 +656,7 @@ impl Db {
                 _ => ledger.add(seat, &entry.attempt, entry.kind, entry.offset, entry.usage),
             }
         }
-        Ok(ledger.summaries_with(|s| prices.breakdown(s)))
+        Ok(ledger)
     }
 
     /// A page of `game`'s transcript after `after`; with `notes`, only the entries its
@@ -567,7 +668,7 @@ impl Db {
         notes: bool,
     ) -> Result<dominion_protocol::transcript::TranscriptPage> {
         use dominion_protocol::transcript::{TranscriptEntry, TranscriptKind, TranscriptPage};
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let high_water: Option<u64> = if notes {
             conn.prepare_cached("SELECT MAX(sequence) FROM agent_transcript WHERE game=?1")?
                 .query_row([game], |row| row.get(0))?
@@ -629,11 +730,12 @@ impl Db {
     }
 
     pub fn user(&self, id: &str) -> Result<Option<User>> {
-        Ok(user(&lock(&self.conn), id)?)
+        let conn = self.reader()?;
+        Ok(user(&conn, id)?)
     }
 
     pub fn user_by_name(&self, name: &str) -> Result<Option<User>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let sql = format!("SELECT {USER} FROM users WHERE name_key = ?1");
         let mut query = conn.prepare_cached(&sql)?;
         let key = name.trim().to_lowercase();
@@ -647,7 +749,7 @@ impl Db {
         if let Some(known) = refs.get(id) {
             return known.clone();
         }
-        let conn = lock(&self.conn);
+        let conn = self.reader().ok()?;
         let found = user(&conn, id).ok().flatten().map(|u| {
             let owner = u.owner().and_then(|o| user(&conn, o).ok().flatten());
             UserRef {
@@ -684,7 +786,7 @@ impl Db {
 
     /// The picture of the account called `name`, and its media type.
     pub fn avatar_of(&self, name: &str) -> Result<Option<(String, Vec<u8>)>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let mut query = conn.prepare_cached(
             "SELECT a.type, a.image FROM avatars a JOIN users u ON u.id = a.user \
              WHERE u.name_key = ?1",
@@ -696,7 +798,7 @@ impl Db {
     }
 
     pub fn bots_of(&self, owner: &str) -> Result<Vec<User>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let sql = format!("SELECT {USER} FROM users WHERE owner = ?1 ORDER BY id");
         let mut query = conn.prepare_cached(&sql)?;
         let rows = query.query_map([row_of(owner)], read_user)?;
@@ -732,7 +834,7 @@ impl Db {
 
     /// Every pinned house agent's account name and model.
     pub fn all_house_models(&self) -> Result<Vec<(String, HouseModelPin)>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let mut stmt = conn.prepare(
             "SELECT u.name, h.program, h.model, h.effort \
              FROM house_models h JOIN users u ON u.id = h.user",
@@ -757,7 +859,7 @@ impl Db {
     pub fn unpinned_agent_models(&self) -> Result<Vec<(String, String)>> {
         use dominion_protocol::transcript::UsageRole;
         let seats: Vec<(String, String, u8)> = {
-            let conn = lock(&self.conn);
+            let conn = self.reader()?;
             let mut query = conn.prepare(
                 "SELECT DISTINCT u.name, t.game, t.seat FROM users u \
                  JOIN game_players p ON p.user = u.id \
@@ -912,7 +1014,7 @@ impl Db {
 
     /// The bot whose API key hashes to `key`.
     pub fn bot_by_key(&self, key: &str) -> Result<Option<String>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let mut query = conn.prepare_cached("SELECT id FROM users WHERE api_key = ?1")?;
         let row = query
             .query_row([key], |row| row.get::<_, i64>(0))
@@ -938,7 +1040,7 @@ impl Db {
 
     /// Every invite code, newest first.
     pub fn invites(&self) -> Result<Vec<InviteRow>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let mut query = conn.prepare_cached(
             "SELECT code, creator, created, expires, uses, note FROM invites \
              ORDER BY created DESC, code",
@@ -984,24 +1086,27 @@ impl Db {
     /// The account of the session whose token hashes to `token`, and whether it is a
     /// bot's. Notes that the session was used, to the day.
     pub fn session(&self, token: &str, now: u64) -> Result<Option<(String, UserKind)>> {
-        let conn = lock(&self.conn);
-        let mut query = conn.prepare_cached(
-            "SELECT users.id, users.kind, sessions.seen FROM sessions \
-             JOIN users ON users.id = sessions.user WHERE sessions.token = ?1",
-        )?;
-        let read = |row: &Row<'_>| {
-            let (id, kind, seen): (i64, String, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
-            Ok((id, kind, seen))
+        let found = {
+            let conn = self.reader()?;
+            let mut query = conn.prepare_cached(
+                "SELECT users.id, users.kind, sessions.seen FROM sessions \
+                 JOIN users ON users.id = sessions.user WHERE sessions.token = ?1",
+            )?;
+            let read = |row: &Row<'_>| {
+                let (id, kind, seen): (i64, String, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                Ok((id, kind, seen))
+            };
+            query.query_row([token], read).optional()?
         };
-        let Some((id, kind, seen)) = query.query_row([token], read).optional()? else {
+        let Some((id, kind, seen)) = found else {
             return Ok(None);
         };
         if now.saturating_sub(seen as u64) >= super::accounts::SESSION_DAYS * 86_400 {
-            conn.execute("DELETE FROM sessions WHERE token = ?1", [token])?;
+            lock(&self.conn).execute("DELETE FROM sessions WHERE token = ?1", [token])?;
             return Ok(None);
         }
         if now.saturating_sub(seen as u64) >= 86_400 {
-            conn.execute(
+            lock(&self.conn).execute(
                 "UPDATE sessions SET seen = ?2 WHERE token = ?1",
                 params![token, now as i64],
             )?;
@@ -1058,12 +1163,14 @@ impl Db {
         Ok(out)
     }
 
-    /// Runs `read`, which changes nothing.
+    /// Runs `read`, which changes nothing, on the database as it is at one moment.
     pub(super) fn read<T>(
         &self,
         read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T> {
-        Ok(read(&lock(&self.conn))?)
+        let conn = self.reader()?;
+        let tx = conn.unchecked_transaction()?;
+        Ok(read(&tx)?)
     }
 
     /// Allocates a lobby identity that will never be reused after restart.
@@ -1084,7 +1191,7 @@ impl Db {
 
     /// The number of the last game recorded.
     pub fn last_game_number(&self) -> Result<u64> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let last: Option<i64> =
             conn.query_row("SELECT MAX(number) FROM games", [], |r| r.get(0))?;
         Ok(last.unwrap_or(0) as u64)
@@ -1099,7 +1206,7 @@ impl Db {
         cursor: &super::history::Cursor,
         limit: usize,
     ) -> Result<Vec<GameRecord>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let before = cursor.before.min(i64::MAX as u64) as i64;
         let limit = limit.min(i64::MAX as usize) as i64;
         let venue = venue_name(venue);
@@ -1123,7 +1230,7 @@ impl Db {
 
     /// How many games played at `venue` account `user` played.
     pub fn count_games(&self, venue: Venue, user: &str) -> Result<u32> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         Ok(conn.query_row(
             "SELECT COUNT(*) FROM game_players JOIN games ON games.id = game_players.game \
              WHERE game_players.user = ?1 AND games.venue = ?2",
@@ -1140,7 +1247,7 @@ impl Db {
         offset: u32,
         excluded: &[String],
     ) -> Result<Vec<User>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let only = match only {
             None => "",
             Some(Ranked::People) => " AND kind <> 'bot'",
@@ -1416,7 +1523,7 @@ impl Db {
 
     pub(super) fn add_flows(&self, games: &mut [dominion_protocol::lobby::PastGame]) -> Result<()> {
         let rows = {
-            let conn = lock(&self.conn);
+            let conn = self.reader()?;
             let mut query =
                 conn.prepare_cached("SELECT stats FROM game_stats WHERE game=?1 AND version=?2")?;
             games
@@ -1447,7 +1554,7 @@ impl Db {
         version: i32,
     ) -> Result<HashMap<String, crate::stats::GameActivity>> {
         let raw: Vec<(String, String)> = {
-            let conn = lock(&self.conn);
+            let conn = self.reader()?;
             let mut query = conn.prepare_cached(
                 "SELECT game, stats FROM game_stats WHERE version = ?1 AND stats != ''",
             )?;
@@ -1467,7 +1574,7 @@ impl Db {
 
     /// Arena game ids whose cached `game_stats` row is absent, a legacy skip, or older than `version`.
     pub fn arena_games_needing_stats(&self, version: i32) -> Result<Vec<String>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let mut query = conn.prepare_cached(
             "SELECT g.id FROM games g \
              LEFT JOIN game_stats s ON s.game = g.id \
@@ -1480,7 +1587,7 @@ impl Db {
 
     /// Every account in the database.
     pub fn all_users(&self) -> Result<Vec<User>> {
-        let conn = lock(&self.conn);
+        let conn = self.reader()?;
         let mut query = conn.prepare_cached(&format!("SELECT {USER} FROM users"))?;
         let rows = query.query_map([], read_user)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1523,6 +1630,71 @@ mod transcript_tests {
         assert!(!rest.more);
         assert_eq!(rest.entries[0].activity.offset, 201);
         assert!(db.transcript("g2", 0, false).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn reads_go_on_while_a_write_is_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(Some(dir.path())).unwrap();
+        db.add_user("Ada", &Login::House, 1).unwrap();
+        let writing = lock(&db.conn);
+        std::thread::scope(|scope| {
+            let (done, read) = std::sync::mpsc::channel();
+            let db = &db;
+            scope.spawn(move || {
+                let known = db.user_by_name("ada").unwrap().is_some();
+                let games = db.games(Venue::Arena, None, &u64::MAX.into(), 30).unwrap();
+                let usage = db.game_usage("g1", &Default::default()).unwrap();
+                done.send((known, games.len(), usage.len())).unwrap();
+            });
+            let read = read.recv_timeout(std::time::Duration::from_secs(10));
+            drop(writing);
+            assert_eq!(read, Ok((true, 0, 0)));
+        });
+    }
+
+    #[test]
+    fn kept_usage_gives_way_to_what_a_game_gains() {
+        use dominion_protocol::transcript::{TokenUsage, Usage};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(Some(dir.path())).unwrap();
+        let output = |game: &str| -> u64 {
+            let rows = db.game_usage(game, &Default::default()).unwrap();
+            rows.iter().map(|r| r.totals.output).sum()
+        };
+        assert_eq!(output("g1"), 0);
+        for offset in 1..=2 {
+            let entry = TranscriptInput {
+                usage: Usage {
+                    samples: vec![TokenUsage {
+                        model: "m".into(),
+                        speed: dominion_protocol::lobby::InferenceSpeed::Standard,
+                        turn: Some(1),
+                        player: Some(0),
+                        uncached: 0,
+                        cached: 0,
+                        written: 0,
+                        output: 5,
+                        reasoning: 0,
+                        estimated_micros: None,
+                    }],
+                    ..Default::default()
+                },
+                evaluation: None,
+                batch: None,
+                attempt: "attempt".into(),
+                offset,
+                time: offset,
+                kind: TranscriptKind::Status,
+                block: String::new(),
+                append: false,
+                text: String::new(),
+            };
+            db.append_transcript("g1", 0, "Agent", &[entry]).unwrap();
+            assert_eq!(output("g1"), 5 * offset);
+            assert_eq!(output("g1"), 5 * offset);
+        }
+        assert_eq!(output("g2"), 0);
     }
 
     #[test]

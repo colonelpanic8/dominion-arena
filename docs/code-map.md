@@ -120,7 +120,9 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           is in mod.rs
     mod.rs                `Arena`: state, the lobby snapshot, the sweep that runs every 5 s
     db.rs                 the SQLite database of accounts, sessions and records: the only
-                          place they are kept (`state` in mod.rs holds what is live)
+                          place they are kept (`state` in mod.rs holds what is live).
+                          One connection writes; reads use `Db::reader`, which never
+                          waits for a commit to sync
     accounts.rs           accounts, passwords, sessions, bots and their API keys
     invites.rs            the `admins`' invite codes, each registering accounts even where
                           registration is closed
