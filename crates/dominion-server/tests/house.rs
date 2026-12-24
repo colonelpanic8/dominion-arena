@@ -1253,3 +1253,135 @@ fn a_rated_agent_game_takes_the_arcana_preview_preset() {
         arena.hub.retire(&game).ok();
     }
 }
+
+#[test]
+fn an_agent_is_never_dealt_the_cards_it_does_not_play() {
+    use dominion_engine::{Card, Set};
+    use dominion_protocol::lobby::{AgentCards, MatchRequest, Opponents};
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let settings = Settings {
+            admins: vec!["Ada".into()],
+            agent_seats_per_day: 0,
+            agent_excluded_cards: [("tgg search".into(), vec!["Arcana".into()])].into(),
+            agent_cards_file: Some(dir.path().join("agent-cards.toml")),
+            ..Settings::default()
+        };
+        Arena::open(Arc::default(), settings).unwrap()
+    };
+    let arena = open();
+    let _told = runner(&arena, &["TGG Search", "Opus"]);
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let excluded = |arena: &Arena, name: &str| {
+        let agents = arena.lobby(None).house.agents;
+        let agent = agents.into_iter().find(|a| a.user.name == name).unwrap();
+        agent.excluded
+    };
+    assert_eq!(excluded(&arena, "TGG Search"), ["Arcana"]);
+
+    // Half of what these sets have is Arcana's, so it would be dealt if it could.
+    let sets = ["Arcana", "Base"].map(String::from).to_vec();
+    let no_arcana = |game: &str| {
+        let config = arena.hub.configuration(game).unwrap();
+        assert!(config.excluded.iter().all(|c| c.set() == Set::Arcana));
+        assert!(config.excluded.contains(&Card::Potter));
+        let mut cards = config.kingdom.iter().chain(&config.landscapes);
+        assert!(cards.all(|c| c.set() != Set::Arcana), "{config:?}");
+    };
+    let with = |spec: TableSpec| NewTable {
+        spec: TableSpec {
+            respect_banned: false,
+            ..spec
+        },
+        ..with_agent("TGG Search")
+    };
+    let start = |spec: TableSpec| {
+        let table = arena.new_table(&bo, &with(spec)).unwrap();
+        arena.ready(&bo, &table.id, true).map(|t| t.game.unwrap())
+    };
+    let direct = |given: serde_json::Value| {
+        let mut req = serde_json::json!({"players": 2, "agents": ["TGG Search", "Opus"]});
+        req.as_object_mut()
+            .unwrap()
+            .extend(given.as_object().unwrap().clone());
+        let req = serde_json::from_value(req).unwrap();
+        arena.create_game(Some(&bo), &req).map(|g| g.game_id)
+    };
+    for _ in 0..5 {
+        let game = start(TableSpec {
+            sets: sets.clone(),
+            ..TableSpec::default()
+        });
+        let game = game.unwrap();
+        no_arcana(&game);
+        end(&arena, &game);
+        no_arcana(&direct(serde_json::json!({ "sets": sets })).unwrap());
+    }
+    let search = MatchRequest {
+        opponents: Opponents::Agents,
+        agent: Some("TGG Search".into()),
+        ..MatchRequest::default()
+    };
+    let game = arena.search(&bo, &search).unwrap().game_id.unwrap();
+    no_arcana(&game);
+    end(&arena, &game);
+
+    let refused = |started: Result<String, Error>, why: &str| match started {
+        Err(Error::Conflict(e)) => assert!(e.contains(why), "{e}"),
+        other => panic!("{other:?}"),
+    };
+    refused(
+        start(TableSpec {
+            kingdom: vec!["Potter".into()],
+            ..TableSpec::default()
+        }),
+        "TGG Search doesn't play Potter",
+    );
+    refused(
+        start(TableSpec {
+            sets: vec!["Arcana".into()],
+            ..TableSpec::default()
+        }),
+        "fewer than 10",
+    );
+    refused(
+        direct(serde_json::json!({"kingdom": ["Potter"]})),
+        "TGG Search doesn't play Potter",
+    );
+    refused(
+        direct(serde_json::json!({"sets": ["Arcana"]})),
+        "fewer than 10",
+    );
+    refused(
+        direct(serde_json::json!({"featured": {"preset": "Arcana Preview"}})),
+        "none of the cards the kingdom features",
+    );
+
+    let change = |agent: &str, cards: &[&str]| AgentCards {
+        agent: agent.into(),
+        excluded: cards.iter().map(|c| c.to_string()).collect(),
+    };
+    assert!(matches!(
+        arena.set_agent_cards(&bo, &change("Opus", &["Witch"])),
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        arena.set_agent_cards(&ada, &change("Bo", &["Witch"])),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        arena.set_agent_cards(&ada, &change("Opus", &["Copper"])),
+        Err(Error::BadRequest(_))
+    ));
+    let kept = arena.set_agent_cards(&ada, &change("opus", &["witch", "base", "Witch"]));
+    assert_eq!(kept.unwrap(), change("Opus", &["Witch", "Base"]));
+    drop(arena);
+    let arena = open();
+    let _told = runner(&arena, &["TGG Search", "Opus"]);
+    assert_eq!(excluded(&arena, "Opus"), ["Witch", "Base"]);
+    assert_eq!(excluded(&arena, "TGG Search"), ["Arcana"]);
+    let ada = register(&arena, "Ada");
+    let all = arena.set_agent_cards(&ada, &change("TGG Search", &[]));
+    assert!(all.unwrap().excluded.is_empty());
+    assert!(excluded(&arena, "TGG Search").is_empty());
+}

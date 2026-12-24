@@ -12,10 +12,12 @@
 //! list games or give a seat's view with its meta is called with `state` locked.
 
 mod accounts;
+mod agent_cards;
 mod assessments;
 mod bots;
 mod chat;
 mod db;
+mod files;
 pub mod history;
 mod house;
 mod invites;
@@ -91,11 +93,17 @@ pub struct Settings {
     pub registration: bool,
     /// People can play without an account.
     pub guests: bool,
-    /// Registered accounts that manage invites and leaderboard visibility. While there are any,
+    /// Registered accounts that manage invites, leaderboard visibility and the cards the
+    /// server's agents play. While there are any,
     /// an invite code lets someone register without `registration`.
     pub admins: Vec<String>,
     pub leaderboard_file: Option<std::path::PathBuf>,
     pub leaderboard_hidden: Vec<String>,
+    /// Where the cards the server's agents don't play are kept once an admin changes them.
+    pub agent_cards_file: Option<std::path::PathBuf>,
+    /// The cards and sets each of the server's agents doesn't play, by its name, until
+    /// `agent_cards_file` exists.
+    pub agent_excluded_cards: std::collections::BTreeMap<String, Vec<String>>,
     /// The Banned cards list of anyone who hasn't set their own.
     pub banned_cards: Vec<String>,
     pub timing: Timing,
@@ -147,6 +155,8 @@ impl Default for Settings {
             admins: vec![],
             leaderboard_file: None,
             leaderboard_hidden: vec![],
+            agent_cards_file: None,
+            agent_excluded_cards: Default::default(),
             banned_cards: vec![],
             timing: Timing::default(),
             max_games: crate::hub::DEFAULT_MAX_GAMES,
@@ -339,6 +349,8 @@ pub struct Arena {
     /// What agents from before models were recorded played ([`Db::unpinned_agent_models`]).
     unpinned: OnceLock<HashMap<String, dominion_protocol::lobby::AgentSetup>>,
     leaderboard: Mutex<records::Visibility>,
+    /// Locked last, for a moment.
+    agent_cards: Mutex<agent_cards::Excluded>,
     settings: Settings,
     state: Mutex<State>,
     /// Bumped whenever what `Arena::lobby` returns may have changed.
@@ -442,6 +454,7 @@ impl Arena {
             official_ratings: OnceLock::new(),
             unpinned: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
+            agent_cards: Mutex::new(agent_cards::Excluded::load(&settings)?),
             settings,
             state: Mutex::default(),
             lobby: watch::channel(0).0,

@@ -981,3 +981,41 @@ fn an_opening_is_exactly_the_starting_cards() {
         assert!(matches!(build(config), Err(SetupError::Opening(_))));
     }
 }
+
+#[test]
+fn nothing_adds_an_excluded_card_at_random() {
+    use Card::*;
+    let excluded: Vec<Card> = Card::ALL
+        .iter()
+        .copied()
+        .filter(|c| c.set() != Set::Base && c.set() != Set::RisingSun)
+        .collect();
+    let allowed = |c: Card| !excluded.contains(&c.def().pile.unwrap_or(c));
+    let added = |g: &Game, configured: &[Card]| -> Vec<Card> {
+        (g.piles.iter().map(|p| p.card))
+            .filter(|c| c.def().kingdom && !configured.contains(c))
+            .collect()
+    };
+    let start = |kingdom: &[Card], landscapes: &[Card], seed| {
+        setup_with(GameConfig {
+            excluded: excluded.clone(),
+            seed,
+            ..config(kingdom, landscapes, &[])
+        })
+    };
+    for seed in 0..20 {
+        let kingdom = [BlackMarket, YoungWitch, Riverboat];
+        let g = start(&kingdom, &[ApproachingArmy, WayOfTheMouse], seed);
+        assert!(black_market(&g).into_iter().all(allowed));
+        let cards = added(&g, &kingdom);
+        assert!(cards.len() >= 4 && cards.into_iter().all(allowed));
+
+        let mut g = start(&[TeaHouse], &[DivineWind], seed);
+        g.prophecy = Some((DivineWind, 1));
+        hand(&mut g, P0, &[TeaHouse]);
+        g.start();
+        play(&mut g, TeaHouse);
+        let cards = added(&g, &[TeaHouse]);
+        assert!(cards.len() >= 10 && cards.into_iter().all(allowed));
+    }
+}

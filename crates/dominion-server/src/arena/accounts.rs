@@ -37,7 +37,7 @@ fn sha256(text: &str) -> String {
 }
 
 /// What a card list may name: a Kingdom pile or a landscape.
-fn listable(card: &Card) -> bool {
+pub(super) fn listable(card: &Card) -> bool {
     card.def().kingdom || card.kind().is_landscape()
 }
 
@@ -463,14 +463,14 @@ impl Arena {
     }
 
     /// What a random deal leaves out for `user`: their Banned list (else the server's),
-    /// and every Kingdom pile and landscape their Allowed list doesn't name.
+    /// and every Kingdom pile and landscape they can't play.
     pub(super) fn excluded(&self, user: &User) -> BTreeSet<String> {
         let banned = user.banned_cards.as_ref();
         let mut out: BTreeSet<String> = (banned.unwrap_or(&self.settings.banned_cards))
             .iter()
             .cloned()
             .collect();
-        out.extend(unlisted(user));
+        out.extend(self.unplayable(user));
         out
     }
 

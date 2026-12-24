@@ -520,7 +520,7 @@ impl SetRules for Rules {
                         .copied()
                         .filter(|c| c.kind() == Kind::Prophecy)
                         .collect();
-                    let card = g.chance_pick(Site::Prophecy, &all);
+                    let card = g.chance_pick(Site::Prophecy, &setup::preferred(g, all));
                     g.landscapes.push(card);
                     card
                 })
@@ -599,7 +599,7 @@ fn gain_where(
 /// Kingdom cards not used in this game that a random kingdom can have.
 fn unused_kingdom_cards(g: &Game) -> Vec<Card> {
     Card::kingdom_cards()
-        .filter(|&c| !c.def().removed && setup::unused(g, c))
+        .filter(|&c| !c.def().removed && !setup::excluded(g, c) && setup::unused(g, c))
         .collect()
 }
 

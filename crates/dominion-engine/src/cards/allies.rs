@@ -574,6 +574,7 @@ fn add_random_ally(g: &mut Game) {
     let all: Vec<Card> = Card::in_set(Set::Allies)
         .filter(|c| c.kind() == Kind::Ally)
         .collect();
+    let all = setup::preferred(g, all);
     let ally = g.chance_pick(crate::chance::Site::Ally, &all);
     g.landscapes.push(ally);
 }

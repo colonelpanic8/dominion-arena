@@ -26,6 +26,7 @@ use super::{Arena, Error, Ident, Result, bad, conflict};
 use crate::house::CoachJob;
 use crate::hub::{ClockState, Meta, NewGame, lock, now_ms, token};
 use crate::runner::Program;
+use dominion_engine::Card;
 use dominion_protocol::lobby::{LaunchOptions, RatingInfo, Source, UndoRule};
 use dominion_protocol::series::{
     COACHES_PREFIX, Coaching, Contestant, NewContestant, NewSeries, Response, SeriesBoard,
@@ -35,7 +36,7 @@ use dominion_protocol::series::{
 use dominion_protocol::transcript::{TranscriptInput, TranscriptPage};
 use rand::Rng;
 use state::{Account, Board, Contender, Outcome, Series, Side, other};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use store::{Kept, SeriesFilter, Standing};
 
 /// Which version of the coaches' instructions series are played with.
@@ -171,7 +172,7 @@ impl Arena {
             return Err(super::house::no_agents());
         }
         settings.check().map_err(Error::BadRequest)?;
-        let sample = board::deal(settings, 0).map_err(Error::BadRequest)?;
+        let sample = board::deal(settings, &[], 0).map_err(Error::BadRequest)?;
         if sample.kingdom.len() < dominion_engine::KINGDOM_PILES {
             return bad("these sets have fewer than 10 Kingdom piles");
         }
@@ -222,8 +223,22 @@ impl Arena {
                 side.seat_name = format!("{}{suffix}", name.trim_end());
             }
         }
+        let excluded = self.series_excluded(&sides);
+        let sample = board::deal(settings, &excluded, 0).map_err(Error::BadRequest)?;
+        if sample.kingdom.len() < dominion_engine::KINGDOM_PILES {
+            return conflict("the players play fewer than 10 of these sets' Kingdom piles");
+        }
         self.check_series_allowance(&who.user, games)?;
         Ok(sides)
+    }
+
+    /// The cards one of `sides`' players doesn't play.
+    fn series_excluded(&self, sides: &[Contender]) -> Vec<Card> {
+        let cards: BTreeSet<Card> = (sides.iter())
+            .filter_map(|s| self.user(&s.player.user).ok())
+            .flat_map(|user| self.agent_excluded_cards(&user))
+            .collect();
+        cards.into_iter().collect()
     }
 
     /// The server's agent `name`, to play with `options` or, without any, to coach.
@@ -395,12 +410,13 @@ impl Arena {
             let warned = series.turns[side].warned;
             if series.out_of_time(side, now) {
                 let settings = series.settings.clone();
+                let excluded = self.series_excluded(&series.sides);
                 let stage = series.stage;
                 let slots = &mut series.round_mut().slots;
                 if stage == SeriesStage::Pick {
                     let slot = &mut slots[side];
                     slot.board = slot.draft.clone().and_then(|pick| {
-                        let config = board::check(&pick, &settings, slot.seed).ok()?;
+                        let config = board::check(&pick, &settings, &excluded, slot.seed).ok()?;
                         Some(Board {
                             config,
                             dealt: false,
@@ -425,10 +441,12 @@ impl Arena {
         entry.waiting = None;
         if series.stage == SeriesStage::Pick {
             let settings = series.settings.clone();
+            let excluded = self.series_excluded(&series.sides);
             for slot in &mut series.round_mut().slots {
                 if slot.board.is_none() {
                     slot.board = Some(Board {
-                        config: board::deal(&settings, slot.seed).map_err(Error::Conflict)?,
+                        config: board::deal(&settings, &excluded, slot.seed)
+                            .map_err(Error::Conflict)?,
                         dealt: true,
                         brief: None,
                         reason: None,

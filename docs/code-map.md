@@ -127,6 +127,7 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
     invites.rs            the `admins`' invite codes, each registering accounts even where
                           registration is closed
     tables.rs matching.rs lobby tables; the automatch queue
+    agent_cards.rs        the cards the server's agents don't play
     chat.rs records.rs    chat channels; finished games' records, ratings, leaderboard;
                           `ArenaRecords`, the history's source of Arena's own games; what
                           played each seat, kept in its record (an agent's `AgentRun` as

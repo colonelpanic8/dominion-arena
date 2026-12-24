@@ -12,7 +12,7 @@ use crate::house::{CoachJob, Job, Offer, ToRunner};
 use crate::hub::{lock, now_ms};
 use crate::runner::Program;
 use dominion_protocol::lobby::{self, AgentSetup, HouseAgent, HouseChoice, HouseModel, UserKind};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -381,7 +381,19 @@ impl Arena {
                 },
             ));
         }
-        let config = crate::hub::config(&req)?;
+        let mut unplayable: BTreeSet<String> = BTreeSet::new();
+        for agent in agents.iter().flatten() {
+            unplayable.extend(self.unplayable(&self.user(&agent.user)?));
+        }
+        let banned: Vec<String> = unplayable.into_iter().collect();
+        let mut config = crate::hub::config_without(&req, &banned)?;
+        if req.kingdom.is_empty()
+            && !banned.is_empty()
+            && config.kingdom.len() < dominion_engine::KINGDOM_PILES
+        {
+            return conflict("the agents play fewer than 10 of these sets' Kingdom piles");
+        }
+        self.hold_to_players(agents.iter().flatten().map(|a| &*a.user), &mut config)?;
         let names = crate::hub::names(&req)?;
         let owners: Vec<_> = agents
             .iter()
@@ -441,6 +453,9 @@ impl Arena {
                 Error::BadRequest(format!("the server's agent {agent:?} is unavailable"))
             })?
         };
+        if let Some(mut config) = self.hub.configuration(id) {
+            self.hold_to_players([&*found.user], &mut config)?;
+        }
         let reservation = self.reserve_for(&who.user, 1, Some(id))?;
         (self.hub).attach_model(id, seat, &who.user, (found.user, found.name), options)?;
         reservation.keep();
@@ -757,6 +772,23 @@ impl Arena {
         }
     }
 
+    /// The name of the server's agent `name`: one it offers now, or has offered.
+    pub(super) fn house_agent_name(&self, name: &str) -> Result<String> {
+        let offered = lock(&self.state)
+            .house
+            .offer_named(name)
+            .map(|o| o.name.clone());
+        if let Some(name) = offered {
+            return Ok(name);
+        }
+        match self.db.user_by_name(name.trim())? {
+            Some(user) if matches!(user.login, Login::House) => Ok(user.name),
+            _ => Err(Error::NotFound(format!(
+                "the server has no agent called {name}"
+            ))),
+        }
+    }
+
     /// Resolve names and bot ownership on startup and before admitting games
     /// with agents. A rewind in the hub can then check capacity without a callback.
     pub(super) fn refresh_agent_limits(&self) -> Result<()> {
@@ -891,6 +923,7 @@ impl Arena {
                         user: self.db.user_ref(&a.user)?,
                         about: a.about.clone(),
                         playing: jobs.iter().filter(|j| j.agent == a.name).count() as u32,
+                        excluded: self.agent_excluded(&a.name),
                     })
                 })
                 .collect(),
