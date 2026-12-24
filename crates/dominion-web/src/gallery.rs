@@ -1,4 +1,4 @@
-//! Every card-shaped object, drawn by the card renderer, with filters, a size switch and
+//! Every revealed card-shaped object, drawn by the card renderer, with filters, a size switch and
 //! a width slider; clicking a card shows it large with its data.
 
 use crate::app::{Cards, use_cards};
@@ -24,11 +24,10 @@ pub fn GalleryPage() -> Element {
 
     let facets = use_memo(move || {
         let cards = cards_sig.read();
-        let sets: BTreeSet<String> = cards.all().iter().map(|c| c.set.clone()).collect();
-        let kinds: BTreeSet<String> = cards.all().iter().map(|c| c.kind.clone()).collect();
+        let sets: BTreeSet<String> = cards.revealed().map(|c| c.set.clone()).collect();
+        let kinds: BTreeSet<String> = cards.revealed().map(|c| c.kind.clone()).collect();
         let types: BTreeSet<String> = cards
-            .all()
-            .iter()
+            .revealed()
             .flat_map(|c| c.types.iter().cloned())
             .collect();
         Rc::new((sets, kinds, types))
@@ -40,8 +39,7 @@ pub fn GalleryPage() -> Element {
         let ty_val = ty.read();
         let q = query.read().to_lowercase();
         let list: Vec<(String, bool)> = cards
-            .all()
-            .iter()
+            .revealed()
             .filter(|c| set_val.is_empty() || c.set == *set_val)
             .filter(|c| kind_val.is_empty() || c.kind == *kind_val)
             .filter(|c| ty_val.is_empty() || c.types.contains(&*ty_val))

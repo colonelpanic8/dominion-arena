@@ -2,6 +2,7 @@ mod common;
 
 use common::card_db;
 use dominion_engine::{Card, Kind};
+use dominion_web::cards::CardDb;
 use std::collections::BTreeSet;
 
 #[test]
@@ -42,4 +43,20 @@ fn every_pile_member_finds_the_whole_pile_without_its_randomizer() {
             card.name()
         );
     }
+}
+
+#[test]
+fn unrevealed_cards_are_left_out_but_unimplemented_ones_with_text_are_not() {
+    let mut infos = card_db().all().to_vec();
+    for c in &mut infos {
+        if c.name == "Village" {
+            c.unimplemented = true;
+            c.text.clear();
+        }
+    }
+    let cards = CardDb::new(infos);
+    let revealed: BTreeSet<&str> = cards.revealed().map(|c| c.name.as_str()).collect();
+    assert!(!revealed.contains("Village"));
+    assert!(revealed.contains("Possession"));
+    assert!(revealed.contains("Smithy"));
 }

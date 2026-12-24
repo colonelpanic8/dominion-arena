@@ -33,8 +33,9 @@ its pile costs for a setup choice (a Bane, Ferryman's pile). A randomizer is no 
 the name), `Types` and the `CardDef` table.
 
 Arcana has the cards previewed so far (their text as dominion.games' client has it).
-Its other entries are placeholders with names and types only, marked `unimplemented`, so
-nothing deals or sets them up; fill each in as it is revealed.
+Its other entries are marked `unimplemented`, so nothing deals or sets them up. Those with
+names and types only are not revealed yet, and the web gallery leaves them out; give each its
+cost and text when it is revealed, which lists it, and implement it to have it dealt.
 Possession is deliberately unimplemented: its entry is marked `unimplemented`, which
 makes it no Kingdom card to the engine, and setup rejects it (`SetupError::Unimplemented`).
 Don't add back what it needed (another player deciding or seeing a player's cards,
