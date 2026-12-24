@@ -301,6 +301,37 @@ fn score_estimate_identifies_a_single_scoring_landmark() {
     }
 }
 
+#[test]
+fn score_estimate_identifies_forestry_only_for_players_with_its_cube() {
+    use score::Source;
+
+    let cards = card_db();
+    let mut cfg = config(&["Village"], 2, 1);
+    cfg.landscapes = vec![Card::Forestry];
+    let table = Table::new("forestry-estimate", cfg, vec![]).unwrap();
+    let mut view = table.view(PlayerId(0));
+    let you = view.you.as_mut().unwrap();
+    you.projects = vec!["Forestry".into()];
+    you.owned.known = BTreeMap::from([("Copper".into(), 7), ("Estate".into(), 3)]);
+    you.owned.unknown = 0;
+
+    let b = board(&view, None, &Default::default(), &cards);
+    let mut p0 = b.you.unwrap();
+    p0.score = None;
+    let forestry = Source::Card("Forestry".into());
+    // P0 has Forestry: 3 Estates + 3 from Forestry = 6 VP, attributed to Forestry.
+    let breakdown0 = score::breakdown(&p0, 6, &cards, &b.landscapes);
+    let line = breakdown0.line(&forestry).unwrap();
+    assert_eq!((line.count, line.vp), (0, 3));
+
+    // Without a Forestry cube: no Forestry line, and any unexplained VP is Unattributed.
+    let mut without = p0.clone();
+    without.projects.clear();
+    let breakdown1 = score::breakdown(&without, 5, &cards, &b.landscapes);
+    assert!(breakdown1.line(&forestry).is_none());
+    assert_eq!(breakdown1.line(&Source::Unattributed).unwrap().vp, 2);
+}
+
 fn check_board(b: &Board, view: &AgentView, deciding: Option<u8>) {
     let shown: Vec<&PileEntry> = b
         .supply

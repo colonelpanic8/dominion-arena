@@ -740,7 +740,7 @@ fn arcana_pool() -> Vec<Card> {
 #[test]
 fn a_featured_pool_fills_its_slots_first_and_the_rest_is_dealt_as_usual() {
     let pool = arcana_pool();
-    assert_eq!(pool.len(), 18, "{pool:?}");
+    assert_eq!(pool.len(), 23, "{pool:?}");
     let rules = DealRules {
         sets: vec![Set::Base, Set::Intrigue, Set::Renaissance],
         kingdom: vec![Card::Smithy],

@@ -115,10 +115,10 @@ fn estimate(
             varying.push((&s.card, s.count));
         }
     }
-    for l in landscapes
-        .iter()
-        .filter(|l| matches!(l.kind.as_str(), "landmark" | "ally"))
-    {
+    for l in landscapes.iter().filter(|l| {
+        matches!(l.kind.as_str(), "landmark" | "ally")
+            || (l.kind == "project" && p.projects.contains(&l.card))
+    }) {
         match cards.get(&l.card) {
             // These landscapes score directly rather than giving VP tokens during play.
             Some(card) if card.text.starts_with("When scoring,") => varying.push((&l.card, 0)),
