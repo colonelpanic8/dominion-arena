@@ -3,7 +3,7 @@
 //! memory only: a restart empties the lobby, and the games go on.
 
 use super::db::Db;
-use super::{Arena, Error, Ident, Result, State, User, bad, conflict, limited};
+use super::{Arena, Error, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, ClockState, Meta, lock, seat_name};
 use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::{DealRequest, SeatToken};
@@ -385,8 +385,8 @@ struct Start {
     host: String,
     spec: TableSpec,
     seats: Vec<Seat>,
-    /// Never dealt at random: the players' Banned lists and what their Allowed lists
-    /// leave out, when the table respects them.
+    /// Never dealt at random: what the agents can't play, and the players' Banned lists
+    /// and what their Allowed lists leave out, when the table respects them.
     banned: BTreeSet<String>,
     rated: bool,
 }
@@ -891,8 +891,8 @@ impl Arena {
             let bot = bots.iter().any(|(bot, _)| *bot == user.id);
             if table.spec.respect_banned && (bot || table.sits(&user.id)) {
                 banned.extend(self.excluded(user));
-            } else if bot {
-                banned.extend(super::accounts::unlisted(user));
+            } else if bot || matches!(user.login, Login::House) {
+                banned.extend(self.unplayable(user));
             }
         }
         // A bot against its owner, or two bots of one owner, play for no rating.
@@ -925,8 +925,8 @@ impl Arena {
         let (mut config, _) = hub::deal_config(&request)?;
         if lists && config.kingdom.len() < KINGDOM_PILES {
             return conflict(format!(
-                "the players' Banned and Allowed cards lists leave fewer than \
-                 {KINGDOM_PILES} Kingdom piles to deal"
+                "the players' Banned and Allowed cards lists and the cards the agents don't \
+                 play leave fewer than {KINGDOM_PILES} Kingdom piles to deal"
             ));
         }
         config.colonies = start.spec.colonies;
@@ -948,9 +948,11 @@ impl Arena {
                  it waiting",
             );
         }
-        for (bot, _) in &bots {
-            self.check_bot_cards(bot, &config)?;
-        }
+        let agents = start.seats.iter().filter_map(|s| match s {
+            Seat::Agent { user, .. } => Some(user.as_str()),
+            _ => None,
+        });
+        self.hold_to_players(agents, &mut config)?;
         let (names, owners): (Vec<String>, Vec<Option<String>>) = (order.iter())
             .map(|&i| match &start.seats[i] {
                 Seat::Player { user, .. } => {

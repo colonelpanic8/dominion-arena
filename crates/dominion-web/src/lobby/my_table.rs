@@ -1156,7 +1156,10 @@ pub fn Players() -> Element {
                                         div {
                                             class: "{bot} c3",
                                             onmouseenter: {
-                                                let about = house.agents.iter().find(|a| Some(&a.user) == user.as_ref()).map(|a| a.about.clone());
+                                                let about = house.agents.iter().find(|a| Some(&a.user) == user.as_ref()).map(|a| match a.excluded.is_empty() {
+                                                    true => a.about.clone(),
+                                                    false => format!("{}; doesn't play {}", a.about, a.excluded.join(", ")),
+                                                });
                                                 let owner = user.as_ref().and_then(|u| u.owner.clone());
                                                 move |e| show_tooltip(tip, match (&owner, &about) {
                                                     (Some(owner), _) if seat.here => format!("{owner}'s bot, which plays from its owner's own machine"),

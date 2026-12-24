@@ -1123,6 +1123,11 @@ pub fn brief(req: &NewGame, meta: &mut Meta) -> Result<(), HubError> {
 }
 
 pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
+    config_without(req, &[])
+}
+
+/// The game `req` asks for, with none of the cards called `banned` dealt at random.
+pub(crate) fn config_without(req: &NewGame, banned: &[String]) -> Result<GameConfig, HubError> {
     let seed = req.seed.unwrap_or_else(|| rand::rng().random());
     if req.featured.is_some() {
         let (config, _) = deal_config(&DealRequest {
@@ -1130,6 +1135,7 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
             sets: req.sets.clone(),
             kingdom: req.kingdom.clone(),
             landscapes: req.landscapes.clone(),
+            banned: banned.to_vec(),
             featured: req.featured.clone(),
             seed: Some(seed),
             ..DealRequest::default()
@@ -1157,7 +1163,14 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
         } else {
             sets
         };
-        let mut config = GameConfig::random(req.players, &sets, seed);
+        let rules = DealRules {
+            sets,
+            banned: (banned.iter())
+                .map(|n| card(n, "card", |_| true))
+                .collect::<Result<_, _>>()?,
+            ..DealRules::default()
+        };
+        let mut config = GameConfig::deal(req.players, &rules, seed);
         if !landscapes.is_empty() {
             config.landscapes = landscapes;
         }

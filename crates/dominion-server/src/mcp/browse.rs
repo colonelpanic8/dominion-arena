@@ -1433,7 +1433,11 @@ pub fn render_lobby(lobby: &Lobby, banned: &[String], allowed: &[String]) -> (Va
                     true => String::new(),
                     false => format!(" [{shown}]"),
                 };
-                format!("{}{model} ({} playing)", a.user.name, a.playing)
+                let cards = match a.excluded.is_empty() {
+                    true => String::new(),
+                    false => format!("; doesn't play {}", a.excluded.join(", ")),
+                };
+                format!("{}{model} ({} playing{cards})", a.user.name, a.playing)
             })
             .collect();
         let _ = writeln!(text, "  house agents: {}", names.join(", "));

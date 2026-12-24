@@ -1,7 +1,7 @@
 //! Automatch: players search for a game, and the server pairs those whose searches fit
 //! each other, closest in rating first, into a game with a random kingdom.
 
-use super::{Arena, Ident, Result, State, User, bad, conflict, limited};
+use super::{Arena, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, Meta, lock, now_ms};
 use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::DealRequest;
@@ -184,30 +184,30 @@ impl Arena {
                 self.summon(name)?;
             }
             let state = lock(&self.state);
-            let found = if let Some(agent) = state.house.agent_named(name) {
+            let opponent = if let Some(agent) = state.house.agent_named(name) {
                 if !may {
                     return Err(super::house::no_agents());
                 }
                 state.house.check_options(name, request.options)?;
-                agent.name.clone()
+                self.user(&agent.user)?
             } else if let Some(bot) = self.bot_named(&state, name, &user)? {
                 if request.options != Default::default() {
                     return bad(format!("{} has no strategy or speed to choose", bot.name));
                 }
-                let mut excluded = self.excluded(&user);
-                excluded.extend(self.excluded(&bot));
-                if super::accounts::kingdom_left(&excluded) < KINGDOM_PILES {
-                    return conflict(format!(
-                        "your Banned and Allowed cards lists and {}'s leave fewer than \
-                         {KINGDOM_PILES} Kingdom piles to deal",
-                        bot.name
-                    ));
-                }
-                bot.name
+                bot
             } else {
                 return conflict(format!("the server has no agent called {name} now"));
             };
-            request.agent = Some(found);
+            let mut excluded = self.excluded(&user);
+            excluded.extend(self.excluded_by(&opponent));
+            if super::accounts::kingdom_left(&excluded) < KINGDOM_PILES {
+                return conflict(format!(
+                    "your Banned and Allowed cards lists and the cards {} doesn't play leave \
+                     fewer than {KINGDOM_PILES} Kingdom piles to deal",
+                    opponent.name
+                ));
+            }
+            request.agent = Some(opponent.name);
         }
         let mut state = lock(&self.state);
         if state.launching.contains(&user.id) || self.hub.in_timed_game(&user.id) {
@@ -269,9 +269,17 @@ impl Arena {
         self.match_house();
     }
 
+    /// What a deal leaves out for `opponent`, one of the server's agents or a connected bot.
+    /// The server's Banned list isn't its agents'.
+    fn excluded_by(&self, opponent: &User) -> BTreeSet<String> {
+        match opponent.login {
+            Login::House => self.unplayable(opponent),
+            _ => self.excluded(opponent),
+        }
+    }
+
     /// Who may answer the search `entry` of agents, the one it asks for or else every one,
-    /// closest in rating first. The server's agents deal whatever their opponent allows; a
-    /// connected bot's card lists count, and its owner plays it only by asking for it.
+    /// closest in rating first. A connected bot's owner plays it only by asking for it.
     fn answers(&self, state: &State, entry: &Entry) -> Vec<Entry> {
         let opponent = |user: User, connected: bool| Entry {
             owner: super::bots::owner(&user).to_string(),
@@ -281,10 +289,7 @@ impl Arena {
             rating: user.rating.rating,
             request: entry.request.clone(),
             since: now_ms(),
-            excluded: match connected {
-                true => self.excluded(&user),
-                false => BTreeSet::new(),
-            },
+            excluded: self.excluded_by(&user),
             user: user.id,
         };
         let named = entry.request.agent.as_deref();
@@ -300,11 +305,10 @@ impl Arena {
                 bot.into_iter().collect()
             }
         };
-        let bots = bots
-            .into_iter()
-            .map(|user| opponent(user, true))
-            .filter(|bot| super::accounts::kingdom_left(&excluded([entry, bot])) >= KINGDOM_PILES);
-        let mut found: Vec<Entry> = house.chain(bots).collect();
+        let bots = bots.into_iter().map(|user| opponent(user, true));
+        let mut found: Vec<Entry> = (house.chain(bots))
+            .filter(|e| super::accounts::kingdom_left(&excluded([entry, e])) >= KINGDOM_PILES)
+            .collect();
         let far = |e: &Entry| (e.rating - entry.rating).abs();
         found.sort_by(|a, b| far(a).total_cmp(&far(b)));
         found
@@ -391,7 +395,8 @@ impl Arena {
                 .collect(),
             ..DealRequest::default()
         };
-        let (config, _) = hub::deal_config(&request)?;
+        let (mut config, _) = hub::deal_config(&request)?;
+        self.hold_to_players(house.map(|(_, agent)| agent), &mut config)?;
         let names: Vec<String> = (group.iter())
             .map(|e| self.user(&e.user).map(|u| u.name))
             .collect::<Result<_>>()?;

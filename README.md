@@ -443,6 +443,7 @@ waiting for snapshot recovery) or 500.
 | `GET /api/users/{name}/avatar` | | their picture; `UserRef.avatar` is the `v` that versions its URL |
 | `GET /api/users/{name}/opponents[?venue=arena\|official][&rated=true]` | | their record against everyone they played, most games together first: `{opponents}`, each a `Matchup` (a win is finishing ahead of them, a loss behind); one of the server's agents that played under more than one model is a `Matchup` for each, its `model` saying which |
 | `GET /api/leaderboard[?limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true]` | | Rated accounts ranked within the selected group. Hidden accounts are excluded before ranking and paging unless requested. The default limit is 50 and the maximum is 200. |
+| `PUT /api/agents/cards` | `{"agent":"TGG Search","excluded":["Arcana"]}` | the list as kept, after replacing the cards and sets one of the server's agents doesn't play (admin only; `[]` plays every card) |
 | `PUT /api/leaderboard/visibility` | `{"name":"Opus Coached High","visible":false}` | 204, updates the shared Arena leaderboard for one account (admin only) |
 | `GET /api/history[?user=name][&venue=arena\|official][&rated=true][&voided=true][&q=text][&vs=key[&vsModel=model]][&player=name][&style=pattern][&model=model][&boards=json][&before=ended[&afterId=id]][&limit=N]` | | finished games here and on dominion.games, newest first: `{games, next?, nextId?}`; voided games are left out unless `voided=true` (never with `rated=true`), and a voided game has `voided` (when); `q` matches a player, the account behind a seat, an agent's model or program, or a card; `vs` keeps the games against one opponent (a `Matchup`'s `key`), and `vsModel` those where it was played by one model (its `model`; empty for none); `player` those with a seat of that name (a player on dominion.games); continue with `before=next&afterId=nextId` even after an empty page. A timestamp alone skips all games at that millisecond |
 | `GET /api/dominion.games/{name}` | | a player on dominion.games as the games recorded here know them: `{name, kept?, games, level?, playedBy, opponents}`; `kept` (`{id, owner}`) for one of the official accounts the server keeps, `playedBy` the agents and people here who played as it (`{seat, games, wins}`), `opponents` their record against each opponent (`Matchup`s). A player's `/api/users/{name}` lists the names they played under there as `officialNames` |
@@ -581,6 +582,15 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   Call `set_leaderboard_visibility` with the same JSON as the HTTP update and send an
   admin's Arena session as the request's bearer token. A bot key or guest session
   cannot edit the board.
+- **Cards an agent doesn't play.** An admin can name the Kingdom piles, landscapes and
+  whole sets one of the server's agents doesn't play, with the MCP tool
+  `set_agent_cards` or `PUT /api/agents/cards`: `{"agent": "TGG Search", "excluded":
+  ["Arcana"]}` replaces that agent's list, and `[]` clears it. Send an admin's Arena
+  session as the request's bearer token. A set covers the cards it gains later. No game
+  with the agent is dealt those cards, setup and Divine Wind add none, and a game that
+  asks for one is refused. Games already running go on. `lobby_state` and `/api/lobby`
+  show each agent's list (`house.agents[].excluded`). dominion.games deals its own
+  games, so the list doesn't reach those.
 - **dominion.games' scale.** `[[official_skill_anchors]]` names players also rated on
   dominion.games, each with its skill there (mu, not the level, which also folds in how
   sure it is): agents that play enough rated games on both. Once two or more anchors have
@@ -1533,9 +1543,10 @@ public_url = "https://dominion.example"  # serve: where people reach it, behind 
 trust_proxy = false            # serve: take clients' addresses from X-Forwarded-For (only behind a proxy that sets it)
 registration = true            # serve: new accounts can be registered
 guests = true                  # serve: people can play without an account
-admins = []                    # serve: registered accounts that manage invites and leaderboard visibility
+admins = []                    # serve: registered accounts that manage invites, leaderboard visibility and the agents' cards
 leaderboard_hidden = []        # initial list of account names until leaderboard_file exists
 # leaderboard_file = "/path/to/leaderboard.toml"  # defaults to $XDG_CONFIG_HOME/dominion/leaderboard.toml
+# agent_cards_file = "/path/to/agent-cards.toml"  # serve: the cards the server's agents don't play, as admins set them; defaults to $XDG_CONFIG_HOME/dominion/agent-cards.toml
 max_games = 1000               # serve: the most unfinished games at once
 keep_idle_days = 30            # serve: ... and unfinished games nobody has touched for this long (0: never)
 away_minutes = 5               # serve: in a timed game, the deciding player forfeits after this long disconnected (0: never)
@@ -1550,6 +1561,9 @@ agent_players = ["Ada", "Ada Agents"]  # serve: the accounts (players' or bots')
 # [[agent_limits]]
 # player = "Bo"
 # games_at_once = 1
+# serve: the cards and sets each of the server's agents doesn't play, until agent_cards_file exists
+# [agent_excluded_cards]
+# "TGG Search" = ["Arcana"]
 # serve: players rated here and on dominion.games, with their skill (mu) there
 # [[official_skill_anchors]]
 # player = "Claude Opus"

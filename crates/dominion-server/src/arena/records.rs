@@ -30,37 +30,13 @@ pub(super) struct Visibility {
 
 impl Visibility {
     pub(super) fn load(settings: &super::Settings) -> std::io::Result<Self> {
-        if let Some(path) = &settings.leaderboard_file {
-            match std::fs::read_to_string(path) {
-                Ok(text) => {
-                    return toml::from_str(&text)
-                        .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(Self {
+        let kept = match &settings.leaderboard_file {
+            Some(path) => super::files::load(path)?,
+            None => None,
+        };
+        Ok(kept.unwrap_or_else(|| Self {
             hidden: settings.leaderboard_hidden.clone(),
-        })
-    }
-
-    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        use std::io::Write;
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        temp.write_all(
-            toml::to_string(self)
-                .map_err(std::io::Error::other)?
-                .as_bytes(),
-        )?;
-        temp.as_file().sync_all()?;
-        temp.persist(path)?;
-        Ok(())
+        }))
     }
 }
 
@@ -91,7 +67,7 @@ impl Arena {
             next.hidden.push(user.name);
         }
         if let Some(path) = &self.settings.leaderboard_file {
-            next.save(path)
+            super::files::save(path, &next)
                 .map_err(|e| Error::Storage(format!("saving leaderboard visibility: {e}")))?;
         }
         *current = next;

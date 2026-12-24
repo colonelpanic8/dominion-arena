@@ -21,7 +21,8 @@ use dominion_agent::{AgentView, Answer, Answered, WayChoice};
 use dominion_engine::PlayerId;
 use dominion_protocol::api::DealRequest;
 use dominion_protocol::lobby::{
-    ChatKind, LeaderboardVisibility, MatchRequest, MyGame, Opponents, QueueState, SeatKind,
+    AgentCards, ChatKind, LeaderboardVisibility, MatchRequest, MyGame, Opponents, QueueState,
+    SeatKind,
 };
 use dominion_protocol::round_robin::NewRoundRobin;
 use dominion_protocol::series::NewSeries;
@@ -395,6 +396,14 @@ impl Session {
     fn ident(&self) -> Result<Ident, String> {
         let ident = self.ident.lock().unwrap_or_else(PoisonError::into_inner);
         ident.clone().ok_or_else(|| NOT_SIGNED_IN.to_string())
+    }
+
+    /// Who this very request is from, by the Arena session it sends as its bearer token.
+    fn admin_session(&self, context: &RequestContext<RoleServer>) -> Result<Ident, &'static str> {
+        (context.extensions.get::<Parts>())
+            .and_then(|parts| crate::http::bearer(&parts.headers))
+            .and_then(|token| self.arena.identify(token))
+            .ok_or("send an Arena admin session as the bearer token")
     }
 
     fn peer(&self) -> IpAddr {
@@ -1722,13 +1731,9 @@ impl Session {
         Parameters(change): Parameters<LeaderboardVisibility>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let ident = context
-            .extensions
-            .get::<Parts>()
-            .and_then(|parts| crate::http::bearer(&parts.headers))
-            .and_then(|token| self.arena.identify(token));
-        let Some(ident) = ident else {
-            return Ok(failure("send an Arena admin session as the bearer token"));
+        let ident = match self.admin_session(&context) {
+            Ok(ident) => ident,
+            Err(e) => return Ok(failure(e)),
         };
         match self.arena.set_leaderboard_visibility(&ident, &change) {
             Ok(()) => {
@@ -1737,6 +1742,30 @@ impl Session {
                     serde_json::json!(change),
                     format!("{} is {state} on the leaderboard.", change.name),
                 ))
+            }
+            Err(e) => Ok(failure(e.to_string())),
+        }
+    }
+
+    #[tool(
+        description = "Set the cards one of the server's agents (house agents, e.g. \"TGG Search\") doesn't play: `excluded` lists Kingdom piles, landscapes and whole sets (e.g. [\"Arcana\"], later cards of the set included) and replaces its last list; [] lets it play every card. Games with the agent are never dealt them, and one that asks for them is refused. Running games go on. lobby_state shows each agent's list. Requires an admin's Arena session as the HTTP bearer token on this request."
+    )]
+    async fn set_agent_cards(
+        &self,
+        Parameters(change): Parameters<AgentCards>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ident = match self.admin_session(&context) {
+            Ok(ident) => ident,
+            Err(e) => return Ok(failure(e)),
+        };
+        match self.arena.set_agent_cards(&ident, &change) {
+            Ok(kept) => {
+                let text = match kept.excluded.is_empty() {
+                    true => format!("{} plays every card.", kept.agent),
+                    false => format!("{} doesn't play {}.", kept.agent, kept.excluded.join(", ")),
+                };
+                Ok(structured(serde_json::json!(kept), text))
             }
             Err(e) => Ok(failure(e.to_string())),
         }
@@ -2325,6 +2354,7 @@ mod tests {
             "game_history",
             "leaderboard",
             "set_leaderboard_visibility",
+            "set_agent_cards",
             "create_round_robin",
             "round_robin",
             "cancel_round_robin",

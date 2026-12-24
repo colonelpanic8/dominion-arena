@@ -21,11 +21,11 @@ use dominion_protocol::api::{
     SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
-    BotClosed, BotGames, BotKey, BotOffer, ChatKind, ChatLog, Credentials, GuestRequest,
-    HeadToHead, HeadToHeadQuery, History, HistoryQuery, Invite, JoinTable, Leaderboard,
-    LeaderboardQuery, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me, MyGame, NewBot,
-    NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit,
-    TableInfo, TableSpec,
+    AgentCards, BotClosed, BotGames, BotKey, BotOffer, ChatKind, ChatLog, Credentials,
+    GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Invite, JoinTable,
+    Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me,
+    MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready,
+    Say, SeatEdit, TableInfo, TableSpec,
 };
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
@@ -167,6 +167,7 @@ pub fn router(
         .route("/series/{id}/cancel", post(cancel_series))
         .route("/series/{id}/void", post(void_series))
         .route("/leaderboard/visibility", put(set_leaderboard_visibility))
+        .route("/agents/cards", put(set_agent_cards))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
         .merge(
@@ -1967,6 +1968,18 @@ async fn set_leaderboard_visibility(
     let change: LeaderboardVisibility = body(&req)?;
     blocking(move || api.arena.set_leaderboard_visibility(&ident, &change)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_agent_cards(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<AgentCards> {
+    let ident = api.signed_in(&headers)?;
+    let change: AgentCards = body(&req)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.set_agent_cards(&ident, &change)).await?,
+    ))
 }
 
 async fn round_robins(State(api): State<Api>) -> Json<RoundRobinList> {

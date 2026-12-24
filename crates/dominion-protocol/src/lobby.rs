@@ -833,6 +833,9 @@ pub struct HouseAgent {
     pub about: String,
     /// Games it is playing now.
     pub playing: u32,
+    /// The cards and sets it doesn't play: no game it is in is dealt them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
 }
 
 /// A model the server's agents play with, and its efforts to choose from.
@@ -1845,6 +1848,18 @@ pub struct LeaderboardVisibility {
     /// Exact Arena account name, matched case-insensitively.
     pub name: String,
     pub visible: bool,
+}
+
+/// Set the cards one of the server's agents doesn't play.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AgentCards {
+    /// The agent's exact name, matched case-insensitively.
+    pub agent: String,
+    /// Every Kingdom pile, landscape and set it doesn't play, in place of its last list.
+    /// A set's name covers all of its cards, later ones too. Empty: it plays every card.
+    pub excluded: Vec<String>,
 }
 
 /// Which players a leaderboard ranks.

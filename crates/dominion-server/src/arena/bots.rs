@@ -5,9 +5,8 @@
 
 use super::{Arena, Attendance, Error, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::lock;
-use dominion_engine::GameConfig;
 use dominion_protocol::lobby::{BotClosed, BotOffer, MyGame, ReadyBot};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -223,20 +222,6 @@ impl Arena {
             *state.bots.booked.entry(bot.clone()).or_default() += 1;
         }
         Ok(Booking { arena: self, bots })
-    }
-
-    /// Refuses a game with cards `bot`'s Allowed list leaves out: it can't play them.
-    pub(super) fn check_bot_cards(&self, bot: &str, config: &GameConfig) -> Result<()> {
-        let bot = self.user(bot)?;
-        let unlisted: BTreeSet<String> = super::accounts::unlisted(&bot);
-        let outside: Vec<&str> = (config.kingdom.iter().chain(&config.landscapes))
-            .map(|c| c.name())
-            .filter(|c| unlisted.contains(*c))
-            .collect();
-        match outside.is_empty() {
-            true => Ok(()),
-            false => conflict(format!("{} doesn't play {}", bot.name, outside.join(", "))),
-        }
     }
 
     /// The connected bots `you` may play, by name.

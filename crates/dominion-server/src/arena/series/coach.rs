@@ -570,8 +570,10 @@ impl Arena {
     fn coach_pick(&self, token: &str, now: u64, pick: Pick, submit: bool) -> Result<String> {
         self.coach_change(token, now, |s, side| {
             let settings = s.settings.clone();
+            let excluded = self.series_excluded(&s.sides);
             let slot = &mut s.round_mut().slots[side];
-            let config = board::check(&pick, &settings, slot.seed).map_err(Error::BadRequest)?;
+            let config =
+                board::check(&pick, &settings, &excluded, slot.seed).map_err(Error::BadRequest)?;
             let shown = board::show(&config).map_err(Error::BadRequest)?;
             let outline = outline(&config, &shown);
             if !submit {

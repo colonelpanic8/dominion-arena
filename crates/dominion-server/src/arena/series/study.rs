@@ -533,8 +533,9 @@ impl Arena {
                 let pick: Pick = args(given)?;
                 self.study_change(desk, now, |me| {
                     let seed = (me.plan.as_ref()).map_or_else(rand::random, |p| p.seed);
-                    let config =
-                        board::check(&pick, &desk.settings, seed).map_err(Error::BadRequest)?;
+                    let excluded = self.series_excluded(std::slice::from_ref(me));
+                    let config = board::check(&pick, &desk.settings, &excluded, seed)
+                        .map_err(Error::BadRequest)?;
                     let shown = board::show(&config).map_err(Error::BadRequest)?;
                     me.plan = Some(Plan { seed, pick });
                     Ok(format!(
