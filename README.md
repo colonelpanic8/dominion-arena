@@ -9,8 +9,10 @@ cards removed in second editions: every Kingdom card, non-Supply card, Event,
 Landmark, Project, Way, Ally, Trait, Prophecy, Boon, Hex, State and Artifact. Arcana
 is unreleased: its previewed cards are implemented (Settlement, Survey, Lab Rats, Scribe,
 Witch's Apprentice with Witch's Tower and Herb Garden; the Learning cards Footman,
-Archivist and Potter with their Studies Hunting, Art of Memory and Pottery; the Projects
-Cairn, Geology, Expertise, Coinage and Quadrangle), and its other entries are placeholders until their cards are public.
+Archivist and Potter with their Studies Hunting, Art of Memory and Pottery; Bourg,
+Trinkets and Carriage House with Cart; Statue Garden, Frontier and Gallery; the Projects
+Cairn, Geology, Expertise, Coinage, Quadrangle, Transportation, Chemistry, Storage and
+Forestry), and its other entries are placeholders until their cards are public.
 
 Card data (official text, cost, types) is available without a game:
 
@@ -461,8 +463,8 @@ are dealt at random only from the sets named in `removedFrom`, of those in `sets
 from a pool of cards chosen for it, to play games built around a few cards (a new
 expansion's previews, a set to learn). `cards` names Kingdom piles and landscapes that a
 slot can be dealt (Events, Landmarks, Projects, Ways, Traits); a set's name stands for
-all of its implemented ones but those removed in second editions (`"Arcana"`: the five
-Kingdom cards and three Projects previewed so far). After the required cards and `fromSets`, `kingdom`
+all of its implemented ones but those removed in second editions (`"Arcana"`: the 14
+Kingdom cards and 9 Projects previewed so far). After the required cards and `fromSets`, `kingdom`
 random piles of the pool (default 3, at most 10) and `landscapes` of its landscapes
 (default 1, at most the number of `slots`, each going to a slot that takes it) are dealt
 from it, then the rest as usual, so a featured card is never dealt twice and may also

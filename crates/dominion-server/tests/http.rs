@@ -1086,7 +1086,7 @@ async fn presets_are_listed_and_named_wherever_a_pool_is_taken() {
     let arcana = presets.iter().find(|p| p.name == "Arcana Preview").unwrap();
     assert_eq!(
         (arcana.cards.len(), arcana.kingdom, arcana.landscapes),
-        (18, 3, 1)
+        (23, 3, 1)
     );
     let featured = |cards: &[String]| cards.iter().filter(|c| arcana.cards.contains(c)).count();
     let rules = json!({

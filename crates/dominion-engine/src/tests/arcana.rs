@@ -1,5 +1,9 @@
 use super::*;
-use crate::game::Phase;
+use crate::game::{Phase, Pos};
+
+fn buy_landscape(g: &mut Game, card: Card) {
+    respond(g, Response::Move(Move::BuyLandscape(card)));
+}
 
 fn give_project(g: &mut Game, p: PlayerId, project: Card) {
     g.players[p.index()].projects.push(project);
@@ -1250,4 +1254,465 @@ fn chemistry_may_trash_a_treasure_at_start_of_turn_for_a_card() {
         g.pending().unwrap().kind,
         DecisionKind::Turn { .. }
     ));
+}
+
+#[test]
+fn statue_garden_scores_cards_costing_exactly_four() {
+    // 3 cards costing $4 -> 0 VP; 4 cards costing $4 (counting Statue Garden itself) -> 1 VP each.
+    // Clear starting deck and give P0 2 Statue Gardens + 1 Smithy ($4) + 1 Golem ($4P) + 1 Bridge ($4).
+    // Note Golem costs $4 + Potion, NOT exactly $4!
+    let mut g = setup(&[Card::StatueGarden, Card::Smithy, Card::Golem, Card::Bridge]);
+    for c in g.player(P0).owned().collect::<Vec<_>>() {
+        g.move_card(c, Zone::Trash, Pos::Top);
+    }
+    hand(&mut g, P0, &[Card::Bridge]);
+    deck(
+        &mut g,
+        P0,
+        &[
+            Card::StatueGarden,
+            Card::StatueGarden,
+            Card::Smithy,
+            Card::Golem,
+        ],
+    );
+    g.start();
+    // 4 cards costing exactly $4 (2 Statue Gardens, 1 Smithy, 1 Bridge) -> 1 VP per Statue Garden = 2 VP.
+    assert_eq!(g.score(P0), 2);
+
+    // Adding a $5 card (Festival) and playing Bridge this turn (temporary discount) does NOT change score.
+    g.create(Card::Festival, Zone::Discard(P0));
+    g.create(Card::Festival, Zone::Discard(P0));
+    g.create(Card::Festival, Zone::Discard(P0));
+    g.create(Card::Festival, Zone::Discard(P0));
+    play(&mut g, Card::Bridge);
+    assert_eq!(g.cost(Card::Festival), Cost::coins(4));
+    assert_eq!(g.score(P0), 2);
+
+    // Adding 4 more $4 cards brings the count to 8 -> 2 VP per Statue Garden = 4 VP.
+    for _ in 0..4 {
+        g.create(Card::Smithy, Zone::Discard(P0));
+    }
+    assert_eq!(g.score(P0), 4);
+
+    // Permanent cost reduction (Cheap trait on a $5 pile) counts when scoring.
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Cheap],
+        ..GameConfig::new(2, vec![Card::StatueGarden, Card::Festival], 21)
+    });
+    for pile in &mut g.piles {
+        pile.traits.clear();
+    }
+    let fest_pile = g.pile_of(Card::Festival).unwrap();
+    g.piles[fest_pile.index()].traits.push(Card::Cheap);
+    g.start();
+    for c in g.player(P0).owned().collect::<Vec<_>>() {
+        g.move_card(c, Zone::Trash, Pos::Top);
+    }
+    deck(
+        &mut g,
+        P0,
+        &[
+            Card::StatueGarden,
+            Card::Festival,
+            Card::Festival,
+            Card::Festival,
+        ],
+    );
+    // 1 Statue Garden ($4) + 3 Cheap Festivals ($4) = 4 cards costing $4 -> 1 VP.
+    assert_eq!(g.score(P0), 1);
+}
+
+#[test]
+fn frontier_scores_distinct_types_and_returns_to_hand_when_trashed() {
+    let mut g = setup(&[Card::Frontier, Card::Chapel, Card::Moat, Card::Gallery]);
+    hand(&mut g, P0, &[Card::Chapel, Card::Frontier, Card::Copper]);
+    deck(&mut g, P0, &[Card::Estate; 5]);
+    g.start();
+
+    // Starting types owned by P0: Copper (Treasure), Estate (Victory), Chapel (Action), Frontier (Victory) -> 3 types -> 1 VP.
+    // Clear everything else to control exact owned cards.
+    for c in g.player(P0).owned().collect::<Vec<_>>() {
+        if g.zone(c) != Zone::Hand(P0) {
+            g.move_card(c, Zone::Trash, Pos::Top);
+        }
+    }
+    deck(&mut g, P0, &[Card::Estate; 5]);
+    // 3 types (Action, Treasure, Victory) -> 3 / 2 = 1 VP from Frontier + 5 Estates = 6 VP.
+    assert_eq!(g.score(P0), 6);
+
+    // Adding Moat (Action, Reaction) -> 4 types -> 2 VP from Frontier (+ 5 Estates = 7 VP).
+    g.create(Card::Moat, Zone::Discard(P0));
+    assert_eq!(g.score(P0), 7);
+
+    // Adding Gallery (Action, Victory, Duration) -> 5 types -> still 2 VP (round down).
+    g.create(Card::Gallery, Zone::Discard(P0));
+    assert_eq!(g.score(P0), 7);
+
+    // Adding Curse (Curse) -> 6 types -> 3 VP from Frontier (+ 5 Estates - 1 Curse = 7 VP).
+    g.create(Card::Curse, Zone::Discard(P0));
+    assert_eq!(g.score(P0), 7);
+
+    // Trash Frontier with Chapel -> set aside face up (not left in trash!), still owned and scores!
+    clear_trash(&mut g);
+    play(&mut g, Card::Chapel);
+    choose_kinds(&mut g, &[Card::Frontier]);
+    assert!(trash_kinds(&g).is_empty());
+    assert_eq!(
+        kinds(&g, g.player(P0).set_aside.as_slice()),
+        [Card::Frontier]
+    );
+    assert_eq!(g.score(P0), 7);
+
+    // At the start of P0's next turn, Frontier returns to P0's hand (making 6 cards in hand).
+    next_turn(&mut g);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert!(g.player(P0).set_aside.is_empty());
+    assert!(hand_kinds(&g, P0).contains(&Card::Frontier));
+    assert_eq!(g.hand(P0).len(), 6);
+}
+
+#[test]
+fn frontier_trashed_from_supply_by_salt_the_earth_goes_to_trashers_hand() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::SaltTheEarth],
+        ..GameConfig::new(2, vec![Card::Frontier], 22)
+    });
+    hand(&mut g, P0, &[Card::Gold, Card::Copper]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    play(&mut g, Card::Copper);
+    buy_landscape(&mut g, Card::SaltTheEarth);
+    choose_pile(&mut g, Card::Frontier);
+    assert_eq!(
+        kinds(&g, g.player(P0).set_aside.as_slice()),
+        [Card::Frontier]
+    );
+
+    // Buying Salt the Earth spends P0's only Buy, advancing to P1's turn.
+    assert_eq!(g.turn.player, P1);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert!(hand_kinds(&g, P0).contains(&Card::Frontier));
+    assert_eq!(g.count_owned(P0, Card::Frontier), 1);
+}
+
+#[test]
+fn gallery_sets_aside_cards_each_turn_and_scores_per_type() {
+    let mut g = setup(&[Card::Gallery, Card::Moat, Card::ThroneRoom]);
+    hand(&mut g, P0, &[Card::Gallery, Card::Copper, Card::Estate]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    // Play Gallery on Turn 1 -> stays in play for the rest of the game.
+    play(&mut g, Card::Gallery);
+    assert_eq!(kinds(&g, g.in_play(P0)), [Card::Gallery]);
+    assert_eq!(g.score(P0), 1); // 1 Estate in hand, 0 on Gallery.
+
+    // Turn 2 of P0: set aside Moat (Action, Reaction -> 2 types -> +2 VP).
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Moat, Card::Copper, Card::Copper]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert_eq!(kinds(&g, g.in_play(P0)), [Card::Gallery]);
+    choose_kinds(&mut g, &[Card::Moat]);
+    assert_eq!(kinds(&g, g.player(P0).set_aside.as_slice()), [Card::Moat]);
+    let gallery_part = g
+        .score_parts(P0)
+        .into_iter()
+        .find(|s| s.card == Card::Gallery)
+        .unwrap();
+    assert_eq!((gallery_part.count, gallery_part.vp), (1, 2));
+
+    // Turn 3 of P0: decline setting aside a card (choose 0). Gallery stays in play.
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Estate, Card::Copper]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    choose_kinds(&mut g, &[]);
+    assert_eq!(kinds(&g, g.player(P0).set_aside.as_slice()), [Card::Moat]);
+    assert_eq!(kinds(&g, g.in_play(P0)), [Card::Gallery]);
+
+    // Turn 4 of P0: set aside Gallery (Action, Victory, Duration -> adds Victory + Duration -> 4 types total!).
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Gallery, Card::Copper]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    choose_kinds(&mut g, &[Card::Gallery]);
+    let gallery_part = g
+        .score_parts(P0)
+        .into_iter()
+        .find(|s| s.card == Card::Gallery)
+        .unwrap();
+    // 2 Galleries owned (1 in play with 4 types, 1 set aside on it with 0 on itself) -> 4 VP total.
+    assert_eq!((gallery_part.count, gallery_part.vp), (2, 4));
+}
+
+#[test]
+fn gallery_throne_room_piazza_and_multiple_galleries() {
+    // Throne Room + Gallery sets aside up to 2 cards on the SAME Gallery without double-counting types.
+    let mut g = setup(&[Card::Gallery, Card::ThroneRoom]);
+    hand(&mut g, P0, &[Card::ThroneRoom, Card::Gallery]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    play(&mut g, Card::ThroneRoom);
+    choose_kinds(&mut g, &[Card::Gallery]);
+    assert_eq!(kinds(&g, g.in_play(P0)), [Card::ThroneRoom, Card::Gallery]);
+
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Copper, Card::Copper, Card::Estate]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    // Two start-of-turn triggers for the one Gallery: set aside two Coppers (still only 1 type: Treasure!).
+    choose_kinds(&mut g, &[Card::Copper]);
+    choose_kinds(&mut g, &[Card::Copper]);
+    let gallery_part = g
+        .score_parts(P0)
+        .into_iter()
+        .find(|s| s.card == Card::Gallery)
+        .unwrap();
+    assert_eq!((gallery_part.count, gallery_part.vp), (1, 1));
+
+    // Gallery played at the start of turn (Piazza) triggers on that same turn.
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Piazza],
+        ..GameConfig::new(2, vec![Card::Gallery], 23)
+    });
+    give_project(&mut g, P0, Card::Piazza);
+    hand(&mut g, P0, &[Card::Copper, Card::Estate]);
+    deck(&mut g, P0, &[Card::Gallery, Card::Copper]);
+    g.start();
+    assert_eq!(kinds(&g, g.in_play(P0)), [Card::Gallery]);
+    choose_kinds(&mut g, &[Card::Estate]);
+    let gallery_part = g
+        .score_parts(P0)
+        .into_iter()
+        .find(|s| s.card == Card::Gallery)
+        .unwrap();
+    assert_eq!((gallery_part.count, gallery_part.vp), (1, 1));
+
+    // Two separate Galleries in play track their own set-aside cards independently.
+    let mut g = setup(&[Card::Gallery, Card::Village]);
+    hand(&mut g, P0, &[Card::Village, Card::Gallery, Card::Gallery]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    play(&mut g, Card::Village);
+    play(&mut g, Card::Gallery);
+    play(&mut g, Card::Gallery);
+    assert_eq!(
+        kinds(&g, g.in_play(P0)),
+        [Card::Village, Card::Gallery, Card::Gallery]
+    );
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Copper, Card::Estate, Card::Village]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    // Gallery 1 gets Copper (1 type: Treasure); Gallery 2 gets Estate (1 type: Victory) -> 2 VP total.
+    choose_kinds(&mut g, &[Card::Copper]);
+    choose_kinds(&mut g, &[Card::Estate]);
+    let gallery_part = g
+        .score_parts(P0)
+        .into_iter()
+        .find(|s| s.card == Card::Gallery)
+        .unwrap();
+    assert_eq!((gallery_part.count, gallery_part.vp), (2, 2));
+
+    // A Gallery that leaves play stops triggering and no longer scores its old set-aside cards.
+    let mut g = setup(&[Card::Gallery]);
+    hand(&mut g, P0, &[Card::Gallery, Card::Copper]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    play(&mut g, Card::Gallery);
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Estate, Card::Copper]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    choose_kinds(&mut g, &[Card::Estate]);
+    let gallery_id = g.in_play(P0)[0];
+    assert_eq!(
+        g.score_parts(P0)
+            .into_iter()
+            .find(|s| s.card == Card::Gallery)
+            .unwrap()
+            .vp,
+        1
+    );
+    // Gallery leaves play (e.g., moved to discard): lasting ends with this turn, scores 0 VP,
+    // and no longer triggers on future turns.
+    g.move_card(gallery_id, Zone::Discard(P0), Pos::Top);
+    assert_eq!(
+        g.score_parts(P0)
+            .into_iter()
+            .find(|s| s.card == Card::Gallery)
+            .unwrap()
+            .vp,
+        0
+    );
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Copper; 5]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert!(g.lasting().is_empty());
+    assert!(matches!(
+        g.pending().unwrap().kind,
+        DecisionKind::Turn { .. }
+    ));
+}
+
+#[test]
+fn storage_removes_cube_at_start_of_buy_phase_and_can_be_rebought() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Storage, Card::Cairn],
+        ..GameConfig::new(2, vec![Card::Smithy], 24)
+    });
+    give_project(&mut g, P0, Card::Cairn);
+    hand(&mut g, P0, &[Card::Gold, Card::Gold]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+
+    // Buy Storage ($3) -> now P0 has 2 cubes placed (Cairn + Storage), and turn advances to P1.
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    buy_landscape(&mut g, Card::Storage);
+    assert_eq!(g.player(P0).projects, [Card::Cairn, Card::Storage]);
+    assert_eq!(g.turn.player, P1);
+
+    // Next turn of P0: decline Storage at start of Buy phase -> cube stays, no bonus.
+    hand(&mut g, P0, &[Card::Smithy, Card::Copper, Card::Copper]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    to_buy(&mut g);
+    respond(&mut g, Response::option(Opt::No));
+    assert_eq!(g.player(P0).projects, [Card::Cairn, Card::Storage]);
+    assert_eq!((g.turn.buys, g.turn.coins), (1, 0));
+
+    // Following turn of P0: accept Storage -> cube removed, +1 Buy and +$3, and Storage can be bought again!
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Smithy, Card::Copper, Card::Copper]);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    to_buy(&mut g);
+    trigger(&mut g, Card::Storage);
+    assert_eq!(g.player(P0).projects, [Card::Cairn]);
+    assert_eq!((g.turn.buys, g.turn.coins), (2, 3));
+    assert!(g.log().contains(&Event::Returned {
+        player: P0,
+        card: Card::Storage,
+    }));
+
+    // Re-buy Storage in the same Buy phase with the $3 it gave!
+    buy_landscape(&mut g, Card::Storage);
+    assert_eq!(g.player(P0).projects, [Card::Cairn, Card::Storage]);
+    assert_eq!((g.turn.buys, g.turn.coins), (1, 0));
+}
+
+#[test]
+fn forestry_scores_one_vp_per_victory_card() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Forestry],
+        ..GameConfig::new(2, vec![Card::Gallery, Card::StatueGarden], 25)
+    });
+    give_project(&mut g, P0, Card::Forestry);
+    g.start();
+
+    // P0 starts with 3 Estates (3 VP from Estates + 3 VP from Forestry = 6 VP); P1 has no Forestry (3 VP).
+    assert_eq!(g.score(P0), 6);
+    assert_eq!(g.score(P1), 3);
+
+    // Multi-type Victory cards (Gallery) and other Victory cards (Province) also count for Forestry.
+    g.create(Card::Gallery, Zone::Discard(P0));
+    g.create(Card::Province, Zone::Discard(P0));
+    // 3 Estates (3) + 1 Province (6) + 1 Gallery (0) + Forestry (5 Victory cards = 5) = 14 VP.
+    assert_eq!(g.score(P0), 14);
+    let forestry = g
+        .score_parts(P0)
+        .into_iter()
+        .find(|s| s.card == Card::Forestry)
+        .unwrap();
+    assert_eq!((forestry.count, forestry.vp), (0, 5));
+}
+
+#[test]
+fn frontier_start_of_turn_multiple_trashes_and_storage_second_buy_phase() {
+    // Trashing Frontier at the start of your own turn (Cathedral) waits for the FOLLOWING turn.
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Cathedral],
+        ..GameConfig::new(2, vec![Card::Frontier, Card::Chapel], 27)
+    });
+    give_project(&mut g, P0, Card::Cathedral);
+    hand(&mut g, P0, &[Card::Frontier, Card::Copper, Card::Copper]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    choose_kinds(&mut g, &[Card::Frontier]);
+    assert_eq!(
+        kinds(&g, g.player(P0).set_aside.as_slice()),
+        [Card::Frontier]
+    );
+    assert!(!hand_kinds(&g, P0).contains(&Card::Frontier));
+    next_turn(&mut g);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    // Frontier returns at start of P0's next turn (ordered with Cathedral).
+    if purpose(&g) == Purpose::Trigger {
+        trigger(&mut g, Card::Frontier);
+    }
+    assert!(hand_kinds(&g, P0).contains(&Card::Frontier));
+
+    // Trashing two Frontiers together returns both without asking to order them.
+    let mut g = setup(&[Card::Frontier, Card::Chapel]);
+    hand(
+        &mut g,
+        P0,
+        &[Card::Chapel, Card::Frontier, Card::Frontier, Card::Copper],
+    );
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    play(&mut g, Card::Chapel);
+    choose_kinds(&mut g, &[Card::Frontier, Card::Frontier]);
+    assert_eq!(
+        kinds(&g, g.player(P0).set_aside.as_slice()),
+        [Card::Frontier, Card::Frontier]
+    );
+    next_turn(&mut g);
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    assert!(matches!(
+        g.pending().unwrap().kind,
+        DecisionKind::Turn { .. }
+    ));
+    assert_eq!(
+        hand_kinds(&g, P0)
+            .into_iter()
+            .filter(|&c| c == Card::Frontier)
+            .count(),
+        2
+    );
+
+    // Storage can be bought in Buy phase 1, then Villa returns to Action phase, and Buy phase 2
+    // triggers Storage immediately in the same turn!
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Storage],
+        ..GameConfig::new(2, vec![Card::Villa, Card::Market], 29)
+    });
+    hand(&mut g, P0, &[Card::Market, Card::Gold, Card::Gold]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.start();
+    play(&mut g, Card::Market);
+    to_buy(&mut g);
+    play(&mut g, Card::Gold);
+    play(&mut g, Card::Gold);
+    // $7, 2 Buys: buy Storage ($3), then buy Villa ($4) -> returns to Action phase!
+    buy_landscape(&mut g, Card::Storage);
+    assert_eq!(g.player(P0).projects, [Card::Storage]);
+    buy(&mut g, Card::Villa);
+    assert_eq!(g.turn.phase, Phase::Action);
+    // Enter second Buy phase (0 Buys left after buying Storage and Villa) -> Storage triggers
+    // in the same turn, giving +1 Buy and +$3!
+    to_buy(&mut g);
+    trigger(&mut g, Card::Storage);
+    assert!(g.player(P0).projects.is_empty());
+    assert_eq!((g.turn.buys, g.turn.coins), (1, 3));
 }

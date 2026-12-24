@@ -2,7 +2,7 @@
 
 use super::{
     CardFrame, Hook, ReconstructedLasting, SetRules, due_durations, duration_trigger, mode_mask,
-    names, take_mode,
+    names, take_mode, turn_durations,
 };
 use crate::decision::{Opt, Purpose};
 use crate::event::{Dest, Event};
@@ -34,18 +34,21 @@ const POTTER_BOOK: u8 = 0;
 const TRINKETS_CART: u8 = 0;
 const ART_OF_MEMORY_SET_ASIDE: u8 = 0;
 const ART_OF_MEMORY_RETURN: u8 = 1;
+const FRONTIER_SET_ASIDE: u8 = 0;
+const FRONTIER_RETURN: u8 = 1;
+const GALLERY_SET_ASIDE: u8 = 0;
 const EFFECT: u8 = 0;
 
 impl SetRules for Rules {
     fn plain_effect(l: &mut Lasting, _p: PlayerId) {
-        // With only Art of Memory returns pending, their order makes no difference.
-        if l.card == Card::ArtOfMemory {
+        // Multiple Art of Memory returns, or multiple Frontier returns, resolve in any order.
+        if matches!(l.card, Card::ArtOfMemory | Card::Frontier) {
             l.data.cards.clear();
         }
     }
 
     fn lasting_ends(_g: &Game, l: &Lasting) -> Option<Until> {
-        (l.card == Card::Quadrangle).then_some(Until::Removed)
+        matches!(l.card, Card::Quadrangle | Card::Gallery).then_some(Until::Removed)
     }
 
     fn reconstruct_lasting(
@@ -61,7 +64,7 @@ impl SetRules for Rules {
             Card::Potter if set_aside.is_empty() && spec.until == Some(Until::EndOfTurn) => {
                 Some(ReconstructedLasting::end_of_turn(Scratch::default()))
             }
-            Card::ArtOfMemory | Card::Quadrangle
+            Card::ArtOfMemory | Card::Frontier | Card::Quadrangle
                 if !set_aside.is_empty() && spec.until != Some(Until::EndOfTurn) =>
             {
                 let data = Scratch {
@@ -71,6 +74,19 @@ impl SetRules for Rules {
                 Some(ReconstructedLasting {
                     until: Until::Removed,
                     keeps_source: false,
+                    holds: set_aside.to_vec(),
+                    face_up_holds: true,
+                    data,
+                })
+            }
+            Card::Gallery if spec.until != Some(Until::EndOfTurn) => {
+                let data = Scratch {
+                    cards: set_aside.to_vec(),
+                    ..Scratch::default()
+                };
+                Some(ReconstructedLasting {
+                    until: Until::Removed,
+                    keeps_source: true,
                     holds: set_aside.to_vec(),
                     face_up_holds: true,
                     data,
@@ -92,12 +108,16 @@ impl SetRules for Rules {
             (Card::ArtOfMemory, Hook::Ability(ART_OF_MEMORY_SET_ASIDE)) => {
                 art_of_memory_set_aside(g, f)
             }
-            (Card::ArtOfMemory, Hook::Ability(ART_OF_MEMORY_RETURN)) => art_of_memory_return(g, f),
+            (Card::ArtOfMemory, Hook::Ability(ART_OF_MEMORY_RETURN)) => return_set_aside(g, f),
+            (Card::Frontier, Hook::Ability(FRONTIER_SET_ASIDE)) => frontier_set_aside(g, f),
+            (Card::Frontier, Hook::Ability(FRONTIER_RETURN)) => return_set_aside(g, f),
+            (Card::Gallery, Hook::Ability(GALLERY_SET_ASIDE)) => gallery_set_aside(g, f, input),
             (Card::Cairn | Card::Expertise | Card::Hunting, Hook::Ability(EFFECT)) => draw_once(f),
             (Card::Coinage, Hook::Ability(EFFECT)) => {
                 g.add_buys(f.player, 1);
                 Flow::done()
             }
+            (Card::Storage, Hook::Ability(EFFECT)) => storage(g, f),
             (Card::Quadrangle, Hook::Ability(EFFECT)) => quadrangle(g, f, input),
             (Card::Geology, Hook::Ability(EFFECT)) => geology(g, f),
             (Card::Transportation, Hook::Ability(EFFECT)) => gain_cart(g, f),
@@ -126,14 +146,25 @@ impl SetRules for Rules {
             (Card::Potter, _) => potter(g, f, input),
             (Card::Bourg, _) => bourg(g, f, input),
             (Card::CarriageHouse, _) => carriage_house(g, f, input),
+            (Card::Gallery, _) => {
+                f.add_duration(g, Scratch::default());
+                Flow::done()
+            }
             _ => return None,
         })
     }
 
     fn triggers(g: &Game, occ: &Occasion, out: &mut Vec<Trigger>) {
         for l in due_durations(g, occ) {
-            if l.card == Card::ArtOfMemory {
-                out.push(duration_trigger(l, ART_OF_MEMORY_RETURN));
+            match l.card {
+                Card::ArtOfMemory => out.push(duration_trigger(l, ART_OF_MEMORY_RETURN)),
+                Card::Frontier => out.push(duration_trigger(l, FRONTIER_RETURN)),
+                _ => {}
+            }
+        }
+        for l in turn_durations(g, occ) {
+            if l.card == Card::Gallery && !g.hand(l.owner).is_empty() {
+                out.push(duration_trigger(l, GALLERY_SET_ASIDE));
             }
         }
         match *occ {
@@ -155,6 +186,14 @@ impl SetRules for Rules {
                     );
                 }
             }
+            Occasion::StartBuyPhase { player } => {
+                if has(g, player, Card::Storage) {
+                    out.push(
+                        Trigger::new(player, Card::Storage, EFFECT)
+                            .optional("remove your cube from Storage for +1 Buy and +$3"),
+                    );
+                }
+            }
             Occasion::Trash { player, card } => {
                 if g.card(card) == Card::LabRats
                     && g.turn.phase != Phase::Cleanup
@@ -168,6 +207,9 @@ impl SetRules for Rules {
                 }
                 if g.card(card) == Card::Trinkets {
                     out.push(Trigger::new(player, Card::Trinkets, TRINKETS_CART).on(card));
+                }
+                if g.card(card) == Card::Frontier && g.still_where_trashed(card) {
+                    out.push(Trigger::new(player, Card::Frontier, FRONTIER_SET_ASIDE).on(card));
                 }
                 if has(g, player, Card::Cairn) {
                     out.push(Trigger::new(player, Card::Cairn, EFFECT));
@@ -255,13 +297,57 @@ impl SetRules for Rules {
     }
 
     fn vp(g: &Game, p: PlayerId, card: Card) -> Option<i32> {
-        (card == Card::HerbGarden).then(|| {
-            let money = g
+        match card {
+            Card::HerbGarden => {
+                let money = g
+                    .player(p)
+                    .owned()
+                    .any(|c| matches!(g.card(c), Card::Silver | Card::Gold));
+                Some(if money { 0 } else { 5 })
+            }
+            Card::StatueGarden => {
+                let count = g
+                    .player(p)
+                    .owned()
+                    .filter(|&c| g.cost_of(c) == Cost::coins(4))
+                    .count();
+                Some((count / 4) as i32)
+            }
+            Card::Frontier => {
+                let types = g
+                    .player(p)
+                    .owned()
+                    .fold(Types::empty(), |t, c| t | g.types(c));
+                Some((types.bits().count_ones() / 2) as i32)
+            }
+            Card::Gallery => Some(0),
+            _ => None,
+        }
+    }
+
+    fn bonus_vp(g: &Game, p: PlayerId, out: &mut Vec<(Card, i32)>) {
+        let mut gallery_vp = 0;
+        for c in g.player(p).owned() {
+            if g.card(c) == Card::Gallery && g.zone(c) == Zone::InPlay(p) {
+                let types = gallery_aside(g, p, c)
+                    .into_iter()
+                    .fold(Types::empty(), |t, card| t | g.types(card));
+                gallery_vp += types.bits().count_ones() as i32;
+            }
+        }
+        if gallery_vp > 0 {
+            out.push((Card::Gallery, gallery_vp));
+        }
+        if has(g, p, Card::Forestry) {
+            let victory = g
                 .player(p)
                 .owned()
-                .any(|c| matches!(g.card(c), Card::Silver | Card::Gold));
-            if money { 0 } else { 5 }
-        })
+                .filter(|&c| g.is(c, Types::VICTORY))
+                .count() as i32;
+            if victory > 0 {
+                out.push((Card::Forestry, victory));
+            }
+        }
     }
 
     fn ensure(g: &mut Game, _s: &mut Setup) {
@@ -619,7 +705,7 @@ fn art_of_memory_set_aside(g: &mut Game, f: &mut CardFrame) -> Flow {
     Flow::done()
 }
 
-fn art_of_memory_return(g: &mut Game, f: &mut CardFrame) -> Flow {
+fn return_set_aside(g: &mut Game, f: &mut CardFrame) -> Flow {
     if f.pc > 0 {
         return Flow::done();
     }
@@ -630,6 +716,96 @@ fn art_of_memory_return(g: &mut Game, f: &mut CardFrame) -> Flow {
                 g.put_in_hand(c, f.player);
             }
         }
+    }
+    Flow::done()
+}
+
+fn frontier_set_aside(g: &mut Game, f: &mut CardFrame) -> Flow {
+    let Some(Occasion::Trash { card, .. }) = f.occ else {
+        return Flow::done();
+    };
+    let p = f.player;
+    if f.pc > 0 || !g.still_where_trashed(card) {
+        return Flow::done();
+    }
+    f.pc = 1;
+    g.set_aside(card, p);
+    let data = Scratch {
+        cards: vec![card],
+        ..Scratch::default()
+    };
+    g.add_lasting(Card::Frontier, p, None, vec![], Until::Removed, data);
+    Flow::done()
+}
+
+fn gallery_aside(g: &Game, p: PlayerId, gallery: CardId) -> Vec<CardId> {
+    let mut cards = vec![];
+    for l in g.lasting() {
+        if l.card == Card::Gallery
+            && l.owner == p
+            && l.until == Until::Removed
+            && !l.ending
+            && l.source == Some(gallery)
+        {
+            for &c in &l.data.cards {
+                if g.zone(c) == Zone::SetAside(p) && !cards.contains(&c) {
+                    cards.push(c);
+                }
+            }
+        }
+    }
+    cards
+}
+
+fn gallery_set_aside(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    match f.pc {
+        0 => {
+            let hand = g.hand(p).to_vec();
+            if hand.is_empty() {
+                return Flow::done();
+            }
+            let already = f.this.map(|c| gallery_aside(g, p, c)).unwrap_or_default();
+            let question = if already.is_empty() {
+                "set aside face up on Gallery".to_string()
+            } else {
+                format!(
+                    "set aside face up on Gallery (already set aside: {})",
+                    names(g, &already)
+                )
+            };
+            f.pc = 1;
+            f.ask_cards(hand, 0, 1, Purpose::SetAside)
+                .question(question)
+        }
+        1 => {
+            if let Some(c) = input.card()
+                && g.zone(c) == Zone::Hand(p)
+                && let Some(id) = f.lasting
+            {
+                g.set_aside(c, p);
+                if let Some(l) = g.lasting_mut(id) {
+                    l.data.cards.push(c);
+                }
+                g.hold(id, c);
+            }
+            Flow::done()
+        }
+        _ => Flow::done(),
+    }
+}
+
+fn storage(g: &mut Game, f: &mut CardFrame) -> Flow {
+    let p = f.player;
+    let projects = &mut g.players[p.index()].projects;
+    if let Some(i) = projects.iter().position(|&c| c == Card::Storage) {
+        projects.remove(i);
+        g.emit(Event::Returned {
+            player: p,
+            card: Card::Storage,
+        });
+        g.add_buys(p, 1);
+        g.add_coins(p, 3);
     }
     Flow::done()
 }
