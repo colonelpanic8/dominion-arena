@@ -87,7 +87,8 @@ Use [Face and SeatIcon](crates/dominion-web/src/lobby/who.rs) for player identit
 Use `who::caption`, `who::agent_title` and `effort_title` for agent labels.
 Use [Lean](crates/dominion-web/src/lobby/assessments.rs) where a model's view of its own
 game sits beside its name: right of the notch it thinks it is ahead, left of it behind.
-Its colours are the `.standing-*` classes, as on the transcript's chart.
+Its colours are the `.standing-*` classes, as on the transcript's chart: `--good` ahead,
+`--bad` behind. The arrowhead, the position or the word says the same without colour.
 Pair a status `.dot` with words. Give controls a visible focus state and expose
 the selected state to assistive technology.
 
