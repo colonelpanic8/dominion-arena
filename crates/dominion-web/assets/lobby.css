@@ -654,19 +654,21 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-tseat-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-shadow: 1px 1px 0 #000; }
 .lb-tseat-who { display: flex; flex-direction: column; min-width: 0; gap: .5vh; }
 .lb-tseat-who:has(.lb-lean) { min-width: 9vh; }
-/* How far ahead a model thinks it is: a rail notched at even, filled from there to the
-   diamond. --lean runs from -1, far behind, to 1, far ahead. */
+/* How far ahead a model thinks it is: a rail notched at even, filled from there to an
+   arrowhead pointing the way it leans, or a diamond at even. --lean runs from -1, far behind, to 1, far ahead. */
 .lb-lean {
   position: relative;
-  height: .5vh;
-  min-height: 4px;
-  margin: 0 .5vh .3vh;
+  height: .9vh;
+  min-height: 7px;
+  margin: 0 .8vh .4vh;
   border-radius: 1vh;
-  background: linear-gradient(var(--text-muted), var(--text-muted)) center / 1px 100% no-repeat, rgba(255, 255, 255, .16);
+  background: linear-gradient(var(--text), var(--text)) center / 2px 100% no-repeat, color-mix(in srgb, var(--level, var(--text-muted)) 32%, transparent);
 }
 .lb-lean::before, .lb-lean::after { content: ""; position: absolute; background: var(--level, var(--text-muted)); transition: left .4s ease, width .4s ease, background-color .4s ease; }
 .lb-lean::before { inset-block: 0; left: calc(50% + min(0, var(--lean)) * 50%); width: calc(max(var(--lean), -1 * var(--lean)) * 50%); }
-.lb-lean::after { top: 50%; left: calc(50% + var(--lean) * 50%); width: 1.3vh; height: 1.3vh; min-width: 9px; min-height: 9px; transform: translate(-50%, -50%); clip-path: var(--diamond); }
+.lb-lean::after { top: 50%; left: calc(50% + var(--lean) * 50%); width: 2vh; height: 2vh; min-width: 14px; min-height: 14px; transform: translate(-50%, -50%); clip-path: var(--diamond); }
+.lb-lean:is(.standing-far-ahead, .standing-ahead, .standing-slightly-ahead)::after { clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.lb-lean:is(.standing-far-behind, .standing-behind, .standing-slightly-behind)::after { clip-path: polygon(100% 0, 0 50%, 100% 100%); }
 .lb-lean.standing-unclear { background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .3) 0 3px, transparent 3px 7px); }
 @media (prefers-reduced-motion: reduce) { .lb-lean::before, .lb-lean::after { transition: none; } }
 /* VP as a card writes it: the number, then the shield. */
