@@ -1896,6 +1896,15 @@ during planning, reusing proposals and the [dictator](examples/studies/dictator.
 and [voting](examples/studies/voting.toml) examples. Preview a schedule with
 `dominion study check FILE --offline`.
 
+## Local policy experiments
+
+[Dominion Lab](crates/dominion-lab/README.md) runs partial two-player scripts
+against the engine. Stop on an uncovered decision, inspect the move history,
+add a rule, or fork a choice across matched hidden samples. Run
+`cargo build --release --locked -p dominion-lab` and use `dominion-lab` from
+the terminal or `dominion-lab mcp` over local stdio. Experiments use no
+Arena agents and save their own private records.
+
 ## Benchmarks
 
 `dominion bench` runs [dominion-bench](https://github.com/colonelpanic8/dominion-bench)'s

@@ -83,6 +83,19 @@ crates/dominion-agent/    the dominion/agent-view@2 protocol: Table, projection,
   tests/support/          the scripted seats the fold test and the example generator share
 ```
 
+## Local policy experiments
+
+```text
+crates/dominion-lab/      local two-player policy experiments over CLI and MCP stdio
+  src/spec.rs             requests and frozen setup
+  src/model.rs            plans, per-case simulation, answers and hidden-sample replay
+  src/policy.rs           seat-view Rhai interface and public history
+  src/store.rs            immutable plans and atomic case files
+  src/lib.rs report.rs    scheduling, resumption, timeline, export and paired scores
+  src/audit.rs            inspect recorded answers to locate choices for paired forks
+  src/main.rs mcp.rs      CLI and stdio transports
+```
+
 ## Official protocol
 
 ```text

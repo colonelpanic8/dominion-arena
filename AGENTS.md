@@ -1,7 +1,7 @@
 # Dominion Arena
 
 This Rust workspace hosts games, connects to dominion.games, runs agents and
-serves a Dioxus web client. The headless rules engine is one of seven crates.
+serves a Dioxus web client. The headless rules engine is one of eight crates.
 Start with the task below, then read the relevant section of the [code map](docs/code-map.md).
 The [README](README.md) covers commands, server settings and user-facing behavior.
 `CLAUDE.md` is a symlink to this file.
@@ -19,6 +19,7 @@ The other crate prefixes work the same way. Paths starting with `crates/` or
 | Card data, setup or rules | [Engine guide](docs/engine.md), especially [writing a set](docs/engine.md#writing-a-set). Edit `data/cards/<set>.json` at the repo root, `engine/setup.rs` or `engine/cards/<set>.rs`. | `crates/dominion-engine/build.rs` generates the card table. Use `Card::related` and pile helpers for relationships. Possession is deliberately unsupported. |
 | Hidden information | `knowledge/lib.rs` owns `Mind`. The adapters are `engine/knowledge.rs` and `online/knowledge.rs`. | Check both seated and spectator projections. Raw allocation IDs are never evidence of a hidden card's name. |
 | A view or decision | [Protocol and local seats](docs/code-map.md#protocol-and-local-seats). Start in `protocol/view.rs` and `protocol/contract.rs`. | Producers are `agent/project.rs` and `online/reducer.rs`. Check the web board and MCP presentation against both. |
+| Offline policy experiments | [Dominion Lab](crates/dominion-lab/README.md). Start in `lab/spec.rs` and `lab/model.rs`. | Keep player decisions on the agent view and public log. Check replay, role swaps and implicit setup with `cargo test -p dominion-lab`. |
 | A local answer, undo or replay | `server/hub.rs` for admission, `server/hub/persistence.rs` for commits, `agent/table.rs` for the answer history, `engine/game.rs` for execution. | Read [recording and replay](docs/recording.md) before changing how play is saved or randomness is consumed. |
 | Official games | [Official protocol](docs/code-map.md#official-protocol). `server/online/` connects **to** dominion.games. | `server/official_host/` goes the other way, serving Arena games to a compatible client. Check `online/catalog.rs` for the separate live and host pins. |
 | HTTP, lobby, history or stats | [Server map](docs/code-map.md#server). `server/http.rs` routes to `server/arena/` and the hub. Wire types live in `protocol/{api,lobby,stats}.rs`. | `web/api.rs` and `web/lobby/`. Use `server/arena/history.rs` for finished games. Bump `STATS_VERSION` when changing what `extract` in `server/stats.rs` stores. |
