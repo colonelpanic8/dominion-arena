@@ -204,7 +204,7 @@ impl ServerHandler for CoachBridge {
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.instructions = Some(
             "Coach your player in a Dominion series: series shows where it stands, and your \
-             work ends when you submit it."
+             work ends when you submit it or finish."
                 .into(),
         );
         info
@@ -215,11 +215,13 @@ impl ServerHandler for CoachBridge {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = coach_tools::tools(self.stage).into_iter().map(|t| {
-            let text = |key: &str| t[key].as_str().unwrap_or_default().to_string();
-            let schema = t["parameters"].as_object().cloned().unwrap_or_default();
-            Tool::new(text("name"), text("description"), Arc::new(schema))
-        });
+        let tools = coach_tools::tools(self.stage, self.client.round_robin)
+            .into_iter()
+            .map(|t| {
+                let text = |key: &str| t[key].as_str().unwrap_or_default().to_string();
+                let schema = t["parameters"].as_object().cloned().unwrap_or_default();
+                Tool::new(text("name"), text("description"), Arc::new(schema))
+            });
         Ok(ListToolsResult {
             tools: tools.collect(),
             ..Default::default()

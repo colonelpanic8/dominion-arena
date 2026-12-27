@@ -102,6 +102,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum GamesCommand {
+    /// Start a new house agent at another account's rating, with fresh uncertainty.
+    SeedRating {
+        agent: String,
+        #[arg(long)]
+        from: String,
+    },
     /// Every hosted game: id, finished or not, idle time, where it came from, players.
     List,
     /// Stop hosting these games now, moving their files to `expired/` as idle expiry
@@ -383,6 +389,7 @@ async fn games(
     let socket = (socket.or_else(|| config.control_socket.clone()))
         .ok_or("no control socket: pass --socket, or set control_socket")?;
     let asked = match command {
+        GamesCommand::SeedRating { agent, from } => Request::SeedRating { agent, from },
         GamesCommand::List => Request::List,
         GamesCommand::Retire { games } => Request::Retire { games },
         GamesCommand::Void {
@@ -478,6 +485,10 @@ async fn games(
             for (name, games, wins) in &voided.tallies {
                 println!("  {name:<24} games -{games}, wins -{wins}");
             }
+            Ok(())
+        }
+        Reply::Seeded { agent, rating } => {
+            println!("{agent} starts at {rating:.2}");
             Ok(())
         }
         Reply::Rerated { rerated, dry_run } => {

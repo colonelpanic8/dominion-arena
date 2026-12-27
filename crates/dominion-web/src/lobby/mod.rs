@@ -6,12 +6,14 @@
 mod about;
 mod account;
 pub mod agent_picker;
+pub mod assessments;
 pub mod avatar;
 mod cardlists;
 mod chat;
 mod history;
 mod home;
 mod leaderboard;
+mod matchup;
 pub mod my_table;
 mod online_board;
 pub mod rules;
@@ -803,8 +805,17 @@ pub fn LobbyFrame(tab: Tab, children: Element) -> Element {
             "Leaderboard",
             Route::Leaderboard {},
         ),
-        (Tab::Stats, "stats", "Stats", Route::Stats { player: None }),
-        (Tab::Series, "series", "Series", Route::SeriesList {}),
+        (
+            Tab::Stats,
+            "stats",
+            "Stats",
+            Route::Stats {
+                player: None,
+                vs: None,
+                vs_model: None,
+            },
+        ),
+        (Tab::Series, "series", "Coach’s Pick", Route::SeriesList {}),
         (Tab::History, "history", "History", Route::History {}),
         (Tab::Account, "account", "Account", Route::Account {}),
         (Tab::About, "about", "About", Route::About {}),

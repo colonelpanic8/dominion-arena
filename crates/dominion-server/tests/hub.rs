@@ -116,7 +116,7 @@ fn a_featured_pool_is_named_by_cards_and_sets_and_dealt_around_the_required_card
     };
     let config = hub::config(&featured(&["Survey", "arcana"])).unwrap();
     let pool = config.featured.clone().unwrap();
-    assert_eq!(pool.cards.len(), 13, "{pool:?}");
+    assert_eq!(pool.cards.len(), 23, "{pool:?}");
     assert_eq!(pool.cards[0], Card::Survey);
     assert_eq!((pool.kingdom, pool.landscapes), (3, 1));
     assert_eq!(config.kingdom.len(), 10);
@@ -165,7 +165,7 @@ fn a_featured_pool_is_named_by_cards_and_sets_and_dealt_around_the_required_card
             .iter()
             .filter(|c| c.set() == Set::Arcana)
             .count(),
-        8
+        9
     );
     assert_eq!(
         all.landscapes
@@ -185,24 +185,34 @@ fn the_arcana_preview_preset_is_arcanas_implemented_kingdom_cards_and_projects()
         names,
         [
             "Archivist",
+            "Bourg",
             "Cairn",
+            "Carriage House",
+            "Chemistry",
             "Coinage",
             "Expertise",
             "Footman",
+            "Forestry",
+            "Frontier",
+            "Gallery",
             "Geology",
             "Lab Rats",
             "Potter",
             "Quadrangle",
             "Scribe",
             "Settlement",
+            "Statue Garden",
+            "Storage",
             "Survey",
+            "Transportation",
+            "Trinkets",
             "Witch's Apprentice",
         ]
     );
     assert_eq!((preset.kingdom, preset.landscapes), (3, 1));
     let info = &presets::presets()[0];
     assert_eq!(info.name, "Arcana Preview");
-    assert_eq!(info.cards.len(), 13);
+    assert_eq!(info.cards.len(), 23);
 }
 
 #[test]
@@ -241,7 +251,7 @@ fn a_preset_deals_its_cards_and_counts_unless_told_otherwise() {
         assert_eq!(pool.preset.as_deref(), Some("Arcana Preview"));
         assert_eq!(
             (pool.cards.len(), pool.kingdom, pool.landscapes),
-            (13, 3, 1)
+            (23, 3, 1)
         );
     }
 
@@ -258,7 +268,7 @@ fn a_preset_deals_its_cards_and_counts_unless_told_otherwise() {
     let pool = config.featured.clone().unwrap();
     assert_eq!(
         (pool.cards.len(), pool.kingdom, pool.landscapes),
-        (14, 1, 0)
+        (24, 1, 0)
     );
     assert!(pool.cards.contains(&Card::Alms));
     assert_eq!(

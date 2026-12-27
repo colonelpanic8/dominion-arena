@@ -719,6 +719,75 @@ async fn model_control_is_seat_scoped_and_fences_the_models_existing_session() {
 }
 
 #[tokio::test]
+async fn the_cards_an_agent_plays_are_set_by_an_admin_over_http_or_mcp() {
+    use dominion_server::client::Client;
+    use dominion_server::house::{FromRunner, Offer};
+    use tokio::io::AsyncWriteExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agents.sock");
+    let mut options = Options::default();
+    options.arena.admins = vec!["Ada".into()];
+    options.agent_socket = Some(socket.clone());
+    let server = start_with(options).await;
+    let ada = server.register("Ada").await;
+    let bo = server.register("Bo").await;
+    let hello = FromRunner::Hello {
+        agents: vec![Offer {
+            name: "TGG Search".into(),
+            ..Offer::default()
+        }],
+    };
+    let mut runner = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let hello = serde_json::to_string(&hello).unwrap() + "\n";
+    runner.write_all(hello.as_bytes()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let lobby: Value = server.get("/api/lobby", None).await.ok().json();
+            if lobby["house"]["agents"][0].is_object() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the runner's agent is offered");
+    let path = "/api/agents/cards";
+    let arcana = json!({"agent": "tgg search", "excluded": ["arcana"]});
+    server
+        .call(Method::PUT, path, None, arcana.clone())
+        .await
+        .error(StatusCode::UNAUTHORIZED);
+    server
+        .call(Method::PUT, path, Some(&bo), arcana.clone())
+        .await
+        .error(StatusCode::FORBIDDEN);
+    let kept = server.call(Method::PUT, path, Some(&ada), arcana).await;
+    let kept: Value = kept.ok().json();
+    assert_eq!(kept, json!({"agent": "TGG Search", "excluded": ["Arcana"]}));
+
+    let url = format!("{}/mcp", server.base);
+    let tool = "set_agent_cards";
+    let change = json!({"agent": "TGG Search", "excluded": ["Arcana", "Witch"]});
+    let client = Client::connect_authenticated(&url, Some(bo)).await.unwrap();
+    assert!(!client.call(tool, change.clone()).await.unwrap().ok);
+    let lobby = client.call("lobby_state", json!({})).await.unwrap();
+    assert!(
+        lobby.text.contains("doesn't play Arcana)"),
+        "{}",
+        lobby.text
+    );
+    let admin = Client::connect_authenticated(&url, Some(ada))
+        .await
+        .unwrap();
+    let set = admin.call(tool, change).await.unwrap();
+    assert_eq!(set.text, "TGG Search doesn't play Arcana, Witch.");
+    let lobby: Value = server.get("/api/lobby", None).await.ok().json();
+    let agent = &lobby["house"]["agents"][0];
+    assert_eq!(agent["excluded"], json!(["Arcana", "Witch"]));
+}
+
+#[tokio::test]
 async fn leaderboard_visibility_is_shared_by_http_and_mcp_and_requires_an_admin() {
     use dominion_server::client::Client;
 

@@ -53,15 +53,19 @@ impl Rating {
     /// The rating after one game at `now` against `opponents`, each with the score
     /// against them: 1 for a win, 0.5 for a draw, 0 for a loss.
     pub fn after(&self, opponents: &[(Rating, f64)], now: u64) -> Rating {
+        self.after_weighted(opponents, now, 1.0)
+    }
+
+    fn after_weighted(&self, opponents: &[(Rating, f64)], now: u64, weight: f64) -> Rating {
         let days = if self.at == 0 {
             0.0
         } else {
             now.saturating_sub(self.at) as f64 / DAY
         };
-        self.update(opponents, days.max(1.0), now)
+        self.update(opponents, days.max(1.0), now, weight)
     }
 
-    fn update(&self, opponents: &[(Rating, f64)], periods: f64, now: u64) -> Rating {
+    fn update(&self, opponents: &[(Rating, f64)], periods: f64, now: u64, weight: f64) -> Rating {
         if opponents.is_empty() {
             return *self;
         }
@@ -75,7 +79,9 @@ impl Rating {
             v_inv += g(phi_j) * g(phi_j) * e * (1.0 - e);
             sum += g(phi_j) * (score - e);
         }
-        let v = 1.0 / v_inv;
+        // Fractional results scale both the information and the score residual.
+        sum *= weight;
+        let v = 1.0 / (v_inv * weight);
         let delta = v * sum;
         let a = (self.volatility * self.volatility).ln();
         let f = |x: f64| {
@@ -122,6 +128,15 @@ impl Rating {
 /// Everyone's rating after a game they finished in `ranks` (1 is best; equal ranks
 /// tied): each player met every other.
 pub fn after_game(ratings: &[Rating], ranks: &[u32], now: u64) -> Vec<Rating> {
+    after_weighted_game(ratings, ranks, now, 1.0)
+}
+
+pub(crate) fn after_weighted_game(
+    ratings: &[Rating],
+    ranks: &[u32],
+    now: u64,
+    weight: f64,
+) -> Vec<Rating> {
     (0..ratings.len())
         .map(|p| {
             let opponents: Vec<(Rating, f64)> = (0..ratings.len())
@@ -135,7 +150,7 @@ pub fn after_game(ratings: &[Rating], ranks: &[u32], now: u64) -> Vec<Rating> {
                     (ratings[q], score)
                 })
                 .collect();
-            ratings[p].after(&opponents, now)
+            ratings[p].after_weighted(&opponents, now, weight)
         })
         .collect()
 }
@@ -212,7 +227,7 @@ mod tests {
             (rated(1550.0, 100.0), 0.0),
             (rated(1700.0, 300.0), 0.0),
         ];
-        let r = rated(1500.0, 200.0).update(&opponents, 1.0, 0);
+        let r = rated(1500.0, 200.0).update(&opponents, 1.0, 0, 1.0);
         assert!((r.rating - 1464.06).abs() < 0.01, "{r:?}");
         assert!((r.deviation - 151.52).abs() < 0.01, "{r:?}");
         assert!((r.volatility - 0.05999).abs() < 0.00001, "{r:?}");
