@@ -270,8 +270,7 @@ impl Lab {
         );
         let end = plan.cases.len().min(from + count);
         let mut entries = vec![];
-        for i in from..end {
-            let c = &plan.cases[i];
+        for (i, c) in plan.cases.iter().enumerate().take(end).skip(from) {
             let summary = if self.store.saved(&s.name, i)? {
                 Some(self.store.read(&s.name, i)?.summary)
             } else {

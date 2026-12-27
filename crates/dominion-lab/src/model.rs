@@ -200,17 +200,19 @@ impl Row {
         );
         let mut table = deal(config, self.summary.seed)?;
         let mut markers = self.summary.samples.iter().peekable();
-        for i in 0..=at {
+        let prefix = &self.history[..at];
+        // A fork can resample at the boundary after the last replayed answer.
+        for i in 0..=prefix.len() {
             while let Some(m) = markers.next_if(|m| m.at == i) {
                 table = sample(&table, m.seed)?;
             }
-            if i < at {
+            if let Some(answer) = prefix.get(i) {
                 let p = table
                     .deciding()
                     .context("record continues beyond game end")?;
-                visit(i, &table, &self.history[i])?;
+                visit(i, &table, answer)?;
                 table
-                    .answer(p, &self.history[i])
+                    .answer(p, answer)
                     .with_context(|| format!("replay diverged at answer {i}"))?;
             }
         }

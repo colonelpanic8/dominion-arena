@@ -268,6 +268,15 @@ fn sampled_forks_follow_the_same_view_and_rewind_even_across_another_sample() {
     assert!(compare("others").is_err());
     let invalid = fork("no_answer", 8, "()");
     assert_eq!(invalid["statuses"]["invalid"], 4);
+
+    for (name, pause) in [("direct", false), ("paused", true)] {
+        lab.fork(parse(json!({"parent":"base","name":name,"case":0,"at":at,
+            "samples":2,"sample_seed":30,"play":{"breakpoint":pause.to_string()}})))
+            .unwrap();
+    }
+    lab.resume(parse(json!({"parent":"paused","name":"resumed","play":{}})))
+        .unwrap();
+    assert_eq!(rows(&lab, "resumed"), rows(&lab, "direct"));
 }
 
 #[test]
@@ -284,6 +293,13 @@ fn writer_lock_restart_and_pause_do_not_replace_saved_cases() {
     fs::remove_file(dir.path().join("batch/3.cbor")).unwrap();
     lab.pause("batch").unwrap();
     assert_eq!(lab.pending("batch").unwrap()["saved"], 5);
+    let page = lab
+        .results(parse(json!({"name":"batch","from":3,"count":2})))
+        .unwrap();
+    assert_eq!(page["entries"][0]["case"], 3);
+    assert!(page["entries"][0]["result"].is_null());
+    assert_eq!(page["entries"][1]["result"]["seed"], expected[4]["seed"]);
+    assert_eq!(page["next_from"], 5);
     assert!(
         lab.resume(parse(json!({"name":"wrong","parent":"batch"})))
             .is_err()
