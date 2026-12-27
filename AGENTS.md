@@ -180,6 +180,6 @@ cargo test -p dominion-web --test lobby --test style
   `mcp-session-id` header. Then POST `notifications/initialized` and use `tools/list`
   or `tools/call`. Send `accept: application/json, text/event-stream` with each request.
   Replies arrive as SSE `data:` lines.
-- `dominion_lab` is a separate stdio MCP server for private local experiments
-  (`~/.local/bin/dominion-lab`). Its source is only in the `partial-policies`
-  worktree's `crates/dominion-lab`. It touches no live games.
+- [Dominion Lab](crates/dominion-lab/README.md) runs private two-player
+  experiments locally. Use `dominion-lab mcp` for its separate stdio server.
+  It touches no live games.
