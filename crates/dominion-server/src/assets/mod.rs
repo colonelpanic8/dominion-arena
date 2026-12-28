@@ -95,8 +95,9 @@ pub async fn sync(options: &SyncOptions) -> Result<(), String> {
     let index = fetcher.text("").await?;
     let client = upstream::parse_index(&index)?;
     let body = fetcher.text(&client.body_js).await?;
-    let tables = upstream::Tables::parse(&body)
+    let mut tables = upstream::Tables::parse(&body)
         .map_err(|e| format!("{e} {} (it may have changed)", client.version))?;
+    tables.restore_arcana();
     let mut files = upstream::literal_paths(&index, "");
     files.extend(upstream::literal_paths(&body, ""));
     files.extend(upstream::constructed_paths(&body));
