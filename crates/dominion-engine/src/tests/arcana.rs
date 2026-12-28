@@ -1842,10 +1842,8 @@ fn mathematics_doubles_once_per_turn_after_coffers_and_storage() {
     g.players[0].coffers = 1;
     g.start();
     play(&mut g, Card::Festival);
-    // Nothing can be played, but Coffers spent now are doubled.
-    assert_eq!(moves(&g), [Move::Coffers(1), Move::EndPhase]);
-    respond(&mut g, Response::Move(Move::Coffers(1)));
     trigger(&mut g, Card::Storage);
+    respond(&mut g, Response::Number(1));
     // ($2 + $1 + $3) and (2 + 1) Buys, doubled.
     assert_eq!((g.turn.coins, g.turn.buys), (12, 6));
 
@@ -1866,6 +1864,40 @@ fn mathematics_doubles_once_per_turn_after_coffers_and_storage() {
     assert_eq!(g.turn.player, P0);
     play(&mut g, Card::Festival);
     assert_eq!((g.turn.coins, g.turn.buys), (4, 4));
+}
+
+#[test]
+fn mathematics_doubles_coffers_gained_at_the_start_of_the_same_buy_phase() {
+    for spent in [0, 1] {
+        let mut g = setup(&[Card::Gambler, Card::Swashbuckler]);
+        give_project(&mut g, P0, Card::Mathematics);
+        give_project(&mut g, P0, Card::Guildhall);
+        for (artifact, holder) in &mut g.artifacts {
+            if *artifact == Card::TreasureChest {
+                *holder = Some(P0);
+            }
+        }
+        g.start();
+        to_buy(&mut g);
+        // The Treasure Chest's Gold gives a Coffer (Guildhall).
+        trigger(&mut g, Card::TreasureChest);
+        respond(&mut g, Response::Number(spent));
+        assert_eq!((g.turn.coins, g.turn.buys), (2 * spent as u32, 2));
+        assert_eq!(g.player(P0).coffers, 1 - spent as u32);
+    }
+}
+
+#[test]
+fn fortune_doubles_nothing_after_mathematics() {
+    let mut g = setup(&[Card::Gambler, Card::Gladiator, Card::Festival]);
+    give_project(&mut g, P0, Card::Mathematics);
+    hand(&mut g, P0, &[Card::Festival, Card::Fortune]);
+    g.start();
+    play(&mut g, Card::Festival);
+    to_buy(&mut g);
+    assert_eq!((g.turn.coins, g.turn.buys), (4, 4));
+    play(&mut g, Card::Fortune);
+    assert_eq!((g.turn.coins, g.turn.buys), (4, 5));
 }
 
 #[test]

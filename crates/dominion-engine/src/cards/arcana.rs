@@ -131,12 +131,7 @@ impl SetRules for Rules {
                 super::prosperity::counting_house(g, f, input)
             }
             (Card::LectureHall, Hook::Ability(EFFECT)) => lecture_hall(g, f, input),
-            (Card::Mathematics, Hook::Ability(EFFECT)) => {
-                g.ext.arcana.doubled = true;
-                g.get_coins(f.player, g.turn.coins);
-                g.add_buys(f.player, g.turn.buys);
-                Flow::done()
-            }
+            (Card::Mathematics, Hook::Ability(EFFECT)) => mathematics(g, f, input),
             (Card::Retriever, Hook::Ability(RETRIEVER_PLAY)) => {
                 super::menagerie::play_from(g, f, Zone::Hand(f.player))
             }
@@ -222,7 +217,7 @@ impl SetRules for Rules {
                             .optional("remove your cube from Storage for +1 Buy and +$3"),
                     );
                 }
-                if will_double(g, player) {
+                if has(g, player, Card::Mathematics) && !doubled(g) {
                     out.push(Trigger::new(player, Card::Mathematics, EFFECT));
                 }
             }
@@ -469,10 +464,32 @@ fn has(g: &Game, p: PlayerId, landscape: Card) -> bool {
     g.player(p).projects.contains(&landscape)
 }
 
-/// Whether `p`, the turn's player, doubles their $ and Buys when their next Buy phase starts
-/// (Mathematics).
-pub(crate) fn will_double(g: &Game, p: PlayerId) -> bool {
-    has(g, p, Card::Mathematics) && !g.ext.arcana.doubled
+/// Whether Mathematics has doubled the turn player's $ this turn.
+pub(super) fn doubled(g: &Game) -> bool {
+    g.ext.arcana.doubled
+}
+
+fn mathematics(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    if f.pc == 0 {
+        f.pc = 1;
+        // Coffers can be spent at any time in the player's turn, and an earlier ability at
+        // the start of this Buy phase may have given some.
+        let coffers = g.player(p).coffers;
+        if coffers > 0 {
+            return f
+                .ask_number(0, coffers as i32, Purpose::Other)
+                .question("spend how many Coffers first?");
+        }
+    } else {
+        let n = input.number().unwrap_or(0).max(0) as u32;
+        g.players[p.index()].coffers -= n;
+        g.get_coins(p, n);
+    }
+    g.ext.arcana.doubled = true;
+    g.get_coins(p, g.turn.coins);
+    g.add_buys(p, g.turn.buys);
+    Flow::done()
 }
 
 fn can_learn(g: &Game, p: PlayerId, study: Card) -> bool {

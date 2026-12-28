@@ -516,11 +516,6 @@ pub(crate) fn hand_size(g: &Game) -> usize {
     arcana::hand_size(g)
 }
 
-/// Whether `p`, the turn's player, doubles their $ at the start of their next Buy phase.
-pub(crate) fn doubles_coins(g: &Game, p: PlayerId) -> bool {
-    arcana::will_double(g, p)
-}
-
 /// The turn player's Duration effects (from [`CardFrame::add_duration`]), if `occ` is a
 /// `StartTurn`: what happens "at the start of each of your turns" (Hireling) does so on
 /// every one, the turn it is played at the start of included.
