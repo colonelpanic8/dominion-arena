@@ -1716,3 +1716,241 @@ fn frontier_start_of_turn_multiple_trashes_and_storage_second_buy_phase() {
     assert!(g.player(P0).projects.is_empty());
     assert_eq!((g.turn.buys, g.turn.coins), (1, 3));
 }
+
+#[test]
+fn retriever_may_play_an_action_or_treasure_from_the_discard_pile() {
+    let mut g = setup(&[Card::Retriever, Card::Smithy]);
+    hand(&mut g, P0, &[Card::Retriever, Card::Retriever]);
+    deck(&mut g, P0, &[Card::Copper; 5]);
+    discard(&mut g, P0, &[Card::Gold, Card::Estate, Card::Smithy]);
+    g.start();
+    g.turn.actions = 2;
+    play(&mut g, Card::Retriever);
+    let mut offered = kinds(&g, &candidates(&g));
+    offered.sort();
+    let mut playable = [Card::Gold, Card::Smithy];
+    playable.sort();
+    assert_eq!(offered, playable);
+    choose_kinds(&mut g, &[Card::Gold]);
+    assert_eq!(g.turn.coins, 3);
+    assert_eq!(in_play_kinds(&g, P0), [Card::Retriever, Card::Gold]);
+
+    // It may be declined.
+    play(&mut g, Card::Retriever);
+    choose(&mut g, &[]);
+    assert_eq!(discard_kinds(&g, P0), [Card::Estate, Card::Smithy]);
+}
+
+#[test]
+fn retriever_leaps_from_the_hand_to_play_the_card_just_gained() {
+    let mut g = setup(&[Card::Retriever, Card::Bourg]);
+    hand(&mut g, P0, &[Card::Bourg, Card::Retriever]);
+    deck(&mut g, P0, &[Card::Copper; 5]);
+    g.start();
+    play(&mut g, Card::Bourg);
+    choose_mode(&mut g, 1);
+    trigger(&mut g, Card::Retriever);
+    choose_kinds(&mut g, &[Card::Cart]);
+    assert_eq!(
+        in_play_kinds(&g, P0),
+        [Card::Bourg, Card::Retriever, Card::Cart]
+    );
+    // Playing Retriever as a Reaction took no Action, and the Cart gave one.
+    assert_eq!((g.turn.actions, g.turn.coins), (1, 1));
+}
+
+#[test]
+fn retriever_reacts_to_its_owners_gains_on_other_players_turns_only() {
+    let mut g = setup(&[Card::Retriever, Card::Witch, Card::Village]);
+    hand(&mut g, P0, &[Card::Witch, Card::Retriever]);
+    deck(&mut g, P0, &[Card::Copper; 5]);
+    hand(&mut g, P1, &[Card::Retriever]);
+    deck(&mut g, P1, &[Card::Copper; 5]);
+    discard(&mut g, P1, &[Card::Village]);
+    g.start();
+    play(&mut g, Card::Witch);
+    let d = g.pending().unwrap();
+    assert_eq!((d.player, d.purpose), (P1, Purpose::Trigger));
+    trigger(&mut g, Card::Retriever);
+    choose_kinds(&mut g, &[Card::Village]);
+    assert_eq!(hand_kinds(&g, P1), [Card::Copper]);
+    assert_eq!(in_play_kinds(&g, P1), [Card::Retriever, Card::Village]);
+    assert_eq!(g.pending().unwrap().player, P0);
+    assert_eq!(g.turn.actions, 0);
+}
+
+#[test]
+fn piper_draws_through_cards_costing_four() {
+    let mut g = setup(&[Card::Piper, Card::Smithy]);
+    hand(&mut g, P0, &[Card::Piper]);
+    deck(&mut g, P0, &[Card::Smithy, Card::Smithy]);
+    discard(&mut g, P0, &[Card::Smithy]);
+    g.start();
+    play(&mut g, Card::Piper);
+    assert_eq!(hand_kinds(&g, P0), [Card::Smithy; 3]);
+    let revealed = |g: &Game| {
+        g.log()
+            .iter()
+            .filter(|e| matches!(e, Event::Revealed { player: P0, .. }))
+            .count()
+    };
+    assert_eq!(revealed(&g), 3);
+    assert_eq!(g.turn.actions, 1);
+
+    let mut g = setup(&[Card::Piper, Card::Smithy]);
+    hand(&mut g, P0, &[Card::Piper]);
+    deck(&mut g, P0, &[Card::Smithy, Card::Copper, Card::Estate]);
+    // The -1 Card token costs a draw, not the ones after it.
+    g.players[0].minus_card = true;
+    g.start();
+    play(&mut g, Card::Piper);
+    assert!(!g.player(P0).minus_card);
+    assert_eq!(hand_kinds(&g, P0), [Card::Smithy, Card::Copper]);
+}
+
+#[test]
+fn gambler_books_with_an_empty_hand_and_gains_a_cart_with_one_or_two_cards() {
+    for (rest, books, carts) in [(0, true, 0), (1, false, 1), (2, false, 1), (3, false, 0)] {
+        let mut g = setup(&[Card::Gambler]);
+        let mut cards = vec![Card::Gambler];
+        cards.extend(vec![Card::Copper; rest]);
+        hand(&mut g, P0, &cards);
+        g.start();
+        play(&mut g, Card::Gambler);
+        assert_eq!(
+            g.player(P0).projects.contains(&Card::Mathematics),
+            books,
+            "{rest}"
+        );
+        assert_eq!(discard_kinds(&g, P0), vec![Card::Cart; carts], "{rest}");
+        // Mathematics doubles the $2 and the Buy as soon as the Buy phase starts.
+        assert_eq!(g.turn.coins, if books { 4 } else { 2 }, "{rest}");
+        assert_eq!(g.turn.buys, if books { 2 } else { 1 }, "{rest}");
+    }
+}
+
+#[test]
+fn mathematics_doubles_once_per_turn_after_coffers_and_storage() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Storage],
+        ..GameConfig::new(2, vec![Card::Gambler, Card::Villa, Card::Festival], 30)
+    });
+    give_project(&mut g, P0, Card::Mathematics);
+    give_project(&mut g, P0, Card::Storage);
+    hand(&mut g, P0, &[Card::Festival]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.players[0].coffers = 1;
+    g.start();
+    play(&mut g, Card::Festival);
+    trigger(&mut g, Card::Storage);
+    respond(&mut g, Response::Number(1));
+    // ($2 + $1 + $3) and (2 + 1) Buys, doubled.
+    assert_eq!((g.turn.coins, g.turn.buys), (12, 6));
+
+    // Villa's second Buy phase doubles nothing, so Coffers can wait for it.
+    g.players[0].coffers = 1;
+    buy(&mut g, Card::Villa);
+    assert_eq!((g.turn.coins, g.turn.buys), (8, 5));
+    to_buy(&mut g);
+    assert_eq!(g.turn.phase, Phase::Buy);
+    assert_eq!((g.turn.coins, g.turn.buys), (8, 5));
+
+    // The next turn doubles again.
+    hand(&mut g, P0, &[Card::Festival]);
+    next_turn(&mut g);
+    hand(&mut g, P0, &[Card::Festival]);
+    g.players[0].coffers = 0;
+    next_turn(&mut g);
+    assert_eq!(g.turn.player, P0);
+    play(&mut g, Card::Festival);
+    assert_eq!((g.turn.coins, g.turn.buys), (4, 4));
+}
+
+#[test]
+fn mathematics_doubles_coffers_gained_at_the_start_of_the_same_buy_phase() {
+    for spent in [0, 1] {
+        let mut g = setup(&[Card::Gambler, Card::Swashbuckler]);
+        give_project(&mut g, P0, Card::Mathematics);
+        give_project(&mut g, P0, Card::Guildhall);
+        for (artifact, holder) in &mut g.artifacts {
+            if *artifact == Card::TreasureChest {
+                *holder = Some(P0);
+            }
+        }
+        g.start();
+        to_buy(&mut g);
+        // The Treasure Chest's Gold gives a Coffer (Guildhall).
+        trigger(&mut g, Card::TreasureChest);
+        respond(&mut g, Response::Number(spent));
+        assert_eq!((g.turn.coins, g.turn.buys), (2 * spent as u32, 2));
+        assert_eq!(g.player(P0).coffers, 1 - spent as u32);
+    }
+}
+
+#[test]
+fn fortune_doubles_nothing_after_mathematics() {
+    let mut g = setup(&[Card::Gambler, Card::Gladiator, Card::Festival]);
+    give_project(&mut g, P0, Card::Mathematics);
+    hand(&mut g, P0, &[Card::Festival, Card::Fortune]);
+    g.start();
+    play(&mut g, Card::Festival);
+    to_buy(&mut g);
+    assert_eq!((g.turn.coins, g.turn.buys), (4, 4));
+    play(&mut g, Card::Fortune);
+    assert_eq!((g.turn.coins, g.turn.buys), (4, 5));
+}
+
+#[test]
+fn lecture_hall_trades_the_hand_down_to_one_card_for_any_action() {
+    let game = |cards: &[Card]| {
+        let mut g = setup_with(GameConfig {
+            landscapes: vec![Card::LectureHall],
+            ..GameConfig::new(2, vec![Card::KingsCourt, Card::Smithy], 31)
+        });
+        give_project(&mut g, P0, Card::LectureHall);
+        hand(&mut g, P0, cards);
+        g.start();
+        g
+    };
+    let start = [Card::Smithy, Card::Copper, Card::Copper, Card::Estate];
+    let mut g = game(&start);
+    trigger(&mut g, Card::LectureHall);
+    choose_kinds(&mut g, &[Card::Copper, Card::Copper, Card::Estate]);
+    choose_pile(&mut g, Card::KingsCourt);
+    assert_eq!(hand_kinds(&g, P0), [Card::Smithy]);
+    assert!(discard_kinds(&g, P0).contains(&Card::KingsCourt));
+
+    let mut g = game(&start);
+    respond(&mut g, Response::option(Opt::No));
+    assert_eq!(g.hand(P0).len(), 4);
+
+    // A hand of one card has nothing to discard.
+    let g = game(&[Card::Smithy]);
+    assert!(matches!(
+        g.pending().unwrap().kind,
+        DecisionKind::Turn { .. }
+    ));
+}
+
+#[test]
+fn banking_takes_coppers_from_the_discard_pile_at_the_start_of_the_turn() {
+    let mut g = setup_with(GameConfig {
+        landscapes: vec![Card::Banking],
+        ..GameConfig::new(2, vec![Card::Smithy], 32)
+    });
+    give_project(&mut g, P0, Card::Banking);
+    hand(&mut g, P0, &[Card::Estate]);
+    discard(
+        &mut g,
+        P0,
+        &[Card::Copper, Card::Silver, Card::Copper, Card::Copper],
+    );
+    g.start();
+    assert_eq!(kinds(&g, &candidates(&g)), [Card::Copper; 3]);
+    choose_kinds(&mut g, &[Card::Copper, Card::Copper]);
+    assert_eq!(
+        hand_kinds(&g, P0),
+        [Card::Estate, Card::Copper, Card::Copper]
+    );
+    assert_eq!(discard_kinds(&g, P0), [Card::Silver, Card::Copper]);
+}

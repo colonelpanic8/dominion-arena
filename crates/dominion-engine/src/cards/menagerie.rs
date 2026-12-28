@@ -821,7 +821,7 @@ fn play_one_of(f: &mut CardFrame, input: Input, cards: Vec<CardId>, optional: bo
 
 /// A reaction that plays this card from `zone` (its player's hand, or the discard pile it
 /// was just discarded to) if it is still there.
-fn play_from(g: &mut Game, f: &mut CardFrame, zone: Zone) -> Flow {
+pub(super) fn play_from(g: &mut Game, f: &mut CardFrame, zone: Zone) -> Flow {
     let this = f.this();
     let allowed = !matches!(zone, Zone::Hand(_)) || super::can_play(g, f.player, this);
     let there = match zone {
