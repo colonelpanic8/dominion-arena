@@ -1086,8 +1086,8 @@ fn can_buy(g: &Game, p: PlayerId, card: Card, cost: crate::Cost) -> bool {
 
 /// Adds spending Coffers and paying off Debt. Outside the Buy phase they are offered only
 /// where they could matter: while an Action could be played (also after a Villager, or by
-/// Market Towns at the start of the Buy phase), at Night while a Night card could, and
-/// paying Debt at Night after what reads `$` at the end of the Buy phase (Wine Merchant).
+/// Market Towns at the start of the Buy phase), at Night while a Night card could,
+/// spending Coffers before Mathematics doubles the $, and paying Debt at Night after what reads `$` at the end of the Buy phase (Wine Merchant).
 fn push_token_moves(g: &Game, p: PlayerId, moves: &mut Vec<Move>) {
     let pl = &g.players[p.index()];
     let playable = match g.turn.phase {
@@ -1095,7 +1095,7 @@ fn push_token_moves(g: &Game, p: PlayerId, moves: &mut Vec<Move>) {
         Phase::Night => !g.playable(p, Types::NIGHT).is_empty(),
         _ => true,
     };
-    if playable {
+    if playable || (g.turn.phase == Phase::Action && cards::doubles_coins(g, p)) {
         moves.extend((1..=pl.coffers).map(Move::Coffers));
     }
     if playable || g.turn.phase == Phase::Night {

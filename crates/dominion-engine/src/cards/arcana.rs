@@ -24,6 +24,9 @@ pub(crate) struct State {
     /// Turn::gained covers the turn player. Scribe and Potter also count off-turn gains.
     #[serde(default)]
     off_turn_gains: Vec<(PlayerId, Mark)>,
+    /// The turn's player has doubled their $ and Buys this turn (Mathematics).
+    #[serde(default)]
+    doubled: bool,
 }
 
 pub(crate) struct Rules;
@@ -37,6 +40,7 @@ const ART_OF_MEMORY_RETURN: u8 = 1;
 const FRONTIER_SET_ASIDE: u8 = 0;
 const FRONTIER_RETURN: u8 = 1;
 const GALLERY_SET_ASIDE: u8 = 0;
+const RETRIEVER_PLAY: u8 = 0;
 const EFFECT: u8 = 0;
 
 impl SetRules for Rules {
@@ -123,6 +127,19 @@ impl SetRules for Rules {
             (Card::Transportation, Hook::Ability(EFFECT)) => gain_cart(g, f),
             (Card::Chemistry, Hook::Ability(EFFECT)) => chemistry(g, f, input),
             (Card::Trinkets, Hook::Ability(TRINKETS_CART)) => gain_cart(g, f),
+            (Card::Banking, Hook::Ability(EFFECT)) => {
+                super::prosperity::counting_house(g, f, input)
+            }
+            (Card::LectureHall, Hook::Ability(EFFECT)) => lecture_hall(g, f, input),
+            (Card::Mathematics, Hook::Ability(EFFECT)) => {
+                g.ext.arcana.doubled = true;
+                g.get_coins(f.player, g.turn.coins);
+                g.add_buys(f.player, g.turn.buys);
+                Flow::done()
+            }
+            (Card::Retriever, Hook::Ability(RETRIEVER_PLAY)) => {
+                super::menagerie::play_from(g, f, Zone::Hand(f.player))
+            }
             (_, Hook::Ability(_)) => return None,
             (Card::Settlement, _) => {
                 if g.ext.arcana.province_gained {
@@ -146,6 +163,9 @@ impl SetRules for Rules {
             (Card::Potter, _) => potter(g, f, input),
             (Card::Bourg, _) => bourg(g, f, input),
             (Card::CarriageHouse, _) => carriage_house(g, f, input),
+            (Card::Retriever, _) => retriever(g, f, input),
+            (Card::Piper, _) => piper(g, f, input),
+            (Card::Gambler, _) => gambler(g, f),
             (Card::Gallery, _) => {
                 f.add_duration(g, Scratch::default());
                 Flow::done()
@@ -185,6 +205,15 @@ impl SetRules for Rules {
                             .optional("trash a Treasure from your hand for +1 Card"),
                     );
                 }
+                if has(g, player, Card::Banking) && !g.player(player).discard.is_empty() {
+                    out.push(Trigger::new(player, Card::Banking, EFFECT));
+                }
+                if has(g, player, Card::LectureHall) && g.hand(player).len() > 1 {
+                    out.push(
+                        Trigger::new(player, Card::LectureHall, EFFECT)
+                            .optional("discard down to one card in hand, to gain an Action card"),
+                    );
+                }
             }
             Occasion::StartBuyPhase { player } => {
                 if has(g, player, Card::Storage) {
@@ -192,6 +221,9 @@ impl SetRules for Rules {
                         Trigger::new(player, Card::Storage, EFFECT)
                             .optional("remove your cube from Storage for +1 Buy and +$3"),
                     );
+                }
+                if will_double(g, player) {
+                    out.push(Trigger::new(player, Card::Mathematics, EFFECT));
                 }
             }
             Occasion::Trash { player, card } => {
@@ -241,6 +273,17 @@ impl SetRules for Rules {
                             .game_wide()
                             .optional("gain a Survey from the trash"),
                     );
+                }
+                for &c in g.hand(player) {
+                    if g.card(c) == Card::Retriever && super::can_play(g, player, c) {
+                        out.push(
+                            Trigger::new(player, Card::Retriever, RETRIEVER_PLAY)
+                                .on(c)
+                                .data(card.0 as i32)
+                                .plays(g, c)
+                                .reaction("play it from your hand"),
+                        );
+                    }
                 }
                 if has(g, player, Card::Geology) && first_treasure(g, player, card) {
                     out.push(Trigger::new(player, Card::Geology, EFFECT));
@@ -380,6 +423,7 @@ impl SetRules for Rules {
             Event::TurnStart { .. } => {
                 g.ext.arcana.first_treasure.clear();
                 g.ext.arcana.off_turn_gains.clear();
+                g.ext.arcana.doubled = false;
             }
             Event::Gained { player, card, .. } => {
                 if card == Card::Province {
@@ -423,6 +467,12 @@ pub(crate) fn hand_size(g: &Game) -> usize {
 /// Whether `p` has a cube on Project or Study `landscape`.
 fn has(g: &Game, p: PlayerId, landscape: Card) -> bool {
     g.player(p).projects.contains(&landscape)
+}
+
+/// Whether `p`, the turn's player, doubles their $ and Buys when their next Buy phase starts
+/// (Mathematics).
+pub(crate) fn will_double(g: &Game, p: PlayerId) -> bool {
+    has(g, p, Card::Mathematics) && !g.ext.arcana.doubled
 }
 
 fn can_learn(g: &Game, p: PlayerId, study: Card) -> bool {
@@ -1061,6 +1111,106 @@ fn chemistry(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
         2 => {
             f.pc = 3;
             Flow::Call(Frame::draw(p, 1))
+        }
+        _ => Flow::done(),
+    }
+}
+
+fn retriever(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    match f.pc {
+        0 => {
+            g.look_through_discard(p);
+            let discard = g.player(p).discard.clone();
+            let cards: Vec<CardId> = discard
+                .iter()
+                .copied()
+                .filter(|&c| g.is(c, Types::ACTION | Types::TREASURE))
+                .collect();
+            if cards.is_empty() {
+                return Flow::done();
+            }
+            f.pc = 1;
+            f.ask_cards(cards, 0, 1, Purpose::Play).about(discard)
+        }
+        1 => {
+            f.pc = 2;
+            match input.card() {
+                Some(c) if g.zone(c) == Zone::Discard(p) => {
+                    Flow::Call(Frame::play(p, c, true, vec![]))
+                }
+                _ => Flow::done(),
+            }
+        }
+        _ => Flow::done(),
+    }
+}
+
+fn piper(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    if f.pc == 1 {
+        match input.card() {
+            Some(c) => {
+                g.reveal(p, c);
+                if g.cost_of(c) != Cost::coins(4) {
+                    return Flow::done();
+                }
+            }
+            // The -1 Card token replaces one draw, and the drawing goes on.
+            None if g.player(p).deck.is_empty() && g.player(p).discard.is_empty() => {
+                return Flow::done();
+            }
+            None => {}
+        }
+    }
+    f.pc = 1;
+    Flow::Call(Frame::draw(p, 1))
+}
+
+fn gambler(g: &mut Game, f: &mut CardFrame) -> Flow {
+    if f.pc > 0 {
+        return Flow::done();
+    }
+    match g.hand(f.player).len() {
+        0 => {
+            learn(g, f.player, Card::Mathematics);
+            Flow::done()
+        }
+        1 | 2 => gain_cart(g, f),
+        _ => Flow::done(),
+    }
+}
+
+fn lecture_hall(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    match f.pc {
+        0 => {
+            let hand = g.hand(p).to_vec();
+            if hand.len() < 2 {
+                return Flow::done();
+            }
+            let n = hand.len() - 1;
+            f.pc = 1;
+            f.ask_cards(hand, n, n, Purpose::Discard)
+        }
+        1 => {
+            f.pc = 2;
+            Flow::Call(Frame::discard(p, input.cards()))
+        }
+        2 => {
+            let piles = g.supply_piles_where(|t, _| t.contains(Types::ACTION));
+            if piles.is_empty() {
+                return Flow::done();
+            }
+            f.pc = 3;
+            f.ask_pile(piles, false, Purpose::Gain)
+        }
+        3 => {
+            f.pc = 4;
+            match input.pile() {
+                Some(pile) => Flow::Call(Frame::gain(p, pile, Dest::Discard)),
+                None => Flow::done(),
+            }
         }
         _ => Flow::done(),
     }
