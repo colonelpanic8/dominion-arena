@@ -7,6 +7,7 @@ pub mod app;
 pub mod assets;
 pub mod card;
 pub mod cards;
+pub mod follow;
 pub mod gallery;
 pub mod game;
 pub mod lobby;

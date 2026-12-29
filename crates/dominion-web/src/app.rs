@@ -72,6 +72,8 @@ pub enum Route {
     GameReplay { id: String },
     #[route("/game/:id")]
     Game { id: String },
+    #[route("/watch/:one/:two")]
+    Follow { one: String, two: String },
     #[route("/online")]
     Online {},
     #[route("/online/:account")]
@@ -295,6 +297,15 @@ fn Game(id: String) -> Element {
     rsx! {
         for id in [id] {
             crate::game::GamePage { key: "{id}", id }
+        }
+    }
+}
+
+#[component]
+fn Follow(one: String, two: String) -> Element {
+    rsx! {
+        for (one, two) in [(one, two)] {
+            crate::follow::FollowPage { key: "{one}/{two}", one, two }
         }
     }
 }

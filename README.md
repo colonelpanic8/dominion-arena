@@ -1859,6 +1859,13 @@ of those watching marked; its tab counts what was said since you looked), **Seat
 Table or Plain, the sound, and at its foot Lobby and Resign, which asks once more before
 it ends the game; the end notice and the score say who resigned or forfeited.
 
+`/watch/<one>/<two>` follows two players: it shows the game between them that anyone may
+watch, and ten seconds after that ends opens the next they have started, however it was
+arranged (Watch now goes at once, Stay waits). Between games it says it is waiting. Over
+the game stands the score of those they have played in a row, with no more than half an
+hour between one and the next. **Follow both players** in a watched game's Game tab goes
+there, as does **Watch Their Games** on a head-to-head.
+
 The client keeps the seat tokens it holds in the browser's localStorage; a seat link
 `/game/<id>#token=<token>` opens a seat in another browser. Cards are drawn like
 dominion.games' own from the asset cache (`dominion assets sync`), which the client only

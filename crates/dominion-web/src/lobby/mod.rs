@@ -644,6 +644,10 @@ pub fn LobbyWatcher() -> Element {
         if !playing(&id) && !watching {
             return;
         }
+        // Someone following two players is brought their games there.
+        if !playing(&id) && matches!(route, Route::Follow { .. }) {
+            return;
+        }
         if let Route::Game { id: at } = &route
             && *at != id
             && playing(at)

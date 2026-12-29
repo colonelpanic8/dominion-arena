@@ -411,6 +411,10 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           and a tab of the plain page's `Aside`; `HeldNotice`. Whoever
                           holds a seat plays it on the table from that seat's view, the
                           decision coming with its `ModelSeat` (`Models::answer`)
+  src/follow.rs           `/watch/<one>/<two>`: the game two players are in, then each new
+                          one (`next_game`), under the score of those played in a row
+                          (`Run`); `Strip`, `Next` and `FollowRow`, its parts on the
+                          game page
   src/game/menu.rs        leaving a game (`Leave`: Resign, Lobby) and the question before
                           resigning
   src/game/score.rs       where a player's VP come from, line by line (pure): the server's
