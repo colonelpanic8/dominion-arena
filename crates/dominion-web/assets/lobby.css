@@ -1079,6 +1079,26 @@ a.lb-user-name:hover { text-decoration: underline; }
 
 .lb-person .lb-user { font-size: inherit; }
 .lb-person-away { margin-left: 1vh; font: italic 400 1.6vh var(--ui); color: var(--gold); }
+/* The name comes first: a long rating or note is cut short before it. */
+.lb-person:not(:has(> .lb-order)) .lb-person-name { grid-column: 1 / span 2; }
+.lb-person .lb-user { max-width: 100%; }
+.lb-person .lb-user-kind { flex-shrink: 0; }
+.lb-person .lb-user-rating { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A bot that hosts or joins by itself has its rating on a second line. */
+.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) { flex-wrap: wrap; row-gap: 0; width: 100%; font-size: 2vh; line-height: 1.15; }
+.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) .lb-user-name { max-width: calc(100% - 3em); }
+.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) .lb-user-rating { flex-basis: 100%; }
+/* Whose bot it is and who seated it go on a line of their own. */
+.lb-person[data-kind="Agent"] .lb-person-name { flex-direction: column; align-items: flex-start; font-size: 2vh; line-height: 1.15; }
+.lb-person[data-kind="Agent"] .lb-agent-select { box-sizing: border-box; min-width: 0; max-width: 100%; padding: 0 .3em; line-height: 1.15; }
+.lb-person[data-kind="Agent"] .lb-person-away {
+  max-width: 100%;
+  margin-left: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 1.4vh;
+  line-height: 1.25;
+}
 .lb-last-game { margin: 1vh 0 0; color: var(--text-soft); font: 1.7vh var(--ui); }
 .lb-last-game a { color: var(--gold); }
 .lb-refused { margin: .5vh 2vh; color: var(--bad); font: 1.7vh var(--ui); text-align: center; }
