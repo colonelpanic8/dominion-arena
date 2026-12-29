@@ -417,6 +417,58 @@ fn extra_turns_go_in_turn_order_from_the_last_regular_turn() {
     assert_eq!((g.turn().player, g.turn().extra), (P0, Some(Card::Outpost)));
 }
 
+/// Two Outposts played on another player's turn give two extra turns, neither a third in a
+/// row, and then their player's regular turn still comes. Both shrink the same next hand,
+/// the one drawn in the first extra turn's Clean-up.
+#[test]
+fn two_outposts_on_another_players_turn_give_two_turns_before_the_regular_one() {
+    let mut g = game(2, &[Card::Outpost], &[]);
+    let outposts = [Card::Outpost, Card::Outpost];
+    hand(&mut g, P1, &[&outposts[..], &[Card::Copper; 3]].concat());
+    for p in [P0, P1] {
+        deck(&mut g, p, &[Card::Copper; 30]);
+    }
+    g.start();
+    play_out_of_turn(&mut g, P1, Card::Outpost);
+    let first = g.in_play(P1)[0];
+    play_out_of_turn(&mut g, P1, Card::Outpost);
+    let second = *g.in_play(P1).iter().find(|&&c| c != first).unwrap();
+    assert_eq!(turn(&g), (P0, None));
+    end_turn(&mut g);
+
+    // The first Outpost turn, with what was left of the hand.
+    assert_eq!(turn(&g), (P1, Some(Card::Outpost)));
+    assert_eq!(g.hand(P1).len(), 3);
+    assert_eq!(g.in_play(P1), [first, second]);
+    let drew = |g: &Game| {
+        let draws = g.log().iter().rev().find_map(|e| match e {
+            Event::Drew { player: P1, count } => Some(*count),
+            _ => None,
+        });
+        draws.expect("P1 has drawn")
+    };
+    end_turn(&mut g);
+
+    // The second, with the 3 cards the first one's Clean-up drew.
+    assert_eq!(turn(&g), (P1, Some(Card::Outpost)));
+    assert_eq!((drew(&g), g.hand(P1).len()), (3, 3));
+    // Only the Outpost whose turn that was has been discarded.
+    assert_eq!(g.zone(first), Zone::Discard(P1));
+    assert_eq!(g.in_play(P1), [second]);
+    end_turn(&mut g);
+
+    // P1's regular turn, their third in a row, with a full hand.
+    assert_eq!(turn(&g), (P1, None));
+    assert_eq!((drew(&g), g.hand(P1).len()), (5, 5));
+    assert_eq!(g.zone(second), Zone::Discard(P1));
+    let lost = |e: &Event| matches!(e, Event::ExtraTurnLost { .. });
+    assert!(!g.log().iter().any(lost));
+    end_turn(&mut g);
+
+    assert_eq!(turn(&g), (P0, None));
+    assert!(g.in_play(P1).is_empty());
+}
+
 /// Wiki, Outpost: an extra turn that would be a third in a row fails only once it is up
 /// next: "Outpost hasn't failed yet because another player might somehow be able to take an
 /// extra turn first." With extra turns in turn order from the most recent regular turn's
