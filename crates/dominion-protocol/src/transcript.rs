@@ -180,6 +180,31 @@ pub struct TranscriptEntry {
     pub activity: TranscriptInput,
 }
 
+/// `GET /api/assessments`: how the models in the running games anyone may watch judge
+/// their games, by game id (an official game's is [`crate::lobby::official_game_id`]).
+pub type Assessments = std::collections::BTreeMap<String, Vec<SeatAssessments>>;
+
+/// What one seat's model has said of how its game stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatAssessments {
+    pub seat: u8,
+    /// Its judgements, oldest first, the last of each turn that had one.
+    pub history: Vec<Assessment>,
+    /// What it said with the last of them ([`TranscriptKind::Read`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub read: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assessment {
+    /// The turn it was made in, as the log numbers it.
+    pub turn: u32,
+    /// As [`TranscriptKind::Standing`] says it: `slightly ahead`.
+    pub standing: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptPage {

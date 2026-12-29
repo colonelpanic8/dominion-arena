@@ -27,16 +27,8 @@ impl Limits {
         time_settings_parameters: 29,
         question_types: 51,
     };
-    /// Client 2.5.1, which dominion.games serves.
-    pub const LIVE: Self = Self {
-        card_names: 952,
-        types: 50,
-        zone_names: 36,
-        movement_types: 26,
-        log_entry_names: 254,
-        time_settings_parameters: 31,
-        question_types: 52,
-    };
+    /// Client 2.6.0, which dominion.games serves.
+    pub const LIVE: Self = Self::PINNED;
 }
 
 /// Reads one client's bytes: the pinned client's unless made with [`Reader::live`].

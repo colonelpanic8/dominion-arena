@@ -19,6 +19,7 @@ mod knowledge;
 pub mod position;
 mod scribe;
 mod setup;
+pub mod stage;
 mod trace;
 mod trigger;
 mod words;
@@ -55,6 +56,7 @@ pub use setup::{
     ANY_SLOT_KIND, DEFAULT_SLOTS, DealRules, FeaturedPool, GameConfig, KINGDOM_PILES,
     LandscapeSlot, SLOT_KINDS, SetupError,
 };
+pub use stage::{Stage, StageError, StagedPlayer};
 pub use trace::Trace;
 pub use trigger::{Occasion, Trigger};
 pub use words::amount;

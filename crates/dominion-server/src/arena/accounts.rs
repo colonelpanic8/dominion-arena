@@ -6,7 +6,7 @@ use crate::hub::{lock, now_ms};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use dominion_engine::Card;
-use dominion_protocol::lobby::{BotKey, Credentials, Me, UserKind};
+use dominion_protocol::lobby::{BotClosed, BotKey, Credentials, Me, UserKind};
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -37,8 +37,19 @@ fn sha256(text: &str) -> String {
 }
 
 /// What a card list may name: a Kingdom pile or a landscape.
-fn listable(card: &Card) -> bool {
+pub(super) fn listable(card: &Card) -> bool {
     card.def().kingdom || card.kind().is_landscape()
+}
+
+/// Every Kingdom pile and landscape `user`'s Allowed list leaves out.
+pub(super) fn unlisted(user: &User) -> BTreeSet<String> {
+    if user.allowed_cards.is_empty() {
+        return BTreeSet::new();
+    }
+    (Card::ALL.iter())
+        .filter(|c| listable(c) && !user.allowed_cards.iter().any(|a| a == c.name()))
+        .map(|c| c.name().to_string())
+        .collect()
 }
 
 /// The Kingdom piles a random deal can still give when `excluded` are never dealt.
@@ -358,7 +369,11 @@ impl Arena {
     pub fn new_bot_key(&self, ident: &Ident, name: &str) -> Result<BotKey> {
         let bot = self.bot_of(ident, name)?;
         let key = format!("{KEY_PREFIX}{}", secret(20));
+        let mut state = lock(&self.state);
         self.db.set_api_key(&bot.id, &sha256(&key))?;
+        state.bots.close(&bot.id, BotClosed::Revoked);
+        drop(state);
+        self.bump();
         Ok(BotKey {
             bot: self.user_ref(&bot),
             key,
@@ -401,7 +416,7 @@ impl Arena {
         let mut state = lock(&self.state);
         state.leave_all(&self.db, id);
         state.presence.remove(id);
-        drop(state);
+        state.bots.close(id, BotClosed::Revoked);
         self.db.delete_user(id)
     }
 
@@ -479,20 +494,14 @@ impl Arena {
     }
 
     /// What a random deal leaves out for `user`: their Banned list (else the server's),
-    /// and every Kingdom pile and landscape their Allowed list doesn't name.
+    /// and every Kingdom pile and landscape they can't play.
     pub(super) fn excluded(&self, user: &User) -> BTreeSet<String> {
         let banned = user.banned_cards.as_ref();
         let mut out: BTreeSet<String> = (banned.unwrap_or(&self.settings.banned_cards))
             .iter()
             .cloned()
             .collect();
-        if !user.allowed_cards.is_empty() {
-            out.extend(
-                (Card::ALL.iter())
-                    .filter(|c| listable(c) && !user.allowed_cards.iter().any(|a| a == c.name()))
-                    .map(|c| c.name().to_string()),
-            );
-        }
+        out.extend(self.unplayable(user));
         out
     }
 

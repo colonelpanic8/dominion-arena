@@ -486,18 +486,7 @@ fn optional_ordinal(r: &mut Reader<'_>, bound: i32, name: &str) -> Result<Option
     }
 }
 raw!(PlayerResult { player_id:i32=Reader::int, rank:i32=Reader::int, score:Score=Score::parse, card_names:Vec<CardFrequency>=|r| list(r,CardFrequency::parse), resign_index:i32=Reader::int, resignation_type:Option<i32>=|r| optional_ordinal(r,4,"ResignationTypes") });
-/// The live client's players' results end with the Projects they had cubes on, which
-/// nothing here reads.
-fn player_results(r: &mut Reader<'_>) -> Result<Vec<PlayerResult>> {
-    list(r, |r| {
-        let result = PlayerResult::parse(r)?;
-        if r.is_live() {
-            names(r)?;
-        }
-        Ok(result)
-    })
-}
-raw!(GameResult { table_id:i64=Reader::long, game_id:i64=Reader::long, rating_type:Option<i32>=|r| optional_ordinal(r,4,"RatingTypes"), empty_piles:Vec<i32>=names, players:Vec<PlayerResult>=player_results, auto_continue:bool=Reader::boolean });
+raw!(GameResult { table_id:i64=Reader::long, game_id:i64=Reader::long, rating_type:Option<i32>=|r| optional_ordinal(r,4,"RatingTypes"), empty_piles:Vec<i32>=names, players:Vec<PlayerResult>=|r| list(r,PlayerResult::parse), auto_continue:bool=Reader::boolean });
 
 #[cfg(test)]
 mod tests;

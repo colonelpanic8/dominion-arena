@@ -413,8 +413,14 @@ pub fn CoachesPage(id: String) -> Element {
     rsx! {
         document::Title { "Coaches' transcript · Dominion" }
         document::Style { "{CSS}" }
-        Full { feed, show, eyebrow: "Series {series}", title: "Coaches' Transcript",
-            Link { class: "button copper", to: Route::Series { id: series() }, "Back to series" }
+        if series.read().starts_with('r') {
+            Full { feed, show, eyebrow: "Round robin {series}", title: "Coaches' Transcript",
+                Link { class: "button copper", to: Route::RoundRobin { id: series() }, "Back to round robin" }
+            }
+        } else {
+            Full { feed, show, eyebrow: "Series {series}", title: "Coaches' Transcript",
+                Link { class: "button copper", to: Route::Series { id: series() }, "Back to series" }
+            }
         }
     }
 }
@@ -605,18 +611,8 @@ struct Judged {
 /// An assessment picked on the chart: its seat and its log entry.
 type Picked = Signal<Option<(u8, usize)>>;
 
-const LEVELS: [Standing; 7] = [
-    Standing::FarAhead,
-    Standing::Ahead,
-    Standing::SlightlyAhead,
-    Standing::Even,
-    Standing::SlightlyBehind,
-    Standing::Behind,
-    Standing::FarBehind,
-];
-
 /// The height of one level's band, in the chart's 100 units.
-const BAND: f64 = 100.0 / LEVELS.len() as f64;
+const BAND: f64 = 100.0 / Standing::LEVELS.len() as f64;
 
 /// The most turn numbers written under the chart.
 const TURN_LABELS: usize = 10;
@@ -653,7 +649,7 @@ fn StandingChart(
     rsx! {
         figure { class: "standing-chart",
             div { class: "standing-levels", "aria-hidden": "true",
-                for level in LEVELS {
+                for level in Standing::LEVELS {
                     span { key: "{level.word()}", "{level.word()}" }
                 }
             }
@@ -662,12 +658,12 @@ fn StandingChart(
                     defs {
                         linearGradient { id: "standing-fade-{seat}", "gradientUnits": "userSpaceOnUse",
                             x1: "0", y1: "0", x2: "0", y2: "100",
-                            for level in LEVELS {
+                            for level in Standing::LEVELS {
                                 stop { key: "{level.word()}", class: "{level.class()}", offset: "{height(level):.2}%" }
                             }
                         }
                     }
-                    for level in LEVELS.into_iter().filter(|level| *level != Standing::Even) {
+                    for level in Standing::LEVELS.into_iter().filter(|level| *level != Standing::Even) {
                         rect { key: "{level.word()}", class: "standing-band {level.class()}",
                             x: "0", y: "{height(level) - BAND / 2.0:.2}", width: "100", height: "{BAND:.2}" }
                     }
@@ -722,7 +718,7 @@ struct Entry {
     text: String,
 }
 
-/// One kind of a seat's notes, `entries` newest first: the latest in full, then
+/// One kind of a seat's notes, `entries` newest first: the latest, then
 /// `children` (the assessments' chart), the earlier ones folded under them. An earlier
 /// one picked on the chart unfolds them.
 #[component]
@@ -753,7 +749,14 @@ fn Said(
         section { class: "agent-note-kind", "data-note": "{kind.label()}",
             div { class: "agent-note-entry", "data-picked": is_picked(latest).then_some(""),
                 header { b { "{kind.label()}" } {line(latest)} }
-                if !latest.text.is_empty() { p { class: "agent-note", "{latest.text}" } }
+                if kind == NoteKind::Plan && !short(&latest.text) {
+                    details { class: "agent-note", key: "{latest.seq}",
+                        summary { "Full plan" span { " · {summary(&latest.text).0}" } }
+                        {analyst::sheet(&latest.text)}
+                    }
+                } else if !latest.text.is_empty() {
+                    p { class: "agent-note", "{latest.text}" }
+                }
             }
             {children}
             if !earlier.is_empty() {
@@ -985,14 +988,15 @@ mod tests {
                     entry(2, 2, 1, Kind::Action, "a", "Look up Village", false),
                     entry(3, 3, 1, Kind::Reasoning, "r", "Compare openings", false),
                     entry(4, 4, 1, Kind::Message, "m", "Build for draw", false),
-                    entry(5, 5, 1, Kind::Plan, "p", "Village engine", false),
-                    entry(6, 6, 1, Kind::Action, "buy", "Buy Village", false),
-                    entry(7, 7, 1, Kind::Game, "game/3", "Bought", false),
-                    entry(8, 8, 1, Kind::Reasoning, "r2", "Later reasoning", false),
-                    entry(9, 9, 1, Kind::Plan, "p2", "New plan", false),
-                    entry(10, 10, 1, Kind::Action, "buy2", "Buy Gold", false),
+                    entry(5, 5, 1, Kind::Plan, "p", "Village engine\n\nOpen ", false),
+                    entry(6, 5, 1, Kind::Plan, "p", "Smithy and Silver.", true),
+                    entry(7, 6, 1, Kind::Action, "buy", "Buy Village", false),
+                    entry(8, 7, 1, Kind::Game, "game/3", "Bought", false),
+                    entry(9, 8, 1, Kind::Reasoning, "r2", "Later reasoning", false),
+                    entry(10, 9, 1, Kind::Plan, "p2", "New plan", false),
+                    entry(11, 10, 1, Kind::Action, "buy2", "Buy Gold", false),
                     entry(
-                        11,
+                        12,
                         11,
                         1,
                         Kind::Result,
@@ -1001,7 +1005,7 @@ mod tests {
                         false,
                     ),
                     entry(
-                        12,
+                        13,
                         12,
                         1,
                         Kind::Result,
@@ -1010,7 +1014,7 @@ mod tests {
                         false,
                     ),
                 ],
-                next: 12,
+                next: 13,
                 more: false,
             };
             let notes = use_signal(|| {
@@ -1031,6 +1035,7 @@ mod tests {
             };
             let show = Show {
                 seat: use_signal(|| Some(1)),
+                reasoning: use_signal(|| false),
                 ..use_show()
             };
             rsx! { opening::Openings { feed, show } }
@@ -1045,6 +1050,7 @@ mod tests {
             .collect();
         for shown in [
             "Village engine",
+            "Open Smithy and Silver.",
             "Build for draw",
             "Compare openings",
             "Prioritize trashing.",

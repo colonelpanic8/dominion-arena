@@ -1,6 +1,11 @@
 //! Coached series, with coaches and players that do as they are told: what each side is
 //! shown, how rounds, warnings and scores go, and what a series does to ratings.
 
+#[path = "series/downtime.rs"]
+mod downtime;
+#[path = "series/round_robin.rs"]
+mod round_robin;
+
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{Credentials, HistoryQuery, Source};
 use dominion_protocol::series::{
@@ -56,6 +61,8 @@ fn offers() -> Vec<Offer> {
     vec![
         offer(ADA, "Claude Code"),
         offer(SOL, "Codex"),
+        offer("Luna", "Codex"),
+        offer("Mars", "Claude Code"),
         offer(
             "Tactician",
             dominion_server::runner::Program::External.label(),
@@ -65,11 +72,15 @@ fn offers() -> Vec<Offer> {
 
 impl World {
     fn open(dir: Option<&Path>) -> World {
+        Self::with_settings(dir, settings())
+    }
+
+    fn with_settings(dir: Option<&Path>, settings: Settings) -> World {
         let hub = match dir {
             Some(dir) => Hub::open(dir, Duration::from_secs(3600)).unwrap().0,
             None => Hub::default(),
         };
-        let arena = Arena::open(Arc::new(hub), settings()).unwrap();
+        let arena = Arena::open(Arc::new(hub), settings).unwrap();
         let (send, told) = unbounded_channel();
         arena.runner_connected(offers(), send);
         let credentials = Credentials {
@@ -107,14 +118,17 @@ impl World {
         self.view(id).summary.stage
     }
 
-    /// The coaches' work the runner was told of last.
+    /// The picks and briefs the runner was told last that coaches owe.
     fn jobs(&mut self) -> Vec<CoachJob> {
         while let Ok(message) = self.told.try_recv() {
             if let ToRunner::Jobs { coaching, .. } = message {
                 self.coaching = coaching;
             }
         }
-        self.coaching.clone()
+        (self.coaching.iter())
+            .filter(|j| j.stage != SeriesStage::Play)
+            .cloned()
+            .collect()
     }
 
     fn job(&mut self, side: u8) -> CoachJob {
@@ -386,6 +400,7 @@ fn what_coaches_say_shows_once_their_round_is_over() {
             .is_empty()
     );
 
+    std::thread::sleep(Duration::from_millis(2));
     w.coach_both();
     w.play(&id, [0, 1]);
     assert_eq!(w.view(&id).summary.round, 2);

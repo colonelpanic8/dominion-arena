@@ -42,6 +42,10 @@ pub struct GameConfig {
     /// Prophecy are chosen by listing them in `landscapes`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setup_choices: BTreeMap<Card, Vec<Card>>,
+    /// Kingdom piles and landscapes nothing adds to the game at random: not the choices
+    /// above, the Ally or Prophecy, or Divine Wind's new kingdom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<Card>,
     /// The pool the kingdom was dealt around ([`DealRules::featured`]), kept with the game.
     /// Setup only checks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +68,7 @@ impl GameConfig {
             colonies: None,
             shelters: None,
             setup_choices: BTreeMap::new(),
+            excluded: vec![],
             featured: None,
             opening: None,
         }
@@ -749,12 +754,28 @@ impl Setup {
     }
 }
 
+/// Whether the game's config keeps `card`, or the pile it is from, from being added at
+/// random.
+pub(crate) fn excluded(g: &Game, card: Card) -> bool {
+    let home = card.def().pile.unwrap_or(card);
+    g.config.excluded.iter().any(|&c| c == card || c == home)
+}
+
+/// Those of `cards` the config doesn't exclude, or all of them when it excludes every one.
+pub(crate) fn preferred(g: &Game, cards: Vec<Card>) -> Vec<Card> {
+    match cards.iter().all(|&c| excluded(g, c)) {
+        true => cards,
+        false => cards.into_iter().filter(|&c| !excluded(g, c)).collect(),
+    }
+}
+
 /// Whether a random choice may not add `card`: it adds no card removed in a second edition
-/// (as no random kingdom has one), and a card configured for another choice isn't free for
-/// it.
+/// (as no random kingdom has one) and none the config excludes, and a card configured for
+/// another choice isn't free for it.
 fn never_at_random(g: &Game, card: Card) -> bool {
     g.home_pile(card).is_none()
         && (card.def().removed
+            || excluded(g, card)
             || g.config
                 .setup_choices
                 .values()

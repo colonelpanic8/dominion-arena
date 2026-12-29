@@ -38,6 +38,7 @@ crates/dominion-engine/
   src/knowledge.rs        per-player perfect-recall knowledge built from the trace
   src/chance.rs           sites of random choices and the outcomes supplied on replay
   src/position.rs         PositionTemplate builds mid-game positions for sampling
+  src/stage.rs            Stage: a position named by hand, for testing rulings
 crates/dominion-knowledge/
   src/lib.rs              Mind tracks groups of indistinguishable cards and constraints
                           shared by the engine and the official client. Each adapter
@@ -83,6 +84,19 @@ crates/dominion-agent/    the dominion/agent-view@2 protocol: Table, projection,
   tests/support/          the scripted seats the fold test and the example generator share
 ```
 
+## Local policy experiments
+
+```text
+crates/dominion-lab/      local two-player policy experiments over CLI and MCP stdio
+  src/spec.rs             requests and frozen setup
+  src/model.rs            plans, per-case simulation, answers and hidden-sample replay
+  src/policy.rs           seat-view Rhai interface and public history
+  src/store.rs            immutable plans and atomic case files
+  src/lib.rs report.rs    scheduling, resumption, timeline, export and paired scores
+  src/audit.rs            inspect recorded answers to locate choices for paired forks
+  src/main.rs mcp.rs      CLI and stdio transports
+```
+
 ## Official protocol
 
 ```text
@@ -120,11 +134,14 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           is in mod.rs
     mod.rs                `Arena`: state, the lobby snapshot, the sweep that runs every 5 s
     db.rs                 the SQLite database of accounts, sessions and records: the only
-                          place they are kept (`state` in mod.rs holds what is live)
+                          place they are kept (`state` in mod.rs holds what is live).
+                          One connection writes; reads use `Db::reader`, which never
+                          waits for a commit to sync
     accounts.rs           accounts, passwords, sessions, bots and their API keys
     invites.rs            the `admins`' invite codes, each registering accounts even where
                           registration is closed
     tables.rs matching.rs lobby tables; the automatch queue
+    agent_cards.rs        the cards the server's agents don't play
     chat.rs records.rs    chat channels; finished games' records, ratings, leaderboard;
                           `ArenaRecords`, the history's source of Arena's own games; what
                           played each seat, kept in its record (an agent's `AgentRun` as
@@ -137,6 +154,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           marks games voided before records kept it; rating unrated or
                           voided games (`dominion games rate`), token seats given accounts
     transcripts.rs        validates uploads and serves transcript pages
+    assessments.rs        how the models in running games judge their games, read on from
+                          their transcripts for `/api/assessments`
     official.rs           the official accounts as the lobby lists them; their finished
                           games' records (no rating or tally), `OfficialRecords`
     history.rs            the history read model: `/api/history` and players' pages read
@@ -145,6 +164,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           and a player's record against each opponent (`head_to_head`).
                           All sources order by end time descending, then ID ascending.
                           Pass both cursor fields onward even after an empty filtered page
+    bots.rs               players' own bots, connected with their API keys (`docs/bots.md`):
+                          who may play each, its seats booked and those it is told of
     house.rs              the server's own agents: their accounts, the runner connected,
                           its jobs (every seat they hold in a running game, sent when they
                           change), each player's agent seats a day, and the agent
@@ -155,11 +176,17 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           Its games carry `Meta::series`, by which one made just before a
                           crash is found again
     series/state.rs       a series as saved, its stages and score
+    series/round_robin.rs schedules and scores the event. Each new round and its series
+                          are saved in one transaction. The series supply live results
+    series/scout.rs       a coach's view of the event's other games, without coaching material
+    series/study.rs       coaches between their picks (`study.md`): when each is woken by a new
+                          job, the games it may watch and the plan it leaves for its next
+                          pick. The wakes are kept in memory, the plan and notes saved
     series/board.rs       a pick checked, dealt at random or shown
     series/coach.rs       what a coach is told (`coach.md`) and what its tools do
                           (`coach_tool`, called over HTTP with its stage's token)
     series/tools.rs       those tools as a model is offered them, for the runner
-    series/store.rs       series and their contestants' ratings in the database
+    series/store.rs       series, round robins and their contestants' ratings in the database
   src/rating.rs           Glicko-2 (pure)
   src/limits.rs           token-bucket rate limits (pure)
   src/model_control.rs    a seat a person and a model share (`ModelControl`): who holds it,
@@ -225,6 +252,9 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           seat's token, playing over the HTTP API
   src/t3.rs               T3 MCP client bridge: per-seat conversations, game tool calls,
                           OAuth sign-in
+  src/scenario.rs         rules scenarios (docs/scenarios.md): a staged position, steps from any
+                          seat, checks and the whole table after; `dominion scenario`, MCP
+                          `run_scenario` and `tests/rulings.rs` over `data/rulings`
   src/solo.rs             `dominion solo`: a game kept in a file, its other seats idle
   src/study/              `dominion study` coordinates kingdom experiments from the CLI.
                           `rounds.rs` collects proposals and critiques through `research.rs`,
@@ -317,8 +347,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/gallery.rs          /gallery: every card through the renderer, with filters
   src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
                           and the Stats pane tab on players' profile pages
-  src/lobby/series.rs     the Series tab: the list, the form that starts one, and how a
-                          contestant is named (`Shown`)
+  src/lobby/series.rs     Coach’s Pick format tabs, setup and contestant names (`Shown`)
+  src/lobby/series/round_robin.rs
+                          events, live standings and the round-by-round schedule
   src/lobby/series/page.rs
                           a series' page: the lead by round, both coaches' briefs on each
                           kingdom, and how agents' Markdown is laid out (`Prose`)
@@ -508,6 +539,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
     tables.rs             Tables: `listing` (pure) of the lobby's tables, the games
                           without one and the official accounts' running games, with
                           Join / Open / Play / Watch
+    assessments.rs        a model's view of its own game on Tables: `Lean`, the gauge on its
+                          seat, and `Outlook`, the chart and notes beside the hovered cards
     leaderboard.rs        the Leaderboard tab and a player's page (`/user/:name`): their
                           profile in a tab beside their games (the left pane is one or
                           the other), with the names they played under on

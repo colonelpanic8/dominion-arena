@@ -93,6 +93,9 @@ fn Automatch() -> Element {
         .is_some_and(|q| q.state == QueueState::Searching);
     let counts = lobby.as_ref().map(|l| (l.online, l.searching));
     let house = lobby.as_ref().map(|l| l.house.clone()).unwrap_or_default();
+    let agents = (lobby.as_ref())
+        .map(|l| l.agents_to_seat())
+        .unwrap_or_default();
     drop(lobby);
     let mut opponent = use_signal(|| None::<dominion_protocol::lobby::AgentSelection>);
     let house_names: Vec<String> = house
@@ -108,7 +111,7 @@ fn Automatch() -> Element {
     if opponent
         .peek()
         .as_ref()
-        .is_some_and(|o| house_choice(&house.models, o.name()).is_none())
+        .is_some_and(|o| house_choice(&agents, o.name()).is_none())
     {
         opponent.set(None);
     }
@@ -225,25 +228,23 @@ fn Automatch() -> Element {
             }
         }
         Fieldset { title: "Bot Game", class: "lb-botmatch",
-            p { class: "lb-note", "Match with bots or AI agents connected over MCP." }
-            if !house.models.is_empty() {
-                p { class: "lb-note lb-house", "data-house": "{house.models.len()}",
-                    match house.left {
-                        Some(left) => {
-                            let left_today = House::left_today(left);
-                            rsx! {
-                            "For 1 Bot, use a house agent if nobody joins ({left_today}): "
-                            AgentPicker {
-                                models: house.models.clone(),
-                                value: opponent(),
-                                none: "any of them",
-                                class: "lb-agent-select",
-                                action: "pick-agent",
-                                onpick: move |name| opponent.set(name),
-                            }
-                            }
-                        }
-                        None => rsx! { "Registered players also play the server's own agents: {house_names.join(\", \")}." },
+            p { class: "lb-note", "Play a bot, or an AI agent connected over MCP." }
+            if house.left.is_none() && !house.models.is_empty() {
+                p { class: "lb-note", "Registered players also play the server's own agents: {house_names.join(\", \")}." }
+            }
+            if !agents.is_empty() {
+                p { class: "lb-note lb-house", "data-house": "{agents.len()}",
+                    "For 1 Bot, if nobody joins, play "
+                    AgentPicker {
+                        models: agents.clone(),
+                        value: opponent(),
+                        none: "any of them",
+                        class: "lb-agent-select",
+                        action: "pick-agent",
+                        onpick: move |name| opponent.set(name),
+                    }
+                    if let Some(left) = house.left.filter(|_| !house.models.is_empty()) {
+                        " (house agents: {House::left_today(left)})"
                     }
                 }
             }
@@ -265,8 +266,8 @@ fn Automatch() -> Element {
                     }
                 }
             }
-            if house.left.is_some() && house.models.len() > 1 {
-                AgentMatch { models: house.models.clone(), left: house.left.unwrap_or(0), rated: r.rated }
+            if agents.len() > 1 {
+                AgentMatch { models: agents.clone(), left: house.left.unwrap_or(0), rated: r.rated }
             }
         }
     }
@@ -282,8 +283,8 @@ fn first_agent(models: &[HouseModel], taken: &[String]) -> Option<AgentSelection
     ))
 }
 
-/// Two of the server's agents playing each other, watched: a table seating both, which
-/// starts at once.
+/// Two agents, the server's or connected bots, playing each other, watched: a table
+/// seating both, which starts at once.
 #[component]
 fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
     let ctx = use_lobby();
@@ -303,14 +304,22 @@ fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
         .filter(|b| !a_name.iter().any(|a| a.eq_ignore_ascii_case(b.name())))
         .or_else(|| first_agent(&models, &a_name));
     let b_name: Vec<String> = b.iter().map(|b| b.name().to_owned()).collect();
-    let enough = left >= 2;
+    let house_seats = [&a, &b]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| house_choice(&models, s.name()))
+        .filter(|(m, _)| m.program != HouseModel::PLAYERS_BOTS)
+        .count() as u32;
+    let enough = left >= house_seats;
     let ready = a.clone().zip(b.clone()).filter(|_| enough && !busy());
     let blocked = ready.is_none();
     rsx! {
         div { class: "lb-agent-match",
             p { class: "lb-note",
-                "Watch two house agents play"
-                if enough { " ({House::left_today(left)} for you):" } else { " (it takes 2 of your agent seats; you have {left} left today)." }
+                "Watch two agents play"
+                if house_seats == 0 { ":" }
+                else if enough { " ({House::left_today(left)} for you):" }
+                else { " (it takes {house_seats} of your agent seats; you have {left} left today)." }
             }
             div { class: "lb-agent-match-row",
                 AgentPicker {

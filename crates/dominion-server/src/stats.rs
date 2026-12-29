@@ -7,7 +7,7 @@ use dominion_protocol::lobby::{PastGame, PastPlayer, PlayedBy, SeatAgent, UserRe
 use dominion_protocol::stats::{
     AltVpGroup, AltVpStats, BoardTagInfo, BoardTerm, CardStat, FilterRecord, FilterRecords,
     GameShapeStats, GlobalStats, PlayerCardStat, PlayerComparisonRow, PlayerStats, PlaystyleStats,
-    StatsQuery, TypeShare, UsageStats,
+    StatsQuery, TypeShare, UsageStats, Versus, VersusBucket, VersusCard, VersusGame, VersusOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1995,6 +1995,9 @@ pub fn compute_player(
                 .map(|me| (b, me))
         })
         .collect();
+    if effective.vs.is_some() {
+        player_boards.retain(|&(b, me)| opponent_of(b.game, me, &effective).is_some());
+    }
     let filters = filter_records(&player_boards, &effective, official);
     player_boards.retain(|(b, _)| matches_game(b.game, &effective));
     let board_tags = board_tag_stats(
@@ -2007,10 +2010,18 @@ pub fn compute_player(
     // Global baseline strictly excluding this player's own seats.
     let mut field_playstyle = PlaystyleAcc::default();
     let mut field_card_bought: HashMap<&str, (u32, u32)> = HashMap::new();
-    for board in boards
-        .iter()
-        .filter(|b| matches_game(b.game, &effective) && b.matches_tags(&effective.tags, None))
-    {
+    // Against one opponent, the field is that opponent in those games.
+    let field_boards: Vec<(&Board<'_>, Option<&PastPlayer>)> = match effective.vs {
+        Some(_) => (player_boards.iter())
+            .filter(|(b, _)| b.matches_tags(&effective.tags, None))
+            .map(|&(b, me)| (b, opponent_of(b.game, me, &effective)))
+            .collect(),
+        None => (boards.iter())
+            .filter(|b| matches_game(b.game, &effective) && b.matches_tags(&effective.tags, None))
+            .map(|b| (b, None))
+            .collect(),
+    };
+    for (board, only) in field_boards {
         let game = board.game;
         let Some(act) = activities.get(&game.id) else {
             continue;
@@ -2018,7 +2029,10 @@ pub fn compute_player(
         let other_seats: Vec<(&PastPlayer, &SeatActivity)> = game
             .players
             .iter()
-            .filter(|p| !matches_player(p))
+            .filter(|p| match only {
+                Some(o) => p.seat == o.seat,
+                None => !matches_player(p),
+            })
             .filter_map(|p| act.seats.iter().find(|s| s.seat == p.seat).map(|s| (p, s)))
             .collect();
         if other_seats.is_empty() {
@@ -2048,11 +2062,17 @@ pub fn compute_player(
     let mut playstyle = PlaystyleAcc::default();
     let mut cards: HashMap<&str, PlayerCardAcc> = HashMap::new();
 
+    let mut versus = effective.vs.is_some().then(VersusAcc::default);
     for (board, me) in player_boards
         .into_iter()
         .filter(|(b, _)| b.matches_tags(&effective.tags, None))
     {
         let game = board.game;
+        if let Some(v) = versus.as_mut()
+            && let Some(opp) = opponent_of(game, me, &effective)
+        {
+            v.add(game, me, opp, activities.get(&game.id));
+        }
         overview.add_player(game, me);
         add_usage(&mut usage, game, Some(me.seat));
         let (_, score) = seat_outcome(&game.players, me);
@@ -2126,7 +2146,284 @@ pub fn compute_player(
         cards: card_rows,
         board_tags,
         filters,
+        versus: versus.and_then(VersusAcc::finish),
     }
+}
+
+/// Who played a seat, as `Matchup::key` names them: its account, else its name in the game.
+fn seat_key(p: &PastPlayer) -> &str {
+    p.account.as_deref().unwrap_or(&p.name)
+}
+
+/// The seat in `game` other than `me` that `query.vs` (and `vs_model`) names.
+fn opponent_of<'a>(
+    game: &'a PastGame,
+    me: &PastPlayer,
+    query: &StatsQuery,
+) -> Option<&'a PastPlayer> {
+    let vs = query.vs.as_deref()?;
+    game.players.iter().find(|p| {
+        p.seat != me.seat
+            && seat_key(p).eq_ignore_ascii_case(vs)
+            && (query.vs_model.as_deref())
+                .is_none_or(|m| p.model_key().unwrap_or_default() == m.trim().to_lowercase())
+    })
+}
+
+/// Decided games by length, the most turns any seat took: each bucket's label and last turn.
+const LENGTHS: &[(&str, u32)] = &[
+    ("≤ 12 turns", 12),
+    ("13–15 turns", 15),
+    ("16–18 turns", 18),
+    ("19–21 turns", 21),
+    ("22+ turns", u32::MAX),
+];
+
+const ENDINGS: &[(EndingKind, &str)] = &[
+    (EndingKind::Province, "Provinces"),
+    (EndingKind::Colony, "Colonies"),
+    (EndingKind::ThreePile, "Three piles"),
+    (EndingKind::Resign, "Resigned"),
+    (EndingKind::Timeout, "Timed out"),
+    (EndingKind::Other, "Other"),
+];
+
+#[derive(Default)]
+struct VersusCardAcc {
+    board_games: u32,
+    score_sum: f64,
+    detailed_games: u32,
+    bought_games: u32,
+    bought_sum: u64,
+    opp_bought_games: u32,
+    opp_bought_sum: u64,
+    more_copies_games: u32,
+    more_copies_mine: u32,
+    more_copies_wins: u32,
+}
+
+#[derive(Default)]
+struct VersusAcc {
+    latest: Option<(PastPlayer, PastPlayer)>,
+    opponent_usage: UsageStats,
+    wins: u32,
+    losses: u32,
+    ties: u32,
+    score_sum: f64,
+    rated_games: u32,
+    rated_score: f64,
+    expected: f64,
+    by_length: Vec<VersusBucket>,
+    by_ending: Vec<VersusBucket>,
+    games: Vec<VersusGame>,
+    cards: HashMap<String, VersusCardAcc>,
+}
+
+fn tally(bucket: &mut VersusBucket, outcome: VersusOutcome) {
+    bucket.games += 1;
+    match outcome {
+        VersusOutcome::Win => bucket.wins += 1,
+        VersusOutcome::Loss => bucket.losses += 1,
+        VersusOutcome::Tie => bucket.ties += 1,
+    }
+}
+
+impl VersusAcc {
+    /// Games arrive newest first.
+    fn add(
+        &mut self,
+        game: &PastGame,
+        me: &PastPlayer,
+        opp: &PastPlayer,
+        act: Option<&GameActivity>,
+    ) {
+        if self.latest.is_none() {
+            self.latest = Some((me.clone(), opp.clone()));
+            self.by_length = (LENGTHS.iter())
+                .map(|&(label, _)| VersusBucket {
+                    label: label.into(),
+                    ..VersusBucket::default()
+                })
+                .collect();
+        }
+        add_usage(&mut self.opponent_usage, game, Some(opp.seat));
+        // Between the two of them: ahead, behind or level, whoever else sat.
+        let outcome = match me.rank.cmp(&opp.rank) {
+            std::cmp::Ordering::Less => VersusOutcome::Win,
+            std::cmp::Ordering::Greater => VersusOutcome::Loss,
+            std::cmp::Ordering::Equal => VersusOutcome::Tie,
+        };
+        let score = match outcome {
+            VersusOutcome::Win => 1.0,
+            VersusOutcome::Loss => 0.0,
+            VersusOutcome::Tie => 0.5,
+        };
+        match outcome {
+            VersusOutcome::Win => self.wins += 1,
+            VersusOutcome::Loss => self.losses += 1,
+            VersusOutcome::Tie => self.ties += 1,
+        }
+        self.score_sum += score;
+        if game.rated
+            && game.players.len() == 2
+            && let (Some((mine, _)), Some((theirs, _))) = (me.rating, opp.rating)
+        {
+            self.rated_games += 1;
+            self.rated_score += score;
+            self.expected += expected_score_2p(mine, theirs);
+        }
+        let ending = classify_ending(game);
+        let turns = game.players.iter().map(|p| p.turns).max().unwrap_or(0);
+        if is_decided(ending)
+            && let Some(i) = LENGTHS.iter().position(|&(_, last)| turns <= last)
+        {
+            tally(&mut self.by_length[i], outcome);
+        }
+        let label = ENDINGS
+            .iter()
+            .find(|(k, _)| *k == ending)
+            .map_or("Other", |(_, l)| l);
+        match self.by_ending.iter_mut().find(|b| b.label == label) {
+            Some(b) => tally(b, outcome),
+            None => {
+                let mut b = VersusBucket {
+                    label: label.into(),
+                    ..VersusBucket::default()
+                };
+                tally(&mut b, outcome);
+                self.by_ending.push(b);
+            }
+        }
+        self.games.push(VersusGame {
+            id: game.id.clone(),
+            ended: game.ended,
+            outcome,
+            vp: me.vp,
+            opponent_vp: opp.vp,
+            turns,
+            reason: game.reason.clone(),
+            first: me.seat < opp.seat,
+            replayable: game.open || game.replayable,
+            resigned: me.resigned,
+            opponent_resigned: opp.resigned,
+            rating: me.rating.map(|(_, after)| after),
+            opponent_rating: opp.rating.map(|(_, after)| after),
+        });
+
+        let seats = act.map(|a| {
+            let find = |seat| a.seats.iter().find(|s| s.seat == seat);
+            (find(me.seat), find(opp.seat))
+        });
+        for (card, buyable) in board_entries(game) {
+            if !buyable {
+                continue;
+            }
+            let acc = self.cards.entry(card.to_owned()).or_default();
+            acc.board_games += 1;
+            acc.score_sum += score;
+            let Some((Some(mine), Some(theirs))) = seats else {
+                continue;
+            };
+            let (bought, gained, _) = seat_card_counts(mine, card);
+            let (opp_bought, opp_gained, _) = seat_card_counts(theirs, card);
+            acc.detailed_games += 1;
+            acc.bought_sum += u64::from(bought);
+            acc.opp_bought_sum += u64::from(opp_bought);
+            acc.bought_games += u32::from(bought > 0);
+            acc.opp_bought_games += u32::from(opp_bought > 0);
+            if gained != opp_gained {
+                acc.more_copies_games += 1;
+                if gained > opp_gained {
+                    acc.more_copies_mine += 1;
+                    acc.more_copies_wins += u32::from(outcome == VersusOutcome::Win);
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) -> Option<Versus> {
+        let (player, opponent) = self.latest?;
+        let games = self.wins + self.losses + self.ties;
+        let score = mean(self.score_sum, games);
+        self.games.reverse();
+        self.by_ending.sort_by_key(|b| {
+            ENDINGS
+                .iter()
+                .position(|(_, l)| *l == b.label)
+                .unwrap_or(usize::MAX)
+        });
+        let idx = card_index();
+        let mut cards: Vec<VersusCard> = (self.cards.into_iter())
+            .map(|(card, a)| {
+                let meta = idx.card_meta(&card);
+                let per = |sum: u64| mean_u64(sum, a.detailed_games).unwrap_or(0.0);
+                VersusCard {
+                    card,
+                    kind: meta.kind,
+                    set: meta.set,
+                    cost: meta.cost,
+                    types: meta.types,
+                    basic: meta.basic,
+                    board_games: a.board_games,
+                    score: mean(a.score_sum, a.board_games),
+                    detailed_games: a.detailed_games,
+                    bought_rate: ratio(a.bought_games, a.detailed_games).unwrap_or(0.0),
+                    avg_bought: per(a.bought_sum),
+                    opponent_bought_rate: ratio(a.opp_bought_games, a.detailed_games)
+                        .unwrap_or(0.0),
+                    opponent_avg_bought: per(a.opp_bought_sum),
+                    more_copies_games: a.more_copies_games,
+                    more_copies_mine: a.more_copies_mine,
+                    more_copies_wins: a.more_copies_wins,
+                }
+            })
+            .collect();
+        cards.sort_by(|a, b| (b.board_games.cmp(&a.board_games)).then_with(|| a.card.cmp(&b.card)));
+        Some(Versus {
+            opponent,
+            player,
+            opponent_usage: self.opponent_usage,
+            p_value: binomial_p(self.wins, self.losses),
+            interval: score.map(|s| wilson(s, games)),
+            rated_games: self.rated_games,
+            rated_score: mean(self.rated_score, self.rated_games),
+            expected_score: mean(self.expected, self.rated_games),
+            by_length: self.by_length,
+            by_ending: self.by_ending,
+            games: self.games,
+            cards,
+        })
+    }
+}
+
+/// Two-sided exact binomial test of `wins` against `losses` at even odds: the chance of a
+/// split at least this uneven.
+fn binomial_p(wins: u32, losses: u32) -> Option<f64> {
+    let n = wins + losses;
+    if n == 0 {
+        return None;
+    }
+    let mut ln_fact = vec![0.0f64; n as usize + 1];
+    for i in 1..=n as usize {
+        ln_fact[i] = ln_fact[i - 1] + (i as f64).ln();
+    }
+    let ln_half = (n as f64) * 0.5f64.ln();
+    let pmf = |k: u32| {
+        (ln_fact[n as usize] - ln_fact[k as usize] - ln_fact[(n - k) as usize] + ln_half).exp()
+    };
+    let observed = pmf(wins) * (1.0 + 1e-9);
+    let p: f64 = (0..=n).map(pmf).filter(|&q| q <= observed).sum();
+    Some(p.min(1.0))
+}
+
+/// 95% Wilson score interval of a rate `p` over `n` trials.
+fn wilson(p: f64, n: u32) -> (f64, f64) {
+    let n = f64::from(n);
+    let z2 = 1.96f64 * 1.96;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let half = 1.96 * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt() / denom;
+    ((center - half).max(0.0), (center + half).min(1.0))
 }
 
 #[cfg(test)]
@@ -2265,6 +2562,70 @@ mod tests {
         assert_eq!(player.usage.all.games, 1);
         assert_eq!(player.usage.models["shared"].games, 1);
         assert_eq!(player.usage.models["shared"].totals.tokens(), 10);
+    }
+
+    #[test]
+    fn a_matchup_counts_only_games_against_that_opponent_and_model() {
+        let agent = |model: &str| SeatAgent {
+            agent: "Astra High".into(),
+            model: Some(model.into()),
+            ..SeatAgent::default()
+        };
+        let game = |id: &str, ended: u64, model: &str, ada_wins: bool, turns: u32| {
+            let mut astra = seat_player(
+                1,
+                "Astra High",
+                20,
+                1 + u32::from(ada_wins),
+                turns,
+                false,
+                None,
+            );
+            astra.played_by = PlayedBy::Agent(agent(model));
+            astra.rating = Some((1600.0, 1590.0));
+            let mut ada = seat_player(0, "Ada", 30, 2 - u32::from(ada_wins), turns, false, None);
+            ada.rating = Some((1600.0, 1610.0));
+            let mut g = base_game(id, "provinces", &[], vec![ada, astra]);
+            g.ended = ended;
+            g
+        };
+        let mut other = game("g9", 9_000, "gpt-6.3-astra", true, 10);
+        other.players[1].name = "Ben".into();
+        other.players[1].account = Some("Ben".into());
+        // Newest first, as the history gives them.
+        let games = [
+            other,
+            game("g4", 4_000, "gpt-6.2-astra", true, 30),
+            game("g3", 3_000, "gpt-6.3-astra", false, 20),
+            game("g2", 2_000, "gpt-6.3-astra", true, 14),
+            game("g1", 1_000, "gpt-6.3-astra", true, 10),
+        ];
+        let q = StatsQuery {
+            vs: Some("astra high".into()),
+            vs_model: Some("gpt-6.3-astra".into()),
+            ..Default::default()
+        };
+        let stats = compute_player("Ada", false, &games, &HashMap::new(), &q);
+        assert_eq!((stats.overview.wins, stats.overview.losses), (2, 1));
+        let v = stats.versus.expect("a matchup");
+        assert_eq!(v.opponent.name, "Astra High");
+        let ids: Vec<_> = v.games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["g1", "g2", "g3"]);
+        let lengths: Vec<_> = (v.by_length.iter()).map(|b| (b.wins, b.losses)).collect();
+        assert_eq!(lengths, [(1, 0), (1, 0), (0, 0), (0, 1), (0, 0)]);
+        assert_eq!(v.rated_games, 3);
+        assert_eq!(v.expected_score, Some(0.5));
+        assert_eq!(v.p_value, Some(1.0));
+        let village = v.cards.iter().find(|c| c.card == "Village").unwrap();
+        assert_eq!(village.board_games, 3);
+        assert_eq!(stats.filters.venue(None).unwrap().games, 3);
+    }
+
+    #[test]
+    fn binomial_p_is_two_sided() {
+        assert_eq!(binomial_p(0, 0), None);
+        assert!((binomial_p(5, 0).unwrap() - 0.0625).abs() < 1e-12);
+        assert!((binomial_p(38, 28).unwrap() - 0.2678).abs() < 1e-3);
     }
 
     #[test]

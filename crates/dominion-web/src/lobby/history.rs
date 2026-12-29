@@ -311,7 +311,9 @@ pub fn GameBrowser(
                         div { class: "lb-list lb-history-list",
                             if let Some(e) = error {
                                 p { class: "lb-error", "{e}" }
-                            } else if games.is_empty() && first.read().is_some() {
+                            } else if first.read().is_none() {
+                                p { class: "lb-note", "Loading games…" }
+                            } else if games.is_empty() {
                                 p { class: "lb-note", "No finished games match." }
                             }
                             for (heading, g, on) in items {
@@ -403,7 +405,7 @@ pub fn GameBrowser(
                                     rated.set(rivals_rated());
                                     text.set(String::new());
                                     picked.set(None);
-                                    main_pane.set(MainPane::Game);
+                                    main_pane.set(MainPane::Stats);
                                     on_games.set(true);
                                 },
                             }
@@ -413,6 +415,7 @@ pub fn GameBrowser(
                                 name,
                                 initial_venue: venue(),
                                 initial_rated: rated(),
+                                vs: vs().map(|(key, model, _)| (key, model)),
                             }
                         },
                         MainPane::Game => sheet(shown, user.clone()),

@@ -1,11 +1,13 @@
 //! Series in the database: each as one JSON document with what lists and ratings need
 //! beside it, and the contestants with their ratings.
 
-use super::super::db::Db;
+use super::super::db::{Db, row_of};
 use super::super::{Error, Result};
-use super::state::Series;
+use super::round_robin::Event;
+use super::state::{Contender, Series};
 use crate::rating::{self, Rating};
-use dominion_protocol::series::SeriesStage;
+use dominion_protocol::round_robin::{MeetingRef, RoundRobinStage};
+use dominion_protocol::series::{SeriesSettings, SeriesStage};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use std::collections::HashMap;
 
@@ -35,10 +37,16 @@ CREATE TABLE IF NOT EXISTS series (
     voided INTEGER,
     -- Both sides' ratings before and after it, once rated.
     rated TEXT,
+    weight REAL NOT NULL DEFAULT 1,
     -- The Series as JSON.
     document TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS series_state ON series (state, ended);
+CREATE TABLE IF NOT EXISTS round_robins (
+    number INTEGER PRIMARY KEY,
+    running INTEGER NOT NULL,
+    document TEXT NOT NULL
+);
 ";
 
 /// A series with what the database says of it beside its document.
@@ -46,6 +54,12 @@ pub(super) struct Kept {
     pub series: Series,
     pub voided: Option<u64>,
     pub rated: Vec<(f64, f64)>,
+}
+
+pub(super) enum SeriesFilter {
+    All,
+    Running,
+    Standalone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,7 +141,13 @@ fn contestant(tx: &Transaction<'_>, player: i64, coach: i64) -> Result<i64> {
     )?)
 }
 
-fn write(tx: &Transaction<'_>, series: &Series) -> Result<()> {
+pub(super) fn write(tx: &Transaction<'_>, series: &Series) -> Result<()> {
+    // A six-game meeting carries the same information as a full-length series.
+    let weight = if series.round_robin.is_some() {
+        (f64::from(series.settings.min_games) / 6.0).min(1.0)
+    } else {
+        1.0
+    };
     let state = match series.stage {
         SeriesStage::Finished => "finished",
         SeriesStage::Cancelled => "cancelled",
@@ -135,8 +155,8 @@ fn write(tx: &Transaction<'_>, series: &Series) -> Result<()> {
     };
     let document = serde_json::to_string(series).map_err(|e| Error::Storage(e.to_string()))?;
     tx.execute(
-        "INSERT INTO series (number, state, a, b, winner, ended, document) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT (number) DO UPDATE SET \
+        "INSERT INTO series (number, state, a, b, winner, ended, document, weight) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT (number) DO UPDATE SET \
          state = excluded.state, winner = excluded.winner, ended = excluded.ended, \
          document = excluded.document",
         params![
@@ -146,7 +166,8 @@ fn write(tx: &Transaction<'_>, series: &Series) -> Result<()> {
             series.sides[1].contestant,
             series.winner,
             series.ended.map(|e| e as i64),
-            document
+            document,
+            weight
         ],
     )?;
     Ok(())
@@ -155,26 +176,32 @@ fn write(tx: &Transaction<'_>, series: &Series) -> Result<()> {
 /// Makes every contestant's rating what the finished series, voided ones aside, make it in
 /// the order they ended.
 fn rate(tx: &Transaction<'_>) -> Result<()> {
-    type Finished = (i64, [i64; 2], Option<i64>, i64);
+    type Finished = (i64, [i64; 2], Option<i64>, i64, f64);
     let finished: Vec<Finished> = tx
         .prepare(
-            "SELECT number, a, b, winner, ended FROM series \
+            "SELECT number, a, b, winner, ended, weight FROM series \
              WHERE state = 'finished' AND voided IS NULL ORDER BY ended, number",
         )?
         .query_map([], |r| {
-            Ok((r.get(0)?, [r.get(1)?, r.get(2)?], r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                [r.get(1)?, r.get(2)?],
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut standings: HashMap<i64, (Rating, u32, u32, u32)> = HashMap::new();
     tx.execute("UPDATE series SET rated = NULL", [])?;
-    for (number, sides, winner, ended) in finished {
+    for (number, sides, winner, ended, weight) in finished {
         let before = sides.map(|s| standings.entry(s).or_default().0);
         let ranks = match winner {
             None => [1, 1],
             Some(0) => [1, 2],
             Some(_) => [2, 1],
         };
-        let after = rating::after_game(&before, &ranks, ended as u64 / 1000);
+        let after = rating::after_weighted_game(&before, &ranks, ended as u64 / 1000, weight);
         for i in 0..2 {
             let s = standings.entry(sides[i]).or_default();
             s.0 = after[i];
@@ -213,31 +240,93 @@ fn rate(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn register(tx: &Transaction<'_>, sides: &mut [Contender]) -> Result<()> {
+    for side in sides {
+        let coach = side.coach.as_ref().map_or(0, |c| row_of(&c.user));
+        side.contestant = contestant(tx, row_of(&side.player.user), coach)?;
+    }
+    Ok(())
+}
+
+pub(super) fn next(tx: &Transaction<'_>, name: &str) -> Result<i64> {
+    Ok(tx.query_row(
+        "INSERT INTO sequences (name, value) VALUES (?1, 1) \
+         ON CONFLICT(name) DO UPDATE SET value = value + 1 RETURNING value",
+        [name],
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn start(
+    tx: &Transaction<'_>,
+    host: &str,
+    sides: [Contender; 2],
+    settings: SeriesSettings,
+    round_robin: Option<MeetingRef>,
+    now: u64,
+) -> Result<Series> {
+    let mut series = Series {
+        id: format!("s{}", next(tx, "series")?),
+        round_robin,
+        host: host.into(),
+        created: now,
+        saved: now,
+        settings,
+        sides,
+        stage: SeriesStage::Pick,
+        turns: Default::default(),
+        rounds: vec![],
+        ended: None,
+        winner: None,
+        coach_rules: super::COACH_RULES,
+    };
+    series.begin_round(super::seeds(), super::tokens(), now);
+    write(tx, &series)?;
+    Ok(series)
+}
+
+fn event_number(id: &str) -> Option<i64> {
+    let number = id.strip_prefix('r')?.parse().ok()?;
+    (format!("r{number}") == id).then_some(number)
+}
+
+pub(super) fn write_event(tx: &Transaction<'_>, event: &Event) -> Result<()> {
+    let document = serde_json::to_string(event).map_err(|e| Error::Storage(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO round_robins (number, running, document) VALUES (?1,?2,?3) \
+         ON CONFLICT (number) DO UPDATE SET running = excluded.running, document = excluded.document",
+        params![event_number(&event.id), event.stage == RoundRobinStage::Running, document],
+    )?;
+    Ok(())
+}
+
+fn event(document: String) -> Result<Event> {
+    serde_json::from_str(&document)
+        .map_err(|e| Error::Storage(format!("reading a round robin: {e}")))
+}
+
 impl Db {
-    /// Keeps a new series, which `make` makes of its id and its contestants' rows, for the
-    /// players and coaches (0: none) at account rows `sides`.
-    pub(super) fn add_series(
-        &self,
-        sides: [(i64, i64); 2],
-        make: impl FnOnce(String, [i64; 2]) -> Series,
-    ) -> Result<Series> {
-        self.transaction(|tx| {
-            tx.execute(
-                "INSERT INTO sequences (name, value) VALUES ('series', 1) \
-                 ON CONFLICT(name) DO UPDATE SET value = value + 1",
-                [],
-            )?;
-            let number: i64 = tx.query_row(
-                "SELECT value FROM sequences WHERE name = 'series'",
-                [],
+    pub(super) fn event(&self, id: &str) -> Result<Option<Event>> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT document FROM round_robins WHERE number = ?1",
+                [event_number(id)],
                 |r| r.get(0),
-            )?;
-            let [a, b] = sides;
-            let contestants = [contestant(tx, a.0, a.1)?, contestant(tx, b.0, b.1)?];
-            let series = make(format!("s{number}"), contestants);
-            write(tx, &series)?;
-            Ok(series)
-        })
+            )
+            .optional()
+        })?
+        .map(event)
+        .transpose()
+    }
+
+    pub(super) fn events(&self, running: bool, limit: usize) -> Result<Vec<Event>> {
+        let documents = self.read(|conn| {
+            conn.prepare_cached(
+                "SELECT document FROM round_robins WHERE running = ?1 ORDER BY number DESC LIMIT ?2",
+            )?.query_map(params![running, limit as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })?;
+        documents.into_iter().map(event).collect()
     }
 
     /// Keeps `series` as it is now, and rates it once it is finished.
@@ -277,12 +366,12 @@ impl Db {
         .transpose()
     }
 
-    /// The last `limit` series, newest first; or only those still running.
-    pub(super) fn all_series(&self, running: bool, limit: usize) -> Result<Vec<Kept>> {
-        let only = if running {
-            "WHERE state = 'running'"
-        } else {
-            ""
+    /// Apply the format filter before the limit so a tournament cannot bury the other matches.
+    pub(super) fn all_series(&self, filter: SeriesFilter, limit: usize) -> Result<Vec<Kept>> {
+        let only = match filter {
+            SeriesFilter::All => "",
+            SeriesFilter::Running => "WHERE state = 'running'",
+            SeriesFilter::Standalone => "WHERE json_extract(document, '$.round_robin') IS NULL",
         };
         let sql = format!("SELECT {KEPT} FROM series {only} ORDER BY number DESC LIMIT ?1");
         let rows = self.read(|conn| {

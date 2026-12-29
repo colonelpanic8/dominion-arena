@@ -2,6 +2,7 @@ use clap::{ArgGroup, Args, Parser, Subcommand};
 use dominion_server::Options;
 use dominion_server::config::Config;
 use dominion_server::hub::{Hub, NewGame};
+use dominion_server::scenario;
 use dominion_server::solo::{self, Solo};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -94,6 +95,8 @@ enum Command {
     },
     /// Play a deck out alone, in a game whose other seats sit idle.
     Solo(SoloArgs),
+    /// Test rulings: stage a position, play steps from it, and check what should be so.
+    Scenario(ScenarioArgs),
     /// Research a kingdom with local or T3 analysts and paired Arena games.
     Study(dominion_server::study::Args),
     /// The dominion-bench benchmarks: kingdom evaluations and decision replays.
@@ -102,6 +105,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum GamesCommand {
+    /// Start a new house agent at another account's rating, with fresh uncertainty.
+    SeedRating {
+        agent: String,
+        #[arg(long)]
+        from: String,
+    },
     /// Every hosted game: id, finished or not, idle time, where it came from, players.
     List,
     /// Stop hosting these games now, moving their files to `expired/` as idle expiry
@@ -234,6 +243,20 @@ enum AssetsCommand {
 }
 
 #[derive(Args)]
+struct ScenarioArgs {
+    /// Scenario files (TOML or JSON, see docs/scenarios.md), directories of them, or `-`
+    /// for standard input.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    /// Print each whole report as a line of JSON.
+    #[arg(long)]
+    json: bool,
+    /// Show the whole table after every step, not only the last.
+    #[arg(long)]
+    states: bool,
+}
+
+#[derive(Args)]
 struct SoloArgs {
     /// Which solo game; each name is its own game.
     #[arg(long, short, global = true, default_value = "solo")]
@@ -293,6 +316,46 @@ enum SoloCommand {
     },
     /// Take back the last `do`.
     Undo,
+}
+
+fn scenarios(args: ScenarioArgs) -> Result<(), String> {
+    let mut files = vec![];
+    for path in args.paths {
+        if path.is_dir() {
+            files.extend(scenario::files(&path)?);
+        } else {
+            files.push(path);
+        }
+    }
+    let one = files.len() == 1;
+    let mut wrong = 0;
+    for path in &files {
+        let ran = scenario::read(path).and_then(|mut scenario| {
+            scenario.states |= args.states;
+            scenario.run()
+        });
+        let shown = path.display();
+        match ran {
+            Err(e) => {
+                wrong += 1;
+                eprintln!("{shown}: {e}");
+            }
+            Ok(report) => {
+                wrong += usize::from(!report.ok());
+                if args.json {
+                    println!("{}", serde_json::to_string(&report).expect("a report"));
+                } else if one || args.states || !report.ok() {
+                    println!("{shown}: {}", report.text());
+                } else {
+                    println!("{shown}: {}", report.headline());
+                }
+            }
+        }
+    }
+    match wrong {
+        0 => Ok(()),
+        n => Err(format!("{n} of {} scenarios went wrong", files.len())),
+    }
 }
 
 fn solo(args: SoloArgs, config: &Config) -> Result<(), String> {
@@ -383,6 +446,7 @@ async fn games(
     let socket = (socket.or_else(|| config.control_socket.clone()))
         .ok_or("no control socket: pass --socket, or set control_socket")?;
     let asked = match command {
+        GamesCommand::SeedRating { agent, from } => Request::SeedRating { agent, from },
         GamesCommand::List => Request::List,
         GamesCommand::Retire { games } => Request::Retire { games },
         GamesCommand::Void {
@@ -478,6 +542,10 @@ async fn games(
             for (name, games, wins) in &voided.tallies {
                 println!("  {name:<24} games -{games}, wins -{wins}");
             }
+            Ok(())
+        }
+        Reply::Seeded { agent, rating } => {
+            println!("{agent} starts at {rating:.2}");
             Ok(())
         }
         Reply::Rerated { rerated, dry_run } => {
@@ -820,6 +888,7 @@ async fn main() -> ExitCode {
         },
         Command::Games { socket, command } => games(socket, command, &config).await,
         Command::Solo(args) => solo(args, &config),
+        Command::Scenario(args) => scenarios(args),
         Command::Study(args) => dominion_server::study::run(args, &config).await,
         Command::Bench(args) => dominion_server::bench::run(args, &config).await,
         Command::SandboxForward { .. } => unreachable!("handled before the settings load"),

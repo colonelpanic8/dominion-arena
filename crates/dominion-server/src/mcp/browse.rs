@@ -10,11 +10,12 @@ use dominion_protocol::lobby::{
     ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
     Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue, house_display_name,
 };
+use dominion_protocol::round_robin::{RoundRobinList, RoundRobinSummary, RoundRobinView};
 use dominion_protocol::series::{
     SeriesLeaderboard, SeriesList, SeriesStage, SeriesSummary, SeriesView,
 };
 use dominion_protocol::stats::{
-    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats,
+    AltVpStats, BoardTerm, GlobalStats, PlayerStats, StatsQuery, UsageStats, VersusOutcome,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -256,6 +257,7 @@ impl GlobalStatsParams {
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
+            ..StatsQuery::default()
         }
     }
 }
@@ -269,6 +271,57 @@ impl PlayerStatsParams {
             players: self.players,
             tags: parse_terms(&self.tags),
             cards: parse_terms(&self.cards),
+            vs: None,
+            vs_model: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatchupStatsParams {
+    /// Arena account name (or `dominion.games` username when `official` is true).
+    pub name: String,
+    /// The opponent: an Arena account, else their name in the game (a `head_to_head`
+    /// matchup's `key`).
+    pub vs: String,
+    /// Only games where the opponent was played by this model (a `head_to_head` matchup's
+    /// `model`, e.g. `gpt-6.3-astra`); omit for every model.
+    pub vs_model: Option<String>,
+    /// Set true when `name` is a `dominion.games` player instead of an Arena account.
+    #[serde(default)]
+    pub official: bool,
+    /// Venue filter: `"arena"` or `"official"`. Omit for both.
+    pub venue: Option<Venue>,
+    /// Rated games only.
+    #[serde(default)]
+    pub rated: bool,
+    /// Count coached series' games too, whose kingdoms and openings were chosen.
+    #[serde(default)]
+    pub series: bool,
+    /// Restrict to games with this exact player count (e.g. 2, 3, 4).
+    pub players: Option<u8>,
+    /// Board tags every game must have or lack (`!tag` excludes).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Cards/landscapes every board must have or lack (`!Card` excludes).
+    #[serde(default)]
+    pub cards: Vec<String>,
+    /// How many cards to include in the text summary (default 25; full list is in JSON).
+    pub top_cards: Option<usize>,
+}
+
+impl MatchupStatsParams {
+    pub fn query(&self) -> StatsQuery {
+        StatsQuery {
+            venue: self.venue,
+            rated: self.rated,
+            series: self.series,
+            players: self.players,
+            tags: parse_terms(&self.tags),
+            cards: parse_terms(&self.cards),
+            vs: Some(self.vs.clone()),
+            vs_model: self.vs_model.clone(),
         }
     }
 }
@@ -413,6 +466,82 @@ pub struct CancelSeriesParams {
     pub id: String,
 }
 
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoundRobinParams {
+    /// The round robin to read, or omit to list round robins.
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelRoundRobinParams {
+    /// The round robin whose unfinished meetings should end.
+    pub id: String,
+}
+
+fn round_robin_line(s: &RoundRobinSummary) -> String {
+    format!(
+        "{} {:?}, round {} of {}, {} contestants, {} games per meeting, {} meetings finished",
+        s.id,
+        s.stage,
+        s.round,
+        s.total_rounds,
+        s.contestants.len(),
+        s.settings.games_per_meeting,
+        s.completed
+    )
+}
+
+pub fn render_round_robins(list: &RoundRobinList) -> (Value, String) {
+    let mut text = format!("ROUND ROBINS ({})\n", list.round_robins.len());
+    for event in &list.round_robins {
+        let _ = writeln!(text, "  {}", round_robin_line(event));
+        for c in &event.contestants {
+            let _ = writeln!(text, "    {}", c.label());
+        }
+    }
+    (json!(list), text)
+}
+
+pub fn render_round_robin(view: &RoundRobinView) -> (Value, String) {
+    let mut text = format!("ROUND ROBIN {}\n", round_robin_line(&view.summary));
+    for row in &view.standings {
+        let _ = writeln!(
+            text,
+            "  Rank {}: #{} {} — {} points in {} games, {} head-to-head",
+            row.rank,
+            row.contestant + 1,
+            view.summary.contestants[row.contestant].label(),
+            row.points,
+            row.played,
+            row.head_to_head
+        );
+    }
+    for (i, round) in view.rounds.iter().enumerate() {
+        let _ = writeln!(text, "ROUND {}", i + 1);
+        for pair in &round.pairings {
+            let [a, b] = pair.contestants.map(|n| n + 1);
+            let _ = write!(text, "  #{a} vs #{b}");
+            if let Some(m) = &pair.series {
+                let _ = write!(
+                    text,
+                    "  {} {:?}  {} - {}",
+                    m.id, m.stage, m.score[0], m.score[1]
+                );
+                if let Some(why) = &m.waiting {
+                    let _ = write!(text, "  Waiting: {why}");
+                }
+            }
+            text.push('\n');
+        }
+        if let Some(bye) = round.bye {
+            let _ = writeln!(text, "  #{} has a bye", bye + 1);
+        }
+    }
+    (json!(view), text)
+}
+
 fn series_line(s: &SeriesSummary) -> String {
     let [a, b] = [0, 1].map(|i| s.contestants.get(i).map(|c| c.label()).unwrap_or_default());
     let score = |i: usize| s.score.get(i).copied().unwrap_or_default();
@@ -445,6 +574,13 @@ pub fn render_series_list(list: &SeriesList) -> (Value, String) {
 
 pub fn render_series(view: &SeriesView) -> (Value, String) {
     let mut text = format!("SERIES {}\n", series_line(&view.summary));
+    if let Some(meeting) = &view.summary.round_robin {
+        let _ = writeln!(
+            text,
+            "Round robin {}, round {} of {}",
+            meeting.id, meeting.round, meeting.rounds
+        );
+    }
     if let Some(waiting) = &view.waiting {
         let _ = writeln!(text, "WAITING: {waiting}");
     }
@@ -1008,6 +1144,140 @@ pub fn render_player_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Va
     (value, text)
 }
 
+pub fn render_matchup_stats(stats: &PlayerStats, top_cards: Option<usize>) -> (Value, String) {
+    let top_cards = top_cards.unwrap_or(DEFAULT_STATS_CARDS).min(200);
+    let value = serde_json::to_value(stats).expect("PlayerStats serializes");
+    let o = &stats.overview;
+    let mut text = String::new();
+    let Some(v) = &stats.versus else {
+        let _ = writeln!(text, "MATCHUP {}: no finished games match", stats.name);
+        return (value, text);
+    };
+    let opponent = match v.opponent.model_key() {
+        Some(m) => format!("{} [{m}]", v.opponent.name),
+        None => v.opponent.name.clone(),
+    };
+    let score =
+        (o.games > 0).then(|| (f64::from(o.wins) + 0.5 * f64::from(o.ties)) / f64::from(o.games));
+    let _ = writeln!(
+        text,
+        "MATCHUP {} vs {opponent} — {} games: {}W-{}L-{}T, score {} (95% {}), p={} vs even",
+        v.player.name,
+        o.games,
+        o.wins,
+        o.losses,
+        o.ties,
+        fmt_pct(score),
+        v.interval
+            .map(|(lo, hi)| format!("{:.0}–{:.0}%", lo * 100.0, hi * 100.0))
+            .unwrap_or_else(|| "-".into()),
+        v.p_value
+            .map(|p| format!("{p:.3}"))
+            .unwrap_or_else(|| "-".into()),
+    );
+    if v.rated_games > 0 {
+        let _ = writeln!(
+            text,
+            "  rated 2p: {} games, score {} vs {} expected from pre-game ratings",
+            v.rated_games,
+            fmt_pct(v.rated_score),
+            fmt_pct(v.expected_score),
+        );
+    }
+    let _ = writeln!(
+        text,
+        "  decided {}: avg turns={} vpDiff={} (wins {}, losses {}) close={}/{} won",
+        o.decided_games,
+        fmt_opt(o.avg_turns, ""),
+        fmt_opt(o.avg_vp_diff, ""),
+        fmt_opt(o.avg_win_margin, ""),
+        fmt_opt(o.avg_loss_margin, ""),
+        o.close_wins,
+        o.close_games,
+    );
+    let _ = writeln!(
+        text,
+        "  seat order: first {}/{} won, second {}/{} won; resigned {} / opponent resigned {}",
+        o.first_seat_wins,
+        o.first_seat_games,
+        o.second_seat_wins,
+        o.second_seat_games,
+        o.resigned_by_self,
+        o.resigned_by_opponent,
+    );
+    let bucket = |b: &dominion_protocol::stats::VersusBucket| {
+        format!("{} {}-{}-{}", b.label, b.wins, b.losses, b.ties)
+    };
+    let lengths: Vec<_> = v
+        .by_length
+        .iter()
+        .filter(|b| b.games > 0)
+        .map(bucket)
+        .collect();
+    let _ = writeln!(text, "  by length: {}", lengths.join(" · "));
+    let endings: Vec<_> = v.by_ending.iter().map(bucket).collect();
+    let _ = writeln!(text, "  by ending: {}", endings.join(" · "));
+    let form: String = (v.games.iter())
+        .map(|g| match g.outcome {
+            VersusOutcome::Win => 'W',
+            VersusOutcome::Loss => 'L',
+            VersusOutcome::Tie => 'T',
+        })
+        .collect();
+    let _ = writeln!(text, "  games oldest first: {form}");
+    let ps = &stats.playstyle;
+    if let Some(f) = stats
+        .field_playstyle
+        .as_ref()
+        .filter(|_| ps.detailed_games > 0)
+    {
+        let p = ps.detailed_games;
+        let _ = writeln!(
+            text,
+            "  playstyle ({p} detailed), player | opponent: kingdom/g {} | {}, silver+gold/g {} | {}, trash/g {} | {}, actions/turn {} | {}, first Province turn {} | {}, deck {} | {}",
+            fmt_opt(ps.kingdom_bought_per_game, ""),
+            fmt_opt(f.kingdom_bought_per_game, ""),
+            fmt_opt(ps.silver_gold_per_game, ""),
+            fmt_opt(f.silver_gold_per_game, ""),
+            fmt_opt(ps.trashed_per_game, ""),
+            fmt_opt(f.trashed_per_game, ""),
+            fmt_opt(ps.actions_played_per_turn, ""),
+            fmt_opt(f.actions_played_per_turn, ""),
+            fmt_opt(ps.avg_first_province_turn, ""),
+            fmt_opt(f.avg_first_province_turn, ""),
+            fmt_opt(ps.final_deck_size, ""),
+            fmt_opt(f.final_deck_size, ""),
+        );
+    }
+    let cards: Vec<_> = (v.cards.iter())
+        .filter(|c| !c.basic)
+        .take(top_cards)
+        .collect();
+    if !cards.is_empty() {
+        let _ = writeln!(
+            text,
+            "  kingdom cards (up to {top_cards}; score = player's when on the board; bought = share of games / copies, player | opponent; more = games the player gained more copies, won of those / of games either did):"
+        );
+        for c in cards {
+            let _ = writeln!(
+                text,
+                "    {:<20} boards={} score={} bought {:.0}%/{:.1} | {:.0}%/{:.1} more={}w/{} of {}",
+                c.card,
+                c.board_games,
+                fmt_pct(c.score),
+                c.bought_rate * 100.0,
+                c.avg_bought,
+                c.opponent_bought_rate * 100.0,
+                c.opponent_avg_bought,
+                c.more_copies_wins,
+                c.more_copies_mine,
+                c.more_copies_games,
+            );
+        }
+    }
+    (value, text)
+}
+
 pub fn render_card_catalog(p: &ListCardsParams) -> (Value, String) {
     let limit = p
         .limit
@@ -1163,10 +1433,25 @@ pub fn render_lobby(lobby: &Lobby, banned: &[String], allowed: &[String]) -> (Va
                     true => String::new(),
                     false => format!(" [{shown}]"),
                 };
-                format!("{}{model} ({} playing)", a.user.name, a.playing)
+                let cards = match a.excluded.is_empty() {
+                    true => String::new(),
+                    false => format!("; doesn't play {}", a.excluded.join(", ")),
+                };
+                format!("{}{model} ({} playing{cards})", a.user.name, a.playing)
             })
             .collect();
         let _ = writeln!(text, "  house agents: {}", names.join(", "));
+    }
+    if !lobby.bots.is_empty() {
+        let bots: Vec<String> = (lobby.bots.iter())
+            .map(|b| {
+                format!(
+                    "{} ({} of {} playing)",
+                    b.user.name, b.playing, b.offer.games
+                )
+            })
+            .collect();
+        let _ = writeln!(text, "  players' bots: {}", bots.join(", "));
     }
     if !lobby.official.is_empty() {
         text.push_str("  official accounts:\n");

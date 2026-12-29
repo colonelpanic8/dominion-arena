@@ -2,8 +2,8 @@
 //! by type string, and the join from engine cards to upstream's card table.
 
 use super::manifest::CardAssets;
-use super::upstream::{Tables, UpCard};
-use dominion_engine::Card;
+use super::upstream::{Expansion, Tables, UpCard};
+use dominion_engine::{Card, Set};
 use std::collections::HashMap;
 
 /// Types upstream draws as a landscape (wide card with a cost corner).
@@ -75,6 +75,37 @@ impl<'a> Join<'a> {
 }
 
 impl Tables {
+    /// Adds the Arcana cards the engine plays that upstream doesn't list. Client 2.6.0
+    /// dropped the previewed ones and the Study type, though the site still serves their
+    /// files.
+    pub fn restore_arcana(&mut self) {
+        let join = Join::new(self);
+        let unlisted: Vec<UpCard> = Card::in_set(Set::Arcana)
+            .filter(|c| !c.def().unimplemented && join.find(c.name()).is_none())
+            .map(|c| UpCard {
+                key: c.name().to_uppercase(),
+                name: c
+                    .name()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+                    .collect(),
+                expansion: Some(Expansion {
+                    name: "Arcana".into(),
+                    file_name: Some("arcana".into()),
+                }),
+                types: c.type_names().into_iter().map(String::from).collect(),
+                kingdom_pile: c.def().kingdom,
+            })
+            .collect();
+        self.cards.extend(unlisted);
+        if !self.types.iter().any(|t| t == "Study") {
+            self.types.push("Study".into());
+        }
+        if !self.micro.iter().any(|(t, _)| t == "Study") {
+            self.micro.push(("Study".into(), "study".into()));
+        }
+    }
+
     /// The card's type names in table order, lowercase, joined by `-`.
     fn type_string(&self, types: &[String]) -> String {
         self.types
@@ -487,6 +518,31 @@ mod tests {
         let hunting = t.card_files(&arcana("Hunting", &["Study"]), Card::Hunting);
         assert_eq!(short(hunting.template), "study-with-corner");
         assert_eq!(short(hunting.mini_template), "study");
+    }
+
+    #[test]
+    fn arcana_cards_upstream_dropped_keep_their_files() {
+        let mut t = tables();
+        t.restore_arcana();
+        let join = Join::new(&t);
+        let files = |card: Card| t.card_files(join.find(card.name()).unwrap(), card);
+        let tower = files(Card::WitchsTower);
+        assert_eq!(
+            tower.art.as_deref(),
+            Some("images/cards/art/arcana/witchs-tower.webp")
+        );
+        let gambler = files(Card::Gambler);
+        assert_eq!(short(gambler.template), "action-learning");
+        assert_eq!(short(gambler.mini_template), "mini-action");
+        let mathematics = files(Card::Mathematics);
+        assert_eq!(short(mathematics.template), "study-with-corner");
+        assert_eq!(short(mathematics.mini_template), "study");
+        assert_eq!(short(mathematics.micro_template), "micro-study");
+        assert!(join.find(Card::Swamp.name()).is_none());
+
+        let listed = t.cards.len();
+        t.restore_arcana();
+        assert_eq!(t.cards.len(), listed);
     }
 
     #[test]

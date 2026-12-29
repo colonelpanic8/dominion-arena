@@ -51,6 +51,14 @@ impl CardDb {
         &self.cards
     }
 
+    /// The cards there is something to show of: not those of an unreleased set known only
+    /// by name and types.
+    pub fn revealed(&self) -> impl Iterator<Item = &CardInfo> {
+        self.cards
+            .iter()
+            .filter(|c| !c.unimplemented || !c.text.is_empty())
+    }
+
     fn index_of(&self, name: &str) -> Option<usize> {
         self.by_name
             .get(name)

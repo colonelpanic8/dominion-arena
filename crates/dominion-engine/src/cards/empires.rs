@@ -303,9 +303,10 @@ impl SetRules for Rules {
             (Card::FarmersMarket, _) => farmers_market(g, f),
             (Card::Fortune, _) => {
                 let p = f.player;
-                let doubled = g.lasting().iter().any(|l| {
-                    l.card == Card::Fortune && l.owner == p && l.until == Until::EndOfTurn
-                });
+                let doubled = super::arcana::doubled(g)
+                    || g.lasting().iter().any(|l| {
+                        l.card == Card::Fortune && l.owner == p && l.until == Until::EndOfTurn
+                    });
                 if p == g.turn.player && !doubled {
                     g.add_lasting(
                         Card::Fortune,

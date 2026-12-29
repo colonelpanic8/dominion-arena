@@ -4,17 +4,21 @@
 use dominion_agent::{AgentDecision, AgentOption, AgentView, Answer, Table};
 use dominion_engine::PlayerId;
 
-fn key(s: &str) -> String {
+pub(crate) fn key(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
 
+/// The most copies one count can ask for.
+const MOST_COPIES: usize = 200;
+
 /// A name with an optional count: `Copper x3`.
-fn counted(item: &str) -> (&str, usize) {
+pub(crate) fn counted(item: &str) -> (&str, usize) {
     if let Some((name, n)) = item.rsplit_once(" x")
         && let Ok(n) = n.trim().parse::<usize>()
+        && n <= MOST_COPIES
     {
         return (name.trim(), n);
     }

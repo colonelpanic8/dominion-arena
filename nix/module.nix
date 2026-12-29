@@ -240,6 +240,7 @@ in {
     services.dominion.settings = {
       state_dir = lib.mkDefault "/var/lib/dominion/games";
       leaderboard_file = lib.mkDefault "/var/lib/dominion/config/leaderboard.toml";
+      agent_cards_file = lib.mkDefault "/var/lib/dominion/config/agent-cards.toml";
       share_games = lib.mkIf cfg.agents.readGames true;
       assets_dir = lib.mkDefault "/var/cache/dominion/assets";
       agent_socket = lib.mkIf cfg.agents.enable (lib.mkDefault "/run/dominion/agents.sock");

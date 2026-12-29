@@ -13,6 +13,7 @@ use crate::arena::{CoachReply, coach_tools};
 use crate::harness::{Sandbox, bridge::Bridge, process::Harness};
 use crate::house::CoachJob;
 use dominion_protocol::api::ApiError;
+use dominion_protocol::series::SeriesStage;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,7 @@ pub(crate) struct Answer {
 
 /// The coach's tools on the server, as the coach of one stage.
 pub(crate) struct CoachClient {
+    pub round_robin: bool,
     url: String,
     token: String,
     agent: ureq::Agent,
@@ -58,6 +60,7 @@ impl CoachClient {
             .ok_or("coaching requires the server's /mcp endpoint")?;
         Ok(Self {
             url: format!("{base}/api/series/coach"),
+            round_robin: job.round_robin,
             token: job.token.clone(),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(20)))
@@ -173,7 +176,7 @@ impl Coach<'_> {
 
 impl Conversation for Coach<'_> {
     fn tools(&self) -> Vec<Value> {
-        let mut tools = coach_tools::tools(self.job.stage);
+        let mut tools = coach_tools::tools(self.job.stage, self.client.round_robin);
         if self.sandbox.playbook.is_some() {
             tools.extend(direct::playbook_tools());
         }
@@ -207,8 +210,12 @@ impl Conversation for Coach<'_> {
         )))
     }
 
-    async fn no_calls(&mut self, _: &mut Archive, said: String) -> Result<Next, String> {
+    async fn no_calls(&mut self, archive: &mut Archive, said: String) -> Result<Next, String> {
         if self.done {
+            return Ok(Next::Done(said));
+        }
+        if self.job.stage == SeriesStage::Play {
+            (self.client.archived(archive, "finish", json!({}))).await?;
             return Ok(Next::Done(said));
         }
         self.nudges += 1;
@@ -325,6 +332,11 @@ async fn session(
                 answer?;
                 match client.archived(archive, "series", json!({})).await?.done {
                     true => Ok(Ended::Done),
+                    // Nothing was due: stopping is as good as saying so.
+                    false if job.stage == SeriesStage::Play => {
+                        client.archived(archive, "finish", json!({})).await?;
+                        Ok(Ended::Done)
+                    }
                     false => Err("the coach stopped before it submitted".into()),
                 }
             }
@@ -487,7 +499,6 @@ pub(super) fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dominion_protocol::series::SeriesStage;
 
     /// Serves a coach's tools: `submit_pick` is accepted, anything else is over.
     async fn served() -> String {
@@ -517,6 +528,7 @@ mod tests {
     async fn a_direct_coach_is_warned_once_as_it_thinks_and_ends_when_it_submits() {
         let job = CoachJob {
             series: "s1".into(),
+            round_robin: false,
             round: 1,
             stage: SeriesStage::Pick,
             side: 0,
