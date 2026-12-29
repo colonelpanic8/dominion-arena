@@ -278,7 +278,8 @@ impl Knowledge {
 
     /// Permutes hidden card identities uniformly within `seat`'s indistinguishable
     /// knowledge pools in both `game` and `self`, resyncs every other viewer's mind to
-    /// the permuted cards, and reseeds `game`'s RNG from `rng`.
+    /// the permuted cards, and reseeds `game`'s RNG from `rng`. It stops keeping what
+    /// someone watching knows: nobody watches a sampled game.
     pub fn determinize(&mut self, game: &mut Game, seat: PlayerId, rng: &mut impl rand::Rng) {
         use rand::SeedableRng;
         use rand::seq::SliceRandom;
@@ -303,9 +304,8 @@ impl Knowledge {
                 mind.recount(&self.is);
             }
         }
-        if let Some(watcher) = &mut self.watcher {
-            watcher.recount(&self.is);
-        }
+        self.watcher = None;
+        self.minds.iter_mut().for_each(Mind::compact);
         game.rng = ChaCha8Rng::seed_from_u64(rng.random());
         self.observe(game);
         self.minds_mut().for_each(|(_, mind)| mind.reduce());

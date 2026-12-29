@@ -2,8 +2,8 @@ use crate::events::Recorder;
 use crate::project::{self, Context};
 use crate::text;
 use dominion_engine::{
-    Card, CardId, DecisionKind, Game, GameConfig, Kind, Knowledge, Move, Opt, Phase, PlayerId,
-    Purpose, Response, SetupError, Types, View,
+    Card, CardId, DecisionKind, Game, GameConfig, Kind, Knowledge, KnownCards, Move, Opt, Phase,
+    PlayerId, Purpose, Response, SetupError, Types, View,
 };
 use dominion_protocol::api::{InPlay, PlayerTable, ScorePart, SetAsideFor, TableExtras};
 use dominion_protocol::events::{Event, History};
@@ -817,7 +817,11 @@ impl Table {
         self.check_decision(seat, &answer.decision)?;
         let d = self.game.pending().expect("checked pending decision");
         let open = format!("d{}", self.seq);
-        let known = self.knowledge.known(&self.game, seat);
+        // Only a name question's options depend on what the seat knows.
+        let known = match d.kind {
+            DecisionKind::NameCard => self.knowledge.known(&self.game, seat),
+            _ => KnownCards::default(),
+        };
         let (agent, targets) = project::decision(&self.game, &known, d, &open, &self.names);
         let response =
             project::response(d, &agent, &targets, answer).map_err(AnswerError::Invalid)?;
