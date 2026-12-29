@@ -197,10 +197,7 @@ pub struct FindMatchParams {
     pub players: Option<Vec<u8>>,
     /// Who you may be paired with: "any" (default), "humans" or "agents".
     pub opponents: Option<Opponents>,
-    /// The card pool to play in, each with ratings of its own: "wide" (every expansion, or
-    /// all but three at most), "base-plus-five" (Base, Intrigue, Seaside, Prosperity,
-    /// Hinterlands and Renaissance) or "base". Default: the widest you and your opponent
-    /// both play.
+    /// Active leaderboard ID from lobby_state. Defaults to the widest shared pool.
     pub pool: Option<Pool>,
     /// Accept a rated game (default true; guests' games are never rated).
     pub rated: Option<bool>,
@@ -824,13 +821,17 @@ impl Session {
     }
 
     #[tool(
-        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `featured` ({preset?, cards?, kingdom?, landscapes?}: a random kingdom deals `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, names of cards or sets, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\" (3 of Arcana's Kingdom cards and 1 of its Projects), `cards` adding to it and counts given overriding it; with it `kingdom` and `landscapes` are cards the kingdom must have, the rest dealt from `sets`), `opening` (every player's starting deck in the order they draw it, instead of shuffled ones), `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings in the card pool its cards are in (no undo); it is refused if they fit none, such as a deal from two expansions. Returns the game id and secret tokens only for seats without agents."
+        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `featured` ({preset?, cards?, kingdom?, landscapes?}: a random kingdom deals `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, names of cards or sets, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\" (3 of Arcana's Kingdom cards and 1 of its Projects), `cards` adding to it and counts given overriding it; with it `kingdom` and `landscapes` are cards the kingdom must have, the rest dealt from `sets`), `opening` (every player's starting deck in the order they draw it, instead of shuffled ones), `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings in the selected leaderboard (no undo). Set `pool` to its ID for a random deal. Only an admin session sent as the bearer token may specify cards or setup in a rated game. Returns the game id and secret tokens only for seats without agents."
     )]
     async fn create_game(
         &self,
         Parameters(req): Parameters<NewGame>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let ident = self.ident().ok();
+        let ident = self
+            .admin_session(&context)
+            .ok()
+            .or_else(|| self.ident().ok());
         Ok(match self.arena.create_game(ident.as_ref(), &req) {
             Ok(created) => {
                 let mut text = format!("Created game {}.", created.game_id);
@@ -1619,7 +1620,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Get an Arena leaderboard of rated players, best first. Each card pool has ratings of its own; `pool` is `wide` (default; every expansion, or all but three at most), `base-plus-five` (Base, Intrigue, Seaside, Prosperity, Hinterlands and Renaissance) or `base`. Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
+        description = "Get an Arena leaderboard of rated players, best first. Each card pool has ratings of its own. Use its leaderboard ID as `pool` (default `wide`). Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
     )]
     async fn leaderboard(
         &self,
@@ -1796,7 +1797,7 @@ impl Session {
         } else {
             match self.arena.profile(&p.name) {
                 Ok(profile) => {
-                    let (value, text) = browse::render_profile(&profile);
+                    let (value, text) = browse::render_profile(&profile, &self.arena.card_pools());
                     Ok(structured(value, text))
                 }
                 Err(e) => Ok(failure(e.to_string())),

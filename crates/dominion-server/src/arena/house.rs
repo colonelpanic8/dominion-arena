@@ -314,11 +314,17 @@ impl Arena {
         }
         let count = req.agents.iter().filter(|a| a.is_some()).count();
         let rated = req.rated.unwrap_or(false);
+        let pools = lock(&self.state).pools.clone();
+        let mut req = req.clone();
+        let admin = match who {
+            Some(id) if !id.agent => self.is_admin(&self.user(&id.user)?),
+            _ => false,
+        };
+        let sets = pools.prepare_game(&mut req, admin)?;
         if rated && count != usize::from(req.players) {
             return super::bad("a rated game has one of the server's agents in every seat");
         }
         if count == 0 {
-            let mut req = req.clone();
             req.agents.clear();
             let config = crate::hub::config(&req)?;
             let names = crate::hub::names(&req)?;
@@ -333,7 +339,8 @@ impl Arena {
         }
         let who =
             who.ok_or_else(|| Error::Unauthorized("sign in to seat the server's agents".into()))?;
-        if self.may_seat_agents(&self.user(&who.user)?) {
+        let host = self.user(&who.user)?;
+        if self.may_seat_agents(&host) {
             for selection in req.agents.iter().flatten() {
                 self.summon(selection.name())?;
             }
@@ -362,7 +369,6 @@ impl Arena {
         if rated && users.len() != count {
             return super::bad("a rated game has a different agent in every seat");
         }
-        let mut req = req.clone();
         if req.names.len() > usize::from(req.players) {
             return super::bad("more names than players");
         }
@@ -399,12 +405,13 @@ impl Arena {
             .iter()
             .map(|a| a.as_ref().map(|a| a.user.clone()))
             .collect();
-        let pool = {
-            let sets = (req.sets.iter())
-                .map(|s| crate::hub::set(s))
-                .collect::<std::result::Result<Vec<_>, _>>()?;
+        let pool = if let Some(id) = req.pool {
+            pools.open_to(id, &unplayable).then_some(id)
+        } else if rated && !admin {
+            pools.random_pool(&sets, &unplayable)
+        } else {
             let dealt = req.kingdom.is_empty() || req.featured.is_some();
-            let cards: Vec<_> = match dealt {
+            let mut cards: Vec<_> = match dealt {
                 true => (req.kingdom.iter().chain(&req.landscapes))
                     .filter_map(|n| dominion_engine::Card::from_name(n))
                     .collect(),
@@ -412,12 +419,14 @@ impl Arena {
                     .copied()
                     .collect(),
             };
-            super::pool::of(&cards, dealt.then_some(&sets), &unplayable)
+            if let Some(featured) = &config.featured {
+                cards.extend_from_slice(&featured.cards);
+            }
+            pools.of(&cards, dealt.then_some(&sets), &unplayable)
         };
         if rated && pool.is_none() {
             return super::bad(
-                "a rated game is in a card pool: deal it from every set but three at most, or \
-                 from a smaller pool's sets",
+                "the agents must support the full card pool or meet the Wide coverage requirement",
             );
         }
         let mut meta = crate::hub::Meta {

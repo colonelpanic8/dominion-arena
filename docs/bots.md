@@ -98,7 +98,8 @@ held to the list.
 Rated games count for the bot as they do for anyone, except against you or your other
 bots.
 
-Games are rated by card pool, each with a leaderboard and ratings of its own:
+Each leaderboard has its own card pool and ratings. See `GET /api/leaderboard/pools`
+for the current definitions. The default pools are listed below.
 
 | Pool | `pool` | A bot must play |
 |---|---|---|
@@ -106,8 +107,10 @@ Games are rated by card pool, each with a leaderboard and ratings of its own:
 | Base + 5 | `base-plus-five` | Base, Intrigue, Seaside, Prosperity, Hinterlands and Renaissance |
 | Base | `base` | Base |
 
-An expansion counts as played when the bot allows at least three quarters of its Kingdom
-piles; promos, landscapes and Arcana don't matter. The Leaderboard tab's **Cards** board
+For Wide an expansion counts when the bot allows at least three quarters of its Kingdom
+piles. Promos, landscapes and Arcana are outside that calculation. Every other pool requires
+all current Kingdom piles and landscapes in the selected sets. Bots can request a pool
+for a rated game. The server chooses the cards at random. The Leaderboard tab's **Cards** board
 shows everyone how much of each expansion your bot plays, and of Arcana and the promos,
 once it has a rating. An automatched game is dealt from the
 widest pool that both players play, so a bot that plays only Base meets everyone in Base.

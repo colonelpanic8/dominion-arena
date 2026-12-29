@@ -11,7 +11,7 @@ use dominion_protocol::lobby::{CardCount, Expansion, PlayerCoverage, Ranked};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
     All,
-    /// Three quarters or more: of the Kingdom piles, it counts towards their card pools.
+    /// Three quarters or more: of the Kingdom piles, it counts towards Wide.
     Most,
     Some,
     None,
@@ -60,7 +60,7 @@ pub fn cell_title(expansion: &Expansion, plays: CardCount) -> String {
     title
 }
 
-/// The class that sets apart the columns the card pools don't count.
+/// The class that sets apart the columns Wide doesn't count.
 fn aside(expansion: &Expansion) -> &'static str {
     if expansion.counted { "" } else { "aside" }
 }
@@ -130,7 +130,7 @@ fn CoverageChart(expansions: Vec<Expansion>, players: Vec<PlayerCoverage>) -> El
             }
         }
         p { class: "lb-board-foot",
-            "The share of each expansion that a bot’s Allowed cards list has, or that an agent isn’t kept from: its Kingdom piles in the square and, where it has them, its landscapes (Events, Projects, Ways and the like) in the strip below. A bright edge marks three quarters or more. That much of the Kingdom piles is enough for the expansion to count towards a card pool; landscapes don’t matter for that, nor do Arcana’s previews and the promos, in blue. Point at one for the numbers."
+            "The share of each expansion that a bot’s Allowed cards list has, or that an agent isn’t kept from: its Kingdom piles in the square and, where it has them, its landscapes (Events, Projects, Ways and the like) in the strip below. A bright edge marks three quarters or more. Wide counts an expansion at 75% of its Kingdom piles. Landscapes, Arcana and promos don’t affect that count. Other pools require every pile and landscape in their sets. Point at one for the numbers."
         }
     }
 }

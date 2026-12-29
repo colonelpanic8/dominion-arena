@@ -1135,7 +1135,11 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
 /// The game `req` asks for, with none of the cards called `banned` dealt at random.
 pub(crate) fn config_without(req: &NewGame, banned: &[String]) -> Result<GameConfig, HubError> {
     let seed = req.seed.unwrap_or_else(|| rand::rng().random());
-    if req.featured.is_some() {
+    if req.featured.is_some()
+        || (req.pool.is_some()
+            && !req.kingdom.is_empty()
+            && req.kingdom.len() < dominion_engine::KINGDOM_PILES)
+    {
         let (config, _) = deal_config(&DealRequest {
             players: req.players,
             sets: req.sets.clone(),
@@ -1182,7 +1186,7 @@ pub(crate) fn config_without(req: &NewGame, banned: &[String]) -> Result<GameCon
         }
         config
     } else {
-        if !sets.is_empty() {
+        if req.pool.is_none() && !sets.is_empty() {
             return Err(bad(
                 "`sets` deals a random kingdom: give it or `kingdom`, not both".into(),
             ));
@@ -1213,6 +1217,28 @@ fn finish_config(req: &NewGame, mut config: GameConfig) -> Result<GameConfig, Hu
     Ok(config)
 }
 
+pub(crate) fn landscape_slot(
+    s: &dominion_protocol::api::DealSlot,
+) -> Result<LandscapeSlot, HubError> {
+    let mut kinds = 0u8;
+    for k in &s.kinds {
+        let i = SLOT_KINDS
+            .iter()
+            .position(|kind| format!("{kind:?}").eq_ignore_ascii_case(k))
+            .ok_or_else(|| {
+                bad(format!(
+                    "{k:?} is not a landscape slot kind; those are event, \
+                                     landmark, project, way and trait"
+                ))
+            })?;
+        kinds |= 1 << i;
+    }
+    Ok(LandscapeSlot {
+        kinds,
+        optional: s.optional,
+    })
+}
+
 /// The game `req`'s rules deal, and the seed that dealt it.
 pub fn deal_config(req: &DealRequest) -> Result<(GameConfig, u64), HubError> {
     let seed = req.seed.unwrap_or_else(|| rand::rng().random());
@@ -1223,33 +1249,16 @@ pub fn deal_config(req: &DealRequest) -> Result<(GameConfig, u64), HubError> {
             .collect::<Result<Vec<_>, _>>()
     };
     let sets = |names: &[String]| names.iter().map(|n| set(n)).collect::<Result<Vec<_>, _>>();
-    let slots = match &req.slots {
-        None => None,
-        Some(slots) => Some(
+    let slots = req
+        .slots
+        .as_ref()
+        .map(|slots| {
             slots
                 .iter()
-                .map(|s| {
-                    let mut kinds = 0u8;
-                    for k in &s.kinds {
-                        let i = SLOT_KINDS
-                            .iter()
-                            .position(|kind| format!("{kind:?}").eq_ignore_ascii_case(k))
-                            .ok_or_else(|| {
-                                bad(format!(
-                                    "{k:?} is not a landscape slot kind; those are event, \
-                                     landmark, project, way and trait"
-                                ))
-                            })?;
-                        kinds |= 1 << i;
-                    }
-                    Ok(LandscapeSlot {
-                        kinds,
-                        optional: s.optional,
-                    })
-                })
-                .collect::<Result<Vec<_>, HubError>>()?,
-        ),
-    };
+                .map(landscape_slot)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
     let mut rules = DealRules {
         sets: sets(&req.sets)?,
         kingdom: cards(&req.kingdom, "Kingdom pile", |c| c.def().kingdom)?,

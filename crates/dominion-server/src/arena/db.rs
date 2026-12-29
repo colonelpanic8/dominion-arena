@@ -334,7 +334,7 @@ fn standings(conn: &Connection, user: i64, wide: Standing) -> rusqlite::Result<S
     )?;
     let rows = query.query_map([user], |r| Ok((r.get(0)?, read_standing(r, 1)?)))?;
     let mut all: Standings = rows.collect::<rusqlite::Result<_>>()?;
-    all.insert(Pool::Wide.slug().into(), wide);
+    all.insert(Pool::Wide.slug(), wide);
     Ok(all)
 }
 
@@ -831,8 +831,8 @@ impl Db {
             UserRef {
                 kind: u.kind(),
                 rating: u.rounded(Pool::Wide),
-                pools: (Pool::ALL.into_iter())
-                    .filter(|p| *p != Pool::Wide)
+                pools: u
+                    .other_pools()
                     .filter_map(|p| Some((p, u.rounded(p)?)))
                     .collect(),
                 owner: owner.map(|o| o.name),
@@ -1397,7 +1397,7 @@ pub(super) fn tally(tx: &Transaction<'_>, t: &Tally<'_>) -> Result<()> {
             wins: s.wins + u32::from(t.win),
             ties: s.ties + u32::from(t.tie),
         };
-        set_rating(tx, t.user, pool.slug(), &now)?;
+        set_rating(tx, t.user, &pool.slug(), &now)?;
     }
     Ok(())
 }
@@ -1470,7 +1470,7 @@ pub(super) fn named_pools(tx: &Transaction<'_>) -> Result<HashMap<String, String
     let rows = query.query_map([], |r| {
         let pool: Option<String> = r.get(1)?;
         let pool = pool.filter(|p| p != "general");
-        Ok((r.get(0)?, pool.unwrap_or_else(|| Pool::Wide.slug().into())))
+        Ok((r.get(0)?, pool.unwrap_or_else(|| Pool::Wide.slug())))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -1489,7 +1489,7 @@ pub(super) fn seed_rating(tx: &Transaction<'_>, id: &str, rating: f64) -> Result
     set_rating(
         tx,
         id,
-        Pool::Wide.slug(),
+        &Pool::Wide.slug(),
         &Standing {
             rating: Rating {
                 rating,

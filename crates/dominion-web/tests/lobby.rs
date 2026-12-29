@@ -25,6 +25,37 @@ fn table() -> TableRules {
 }
 
 #[test]
+fn choosing_a_pool_resets_custom_deals_and_only_admins_can_keep_them_rated() {
+    use dominion_protocol::lobby::{Pool, PoolCatalog, PoolDefinition};
+    let mut catalog = PoolCatalog::default();
+    let pool = PoolDefinition {
+        id: Pool::Custom(1),
+        name: "Coast".into(),
+        sets: vec!["Seaside".into()],
+        may_miss: 0,
+        retired: false,
+    };
+    catalog.pools.push(pool.clone());
+    let all = sets();
+    let mut t = table();
+    t.slots.clear();
+    t.kingdom.push(Pick::Card("Village".into()));
+    t.featured.cards.push("Village".into());
+    t.shelters = Ternary::Yes;
+    t.deal_from(&pool, &all);
+    assert!(t.random_deal(&catalog, &all));
+    assert_eq!(t.spec(&all).unwrap().pool, Some(pool.id));
+    assert_eq!(t.spec(&all).unwrap().sets, ["Seaside"]);
+    t.kingdom.push(Pick::Card("Wharf".into()));
+    t.apply_pool_rules(&catalog, &all, true);
+    assert!(t.rated);
+    assert_eq!(t.spec(&all).unwrap().pool, Some(pool.id));
+    t.apply_pool_rules(&catalog, &all, false);
+    assert!(!t.rated);
+    assert_eq!(t.required_piles(), ["Wharf"]);
+}
+
+#[test]
 fn a_tables_rules_are_the_servers_spec_and_back() {
     let db = card_db();
     let all = sets();
@@ -416,6 +447,7 @@ fn the_tables_tab_offers_what_each_line_allows() {
     let mut hidden = info("t5", vec![player("Flo", false), player("Gus", false)]);
     hidden.game = Some("g5".into());
     let lobby = Lobby {
+        card_pools: Default::default(),
         version: 1,
         you: Some(Me {
             user: user("Ada"),
@@ -625,6 +657,7 @@ fn a_running_official_game_is_listed_for_watching() {
         game: Some(game(running)),
     };
     let lobby = Lobby {
+        card_pools: Default::default(),
         version: 1,
         you: None,
         online: 0,
@@ -726,6 +759,7 @@ fn tables_sort_by_progress_vp_started_rating_players_and_status() {
     });
 
     let lobby = Lobby {
+        card_pools: Default::default(),
         version: 1,
         you: None,
         online: 0,
@@ -1060,6 +1094,7 @@ fn versioned_model_names_carry_through_history_and_tables() {
     assert_eq!(lines.caption, "Google · Antigravity");
 
     let lobby = Lobby {
+        card_pools: Default::default(),
         version: 1,
         you: None,
         online: 1,
@@ -1145,6 +1180,7 @@ fn a_line_finds_what_the_models_say_of_its_game() {
     ]
     .into();
     let lobby = Lobby {
+        card_pools: Default::default(),
         version: 1,
         you: None,
         online: 0,
@@ -1231,6 +1267,7 @@ fn each_leaderboard_has_an_address() {
             "/leaderboard/pool/base-plus-five",
         ),
         (Board::Pool(Pool::Base), "/leaderboard/pool/base"),
+        (Board::Pool(Pool::Custom(7)), "/leaderboard/pool/pool-7"),
         (Board::Cards, "/leaderboard/cards"),
         (Board::Series, "/leaderboard/coachs-pick"),
         (Board::Online, "/leaderboard/dominion.games"),

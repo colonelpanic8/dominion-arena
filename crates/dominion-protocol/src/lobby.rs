@@ -52,57 +52,58 @@ impl UserRef {
         }
     }
 
-    /// The widest pool they have a rating in, and that rating.
+    /// The main rating, falling back to the first other pool they play.
     pub fn main_rating(&self) -> Option<(Pool, i32)> {
-        (Pool::ALL.into_iter()).find_map(|p| Some((p, self.rating_in(p)?)))
+        self.rating
+            .map(|r| (Pool::Wide, r))
+            .or_else(|| self.pools.first().copied())
     }
 }
 
-/// The card pools games are rated in, each with a leaderboard and ratings of its own. A
-/// game is in the smallest that has all its cards.
-///
-/// A new one goes in `ALL` and gets its slug, name and sets; the server sorts the games
-/// already played into it.
+/// A stable leaderboard ID. Its display name and rules live in the server's catalog.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(rename_all = "kebab-case")]
+#[cfg_attr(
+    feature = "schemars",
+    derive(schemars::JsonSchema),
+    schemars(with = "String")
+)]
+#[serde(try_from = "String", into = "String")]
 pub enum Pool {
-    /// Every card.
     #[default]
     Wide,
-    /// Base, Intrigue, Seaside, Prosperity, Hinterlands and Renaissance.
     BasePlusFive,
-    /// The Base set.
     Base,
+    Custom(u32),
 }
 
 impl Pool {
-    /// Largest first.
+    /// Built-in IDs, including those retained for historical ratings.
     pub const ALL: [Pool; 3] = [Pool::Wide, Pool::BasePlusFive, Pool::Base];
 
-    /// Its name in the API, addresses and the database.
-    pub fn slug(self) -> &'static str {
+    pub fn slug(self) -> String {
         match self {
-            Pool::Wide => "wide",
-            Pool::BasePlusFive => "base-plus-five",
-            Pool::Base => "base",
+            Pool::Wide => "wide".into(),
+            Pool::BasePlusFive => "base-plus-five".into(),
+            Pool::Base => "base".into(),
+            Pool::Custom(n) => format!("pool-{n}"),
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Pool::Wide => "Wide",
-            Pool::BasePlusFive => "Base + 5",
-            Pool::Base => "Base",
+            Pool::Wide => "Wide".into(),
+            Pool::BasePlusFive => "Base + 5".into(),
+            Pool::Base => "Base".into(),
+            Pool::Custom(n) => format!("Pool {n}"),
         }
     }
 
-    /// The sets it is dealt from, as `TableSpec::sets` names them; empty: every one.
+    /// Initial sets, also used when importing records from before configurable pools.
     pub fn sets(self) -> &'static [&'static str] {
         match self {
-            Pool::Wide => &[],
+            Pool::Wide | Pool::Custom(_) => &[],
             Pool::BasePlusFive => &[
                 "Base",
                 "Intrigue",
@@ -115,38 +116,134 @@ impl Pool {
         }
     }
 
-    /// How many of its expansions a player may leave out and still be rated in it.
     pub fn may_miss(self) -> usize {
-        match self {
-            Pool::Wide => 3,
-            Pool::BasePlusFive | Pool::Base => 0,
-        }
-    }
-
-    /// What it is dealt from, in words.
-    pub fn about(self) -> String {
-        match self.sets() {
-            [] => format!("Every expansion, or all but {} at most", self.may_miss()),
-            [one] => format!("The {one} set alone"),
-            [most @ .., last] => format!("{} and {last}", most.join(", ")),
-        }
+        if self == Pool::Wide { 3 } else { 0 }
     }
 }
 
 impl std::fmt::Display for Pool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.slug())
+        f.write_str(&self.slug())
+    }
+}
+
+impl From<Pool> for String {
+    fn from(pool: Pool) -> Self {
+        pool.slug()
+    }
+}
+
+impl TryFrom<String> for Pool {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
     }
 }
 
 impl std::str::FromStr for Pool {
     type Err = String;
-
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        (Pool::ALL.into_iter())
+        Pool::ALL
+            .into_iter()
             .find(|p| p.slug() == s)
+            .or_else(|| {
+                s.strip_prefix("pool-")?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .map(Pool::Custom)
+                    .filter(|p| p.slug() == s)
+            })
             .ok_or_else(|| format!("there is no card pool {s}"))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolDefinition {
+    pub id: Pool,
+    pub name: String,
+    /// Wide uses every expansion. Every other pool names its full set list.
+    pub sets: Vec<String>,
+    #[serde(default)]
+    pub retired: bool,
+    #[serde(default)]
+    pub may_miss: usize,
+}
+
+impl PoolDefinition {
+    pub fn about(&self) -> String {
+        if self.id == Pool::Wide {
+            format!(
+                "All sets. Card lists may leave out up to {} expansions. An expansion counts at 75% of its piles.",
+                self.may_miss
+            )
+        } else {
+            format!(
+                "Every current Kingdom pile and landscape in {}.",
+                self.sets.join(", ")
+            )
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolCatalog {
+    pub pools: Vec<PoolDefinition>,
+}
+
+impl Default for PoolCatalog {
+    fn default() -> Self {
+        Self {
+            pools: Pool::ALL
+                .into_iter()
+                .map(|id| PoolDefinition {
+                    id,
+                    name: id.name(),
+                    sets: id.sets().iter().map(|s| s.to_string()).collect(),
+                    retired: false,
+                    may_miss: id.may_miss(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl PoolCatalog {
+    pub fn get(&self, pool: Pool) -> Option<&PoolDefinition> {
+        self.pools.iter().find(|p| p.id == pool)
+    }
+
+    pub fn active(&self) -> impl Iterator<Item = &PoolDefinition> {
+        self.pools.iter().filter(|p| !p.retired)
+    }
+
+    pub fn name(&self, pool: Pool) -> String {
+        self.get(pool)
+            .map_or_else(|| pool.name(), |p| p.name.clone())
+    }
+
+    pub fn about(&self, pool: Pool) -> String {
+        self.get(pool)
+            .map_or_else(String::new, PoolDefinition::about)
+    }
+
+    pub fn next_id(&self) -> Pool {
+        Pool::Custom(
+            (1..)
+                .find(|&n| self.get(Pool::Custom(n)).is_none())
+                .unwrap(),
+        )
+    }
+}
+
+/// Compare the previous catalog before applying one edit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolEdit {
+    pub previous: PoolCatalog,
+    pub pool: PoolDefinition,
 }
 
 /// Reads a kept game's pool, none where it is one no longer there.
@@ -322,6 +419,9 @@ pub struct Invite {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct TableSpec {
+    /// Leaderboard ID. The server fills in its sets. Only admins can pin cards in rated games.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool: Option<Pool>,
     /// Sets the random piles and landscapes come from (empty: every released set).
     pub sets: Vec<String>,
     /// Kingdom piles the kingdom must have.
@@ -532,6 +632,7 @@ impl<'de> Deserialize<'de> for UndoRule {
 impl Default for TableSpec {
     fn default() -> TableSpec {
         TableSpec {
+            pool: None,
             sets: vec![],
             kingdom: vec![],
             from_sets: vec![],
@@ -828,6 +929,8 @@ pub struct MyTable {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lobby {
+    #[serde(default)]
+    pub card_pools: PoolCatalog,
     /// Changes whenever anything below may have.
     pub version: u64,
     pub you: Option<Me>,
@@ -2017,7 +2120,7 @@ pub struct CardCoverage {
 #[serde(rename_all = "camelCase")]
 pub struct Expansion {
     pub name: String,
-    /// Whether the card pools count it. They don't count Arcana or promos.
+    /// Whether Wide counts it. Arcana and promos are excluded.
     pub counted: bool,
     /// All it has.
     pub cards: CardCount,
@@ -2032,7 +2135,7 @@ pub struct CardCount {
 }
 
 impl CardCount {
-    /// Whether this much of an expansion with `all` puts it in a player's card pools:
+    /// Whether this much of an expansion with `all` counts towards Wide at
     /// three quarters of its Kingdom piles.
     pub fn is_enough_of(self, all: CardCount) -> bool {
         Self::covers(self.piles, all.piles)

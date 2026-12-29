@@ -428,6 +428,12 @@ pub async fn card_coverage() -> Result<CardCoverage> {
     imp::get("/api/leaderboard/coverage", None).await
 }
 
+pub async fn edit_pool(
+    change: &dominion_protocol::lobby::PoolEdit,
+) -> Result<dominion_protocol::lobby::PoolCatalog> {
+    imp::send("PUT", "/api/leaderboard/pools", None, Some(change)).await
+}
+
 pub async fn set_leaderboard_visibility(change: &LeaderboardVisibility) -> Result<()> {
     imp::send_empty("PUT", "/api/leaderboard/visibility", None, Some(change)).await
 }

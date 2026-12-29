@@ -1017,7 +1017,7 @@ fn agent_game(rated: bool, agents: &[Option<&str>]) -> dominion_server::hub::New
     dominion_server::hub::NewGame {
         players: agents.len() as u8,
         agents: agents.iter().map(|a| a.map(Into::into)).collect(),
-        seed: Some(7),
+        seed: (!rated).then_some(7),
         rated: Some(rated),
         ..Default::default()
     }
@@ -1064,6 +1064,7 @@ fn a_record_names_what_played_each_agent_seat_and_why_an_attempt_stopped() {
         .unwrap()
         .game_id;
     let hub = &arena.hub;
+    let seed = hub.configuration(&game).unwrap().seed;
     hub.agent_attempt(&game, 0, "a1".into(), setup("Opus", "v1"))
         .unwrap();
     hub.agent_attempt(&game, 1, "b1".into(), setup("Sol", "v1"))
@@ -1085,7 +1086,7 @@ fn a_record_names_what_played_each_agent_seat_and_why_an_attempt_stopped() {
         record.arranged,
         Some(dominion_protocol::lobby::Arranged::Agents)
     );
-    assert_eq!(record.seed, Some(7));
+    assert_eq!(record.seed, Some(seed));
     let opus = record.players.iter().find(|p| p.seat == 0).unwrap();
     assert!(opus.rating.is_some());
     let run = opus.agent.as_ref().unwrap();
@@ -1262,8 +1263,16 @@ fn the_cards_board_has_agents_with_what_they_are_kept_from_but_no_hidden_ones() 
 }
 
 #[test]
-fn a_rated_agent_game_takes_the_arcana_preview_preset() {
-    let arena = arena(0);
+fn only_admins_can_choose_the_deal_for_rated_agent_games() {
+    let arena = Arena::open(
+        Arc::default(),
+        Settings {
+            admins: vec!["Ada".into()],
+            agent_seats_per_day: 0,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
     let _told = runner(&arena, &["GPT-6.3-Astra High", "Neon High"]);
     let ada = register(&arena, "Ada");
     let req: dominion_server::hub::NewGame = serde_json::from_value(serde_json::json!({
@@ -1273,6 +1282,54 @@ fn a_rated_agent_game_takes_the_arcana_preview_preset() {
         "featured": {"preset": "Arcana Preview"},
     }))
     .unwrap();
+    let bo = register(&arena, "Bo");
+    let mut random = req.clone();
+    random.featured = None;
+    random.pool = Some(dominion_protocol::lobby::Pool::Base);
+    let game = arena.create_game(Some(&bo), &random).unwrap().game_id;
+    assert_eq!(
+        arena.hub.meta(&game).unwrap().pool,
+        Some(dominion_protocol::lobby::Pool::Base)
+    );
+    assert!(
+        arena
+            .hub
+            .configuration(&game)
+            .unwrap()
+            .kingdom
+            .iter()
+            .all(|c| c.set() == dominion_engine::Set::Base)
+    );
+    end(&arena, &game);
+    let mut pinned = random.clone();
+    pinned.kingdom = vec!["Village".into()];
+    pinned.pool = Some(dominion_protocol::lobby::Pool::BasePlusFive);
+    assert!(matches!(
+        arena.create_game(Some(&bo), &pinned),
+        Err(Error::Forbidden(_))
+    ));
+    let game = arena.create_game(Some(&ada), &pinned).unwrap().game_id;
+    let meta = arena.hub.meta(&game).unwrap();
+    assert!(meta.rated);
+    assert_eq!(meta.pool, pinned.pool);
+    let config = arena.hub.configuration(&game).unwrap();
+    assert_eq!(config.kingdom.len(), 10);
+    assert!(config.kingdom.contains(&dominion_engine::Card::Village));
+    end(&arena, &game);
+    pinned.pool = Some(dominion_protocol::lobby::Pool::Base);
+    pinned.kingdom = vec!["Wharf".into()];
+    assert!(matches!(
+        arena.create_game(Some(&ada), &pinned),
+        Err(Error::BadRequest(_))
+    ));
+    random.seed = Some(7);
+    for custom in [&random, &req] {
+        assert!(
+            matches!(arena.create_game(Some(&bo), custom), Err(Error::Forbidden(e)) if e.contains("random deal"))
+        );
+    }
+    random.rated = Some(false);
+    assert!(arena.create_game(Some(&bo), &random).is_ok());
     let arcana = dominion_server::presets::Preset::find("Arcana Preview")
         .unwrap()
         .cards();
@@ -1372,6 +1429,7 @@ fn an_agent_is_never_dealt_the_cards_it_does_not_play() {
     let with = |spec: TableSpec| NewTable {
         spec: TableSpec {
             respect_banned: false,
+            rated: false,
             ..spec
         },
         ..with_agent("TGG Search")

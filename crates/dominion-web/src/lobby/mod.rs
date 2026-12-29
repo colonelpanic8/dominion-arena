@@ -17,6 +17,7 @@ mod leaderboard;
 mod matchup;
 pub mod my_table;
 mod online_board;
+mod pools;
 pub mod rules;
 pub mod seat_link;
 mod selector;
@@ -268,6 +269,10 @@ impl LobbyCtx {
         }
         if let Some(rules) = self.rules.write().as_mut() {
             f(rules);
+            if let Some(lobby) = self.lobby.peek().as_ref() {
+                let admin = self.account.me.peek().as_ref().is_some_and(|me| me.admin);
+                rules.apply_pool_rules(&lobby.card_pools, &self.sets.peek(), admin);
+            }
         }
     }
 
@@ -409,6 +414,14 @@ pub fn use_provide_lobby() {
         sets,
         account,
     });
+    let catalog = use_memo(move || {
+        ctx.lobby
+            .read()
+            .as_ref()
+            .map(|l| l.card_pools.clone())
+            .unwrap_or_default()
+    });
+    use_context_provider(|| catalog);
     use_context_provider(|| Toast(Signal::new(None)));
     use_context_provider(|| Tooltip(Signal::new(None)));
 
@@ -470,6 +483,10 @@ pub fn use_provide_lobby() {
             }
         });
     });
+}
+
+pub fn use_card_pools() -> dominion_protocol::lobby::PoolCatalog {
+    use_context::<Memo<dominion_protocol::lobby::PoolCatalog>>()()
 }
 
 pub fn use_lobby() -> LobbyCtx {
@@ -549,7 +566,13 @@ async fn new_table(
 ) -> Result<TableInfo, ApiError> {
     let sets = ctx.sets.peek().clone();
     let fresh = TableRules::new(&sets).spec(&sets).unwrap_or_default();
-    let Some(last) = store::rules().and_then(|r| r.spec(&sets).ok()) else {
+    let Some(last) = store::rules().and_then(|mut r| {
+        if let Some(lobby) = ctx.lobby.peek().as_ref() {
+            let admin = ctx.account.me.peek().as_ref().is_some_and(|me| me.admin);
+            r.apply_pool_rules(&lobby.card_pools, &sets, admin);
+        }
+        r.spec(&sets).ok()
+    }) else {
         return api::new_table(&new(fresh)).await;
     };
     let made = api::new_table(&new(last)).await;
@@ -569,16 +592,32 @@ pub async fn watch_agents(
     nav: Navigator,
     agents: Vec<AgentSelection>,
     rated: bool,
+    pool: Option<Pool>,
 ) {
     if !signed_in(account, toast, nav).await {
         return;
     }
     let seats: Vec<SeatEdit> = agents.into_iter().map(SeatEdit::Agent).collect();
     let made = new_table(ctx, |spec| NewTable {
-        spec: TableSpec {
-            rated,
-            watchable: true,
-            ..spec
+        spec: if rated || pool.is_some() {
+            TableSpec {
+                pool,
+                rated,
+                watchable: true,
+                clock: spec.clock,
+                turn_limit: spec.turn_limit,
+                timed: spec.timed,
+                randomize_order: spec.randomize_order,
+                respect_banned: spec.respect_banned,
+                undo: spec.undo,
+                ..Default::default()
+            }
+        } else {
+            TableSpec {
+                rated,
+                watchable: true,
+                ..spec
+            }
         },
         seats: Some(seats.clone()),
         watch: true,
@@ -674,6 +713,7 @@ pub fn LobbyWatcher() -> Element {
 /// A player's name with what everyone sees of them: guest or bot, and their rating.
 #[component]
 pub fn UserName(user: UserRef, #[props(default)] link: bool) -> Element {
+    let pools = use_card_pools();
     let mark = match user.kind {
         UserKind::Registered => None,
         UserKind::Guest => Some("guest"),
@@ -698,7 +738,7 @@ pub fn UserName(user: UserRef, #[props(default)] link: bool) -> Element {
             match user.main_rating() {
                 Some((Pool::Wide, r)) => rsx! { span { class: "lb-user-rating", "{r}" } },
                 Some((pool, r)) => rsx! {
-                    span { class: "lb-user-rating", title: pool.about(), "{r} in {pool.name()}" }
+                    span { class: "lb-user-rating", title: pools.about(pool), "{r} in {pools.name(pool)}" }
                 },
                 None => rsx! {},
             }

@@ -220,6 +220,7 @@ fn a_table_holds_to_what_its_bot_can_play() {
         .contains("timed")
     );
     let pirates = with(TableSpec {
+        rated: false,
         kingdom: vec!["Pirate Ship".into()],
         ..TableSpec::default()
     });

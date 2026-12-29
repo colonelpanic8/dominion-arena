@@ -124,6 +124,8 @@ fn ArenaBoard(pool: Pool) -> Element {
     let mut only = use_signal(|| None::<Ranked>);
     let account = use_account();
     let admin = move || account.me.read().as_ref().is_some_and(|me| me.admin);
+    let pools = super::use_card_pools();
+    let mut editing_pools = use_signal(|| false);
     let mut edit = use_signal(|| false);
     let managing = admin() && edit();
     let mut show_hidden = use_signal(|| false);
@@ -164,14 +166,15 @@ fn ArenaBoard(pool: Pool) -> Element {
     rsx! {
         div { class: "lb-history-filters lb-board-filters",
             div { class: "lb-multibutton", role: "group", "aria-label": "Card pool",
-                for p in Pool::ALL {
+                for p in pools.pools.iter() {
                     Oval {
-                        key: "{p}",
-                        active: pool == p,
+                        key: "{p.id}",
+                        active: pool == p.id,
                         title: p.about(),
-                        "data-pool": "{p}",
-                        onclick: move |_| { nav.push(Board::Pool(p).route()); },
-                        {p.name()}
+                        "data-pool": "{p.id}",
+                        onclick: { let id = p.id; move |_| { nav.push(Board::Pool(id).route()); } },
+                        "{p.name}"
+                        if p.retired { " (retired)" }
                     }
                 }
             }
@@ -200,7 +203,18 @@ fn ArenaBoard(pool: Pool) -> Element {
                     onclick: move |_| { offset.set(0); error.set(String::new()); edit.toggle(); },
                     "Manage visibility"
                 }
+                Oval {
+                    active: editing_pools(),
+                    onclick: move |_| editing_pools.toggle(),
+                    "Manage pools"
+                }
             }
+        }
+        if admin() && editing_pools() {
+            super::pools::PoolEditor { pool, onclose: move |_| editing_pools.set(false) }
+        }
+        if pools.get(pool).is_some_and(|p| p.retired) {
+            p { class: "lb-note", "Retired. These standings are kept for past games." }
         }
         if managing {
             p { class: "lb-note", "Choose which accounts everyone sees by default. Changes save immediately. Ratings and games stay intact." }
@@ -272,6 +286,7 @@ fn VisibilityRow(
 /// The rated players' lines under their heading, and how to read them.
 #[component]
 fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
+    let pools = super::use_card_pools();
     let official = players.iter().any(|p| p.rating.official.is_some());
     let line = if official {
         "lb-board-line lb-board-official"
@@ -295,7 +310,7 @@ fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
             if players.is_empty() && filtered {
                 p { class: "lb-note", "No rated players to show in this group." }
             } else if players.is_empty() && pool != Pool::Wide {
-                p { class: "lb-note", "No rated games in this card pool yet. Pick it under Automatch or at your table to play one." }
+                p { class: "lb-note", "No rated games in this card pool yet." }
             } else if players.is_empty() {
                 p { class: "lb-note", "No rated players to show. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
             }
@@ -305,8 +320,8 @@ fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
         }
         p { class: "lb-board-foot",
             if filtered { "Ranked among the players shown. " }
-            strong { "{pool.name()}: " }
-            "{pool.about()}. Each card pool has ratings of its own, and a game counts in the smallest one with all its cards. "
+            strong { "{pools.name(pool)} · " }
+            "{pools.about(pool)} Rated games use a random deal unless an admin sets the cards. "
             "Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Faded players are provisional (deviation over 150)."
         }
     }

@@ -98,6 +98,7 @@ pub struct Settings {
     /// server's agents play. While there are any,
     /// an invite code lets someone register without `registration`.
     pub admins: Vec<String>,
+    pub pools_file: Option<std::path::PathBuf>,
     pub leaderboard_file: Option<std::path::PathBuf>,
     pub leaderboard_hidden: Vec<String>,
     /// Where the cards the server's agents don't play are kept once an admin changes them.
@@ -167,6 +168,7 @@ impl Default for Settings {
             registration: true,
             guests: true,
             admins: vec![],
+            pools_file: None,
             leaderboard_file: None,
             leaderboard_hidden: vec![],
             agent_cards_file: None,
@@ -268,10 +270,21 @@ impl User {
         }
     }
 
+    fn other_pools(&self) -> impl Iterator<Item = Pool> {
+        let mut pools: Vec<Pool> = self
+            .standings
+            .keys()
+            .filter_map(|s| s.parse().ok())
+            .filter(|p| *p != Pool::Wide)
+            .collect();
+        pools.sort();
+        pools.into_iter()
+    }
+
     /// Their ratings in the pools but Wide that they have played in.
     fn pool_ratings(&self) -> Vec<PoolRating> {
-        (Pool::ALL.into_iter())
-            .filter(|p| *p != Pool::Wide && self.standing(*p).games > 0)
+        self.other_pools()
+            .filter(|p| self.standing(*p).games > 0)
             .map(|pool| PoolRating {
                 pool,
                 rating: self.rating_info(pool, None),
@@ -301,6 +314,7 @@ struct Chat {
 
 #[derive(Default)]
 struct State {
+    pools: Arc<pool::Pools>,
     tables: BTreeMap<String, tables::Table>,
     /// The table each account sits at.
     seated: HashMap<String, String>,
@@ -493,8 +507,11 @@ impl Arena {
             unpinned: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
             agent_cards: Mutex::new(agent_cards::Excluded::load(&settings)?),
+            state: Mutex::new(State {
+                pools: Arc::new(pool::Pools::load(&settings)?),
+                ..Default::default()
+            }),
             settings,
-            state: Mutex::default(),
             lobby: watch::channel(0).0,
             chat: watch::channel(0).0,
             official_transcripts: watch::channel(0).0,
@@ -738,6 +755,7 @@ impl Arena {
         let agents = state.queue.iter().filter(|e| e.agent).count() as u32;
         let mine = user.as_ref().map(|u| u.id.as_str());
         Lobby {
+            card_pools: state.pools.catalog.clone(),
             version,
             you,
             online: state.presence.keys().filter(|u| state.here(u)).count() as u32,

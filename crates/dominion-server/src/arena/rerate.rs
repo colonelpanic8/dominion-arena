@@ -1194,7 +1194,7 @@ mod tests {
                     rating: Rating::default(),
                     ..bo.standing(Pool::Wide)
                 };
-                db::set_rating(tx, &bo.id, Pool::Wide.slug(), &kept)
+                db::set_rating(tx, &bo.id, &Pool::Wide.slug(), &kept)
             })
             .unwrap();
         assert!(matches!(

@@ -174,6 +174,7 @@ pub fn AccountTab(invite: Option<String>) -> Element {
 
 #[component]
 fn Summary(me: Me) -> Element {
+    let pools = super::use_card_pools();
     let rating = me.rating.rating.round();
     let deviation = me.rating.deviation.round();
     rsx! {
@@ -186,8 +187,8 @@ fn Summary(me: Me) -> Element {
                 span { class: "lb-value", "data-rating": "{rating}", "{rating} ± {deviation}" }
             }
             for r in &me.pools {
-                OptionRow { key: "{r.pool}", label: "{r.pool.name()} rating",
-                    span { class: "lb-value", title: r.pool.about(),
+                OptionRow { key: "{r.pool}", label: "{pools.name(r.pool)} rating",
+                    span { class: "lb-value", title: pools.about(r.pool),
                         "{r.rating.rating.round()} ± {r.rating.deviation.round()}, {r.rating.games} rated"
                     }
                 }

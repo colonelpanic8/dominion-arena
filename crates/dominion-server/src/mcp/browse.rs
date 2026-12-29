@@ -77,9 +77,7 @@ impl HistoryParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LeaderboardParams {
-    /// The card pool, each with ratings of its own: `"wide"` (default; every expansion, or
-    /// all but three at most), `"base-plus-five"` (Base, Intrigue, Seaside, Prosperity,
-    /// Hinterlands and Renaissance) or `"base"`.
+    /// Leaderboard ID from lobby_state (default "wide"). Retired boards keep their ratings.
     #[serde(default)]
     pub pool: Pool,
     /// Include accounts hidden from the default leaderboard.
@@ -787,7 +785,10 @@ fn latest<T: Clone>(points: &[T]) -> Vec<T> {
     points[points.len().saturating_sub(HISTORY_SHOWN)..].to_vec()
 }
 
-pub fn render_profile(p: &Profile) -> (Value, String) {
+pub fn render_profile(
+    p: &Profile,
+    pools: &dominion_protocol::lobby::PoolCatalog,
+) -> (Value, String) {
     let mut text = String::new();
     let _ = writeln!(
         text,
@@ -806,7 +807,7 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
         let _ = writeln!(
             text,
             "  {} card pool: rating {:.0} (±{:.0}), {} games ({}W-{}T)",
-            pool.name(),
+            pools.name(*pool),
             rating.rating,
             rating.deviation,
             rating.games,
@@ -1435,6 +1436,15 @@ pub fn render_lobby(lobby: &Lobby, banned: &[String], allowed: &[String]) -> (Va
     if let Some(you) = &lobby.you {
         let _ = writeln!(text, "  you: {} ({:?})", you.user.name, you.user.kind);
     }
+    for pool in lobby.card_pools.active() {
+        let _ = writeln!(
+            text,
+            "  pool {} ({}) — {}",
+            pool.id,
+            pool.name,
+            pool.about()
+        );
+    }
     if !lobby.tables.is_empty() {
         text.push_str("  tables:\n");
         for t in &lobby.tables {
@@ -1528,7 +1538,7 @@ pub fn render_table_info(table: &TableInfo) -> (Value, String) {
         "TABLE {} (host {}, rated={}, running={})",
         table.id,
         table.host,
-        table.spec.rated,
+        table.spec.rated && table.pool.is_some(),
         table.game.is_some()
     );
     for (i, s) in table.seats.iter().enumerate() {
