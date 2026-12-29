@@ -537,6 +537,17 @@ button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 1
 .dt-ability-mini .dt-c { width: 100%; }
 .dt-ability-name { position: absolute; left: 0; right: 0; top: 0; padding: calc(0.3 * var(--vh)) calc(1 * var(--vh)); background: rgba(0, 0, 0, 0.5); font-size: calc(2 * var(--vh)); text-align: left; white-space: nowrap; overflow: hidden; text-shadow: 1px 1px 0 #000; }
 .dt-ability-detail { position: absolute; left: 0; right: 0; bottom: 0; padding: calc(0.3 * var(--vh)) calc(1 * var(--vh)); background: rgba(0, 0, 0, 0.5); font-size: calc(2 * var(--vh)); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 1px 1px 0 #000; }
+/* The options at the right when they don't all fit: they scroll, and the buttons that
+   confirm or decline stay under them. */
+.dt-options {
+  position: absolute;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--gold-deep) var(--surface);
+  background: var(--surface);
+  z-index: 14000;
+}
 /* dominion.games' number picker (NumericButtonView), drawn in its proportions. */
 .dt-slider { position: absolute; box-sizing: border-box; background: var(--surface); border: 0 solid var(--line); border-radius: var(--radius); z-index: 14000; cursor: pointer; user-select: none; }
 .dt-slider > * { position: absolute; box-sizing: border-box; }

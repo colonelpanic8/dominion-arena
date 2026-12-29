@@ -11,6 +11,8 @@ pub const MICRO: f64 = 112.0 / 616.0;
 /// The right-hand column (the log) and the left one (player bars, basic piles), in vw.
 pub const RIGHT_COLUMN: f64 = 23.0;
 pub const LEFT_COLUMN: f64 = 15.0;
+/// Room for a thin scrollbar, in pixels.
+const SCROLLBAR: f64 = 12.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -141,6 +143,16 @@ pub struct Geometry {
     pub side: Rect,
 }
 
+/// The buttons in the column at the right ([`Geometry::side_column`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SideColumn {
+    pub options: Vec<Rect>,
+    pub kept: Vec<Rect>,
+    /// Set when the options don't all fit: the box they scroll in, which `options` are
+    /// then placed in.
+    pub scroll: Option<Rect>,
+}
+
 /// The left edges of `n` cards of width `w` between `x0` and `x1`, at most `max_gap`
 /// apart, overlapping evenly when they don't fit: centred, or from the left.
 pub fn spread(n: usize, w: f64, x0: f64, x1: f64, max_gap: f64, centred: bool) -> Vec<f64> {
@@ -207,6 +219,46 @@ impl Geometry {
             w,
             h: self.opp_hand_h,
             y: self.opp_hand_y,
+        }
+    }
+
+    /// The column of buttons at the right, from the widths and heights of its options and
+    /// of the buttons `kept` in view under them. Options that would push those off the
+    /// board scroll in the room above them.
+    pub fn side_column(&self, options: &[(f64, f64)], kept: &[(f64, f64)]) -> SideColumn {
+        let stack = |sizes: &[(f64, f64)], right: f64, top: f64| -> Vec<Rect> {
+            let mut y = top;
+            let place = |&(w, h): &(f64, f64)| {
+                let r = Rect::new(right - w, y, w, h);
+                y = r.bottom() + self.vh;
+                r
+            };
+            sizes.iter().map(place).collect()
+        };
+        let height = |sizes: &[(f64, f64)]| sizes.iter().map(|s| s.1 + self.vh).sum::<f64>();
+        let bottom = 99.0 * self.vh;
+        let kept_top = self.side_top + height(options);
+        if options.is_empty() || kept_top + height(kept) - self.vh <= bottom {
+            return SideColumn {
+                options: stack(options, self.side_right, self.side_top),
+                kept: stack(kept, self.side_right, kept_top),
+                scroll: None,
+            };
+        }
+        let kept_top = bottom + self.vh - height(kept);
+        let widest = options.iter().map(|s| s.0).fold(0.0, f64::max);
+        let edge = (100.0 - RIGHT_COLUMN) * self.vw;
+        let right = self.side_right.min(edge - SCROLLBAR);
+        let left = right - widest;
+        SideColumn {
+            options: stack(options, widest, 0.0),
+            kept: stack(kept, self.side_right, kept_top),
+            scroll: Some(Rect::new(
+                left,
+                self.side_top,
+                edge - left,
+                kept_top - self.vh - self.side_top,
+            )),
         }
     }
 
@@ -897,6 +949,56 @@ mod tests {
             assert!(g.your_deck.bottom() <= g.side.y);
             assert!(g.end_button.x - g.status.x >= 30.0 * g.vh);
             assert!(g.status.right() <= w && g.status.bottom() <= g.hand_y);
+        }
+    }
+
+    #[test]
+    fn the_buttons_under_the_options_stay_in_view_however_many_there_are() {
+        for (w, h) in [
+            (1920.0, 1080.0),
+            (1366.0, 768.0),
+            (390.0, 844.0),
+            (768.0, 1024.0),
+        ] {
+            let g = geometry(w, h, &shape(10, 2, 0));
+            let vh = g.vh;
+            let board = Rect::new(0.0, 0.0, 77.0 * g.vw, 100.0 * vh);
+            let ability = (21.0 * vh, 8.75 * vh);
+            for n in [1, 5, 6, 8, 15, 25] {
+                for kept in 1..=3 {
+                    let kept = vec![(28.0 * vh, 7.0 * vh); kept];
+                    let c = g.side_column(&vec![ability; n], &kept);
+                    let at = format!("{w}x{h} {n} options: {c:?}");
+                    assert_eq!((c.options.len(), c.kept.len()), (n, kept.len()));
+                    for r in &c.kept {
+                        assert!(r.x >= 0.0 && r.right() <= board.right(), "{at}");
+                        assert!(r.y >= g.side_top && r.bottom() <= board.bottom(), "{at}");
+                    }
+                    let all: Vec<&Rect> = c.options.iter().chain(&c.kept).collect();
+                    let Some(view) = c.scroll else {
+                        for w in all.windows(2) {
+                            assert!((w[1].y - w[0].bottom() - vh).abs() < 1e-6, "{at}");
+                        }
+                        assert_eq!(c.options[0].y, g.side_top);
+                        continue;
+                    };
+                    assert!(n > 5 - kept.len(), "{at}");
+                    assert!(
+                        view.x >= 0.0 && view.right() <= board.right() + 1e-6,
+                        "{at}"
+                    );
+                    assert!(view.bottom() < c.kept[0].y, "{at}");
+                    assert!(view.h >= 3.0 * ability.1, "{at}");
+                    assert_eq!(c.options[0].y, 0.0);
+                    for o in &c.options {
+                        assert!(o.x >= 0.0 && o.right() <= view.w - SCROLLBAR + 1e-6, "{at}");
+                    }
+                    for o in c.options.windows(2) {
+                        assert!(o[1].y >= o[0].bottom(), "{at}");
+                    }
+                    assert!(c.options[n - 1].bottom() > view.h, "{at}");
+                }
+            }
         }
     }
 

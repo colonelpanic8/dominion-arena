@@ -9,7 +9,8 @@ use crate::app::use_cards;
 use dioxus::prelude::*;
 use dominion_protocol::lobby::GameMeta;
 use dominion_protocol::{
-    AgentDecision, AgentView, Answer, CardCount, Cost, LogEntry, PileView, PlayerView, Tokens,
+    AgentDecision, AgentOption, AgentView, Answer, CardCount, Cost, LogEntry, PileView, PlayerView,
+    Tokens,
 };
 
 pub fn cost_text(c: &Cost) -> String {
@@ -693,6 +694,10 @@ fn bounds_text(min: u32, max: u32) -> String {
     }
 }
 
+/// The most label text, in characters, whose options fit the decision's column without
+/// scrolling.
+const SHORT_LIST: usize = 200;
+
 /// An open decision as generic controls: its prompt, a button per option, and for
 /// decisions of more than one pick a Confirm enabled only when the selection is legal.
 /// Remount it (key it by decision id) for each new decision.
@@ -719,47 +724,67 @@ pub fn DecisionControls(
             .map(|o| o.label.clone())
             .unwrap_or_default()
     };
+    // What declines or ends the phase stays in view under a long list, which scrolls.
+    let text: usize = d.options.iter().map(|o| o.label.len()).sum();
+    let long = text > SHORT_LIST && !many_groups;
+    let apart =
+        |o: &AgentOption| long && matches!(o.action.as_str(), "no" | "decline" | "end-phase");
+    let option = |o: &AgentOption| -> Element {
+        let o = o.clone();
+        let d = d.clone();
+        let pos = sel.position(o.index);
+        let title = o
+            .card
+            .as_deref()
+            .map(|c| cards.tooltip(c))
+            .unwrap_or_default();
+        let label = wording::option_label(&d, &o, &notes);
+        rsx! {
+            button {
+                key: "{o.index}",
+                class: if pos.is_some() { "option {o.action} picked" } else { "option {o.action}" },
+                title,
+                disabled: busy,
+                "data-index": "{o.index}",
+                onclick: move |_| {
+                    if click_answers {
+                        if let Some(a) = Selection::new(vec![o.index]).answer(&d) {
+                            on_answer.call(a);
+                        }
+                    } else {
+                        selection.write().toggle(&d, o.index);
+                    }
+                },
+                if let (Some(p), true) = (pos, d.ordered) {
+                    span { class: "order", "{p + 1}" }
+                }
+                "{label}"
+            }
+        }
+    };
     rsx! {
         div { class: "decision",
             h3 { class: "prompt", "{wording::own_prompt(&d)}" }
-            for g in d.groups.iter().cloned() {
-                div { key: "{g.group}", class: "group",
-                    if many_groups {
-                        h4 { "{wording::without_way_hint(&g.prompt)} ({bounds_text(g.min, g.max)})" }
-                    } else if !click_answers {
-                        p { class: "muted", "{bounds_text(g.min, g.max)}" if d.ordered { " — order matters, first picked first" } }
-                    }
-                    div { class: "options",
-                        for o in d.options.iter().filter(|o| o.group == g.group).cloned() {
-                            {
-                                let d = d.clone();
-                                let pos = sel.position(o.index);
-                                let title = o.card.as_deref().map(|c| cards.tooltip(c)).unwrap_or_default();
-                                let label = wording::option_label(&d, &o, &notes);
-                                rsx! {
-                                    button {
-                                        key: "{o.index}",
-                                        class: if pos.is_some() { "option {o.action} picked" } else { "option {o.action}" },
-                                        title,
-                                        disabled: busy,
-                                        "data-index": "{o.index}",
-                                        onclick: move |_| {
-                                            if click_answers {
-                                                if let Some(a) = Selection::new(vec![o.index]).answer(&d) {
-                                                    on_answer.call(a);
-                                                }
-                                            } else {
-                                                selection.write().toggle(&d, o.index);
-                                            }
-                                        },
-                                        if let (Some(p), true) = (pos, d.ordered) {
-                                            span { class: "order", "{p + 1}" }
-                                        }
-                                        "{label}"
-                                    }
-                                }
+            div { class: "choices",
+                for g in d.groups.iter().cloned() {
+                    div { key: "{g.group}", class: "group",
+                        if many_groups {
+                            h4 { "{wording::without_way_hint(&g.prompt)} ({bounds_text(g.min, g.max)})" }
+                        } else if !click_answers {
+                            p { class: "muted", "{bounds_text(g.min, g.max)}" if d.ordered { " — order matters, first picked first" } }
+                        }
+                        div { class: "options",
+                            for o in d.options.iter().filter(|o| o.group == g.group && !apart(o)) {
+                                {option(o)}
                             }
                         }
+                    }
+                }
+            }
+            if d.options.iter().any(apart) {
+                div { class: "options kept",
+                    for o in d.options.iter().filter(|o| apart(o)) {
+                        {option(o)}
                     }
                 }
             }

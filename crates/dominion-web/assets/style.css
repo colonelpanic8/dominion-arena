@@ -223,8 +223,15 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
 .plain-game { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); gap: var(--inset); align-items: start; }
 @media (max-width: 1000px) { .plain-game { grid-template-columns: minmax(0, 1fr); }
   .plain-game .side-col { position: static; max-height: none; }
-  .plain-game .log { max-height: 55vh; } }
+  .plain-game .log { max-height: 55vh; }
+  .options.kept { position: sticky; bottom: 0; padding: .45em 0; background: var(--panel-2); } }
 .side-col { position: sticky; top: 1em; display: flex; flex-direction: column; max-height: calc(100vh - 2em); }
+@media (min-width: 1001px) {
+  .side-col .decision-panel, .side-col .decision { display: flex; flex-direction: column; min-height: 0; }
+  .side-col .decision-panel > button { align-self: flex-start; }
+  .side-col .decision > :not(.choices) { flex: none; }
+  .side-col .choices { min-height: 8em; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--gold-deep) var(--surface); }
+}
 .side-col .log-panel { flex: 1; min-height: 12em; display: flex; flex-direction: column; margin-bottom: 0; }
 .side-col .log-panel .log { min-height: 0; }
 
@@ -282,6 +289,7 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
 .decision button.option.picked { color: var(--parchment); background: var(--copper-face); border-color: var(--ember); }
 .decision button.option.buy { border-color: var(--rule); }
 .decision button.option:is(.end-phase, .decline, .no) { border-style: dashed; border-color: #6d5f4c; }
+.options.kept { margin-top: .45em; }
 .option .order { display: inline-block; background: var(--accent-2); color: #1d1408; border-radius: 999px; padding: 0 .45em; margin-right: .2em; font: .85em var(--num); }
 .order-list { margin: .6em 0 0; padding-left: 1.4em; }
 .order-list li { display: flex; gap: .4em; align-items: center; margin: .15em 0; }

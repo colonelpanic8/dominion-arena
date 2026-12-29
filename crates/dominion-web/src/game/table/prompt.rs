@@ -3,7 +3,7 @@
 //! buttons at the right, and the window holding choices the table shows nowhere else:
 //! revealed or looked-at cards, cards in decks and discard piles, named cards.
 
-use super::layout::{Geometry, Rect};
+use super::layout::{Geometry, Rect, SideColumn};
 use super::pieces::{CardName, Reminder, TableCard};
 use super::supply::Badges;
 use super::{Spot, Ui, use_table};
@@ -762,25 +762,29 @@ pub fn Buttons(
         rows.last_mut().expect("a row").push(i);
     }
     let mut placed: Vec<(usize, Rect)> = vec![];
+    let mut column = SideColumn::default();
     // Abilities are as tall as their art shows at the column's width.
     let side_w = 21.0 * g.vh;
-    let side_h = side_w * 5.0 / 12.0;
-    let below_side = g.side_top + side.len() as f64 * (side_h + g.vh);
+    let ability = (side_w, side_w * 5.0 / 12.0);
     // With abilities to choose from, or five buttons or more, every button but the number
     // picker joins the column at the right.
+    let mut listed: Vec<usize> = vec![];
     if !side.is_empty() || row.len() >= 5 {
-        rows.clear();
-        let mut k = 0;
-        for (i, b) in row.iter().enumerate() {
-            if matches!(b.what, Act::Slider(_)) {
-                rows.push(vec![i]);
-                continue;
-            }
-            let w = width(b);
-            let y = below_side + k as f64 * (bh + g.vh);
-            placed.push((i, Rect::new(g.side_right - w, y, w, bh)));
-            k += 1;
-        }
+        let slider = |i: &usize| matches!(row[*i].what, Act::Slider(_));
+        let (sliders, buttons): (Vec<_>, Vec<_>) = (0..row.len()).partition(slider);
+        rows = sliders.into_iter().map(|i| vec![i]).collect();
+        let kept: Vec<usize>;
+        (listed, kept) = buttons.into_iter().partition(|&i| match row[i].what {
+            Act::Target(t) => u.inter.targets[t].action != "no",
+            Act::Options(_) => true,
+            _ => false,
+        });
+        let size = |&i: &usize| (width(&row[i]), bh);
+        let options: Vec<_> = (side.iter().map(|_| ability))
+            .chain(listed.iter().map(size))
+            .collect();
+        column = g.side_column(&options, &kept.iter().map(size).collect::<Vec<_>>());
+        placed.extend(kept.into_iter().zip(column.kept.iter().copied()));
     }
     for (ri, r) in rows.iter().enumerate() {
         let total: f64 =
@@ -806,88 +810,145 @@ pub fn Buttons(
         .then(|| Rect::new(69.0 * g.vw, 60.5 * g.vh, 14.0 * g.vh, 5.0 * g.vh));
     let refuse = assets.file_url("images/buttons/refuse.png");
     let m = crate::card::measure::measurer(assets.fonts);
-    rsx! {
-        for (i, r) in placed.iter() {
-            if let Act::Slider(k) = row[*i].what && let Some(s) = sliders.get(k).cloned() {
-                NumberSlider { key: "slider-{d.id}-{k}", slider: s, rect: *r, busy }
-            } else {
-                {
-                let b = row[*i].clone();
-                let what = b.what.clone();
-                let icon_url = b.icon.and_then(|k| {
-                    let path = match k {
-                        "1-card" | "2-card" | "3-card" | "1-coin" | "2-coin" | "3-coin"
-                        | "action" | "2-action" | "buy" | "gold" | "card-action"
-                        | "steed-card-action" | "put-on-mat" => {
-                            return assets.file_url(&format!("images/buttons/{k}.png"));
-                        }
-                        "treasures" => "images/buttons/autoplay-treasures.png",
-                        "refuse" => "images/buttons/refuse.png",
-                        "put-in-hand" => "images/buttons/put-in-hand.png",
-                        "continue" => "images/buttons/continue.png",
-                        "discard-icon" => "images/buttons/discard.png",
-                        "trash-icon" => "images/buttons/trash.png",
-                        "topdeck-icon" => "images/buttons/topdeck.png",
-                        _ => return None,
-                    };
-                    assets.file_url(path)
-                });
-                let (target, options) = match &b.what {
-                    Act::Target(t) => (Some(t.to_string()), Some("1".to_string())),
-                    _ => (None, None),
-                };
-                let action = match &b.what {
-                    Act::Treasures => Some("play-treasures"),
-                    Act::SelectAll => Some("select-all"),
-                    Act::Confirm => Some("confirm"),
-                    Act::Decline => Some("decline"),
-                    Act::GainCurse => Some("gain-curse"),
-                    Act::Options(_) => Some("shortcut"),
-                    Act::Target(_) | Act::Slider(_) => None,
-                };
-                rsx! {
-                    button {
-                        key: "{i}{b.label}",
-                        class: "dt-btn",
-                        class: if docked { "dt-docked" },
-                        class: if b.on { "dt-on" },
-                        class: if b.icon.is_some() { "dt-btn-icon" },
-                        style: "{r.style()}",
-                        disabled: b.disabled,
-                        "data-target": target,
-                        "data-options": options,
-                        "data-action": action,
-                        onclick: move |e| {
-                            e.stop_propagation();
-                            match &what {
-                                Act::Target(t) => ctx.act(*t),
-                                Act::Treasures => ctx.play_treasures(),
-                                Act::SelectAll => ctx.select_all(),
-                                Act::Confirm => ctx.confirm(),
-                                Act::Decline => ctx.decline(),
-                                Act::GainCurse => ctx.gain_torturer_curse(),
-                                Act::Options(o) => ctx.answer_options(o.clone()),
-                                Act::Slider(_) => {}
-                            }
-                        },
-                        span { class: "dt-btn-label",
-                            for (k, (line, px)) in label_lines(&b.label, r.w, r.h, b.icon.is_some() || b.count.is_some(), m.as_ref()).into_iter().enumerate() {
-                                span { key: "{k}", class: "dt-btn-line", style: "font-size:{px:.1}px;", "{line}" }
-                            }
-                        }
-                        if let Some(src) = icon_url {
-                            span { class: "dt-btn-img",
-                                img { src, alt: "", draggable: "false" }
-                                if let Some(c) = b.count.clone() {
-                                    span { class: "dt-btn-count", "{c}" }
-                                }
-                            }
-                        } else if let Some(c) = b.count.clone() {
+    let button = |i: usize, r: Rect| -> Element {
+        let b = row[i].clone();
+        let what = b.what.clone();
+        let icon_url = b.icon.and_then(|k| {
+            let path = match k {
+                "1-card" | "2-card" | "3-card" | "1-coin" | "2-coin" | "3-coin" | "action"
+                | "2-action" | "buy" | "gold" | "card-action" | "steed-card-action"
+                | "put-on-mat" => {
+                    return assets.file_url(&format!("images/buttons/{k}.png"));
+                }
+                "treasures" => "images/buttons/autoplay-treasures.png",
+                "refuse" => "images/buttons/refuse.png",
+                "put-in-hand" => "images/buttons/put-in-hand.png",
+                "continue" => "images/buttons/continue.png",
+                "discard-icon" => "images/buttons/discard.png",
+                "trash-icon" => "images/buttons/trash.png",
+                "topdeck-icon" => "images/buttons/topdeck.png",
+                _ => return None,
+            };
+            assets.file_url(path)
+        });
+        let (target, options) = match &b.what {
+            Act::Target(t) => (Some(t.to_string()), Some("1".to_string())),
+            _ => (None, None),
+        };
+        let action = match &b.what {
+            Act::Treasures => Some("play-treasures"),
+            Act::SelectAll => Some("select-all"),
+            Act::Confirm => Some("confirm"),
+            Act::Decline => Some("decline"),
+            Act::GainCurse => Some("gain-curse"),
+            Act::Options(_) => Some("shortcut"),
+            Act::Target(_) | Act::Slider(_) => None,
+        };
+        rsx! {
+            button {
+                key: "{i}{b.label}",
+                class: "dt-btn",
+                class: if docked { "dt-docked" },
+                class: if b.on { "dt-on" },
+                class: if b.icon.is_some() { "dt-btn-icon" },
+                style: "{r.style()}",
+                disabled: b.disabled,
+                "data-target": target,
+                "data-options": options,
+                "data-action": action,
+                onclick: move |e| {
+                    e.stop_propagation();
+                    match &what {
+                        Act::Target(t) => ctx.act(*t),
+                        Act::Treasures => ctx.play_treasures(),
+                        Act::SelectAll => ctx.select_all(),
+                        Act::Confirm => ctx.confirm(),
+                        Act::Decline => ctx.decline(),
+                        Act::GainCurse => ctx.gain_torturer_curse(),
+                        Act::Options(o) => ctx.answer_options(o.clone()),
+                        Act::Slider(_) => {}
+                    }
+                },
+                span { class: "dt-btn-label",
+                    for (k, (line, px)) in label_lines(&b.label, r.w, r.h, b.icon.is_some() || b.count.is_some(), m.as_ref()).into_iter().enumerate() {
+                        span { key: "{k}", class: "dt-btn-line", style: "font-size:{px:.1}px;", "{line}" }
+                    }
+                }
+                if let Some(src) = icon_url {
+                    span { class: "dt-btn-img",
+                        img { src, alt: "", draggable: "false" }
+                        if let Some(c) = b.count.clone() {
                             span { class: "dt-btn-count", "{c}" }
                         }
                     }
+                } else if let Some(c) = b.count.clone() {
+                    span { class: "dt-btn-count", "{c}" }
                 }
+            }
+        }
+    };
+    let ability = |i: usize, r: Rect| -> Element {
+        let t = &u.inter.targets[i];
+        let card = t.card.clone().unwrap_or_default();
+        let n = t.options.len();
+        let preview = discard_reaction_preview(t);
+        let detail = if preview {
+            None
+        } else {
+            wording::ability_detail(&card, &t.label).map(str::to_string)
+        };
+        let art = assets
+            .card(&card)
+            .and_then(|f| f.art.as_deref())
+            .map(crate::assets::url);
+        rsx! {
+            button {
+                key: "s{i}",
+                class: "dt-btn dt-ability",
+                style: "{r.style()}",
+                "data-target": "{i}",
+                "data-options": "{n}",
+                "aria-label": preview.then_some(t.label.clone()),
+                title: "{t.label}",
+                onclick: move |e| { e.stop_propagation(); ctx.act(i); },
+                if let Some(src) = art {
+                    div { class: "dt-ability-art", style: "background-image:url('{src}');" }
+                } else if cards.get(&card).is_some() {
+                    div { class: "dt-ability-art dt-ability-mini",
+                        TableCard { name: card.clone(), size: CardSize::Mini }
+                    }
                 }
+                span { class: "dt-ability-name", "{card}" }
+                if let Some(detail) = detail {
+                    span { class: "dt-ability-detail", "{detail}" }
+                }
+                if n > 1 {
+                    span { class: "dt-btn-count", "{n}" }
+                }
+            }
+        }
+    };
+    let options = rsx! {
+        for (&i, &r) in side.iter().zip(&column.options) {
+            {ability(i, r)}
+        }
+        for (&i, &r) in listed.iter().zip(column.options.iter().skip(side.len())) {
+            {button(i, r)}
+        }
+    };
+    rsx! {
+        if column.scroll.is_none() {
+            {options.clone()}
+        }
+        // Keyed, so that each decision starts at the top.
+        for r in column.scroll {
+            div { key: "options-{d.id}", class: "dt-options", style: "{r.style()}", {options.clone()} }
+        }
+        for &(i, r) in placed.iter() {
+            if let Act::Slider(k) = row[i].what && let Some(s) = sliders.get(k).cloned() {
+                NumberSlider { key: "slider-{d.id}-{k}", slider: s, rect: r, busy }
+            } else {
+                {button(i, r)}
             }
         }
         if let Some(r) = undo {
@@ -899,50 +960,6 @@ pub fn Buttons(
                 span { class: "dt-btn-label", "Undo" }
                 if let Some(src) = refuse.clone() {
                     span { class: "dt-btn-img", img { src, alt: "", draggable: "false" } }
-                }
-            }
-        }
-        for (k, &i) in side.iter().enumerate() {
-            {
-                let t = &u.inter.targets[i];
-                let card = t.card.clone().unwrap_or_default();
-                let r = Rect::new(g.side_right - side_w, g.side_top + k as f64 * (side_h + g.vh), side_w, side_h);
-                let n = t.options.len();
-                let preview = discard_reaction_preview(t);
-                let detail = if preview {
-                    None
-                } else {
-                    wording::ability_detail(&card, &t.label).map(str::to_string)
-                };
-                let art = assets
-                    .card(&card)
-                    .and_then(|f| f.art.as_deref())
-                    .map(crate::assets::url);
-                rsx! {
-                    button {
-                        key: "s{i}",
-                        class: "dt-btn dt-ability",
-                        style: "{r.style()}",
-                        "data-target": "{i}",
-                        "data-options": "{n}",
-                        "aria-label": preview.then_some(t.label.clone()),
-                        title: "{t.label}",
-                        onclick: move |e| { e.stop_propagation(); ctx.act(i); },
-                        if let Some(src) = art {
-                            div { class: "dt-ability-art", style: "background-image:url('{src}');" }
-                        } else if cards.get(&card).is_some() {
-                            div { class: "dt-ability-art dt-ability-mini",
-                                TableCard { name: card.clone(), size: CardSize::Mini }
-                            }
-                        }
-                        span { class: "dt-ability-name", "{card}" }
-                        if let Some(detail) = detail {
-                            span { class: "dt-ability-detail", "{detail}" }
-                        }
-                        if n > 1 {
-                            span { class: "dt-btn-count", "{n}" }
-                        }
-                    }
                 }
             }
         }
