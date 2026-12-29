@@ -24,6 +24,7 @@ mod rising_sun;
 mod seaside;
 mod setup;
 mod shuffle_choices;
+mod stage;
 mod turns;
 
 use crate::game::Zone;

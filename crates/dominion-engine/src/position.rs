@@ -253,14 +253,14 @@ impl PositionTemplate {
             .iter()
             .map(|pile| pile.cards.iter().map(|&id| g.cards[id.index()]).collect())
             .collect();
+        let black_market_pile = g.ext.promos.black_market;
         let holder_cards: Vec<(usize, Vec<Card>)> = g
             .piles
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.holder)
+            .filter(|(i, p)| p.holder && black_market_pile != Some(PileId(*i as u8)))
             .map(|(i, _)| (i, initial_piles[i].clone()))
             .collect();
-        let black_market_pile = g.ext.promos.black_market;
         let black_market_cards = black_market_pile.map(|pid| initial_piles[pid.index()].clone());
 
         // Clear all physical cards and zone lists.
@@ -451,6 +451,35 @@ impl PositionTemplate {
     /// Instantiates one playable mid-game [`Game`] from this template and a concrete
     /// hidden-card sample. Tracing is enabled on the returned game.
     pub fn instantiate(
+        &self,
+        sample: &SampledCards,
+        rng: &mut impl Rng,
+    ) -> Result<(Game, PlacedCards), PositionError> {
+        let (mut g, placed) = self.place(sample, rng)?;
+        g.run(Input::Start);
+
+        match g.pending() {
+            Some(d)
+                if d.player == self.turn_player
+                    && matches!(d.kind, DecisionKind::Turn { phase, .. } if phase == self.phase) => {
+            }
+            _ => {
+                return Err(PositionError::DecisionMismatch {
+                    expected: self.phase,
+                    player: self.turn_player,
+                });
+            }
+        }
+
+        // Enable trace after setup so future moves during simulations update `Knowledge`.
+        g.enable_trace();
+        let _ = g.take_trace();
+
+        Ok((g, placed))
+    }
+
+    /// The position with every card in place and the turn about to go on from its phase.
+    pub(crate) fn place(
         &self,
         sample: &SampledCards,
         rng: &mut impl Rng,
@@ -691,24 +720,6 @@ impl PositionTemplate {
                 pc: self.turn_pc,
             },
         ];
-        g.run(Input::Start);
-
-        match g.pending() {
-            Some(d)
-                if d.player == self.turn_player
-                    && matches!(d.kind, DecisionKind::Turn { phase, .. } if phase == self.phase) => {
-            }
-            _ => {
-                return Err(PositionError::DecisionMismatch {
-                    expected: self.phase,
-                    player: self.turn_player,
-                });
-            }
-        }
-
-        // Enable trace after setup so future moves during simulations update `Knowledge`.
-        g.enable_trace();
-        let _ = g.take_trace();
 
         Ok((g, placed))
     }

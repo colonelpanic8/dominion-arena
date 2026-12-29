@@ -1,0 +1,21 @@
+name = "Moat can be revealed to an Attack, and then its player is unaffected"
+source = "Moat's card text"
+
+[p1]
+hand = ["Militia"]
+
+[p2]
+hand = ["Moat", "Copper x4"]
+
+[[steps]]
+do = "p1: play Militia"
+[steps.expect]
+asked = "p2"
+offers = ["Moat"]
+
+[[steps]]
+do = "p2: pick Moat"
+[steps.expect]
+asked = "p1"
+coins = 2
+p2.hand = ["Moat", "Copper x4"]

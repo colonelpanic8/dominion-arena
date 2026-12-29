@@ -307,6 +307,7 @@ struct Limits {
     login_name: Limiter<String>,
     create: Limiter<IpAddr>,
     deal: Limiter<IpAddr>,
+    scenario: Limiter<IpAddr>,
     chat: Limiter<String>,
     lobby: Limiter<String>,
     stats: Limiter<IpAddr>,
@@ -322,6 +323,7 @@ impl Default for Limits {
             login_name: Limiter::new(10, minutes(5)),
             create: Limiter::new(30, minutes(10)),
             deal: Limiter::new(60, minutes(1)),
+            scenario: Limiter::new(60, minutes(1)),
             chat: Limiter::new(8, Duration::from_secs(10)),
             lobby: Limiter::new(60, minutes(1)),
             // The Stats page asks twice per change of filters.
@@ -785,5 +787,10 @@ impl Arena {
     /// Whether `ip` may have another kingdom dealt now.
     pub fn may_deal(&self, ip: IpAddr) -> Result<()> {
         limited(&self.limits.deal, ip, "kingdoms dealt")
+    }
+
+    /// Whether `ip` may have another rules scenario run now.
+    pub fn may_run_scenario(&self, ip: IpAddr) -> Result<()> {
+        limited(&self.limits.scenario, ip, "scenarios run")
     }
 }

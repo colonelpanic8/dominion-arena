@@ -364,6 +364,20 @@ impl Table {
         Ok(table)
     }
 
+    /// A game started from a staged position. It never records, and can't go back: it isn't
+    /// what its config deals.
+    pub fn staged(
+        id: impl Into<String>,
+        stage: dominion_engine::Stage,
+    ) -> Result<Table, dominion_engine::StageError> {
+        let mut game = Game::staged(stage)?;
+        let n = game.num_players();
+        let mut knowledge = Knowledge::with_watcher(n);
+        knowledge.update(&mut game);
+        let names = (0..n).map(|i| PlayerId(i as u8).to_string()).collect();
+        Ok(Table::from_parts(id.into(), game, knowledge, names))
+    }
+
     /// Wraps an already-constructed mid-game [`Game`] and [`Knowledge`] (from
     /// [`Table::from_view`]).
     pub(crate) fn from_parts(
