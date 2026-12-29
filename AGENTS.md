@@ -154,8 +154,9 @@ cargo test -p dominion-web --test lobby --test style
   unless asked: people and agents may be mid-game.
 - Registration and guests are closed. Accounts come from invite codes made by the admin
   `colonelpanic8`. Finished games never expire, and there is no decision timeout.
-  `AstraDominion`, `SolDominion` and `colonelpanic8` play dominion.games through the
-  server.
+  `SolDominion` and `colonelpanic8` play dominion.games through the server.
+  `AstraDominion` did until dominion.games banned it; its recordings stay in
+  `/var/lib/dominion/online/accounts/astra`.
 
 ## Using the MCP server
 

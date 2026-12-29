@@ -85,8 +85,8 @@ pub struct Options {
     pub control_socket: Option<PathBuf>,
     /// The official accounts kept connected.
     pub online: Vec<online::Hosted>,
-    /// Where every official account `dominion serve` keeps records its games, also an
-    /// account that is not connected: their replays and how they ended stay readable.
+    /// Where every official account `dominion serve` keeps records its games, also one not
+    /// connected or no longer configured: their replays and how they ended stay readable.
     pub online_recordings: Vec<PathBuf>,
     pub official_server: Option<Arc<official_host::Host>>,
     /// What dominion.games draws on each card, by name ([`online::online_cards`]).
