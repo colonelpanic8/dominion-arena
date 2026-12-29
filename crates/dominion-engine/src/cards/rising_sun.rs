@@ -391,10 +391,14 @@ impl SetRules for Rules {
                             .idle_if(g.hand(player).is_empty()),
                     );
                 }
-                if g.turn.gained_in_buy_phase.is_empty() && player == turn {
-                    for l in this_turn(g, Card::RiverShrine, player) {
+                // Whoever played it, on whoever's turn: only the turn's player has had a
+                // Buy phase to gain cards in.
+                for l in g.lasting() {
+                    if l.card == Card::RiverShrine
+                        && (l.owner != player || g.turn.gained_in_buy_phase.is_empty())
+                    {
                         out.push(
-                            Trigger::new(player, Card::RiverShrine, RIVER_SHRINE_GAIN)
+                            Trigger::new(l.owner, Card::RiverShrine, RIVER_SHRINE_GAIN)
                                 .via_lasting(l.id),
                         );
                     }
@@ -1000,16 +1004,14 @@ fn river_shrine(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
             Flow::Call(Frame::trash(f.player, input.cards()))
         }
         _ => {
-            if f.player == g.turn.player {
-                g.add_lasting(
-                    Card::RiverShrine,
-                    f.player,
-                    f.this,
-                    vec![],
-                    Until::EndOfTurn,
-                    Scratch::default(),
-                );
-            }
+            g.add_lasting(
+                Card::RiverShrine,
+                f.player,
+                f.this,
+                vec![],
+                Until::EndOfTurn,
+                Scratch::default(),
+            );
             Flow::done()
         }
     }
