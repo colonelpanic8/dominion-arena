@@ -1318,16 +1318,30 @@ fn cabin_boy(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
     }
 }
 
+/// The cards on Quartermaster `this`, which all the effects of its plays share.
+pub(crate) fn cards_on_quartermaster(g: &Game, this: CardId) -> Vec<CardId> {
+    g.lasting()
+        .iter()
+        .filter(|l| l.card == Card::Quartermaster && l.source == Some(this))
+        .flat_map(|l| l.data.cards.iter().copied())
+        .collect()
+}
+
 fn quartermaster(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
     let p = f.player;
     let this = f.this();
     let held = |g: &Game| -> Vec<CardId> {
-        g.lasting()
-            .iter()
-            .filter(|l| l.card == Card::Quartermaster && l.source == Some(this))
-            .flat_map(|l| l.data.cards.iter().copied())
+        (cards_on_quartermaster(g, this).into_iter())
             .filter(|&c| g.zone(c) == Zone::SetAside(p))
             .collect()
+    };
+    // Which Quartermaster it is: the cards on it tell.
+    let with = |g: &Game| match held(g) {
+        held if held.is_empty() => "with no cards on it".to_string(),
+        held => {
+            let names: Vec<&str> = held.iter().map(|&c| g.card(c).name()).collect();
+            format!("with {} on it", names.join(", "))
+        }
     };
     match f.pc {
         1 => {
@@ -1340,6 +1354,7 @@ fn quartermaster(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
                 1,
                 1,
             )
+            .question(format!("{}, choose one", with(g)))
         }
         2 => {
             f.s.m = mode_mask(input);
@@ -1354,6 +1369,7 @@ fn quartermaster(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
                 }
                 f.pc = 4;
                 f.ask_pile(piles, false, Purpose::Gain)
+                    .question(format!("{}, gain a card costing up to $4", with(g)))
             }
             Some(_) => {
                 let cards = held(g);

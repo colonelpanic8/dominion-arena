@@ -3574,6 +3574,47 @@ fn a_hasty_card_gained_with_quartermaster_is_not_on_the_quartermaster() {
     assert!(in_play_kinds(&g, P0).contains(&Card::Village));
 }
 
+/// Each Quartermaster's questions say which one asks, and the plays of one replayed by a
+/// Throne Room share its cards, so they are told apart from another Quartermaster.
+#[test]
+fn quartermasters_say_which_of_them_asks() {
+    let mut g = setup(&[Card::Quartermaster, Card::ThroneRoom, Card::Village]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::ThroneRoom,
+            Card::Quartermaster,
+            Card::Quartermaster,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 40]);
+    let question = |g: &Game| g.pending().unwrap().question.clone().unwrap();
+    g.start();
+    play(&mut g, Card::Village);
+    play(&mut g, Card::ThroneRoom);
+    choose_kinds(&mut g, &[Card::Quartermaster]);
+    play(&mut g, Card::Quartermaster);
+    next_turn(&mut g);
+    next_turn(&mut g);
+    // Three plays with no cards yet: the first is the Throne Room's.
+    assert_eq!(question(&g), "with no cards on it, choose one");
+    mode(&mut g, 0);
+    choose_pile(&mut g, Card::Silver);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        ["Quartermaster (Silver)", "Quartermaster"]
+    );
+    respond(&mut g, Response::option(Opt::Trigger(0)));
+    assert_eq!(question(&g), "with Silver on it, choose one");
+    mode(&mut g, 0);
+    assert_eq!(
+        question(&g),
+        "with Silver on it, gain a card costing up to $4"
+    );
+}
+
 #[test]
 fn a_farmhands_gained_with_quartermaster_is_on_it_while_its_card_waits() {
     let mut g = setup(&[Card::Quartermaster, Card::Farmhands]);

@@ -10,7 +10,7 @@
 use crate::cards::{self, CardFrame, Hook};
 use crate::decision::{Decision, DecisionKind, Opt, Purpose, Response};
 use crate::frame::{Flow, Frame, Input, Value};
-use crate::game::{Mat, Scratch, Zone};
+use crate::game::{Lasting, Mat, Scratch, Zone};
 use crate::{Card, CardId, Cost, Game, PlayerId, Types};
 use serde::{Deserialize, Serialize};
 
@@ -191,11 +191,12 @@ impl PartialEq for Trigger {
                 &other.optional,
                 &other.first,
             )
-            && (quiet, data, label, does, protects, reaction, game_wide)
+            // A lasting effect's id tells it apart; its label may change with the game.
+            && (lasting.is_some() || *label == other.label)
+            && (quiet, data, does, protects, reaction, game_wide)
                 == (
                     &other.quiet,
                     &other.data,
-                    &other.label,
                     &other.does,
                     &other.protects,
                     &other.reaction,
@@ -594,7 +595,7 @@ fn same_effect(g: &Game, a: &Trigger, b: &Trigger) -> bool {
                     pick: None,
                     ..l.data.clone()
                 };
-                let cards: Vec<_> = l.data.cards.iter().map(look).collect();
+                let cards: Vec<_> = effect_cards(g, &l).iter().map(look).collect();
                 (l.card, l.owner, rest, cards, l.data.pick.as_ref().map(look))
             })
     };
@@ -602,6 +603,16 @@ fn same_effect(g: &Game, a: &Trigger, b: &Trigger) -> bool {
         && (a.card, a.ability, a.data, a.optional) == (b.card, b.ability, b.data, b.optional)
         && a.source.as_ref().map(look) == b.source.as_ref().map(look)
         && lasting(a) == lasting(b)
+}
+
+/// The cards lasting effect `l` has: a Quartermaster's are shared by all its plays.
+fn effect_cards(g: &Game, l: &Lasting) -> Vec<CardId> {
+    match l.source {
+        Some(this) if l.card == Card::Quartermaster => {
+            cards::plunder::cards_on_quartermaster(g, this)
+        }
+        _ => l.data.cards.clone(),
+    }
 }
 
 /// Whether `a` and `b` are one occasion, or happened together to cards no one can tell
@@ -648,16 +659,16 @@ fn core_label(g: &Game, t: &Trigger, detail: bool) -> String {
         let lasting = t
             .lasting
             .and_then(|id| g.lasting().iter().find(|l| l.id == id));
-        let cards = || {
-            lasting
-                .into_iter()
-                .flat_map(|l| l.data.cards.iter().chain(&l.data.pick))
-        };
+        let cards: Vec<CardId> = lasting.map_or(vec![], |l| {
+            let mut cards = effect_cards(g, l);
+            cards.extend(l.data.pick);
+            cards
+        });
         let on = t.source.and_then(|c| view.card(c)).filter(|&c| c != t.card);
         let mut held: Vec<String> = on
             .into_iter()
             .chain(
-                cards()
+                (cards.iter())
                     .filter(|&&c| matches!(g.zone(c), Zone::SetAside(_)))
                     .filter_map(|&c| view.card(c)),
             )
@@ -668,7 +679,10 @@ fn core_label(g: &Game, t: &Trigger, detail: bool) -> String {
             if let Some(c) = t.source.filter(|&c| view.card(c).is_some()) {
                 held.extend(away(c));
             }
-            for &c in cards().filter(|&&c| !matches!(g.zone(c), Zone::SetAside(_))) {
+            for &c in cards
+                .iter()
+                .filter(|&&c| !matches!(g.zone(c), Zone::SetAside(_)))
+            {
                 let Some(card) = view.card(c).filter(|_| Some(c) != t.source) else {
                     continue;
                 };

@@ -1165,16 +1165,16 @@ Quartermaster gains a card set aside face up, and later puts it into the hand, f
 
 ```jsonl
 {"seq":760,"by":753,"type":"resolve","player":1,"card":"Quartermaster","when":"start-turn","origin":684}
-{"seq":761,"by":760,"type":"ask","seat":1,"prompt":"Quartermaster: choose an option","kind":"choose","purpose":"mode","source":"Quartermaster","min":1,"max":1,"options":[…]}
+{"seq":761,"by":760,"type":"ask","seat":1,"prompt":"Quartermaster: with no cards on it, choose one","kind":"choose","purpose":"mode","source":"Quartermaster","min":1,"max":1,"options":[…]}
 {"seq":762,"by":760,"type":"answer","seat":1,"indices":[0]}
 {"seq":763,"by":760,"type":"choose","player":1,"source":"Quartermaster","choices":["Gain a card costing up to $4, setting it aside on this"]}
-{"seq":764,"by":760,"type":"ask","seat":1,"prompt":"Quartermaster: choose a pile to gain from","kind":"pile","purpose":"gain","source":"Quartermaster","min":1,"max":1,"options":[…]}
+{"seq":764,"by":760,"type":"ask","seat":1,"prompt":"Quartermaster: with no cards on it, gain a card costing up to $4","kind":"pile","purpose":"gain","source":"Quartermaster","min":1,"max":1,"options":[…]}
 {"seq":765,"by":760,"type":"answer","seat":1,"indices":[1]}
 {"seq":766,"by":760,"type":"gain","player":1,"cards":["Silver"],"from":"pile/Silver","to":"1/aside","face":"up"}
 {"seq":767,"by":760,"type":"effect-change","id":3,"card":"Quartermaster","source":"Quartermaster","owner":1,"until":"removed","keeps":["Quartermaster"],"holds":["Silver"],"faceUp":["Silver"]}
 …
 {"seq":856,"by":855,"type":"resolve","player":1,"card":"Quartermaster","when":"start-turn","origin":684}
-{"seq":857,"by":856,"type":"ask","seat":1,"prompt":"Quartermaster: choose an option","kind":"choose","purpose":"mode","source":"Quartermaster","min":1,"max":1,"options":[…]}
+{"seq":857,"by":856,"type":"ask","seat":1,"prompt":"Quartermaster: with Silver on it, choose one","kind":"choose","purpose":"mode","source":"Quartermaster","min":1,"max":1,"options":[…]}
 {"seq":858,"by":856,"type":"answer","seat":1,"indices":[1]}
 {"seq":859,"by":856,"type":"choose","player":1,"source":"Quartermaster","choices":["Put a card from this into your hand"]}
 {"seq":860,"by":856,"type":"put","player":1,"cards":["Silver"],"from":"1/aside","to":"1/hand","fromFace":"up"}
