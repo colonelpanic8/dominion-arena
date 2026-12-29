@@ -27,6 +27,7 @@ pub mod openai;
 pub mod presets;
 pub mod rating;
 pub mod runner;
+pub mod scenario;
 pub mod setup_cards;
 pub mod solo;
 pub mod stats;

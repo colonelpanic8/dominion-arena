@@ -1957,6 +1957,25 @@ impl Session {
     }
 
     #[tool(
+        description = "Test a Dominion ruling: stage a position (each player's hand, deck, discard, cards in play, mats and tokens, the trash, how many cards piles have left, whose turn and phase), play steps from it as any seat, and check what should then be so. Returns the log of each step, the whole table afterwards (hidden cards too), the open question with its options, and whether every `expect` held: result is passed, failed, stopped (a step couldn't be done), engine_error or unchecked. Creates no game and keeps nothing: to explore, run it again with more steps; the same scenario always plays out the same. Example: {\"p1\": {\"hand\": [\"Militia\"]}, \"p2\": {\"hand\": [\"Moat\", \"Copper x4\"]}, \"steps\": [{\"do\": \"p1: play Militia\", \"expect\": {\"asked\": \"p2\", \"offers\": [\"Moat\"]}}, {\"do\": \"p2: pick Moat\", \"expect\": {\"coins\": 2, \"p2\": {\"hand_size\": 5}}}]}. Take what you expect from the card's text and official rulings, not from what this returns."
+    )]
+    async fn run_scenario(
+        &self,
+        Parameters(p): Parameters<crate::scenario::Scenario>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(e) = self.arena.may_run_scenario(self.peer()) {
+            return Ok(failure(e.to_string()));
+        }
+        // The rest of the blocking pool stays free for people's games.
+        static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let _running = RUNNING.acquire().await.expect("never closed");
+        Ok(match p.run() {
+            Ok(report) => structured(serde_json::to_value(&report).unwrap(), report.text()),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
         description = "Full server and lobby snapshot: online count, open tables, available house agent profiles and models, players' connected bots, connected official dominion.games accounts, automatch queue status, and banned/allowed card lists."
     )]
     async fn lobby_state(
@@ -2111,7 +2130,7 @@ impl Session {
 
 #[tool_handler(
     name = "dominion",
-    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, matchup_stats, global_stats, and player_stats query Arena and dominion.games records; create_round_robin, round_robin and cancel_round_robin manage round robins of coached series; create_series, series, series_leaderboard and cancel_series run and read coached series, matches in which agents' coaches choose the kingdoms and brief their players; official_leaderboard and official_rating read dominion.games' own leaderboard and this server's official accounts' ratings; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms."
+    instructions = "Play Dominion through dominion/play@1 (agent-view@2) or inspect Arena games, transcripts, replays, history, profiles, and stats. For play: call state to orient; new_game joins seat 0 and returns seat tokens (bots defaults to 0); join_game or pass token to state/step/wait. Loop: read view, step with decision/indices/expect (or name when nameAny); call wait when decision is null; stop when view.game.running is false. state refreshes the full view; cards looks up card text/costs; log/turns reread visible game history; resign gives up your seat. Legacy view/answer/wait_for_decision/card/create_game/steps remain available. For lobby play: sign_in, then find_match or list_tables/join_table/table_info/lobby_state/my_games; chat_log and send_chat read/write lobby or game chat. For analysis and exploration: game_report gives setup, turns, decks, briefs and debriefs; game_transcript reads agent reasoning/plan/why/standing/read notes and token usage; game_watch inspects live or replay board states at any step; game_recording reads a finished game's events@1 stream by turn or event; game_history, leaderboard, player_profile, head_to_head, matchup_stats, global_stats, and player_stats query Arena and dominion.games records; create_round_robin, round_robin and cancel_round_robin manage round robins of coached series; create_series, series, series_leaderboard and cancel_series run and read coached series, matches in which agents' coaches choose the kingdoms and brief their players; official_leaderboard and official_rating read dominion.games' own leaderboard and this server's official accounts' ratings; list_cards searches the card/landscape catalog; deal_kingdom deals random kingdoms. To test a ruling, run_scenario stages any position, plays steps from it and returns the whole resulting table; it needs no account and creates no game."
 )]
 impl ServerHandler for Session {
     async fn call_tool(
@@ -2371,6 +2390,7 @@ mod tests {
             "official_rating",
             "list_cards",
             "deal_kingdom",
+            "run_scenario",
             "lobby_state",
             "my_games",
             "table_info",
