@@ -943,8 +943,8 @@ fn ally_trigger(g: &Game, ally: Card, occ: &Occasion) -> Option<Trigger> {
             let n = favors(g, player);
             let ok = match ally {
                 Card::FamilyOfInventors => n >= 1 && !inventors_piles(g).is_empty(),
-                Card::LeagueOfBankers => {
-                    return Some(Trigger::new(player, ally, REACT).idle_if(n < 4));
+                Card::LeagueOfBankers if n >= 4 => {
+                    return Some(Trigger::new(player, ally, REACT));
                 }
                 Card::MarketTowns => n >= 1 && !g.playable(player, Types::ACTION).is_empty(),
                 Card::PeacefulCult => n >= 1 && !g.hand(player).is_empty(),

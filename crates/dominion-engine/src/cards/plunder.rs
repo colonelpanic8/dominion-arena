@@ -1870,21 +1870,33 @@ fn fated(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
 }
 
 /// Whether an ability `p` may have at the start of their turn could put a card in the
-/// trash, by the text of the cards it can come from.
+/// trash: trashing one, or gaining or playing one that then does.
 fn start_may_trash(g: &Game, p: PlayerId) -> bool {
     let pl = g.player(p);
-    let effects = g.lasting().iter().filter(|l| l.owner == p).flat_map(|l| {
-        let held = l.data.cards.iter().chain(&l.data.pick);
-        std::iter::once(l.card).chain(held.map(|&c| g.card(c)))
+    let lasting = g.lasting().iter().filter(|l| l.owner == p).map(|l| l.card);
+    let called = pl.mat(Mat::Tavern).iter().chain(g.hand(p));
+    let landscapes = g.landscapes.iter().copied().filter(|&l| match l.kind() {
+        Kind::Ally => pl.favors > 0,
+        _ => g.prophecy_active(l),
     });
-    let tavern = pl.mat(Mat::Tavern);
-    effects
+    lasting
         .chain(pl.projects.iter().chain(&pl.states).copied())
-        .chain(tavern.iter().map(|&c| g.card(c)))
-        .any(|c| {
-            let text = c.text().to_lowercase();
-            ["trash", "play", "boon"].iter().any(|w| text.contains(w))
-        })
+        .chain(
+            called
+                .map(|&c| g.card(c))
+                .filter(|&c| c.text().contains("you may call this") || c == Card::Clerk),
+        )
+        .chain(landscapes)
+        .any(start_text_may_trash)
+}
+
+/// [`start_may_trash`] for the sentences of `card`'s text about the start of a turn.
+fn start_text_may_trash(card: Card) -> bool {
+    let text = card.text().to_lowercase().replace("---", ".");
+    text.split('.')
+        .filter(|s| s.contains("start of") && s.contains("turn"))
+        .flat_map(|s| s.split(|c: char| !c.is_alphabetic()))
+        .any(|w| ["trash", "gain", "play", "replay", "receive"].contains(&w))
 }
 
 /// The cards in the trash Shaman's ability can gain.

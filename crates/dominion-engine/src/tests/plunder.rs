@@ -612,6 +612,24 @@ fn shaman_with_nothing_to_gain_is_no_start_of_turn_ability() {
     assert_eq!(g.turn().actions, 2);
 }
 
+/// Only an ability that could fill the trash is ordered against an empty-handed Shaman.
+#[test]
+fn shaman_is_ordered_against_start_of_turn_abilities_that_may_trash() {
+    for (card, asks) in [(Card::SwampHag, false), (Card::Pirate, true)] {
+        let mut g = setup(&[Card::Shaman, card]);
+        hand(&mut g, P0, &[card]);
+        deck(&mut g, P0, &[Card::Copper; 15]);
+        g.trash.clear();
+        g.start();
+        play(&mut g, card);
+        to_buy(&mut g);
+        next_turn(&mut g);
+        next_turn(&mut g);
+        assert_eq!(g.turn().player, P0);
+        assert_eq!(purpose(&g) == Purpose::Trigger, asks, "{card}");
+    }
+}
+
 #[test]
 fn shaman_gains_nothing_with_nothing_cheap_enough_in_the_trash() {
     let mut g = setup(&[Card::Shaman]);

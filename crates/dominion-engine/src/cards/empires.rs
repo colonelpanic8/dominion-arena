@@ -810,19 +810,19 @@ fn gain_triggers(g: &Game, player: PlayerId, card: CardId, out: &mut Vec<Trigger
             );
         }
     }
+    // Nothing else in the window cares when these are taken.
+    let take = |l: Card| Trigger::new(player, l, TAKE).quiet();
     if has(Card::Basilica) && buy_phase && tokens(Card::Basilica) {
-        out.push(Trigger::new(player, Card::Basilica, TAKE).idle_if(g.turn.coins < 2));
+        out.push(take(Card::Basilica).idle_if(g.turn.coins < 2));
     }
     if has(Card::Battlefield) && victory && tokens(Card::Battlefield) {
-        out.push(Trigger::new(player, Card::Battlefield, TAKE));
+        out.push(take(Card::Battlefield));
     }
     if has(Card::Colonnade) && action && buy_phase && tokens(Card::Colonnade) {
-        out.push(
-            Trigger::new(player, Card::Colonnade, TAKE).idle_if(!copy_in_play(g, player, card)),
-        );
+        out.push(take(Card::Colonnade).idle_if(!copy_in_play(g, player, card)));
     }
     if has(Card::Labyrinth) && index == Some(1) && tokens(Card::Labyrinth) {
-        out.push(Trigger::new(player, Card::Labyrinth, TAKE));
+        out.push(take(Card::Labyrinth));
     }
     if has(Card::MountainPass) && kind == Card::Province && !g.ext.empires.province_gained {
         out.push(Trigger::new(player, Card::MountainPass, MOUNTAIN_PASS_BID));

@@ -2536,6 +2536,19 @@ fn basilica_and_colonnade_check_their_conditions_when_they_resolve() {
 }
 
 #[test]
+fn an_idle_basilica_asks_nothing_beside_a_battlefield() {
+    let mut g = setup_landscapes(&[Card::Festival], &[Card::Basilica, Card::Battlefield]);
+    hand(&mut g, P0, &[Card::Gold, Card::Silver]);
+    g.start();
+    to_buy(&mut g);
+    play_all(&mut g, Card::Gold);
+    play_all(&mut g, Card::Silver);
+    buy(&mut g, Card::Duchy);
+    assert_eq!(vp(&g, P0), 2);
+    assert_eq!(g.turn().player, P1);
+}
+
+#[test]
 fn aqueduct_gives_what_is_on_it_when_it_resolves() {
     for (first, mine, left) in [(Card::Aqueduct, 0, 1), (Card::Haggler, 1, 0)] {
         let mut g = setup_landscapes(&[Card::Haggler], &[Card::Aqueduct]);

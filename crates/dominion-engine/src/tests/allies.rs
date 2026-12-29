@@ -3172,29 +3172,3 @@ fn league_of_shopkeepers_counts_the_favors_held_when_it_resolves() {
         assert_eq!(g.turn().coins, coins, "{first} first");
     }
 }
-
-#[test]
-fn league_of_bankers_with_few_favors_is_idle() {
-    let mut g = setup_with(GameConfig {
-        colonies: Some(false),
-        shelters: Some(false),
-        landscapes: vec![Card::LeagueOfBankers, Card::Arena],
-        ..GameConfig::new(2, vec![Card::Underling], 7)
-    });
-    set_favors(&mut g, P0, 3);
-    hand(&mut g, P0, &[Card::Underling]);
-    g.start();
-    end_phase(&mut g);
-    assert_eq!(
-        super::intrigue::trigger_labels(&g),
-        [
-            "Arena: discard an Action card to take 2 VP from Arena (optional)",
-            "League of Bankers (does nothing now)",
-            "Decline all"
-        ]
-    );
-    super::intrigue::trigger(&mut g, Card::LeagueOfBankers);
-    set_favors(&mut g, P0, 4);
-    super::intrigue::trigger(&mut g, Card::Arena);
-    assert_eq!(g.turn().coins, 0);
-}
