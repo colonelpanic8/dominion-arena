@@ -917,7 +917,7 @@ mod tests {
                 name: account.into(),
                 kind: UserKind::Bot,
                 rating: None,
-                limited: None,
+                pools: vec![],
                 owner: None,
                 avatar: None,
             },

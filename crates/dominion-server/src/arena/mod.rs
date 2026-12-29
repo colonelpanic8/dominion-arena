@@ -38,7 +38,7 @@ use crate::limits::Limiter;
 use crate::rating::Scale;
 use db::Db;
 use dominion_protocol::lobby::{
-    ChatMessage, Ladder, Lobby, Me, RatingInfo, Searching, Stats, UserKind, UserRef,
+    ChatMessage, Lobby, Me, Pool, PoolRating, RatingInfo, Searching, Stats, UserKind, UserRef,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -217,8 +217,7 @@ struct User {
     id: String,
     name: String,
     login: Login,
-    general: db::Standing,
-    limited: db::Standing,
+    standings: pool::Standings,
     games: u32,
     wins: u32,
     /// Their own Banned cards list, once they have set one.
@@ -243,22 +242,19 @@ impl User {
         }
     }
 
-    fn standing(&self, ladder: Ladder) -> &db::Standing {
-        match ladder {
-            Ladder::General => &self.general,
-            Ladder::Limited => &self.limited,
-        }
+    fn standing(&self, pool: Pool) -> db::Standing {
+        pool::standing(&self.standings, pool)
     }
 
-    /// Their rating on `ladder` as a whole number, once they have played there.
-    fn rounded(&self, ladder: Ladder) -> Option<i32> {
-        let s = self.standing(ladder);
+    /// Their rating in `pool` as a whole number, once they have played there.
+    fn rounded(&self, pool: Pool) -> Option<i32> {
+        let s = self.standing(pool);
         (s.games > 0).then(|| s.rating.rating.round() as i32)
     }
 
-    /// Their rating on `ladder`. `scale` reads General ratings: its anchors' are.
-    fn rating_info(&self, ladder: Ladder, scale: Option<&Scale>) -> RatingInfo {
-        let s = self.standing(ladder);
+    /// Their rating in `pool`. `scale` reads Wide ratings: its anchors' are.
+    fn rating_info(&self, pool: Pool, scale: Option<&Scale>) -> RatingInfo {
+        let s = self.standing(pool);
         let deviation = s.rating.deviation_at(now_ms() / 1000);
         RatingInfo {
             rating: s.rating.rating,
@@ -267,13 +263,21 @@ impl User {
             wins: s.wins,
             ties: s.ties,
             volatility: Some(s.rating.volatility),
-            official: (scale.filter(|_| ladder == Ladder::General && s.games > 0))
+            official: (scale.filter(|_| pool == Pool::Wide && s.games > 0))
                 .map(|scale| scale.place(s.rating.rating, deviation)),
         }
     }
 
-    fn limited_info(&self) -> Option<RatingInfo> {
-        (self.limited.games > 0).then(|| self.rating_info(Ladder::Limited, None))
+    /// Their ratings in the pools but Wide that they have played in.
+    fn pool_ratings(&self) -> Vec<PoolRating> {
+        (Pool::ALL.into_iter())
+            .filter(|p| *p != Pool::Wide && self.standing(*p).games > 0)
+            .map(|pool| PoolRating {
+                pool,
+                rating: self.rating_info(pool, None),
+                history: vec![],
+            })
+            .collect()
     }
 
     fn stats(&self) -> Stats {
@@ -525,8 +529,8 @@ impl Arena {
                 Some(arena) => arena.user_refs(owners),
                 None => vec![None; owners.len()],
             },
-            move |owners, ladder| match ratings.upgrade() {
-                Some(arena) => arena.seat_ratings(owners, ladder),
+            move |owners, pool| match ratings.upgrade() {
+                Some(arena) => arena.seat_ratings(owners, pool),
                 None => vec![],
             },
             move |game, line| {
@@ -661,7 +665,7 @@ impl Arena {
             name: user.name.clone(),
             kind: user.kind(),
             rating: None,
-            limited: None,
+            pools: vec![],
             owner: None,
             avatar: None,
         })
@@ -671,21 +675,21 @@ impl Arena {
         let bots = self.db.bots_of(&user.id)?;
         Ok(Me {
             user: self.user_ref(user),
-            rating: user.rating_info(Ladder::General, self.skill_scale().as_ref()),
-            limited: user.limited_info(),
+            rating: user.rating_info(Pool::Wide, self.skill_scale().as_ref()),
+            pools: user.pool_ratings(),
             stats: user.stats(),
             bots: bots.iter().map(|b| self.user_ref(b)).collect(),
             admin: self.is_admin(user),
         })
     }
 
-    /// The ratings on `ladder` of the accounts playing a game's seats, for those who have
+    /// The ratings in `pool` of the accounts playing a game's seats, for those who have
     /// one.
-    fn seat_ratings(&self, owners: &[Option<String>], ladder: Ladder) -> Vec<Option<RatingInfo>> {
+    fn seat_ratings(&self, owners: &[Option<String>], pool: Pool) -> Vec<Option<RatingInfo>> {
         let scale = self.skill_scale();
         let rated = |owner: &Option<String>| {
             let user = self.db.user(owner.as_deref()?).ok().flatten()?;
-            (user.standing(ladder).games > 0).then(|| user.rating_info(ladder, scale.as_ref()))
+            (user.standing(pool).games > 0).then(|| user.rating_info(pool, scale.as_ref()))
         };
         owners.iter().map(rated).collect()
     }

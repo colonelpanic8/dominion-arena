@@ -1,13 +1,13 @@
 //! Automatch: players search for a game, and the server pairs those whose searches fit
 //! each other, closest in rating first, into a game with a random kingdom.
 
-use super::db::Standing;
+use super::pool::{self, Standings};
 use super::{Arena, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, Meta, lock, now_ms};
 use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::DealRequest;
 use dominion_protocol::lobby::{
-    Ladder, MatchRequest, Opponents, QueueState, QueueStatus, Source, UserKind,
+    MatchRequest, Opponents, Pool, QueueState, QueueStatus, Source, UserKind,
 };
 use rand::seq::SliceRandom;
 use std::collections::BTreeSet;
@@ -22,8 +22,7 @@ pub(super) struct Entry {
     /// A connected bot matched with a search, not one searching itself.
     connected: bool,
     guest: bool,
-    general: Standing,
-    limited: Standing,
+    standings: Standings,
     request: MatchRequest,
     /// Milliseconds since the Unix epoch.
     since: u64,
@@ -58,19 +57,44 @@ fn fits(a: &Entry, b: &Entry) -> bool {
     a.owner != b.owner && wants(a, b) && wants(b, a)
 }
 
-/// How well `b` answers `a`'s search, least first: a game on the General ladder before one
-/// on the Limited, then the closest in rating there. One who hasn't played on the Limited
-/// ladder is judged by their General rating.
-fn distance(a: &Entry, b: &Entry) -> (bool, f64) {
-    let ladder = super::pool::of(&[], &excluded([a, b]), 0, &[]).ladder;
-    let rating = |e: &Entry| match ladder {
-        Ladder::Limited if e.limited.games > 0 => e.limited.rating.rating,
-        _ => e.general.rating.rating,
-    };
-    (ladder == Ladder::Limited, (rating(a) - rating(b)).abs())
+/// The card pool a game of `group` is dealt from and rated in: the widest that every search
+/// accepts and every player plays enough of. Players no pool fits, and who ask for none,
+/// can still play unrated (`Some(None)`) with the cards they share.
+fn deal<'a>(group: impl IntoIterator<Item = &'a Entry>) -> Option<Option<Pool>> {
+    let group: Vec<&Entry> = group.into_iter().collect();
+    let out = excluded(group.iter().copied());
+    let accepted = |p: Pool| (group.iter()).all(|e| e.request.pool.is_none_or(|asked| asked == p));
+    if let Some(pool) = Pool::ALL
+        .into_iter()
+        .find(|&p| accepted(p) && pool::open_to(p, &out))
+    {
+        return Some(Some(pool));
+    }
+    let free = group.iter().all(|e| e.request.pool.is_none())
+        && super::accounts::kingdom_left(&out) >= KINGDOM_PILES;
+    free.then_some(None)
 }
 
-fn nearer(x: (bool, f64), y: (bool, f64)) -> std::cmp::Ordering {
+/// How well `b` answers `a`'s search, least first: a game in the widest pool, then the
+/// closest in rating there. One who hasn't played in it is judged by their Wide rating.
+fn distance(a: &Entry, b: &Entry) -> (usize, f64) {
+    let pool = deal([a, b]).flatten();
+    let rating = |e: &Entry| {
+        let there = pool::standing(&e.standings, pool.unwrap_or_default());
+        let s = match there.games {
+            0 => pool::standing(&e.standings, Pool::Wide),
+            _ => there,
+        };
+        s.rating.rating
+    };
+    let rank = Pool::ALL.iter().position(|p| Some(*p) == pool);
+    (
+        rank.unwrap_or(Pool::ALL.len()),
+        (rating(a) - rating(b)).abs(),
+    )
+}
+
+fn nearer(x: (usize, f64), y: (usize, f64)) -> std::cmp::Ordering {
     x.0.cmp(&y.0).then(x.1.total_cmp(&y.1))
 }
 
@@ -116,7 +140,7 @@ impl State {
             sizes.sort_unstable();
             for size in sizes {
                 let mut group = vec![first];
-                let mut others: Vec<(usize, (bool, f64))> = (0..self.queue.len())
+                let mut others: Vec<(usize, (usize, f64))> = (0..self.queue.len())
                     .filter(|&i| {
                         i != first && available(i) && self.queue[i].request.players.contains(&size)
                     })
@@ -127,14 +151,11 @@ impl State {
                     if group.len() == usize::from(size) {
                         break;
                     }
-                    let with = group
-                        .iter()
-                        .chain([&other])
-                        .map(|&i| self.queue[i].as_ref());
+                    let with = (group.iter().chain([&other])).map(|&i| self.queue[i].as_ref());
                     if group
                         .iter()
                         .all(|&g| fits(&self.queue[g], &self.queue[other]))
-                        && super::accounts::kingdom_left(&excluded(with)) >= KINGDOM_PILES
+                        && deal(with).is_some()
                     {
                         group.push(other);
                     }
@@ -187,6 +208,15 @@ impl Arena {
             return bad("`players` lists the player counts you accept, each 2 to 6");
         }
         let user = self.user(&ident.user)?;
+        let covers = |out: &BTreeSet<String>, whose: &str| match request.pool {
+            Some(p) if !pool::open_to(p, out) => conflict(format!(
+                "{whose} leave out too many cards for the {} pool ({})",
+                p.name(),
+                p.about()
+            )),
+            _ => Ok(()),
+        };
+        covers(&self.excluded(&user), "your Banned and Allowed cards lists")?;
         if request.options != Default::default() && request.agent.is_none() {
             return bad("choose an agent for the selected strategy");
         }
@@ -222,6 +252,13 @@ impl Arena {
                     opponent.name
                 ));
             }
+            covers(
+                &excluded,
+                &format!(
+                    "your Banned and Allowed cards lists and the cards {} doesn't play",
+                    opponent.name
+                ),
+            )?;
             request.agent = Some(opponent.name);
         }
         let mut state = lock(&self.state);
@@ -235,10 +272,9 @@ impl Arena {
             agent: ident.agent || user.kind() == UserKind::Bot,
             connected: false,
             guest: user.kind() == UserKind::Guest,
-            general: user.general,
-            limited: user.limited,
             excluded: self.excluded(&user),
             user: user.id.clone(),
+            standings: user.standings,
             request,
             since: now_ms(),
         };
@@ -302,12 +338,11 @@ impl Arena {
             agent: true,
             connected,
             guest: false,
-            general: user.general,
-            limited: user.limited,
             request: entry.request.clone(),
             since: now_ms(),
             excluded: self.excluded_by(&user),
             user: user.id,
+            standings: user.standings,
         };
         let named = entry.request.agent.as_deref();
         let house = (state.house.agents().iter())
@@ -324,11 +359,11 @@ impl Arena {
         };
         let bots = bots.into_iter().map(|user| opponent(user, true));
         let mut found: Vec<Entry> = (house.chain(bots))
-            .filter(|e| super::accounts::kingdom_left(&excluded([entry, e])) >= KINGDOM_PILES)
+            .filter(|e| deal([entry, e]).is_some())
             .collect();
         found.sort_by_cached_key(|e| {
-            let (limited, far) = distance(entry, e);
-            (limited, (far * 1000.0) as u64)
+            let (pool, far) = distance(entry, e);
+            (pool, (far * 1000.0) as u64)
         });
         found
     }
@@ -408,8 +443,11 @@ impl Arena {
 
     fn start_match(&self, group: &[Arc<Entry>], house: Option<(&str, &str)>) -> Result<String> {
         let out = excluded(group.iter().map(Arc::as_ref));
+        let pool = deal(group.iter().map(Arc::as_ref)).flatten();
+        let sets = pool.map(Pool::sets).unwrap_or_default();
         let request = DealRequest {
             players: group.len() as u8,
+            sets: sets.iter().map(|s| s.to_string()).collect(),
             banned: out.iter().cloned().collect(),
             ..DealRequest::default()
         };
@@ -443,9 +481,10 @@ impl Arena {
                 true => group.iter().map(|e| e.connected).collect(),
                 false => vec![],
             },
-            rated: group.iter().all(|e| e.request.rated && !e.guest)
+            rated: pool.is_some()
+                && group.iter().all(|e| e.request.rated && !e.guest)
                 && (1..group.len()).all(|i| group[..i].iter().all(|e| e.owner != group[i].owner)),
-            pool: Some(super::pool::of(&[], &out, 0, &config.kingdom)),
+            pool,
             watchable: true,
             timed: true,
             undo: dominion_protocol::lobby::UndoRule::Ask,

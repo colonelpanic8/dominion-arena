@@ -18,7 +18,7 @@ use crate::platform;
 use crate::session::{self, HeldSeat};
 use dioxus::prelude::*;
 use dominion_protocol::lobby::{
-    AgentSelection, House, HouseModel, LaunchOptions, MatchRequest, Opponents, QueueState,
+    AgentSelection, House, HouseModel, LaunchOptions, MatchRequest, Opponents, Pool, QueueState,
     house_choice,
 };
 
@@ -57,7 +57,7 @@ pub fn elapsed(since: u64, now: u64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// What a search is for, in a few words: "2/3 players, agents only".
+/// What a search is for, in a few words: "2/3 players, agents only, Base cards".
 fn search_text(request: &MatchRequest, models: &[HouseModel]) -> String {
     let counts: Vec<String> = request.players.iter().map(|n| n.to_string()).collect();
     let who = match request.opponents {
@@ -65,13 +65,15 @@ fn search_text(request: &MatchRequest, models: &[HouseModel]) -> String {
         Opponents::Humans => ", people only",
         Opponents::Agents => ", agents only",
     };
+    let pool = (request.pool).map(|p| format!(", {} cards", p.name()));
     let agent = request.agent.as_ref().map(|a| {
         let shown = dominion_protocol::lobby::house_display_name(models, a);
         format!(", against {shown}")
     });
     format!(
-        "{} players{who}{}",
+        "{} players{who}{}{}",
         counts.join("/"),
+        pool.unwrap_or_default(),
         agent.unwrap_or_default()
     )
 }
@@ -185,6 +187,21 @@ fn Automatch() -> Element {
                     }
                 }
             }
+            OptionRow { label: "Card pool",
+                div { class: "lb-multibutton",
+                    for pool in [None].into_iter().chain(Pool::ALL.map(Some)) {
+                        button {
+                            key: "{pool:?}",
+                            "aria-pressed": r.pool == pool,
+                            class: if r.pool == pool { "lb-multi active" } else { "lb-multi" },
+                            "data-pool": pool.map_or("any", Pool::slug),
+                            title: pool.map_or("The widest you and your opponent both play".to_string(), Pool::about),
+                            onclick: move |_| change(&|r| r.pool = pool),
+                            {pool.map_or("Any", Pool::name)}
+                        }
+                    }
+                }
+            }
             label { class: "lb-row", "data-option": "rated", title: "A game is rated when everyone in it accepts rated games and is a registered player or a bot",
                 span { class: "lb-row-label", "Rated games" }
                 Switch { on: r.rated, onclick: move |_| change(&|r| r.rated = !r.rated) }
@@ -259,6 +276,7 @@ fn Automatch() -> Element {
                             players: vec![n + 1],
                             opponents: Opponents::Agents,
                             rated: request.peek().rated,
+                            pool: request.peek().pool,
                             options: opponent().filter(|_| n == 1).map(|o| o.options()).unwrap_or_default(),
                             agent: opponent().filter(|_| n == 1).map(|o| o.name().to_owned()),
                         }),

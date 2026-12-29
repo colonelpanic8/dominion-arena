@@ -399,6 +399,27 @@ impl Arena {
             .iter()
             .map(|a| a.as_ref().map(|a| a.user.clone()))
             .collect();
+        let pool = {
+            let sets = (req.sets.iter())
+                .map(|s| crate::hub::set(s))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let dealt = req.kingdom.is_empty() || req.featured.is_some();
+            let cards: Vec<_> = match dealt {
+                true => (req.kingdom.iter().chain(&req.landscapes))
+                    .filter_map(|n| dominion_engine::Card::from_name(n))
+                    .collect(),
+                false => (config.kingdom.iter().chain(&config.landscapes))
+                    .copied()
+                    .collect(),
+            };
+            super::pool::of(&cards, dealt.then_some(&sets), &unplayable)
+        };
+        if rated && pool.is_none() {
+            return super::bad(
+                "a rated game is in a card pool: deal it from every set but three at most, or \
+                 from a smaller pool's sets",
+            );
+        }
         let mut meta = crate::hub::Meta {
             host: Some(who.user.clone()),
             owners: owners.clone(),
@@ -406,14 +427,7 @@ impl Arena {
             timed: true,
             clock: req.clock.map(crate::hub::ClockState::new),
             rated,
-            pool: Some(super::pool::of(
-                &(req.sets.iter())
-                    .map(|s| crate::hub::set(s))
-                    .collect::<std::result::Result<Vec<_>, _>>()?,
-                &unplayable,
-                req.kingdom.len(),
-                &config.kingdom,
-            )),
+            pool,
             undo: match rated {
                 true => lobby::UndoRule::Off,
                 false => lobby::UndoRule::Ask,

@@ -140,18 +140,19 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
     accounts.rs           accounts, passwords, sessions, bots and their API keys
     invites.rs            the `admins`' invite codes, each registering accounts even where
                           registration is closed
-    tables.rs matching.rs lobby tables; the automatch queue
+    tables.rs matching.rs lobby tables; the automatch queue, and the card pool a match is
+                          dealt from (`deal`)
     agent_cards.rs        the cards the server's agents don't play
     chat.rs records.rs    chat channels; finished games' records, ratings, leaderboard;
                           `ArenaRecords`, the history's source of Arena's own games; what
                           played each seat, kept in its record (an agent's `AgentRun` as
                           its runner reported it, else its setup as last offered; a bot's
                           owner) and shown as `PlayedBy`
-    pool.rs               which leaderboard (`Ladder`) a game counts on, from the cards it
-                          could be dealt (`of`), or for records from before that was kept,
-                          from their kingdoms (`of_past`). Decided when a game is made,
-                          kept in its `Meta` and record, never worked out again
-    rerate.rs             sorting those older records onto the two leaderboards at startup
+    pool.rs               which card pool (`Pool`) a game is in, from the cards it could be
+                          dealt (`of`, `of_table`), and who can be rated in one
+                          (`open_to`). Decided when a game is made and kept in its `Meta`
+                          and record; `of_dealt` judges a finished game by its cards
+    rerate.rs             sorting the rated games again at startup when the pools changed
                           (`sort_past_games`); voiding rated games (`dominion games void`):
                           their records marked voided and taken off their players' tallies, every rating worked
                           out again from the rated records left, refused unless the
@@ -546,7 +547,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           Join / Open / Play / Watch
     assessments.rs        a model's view of its own game on Tables: `Lean`, the gauge on its
                           seat, and `Outlook`, the chart and notes beside the hovered cards
-    leaderboard.rs        the Leaderboard tab and a player's page (`/user/:name`): their
+    leaderboard.rs        the Leaderboard tab, its boards (`Board`) each at an address of
+                          its own, and a player's page (`/user/:name`): their
                           profile in a tab beside their games (the left pane is one or
                           the other), with the names they played under on
                           dominion.games; a dominion.games player's page

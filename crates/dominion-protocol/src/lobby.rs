@@ -28,12 +28,12 @@ pub enum UserKind {
 pub struct UserRef {
     pub name: String,
     pub kind: UserKind,
-    /// Their General rating, once they have played a rated game on that ladder.
+    /// Their Wide rating, once they have played a rated game in that pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<i32>,
-    /// Their Limited rating, once they have played a rated game on that ladder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limited: Option<i32>,
+    /// Their ratings in the other pools they have played rated games in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<(Pool, i32)>,
     /// A bot's owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
@@ -43,27 +43,124 @@ pub struct UserRef {
     pub avatar: Option<u64>,
 }
 
-/// The Arena leaderboards, each with ratings of its own. A game counts on one of them, by
-/// the cards it could have been dealt.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum Ladder {
-    /// Games dealt from every expansion but three at most.
-    #[default]
-    General,
-    /// Games dealt from fewer.
-    Limited,
+impl UserRef {
+    /// Their rating in `pool`, once they have played a rated game there.
+    pub fn rating_in(&self, pool: Pool) -> Option<i32> {
+        match pool {
+            Pool::Wide => self.rating,
+            _ => (self.pools.iter()).find_map(|(p, r)| (*p == pool).then_some(*r)),
+        }
+    }
+
+    /// The widest pool they have a rating in, and that rating.
+    pub fn main_rating(&self) -> Option<(Pool, i32)> {
+        (Pool::ALL.into_iter()).find_map(|p| Some((p, self.rating_in(p)?)))
+    }
 }
 
-/// What a game could have been dealt, and so the ladder it counts on.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GamePool {
-    pub ladder: Ladder,
-    /// The expansions left out. Not known for games made before it was kept.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub missing: Vec<String>,
+/// The card pools games are rated in, each with a leaderboard and ratings of its own. A
+/// game is in the smallest that has all its cards.
+///
+/// A new one goes in `ALL` and gets its slug, name and sets; the server sorts the games
+/// already played into it.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Pool {
+    /// Every card.
+    #[default]
+    Wide,
+    /// Base, Intrigue, Seaside, Prosperity, Hinterlands and Renaissance.
+    BasePlusFive,
+    /// The Base set.
+    Base,
+}
+
+impl Pool {
+    /// Largest first.
+    pub const ALL: [Pool; 3] = [Pool::Wide, Pool::BasePlusFive, Pool::Base];
+
+    /// Its name in the API, addresses and the database.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Pool::Wide => "wide",
+            Pool::BasePlusFive => "base-plus-five",
+            Pool::Base => "base",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Pool::Wide => "Wide",
+            Pool::BasePlusFive => "Base + 5",
+            Pool::Base => "Base",
+        }
+    }
+
+    /// The sets it is dealt from, as `TableSpec::sets` names them; empty: every one.
+    pub fn sets(self) -> &'static [&'static str] {
+        match self {
+            Pool::Wide => &[],
+            Pool::BasePlusFive => &[
+                "Base",
+                "Intrigue",
+                "Seaside",
+                "Prosperity",
+                "Hinterlands",
+                "Renaissance",
+            ],
+            Pool::Base => &["Base"],
+        }
+    }
+
+    /// How many of its expansions a player may leave out and still be rated in it.
+    pub fn may_miss(self) -> usize {
+        match self {
+            Pool::Wide => 3,
+            Pool::BasePlusFive | Pool::Base => 0,
+        }
+    }
+
+    /// What it is dealt from, in words.
+    pub fn about(self) -> String {
+        match self.sets() {
+            [] => format!("Every expansion, or all but {} at most", self.may_miss()),
+            [one] => format!("The {one} set alone"),
+            [most @ .., last] => format!("{} and {last}", most.join(", ")),
+        }
+    }
+}
+
+impl std::fmt::Display for Pool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.slug())
+    }
+}
+
+impl std::str::FromStr for Pool {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        (Pool::ALL.into_iter())
+            .find(|p| p.slug() == s)
+            .ok_or_else(|| format!("there is no card pool {s}"))
+    }
+}
+
+/// Reads a kept game's pool, none where it is one no longer there.
+pub fn kept_pool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Pool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Kept {
+        Pool(Pool),
+        Gone(serde::de::IgnoredAny),
+    }
+    Ok(match Kept::deserialize(d)? {
+        Kept::Pool(pool) => Some(pool),
+        Kept::Gone(_) => None,
+    })
 }
 
 /// A Glicko-2 rating on the Glicko scale.
@@ -124,11 +221,11 @@ pub struct Stats {
 #[serde(rename_all = "camelCase")]
 pub struct Me {
     pub user: UserRef,
-    /// Their General rating.
+    /// Their Wide rating.
     pub rating: RatingInfo,
-    /// Their Limited rating, once they have played a rated game on that ladder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limited: Option<RatingInfo>,
+    /// Their ratings in the other pools they have played rated games in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<PoolRating>,
     pub stats: Stats,
     /// Their bots.
     #[serde(default)]
@@ -503,10 +600,12 @@ pub struct TableInfo {
     /// The host's name: the one who sets the rules and the seats.
     pub host: String,
     pub spec: TableSpec,
-    /// What its rules and players leave to be dealt, and so the ladder its game would count
-    /// on if rated.
-    #[serde(default)]
-    pub pool: GamePool,
+    /// The card pool its rules and players put its game in, which is rated only in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<Pool>,
+    /// In no pool: the expansions that keep it out of Wide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
     pub seats: Vec<TableSeat>,
     /// Those at the table without a seat, who watch its game.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -593,6 +692,9 @@ pub struct MatchRequest {
     /// Accept a rated game. One is rated when everyone in it accepts and is a registered
     /// player or bot.
     pub rated: bool,
+    /// The card pool to be dealt from. Absent: the widest everyone in the game plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool: Option<Pool>,
     /// With `opponents: agents`, the server's agent (`Lobby::house`) or connected bot
     /// (`Lobby::bots`) to play when no other agent is searching; any of them when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -606,6 +708,7 @@ impl Default for MatchRequest {
             players: vec![2],
             opponents: Opponents::Any,
             rated: true,
+            pool: None,
             agent: None,
         }
     }
@@ -1140,9 +1243,9 @@ pub struct GameMeta {
     /// It was to be rated, and was taken out of the rated record.
     #[serde(default, skip_serializing_if = "is_false")]
     pub voided: bool,
-    /// What an Arena game could have been dealt, and so the ladder it counts on when rated.
+    /// The card pool an Arena game is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<GamePool>,
+    pub pool: Option<Pool>,
     pub watchable: bool,
     pub timed: bool,
     /// Per seat: the account playing it, if one is.
@@ -1162,7 +1265,7 @@ pub struct GameMeta {
     /// began, once known (none for a bot or an unrated player).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<Option<f64>>,
-    /// In an Arena game: per seat, the account's rating as it stands on the game's ladder,
+    /// In an Arena game: per seat, the account's rating as it stands in the game's card pool,
     /// once they have played a rated game there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ratings: Vec<Option<RatingInfo>>,
@@ -1723,10 +1826,13 @@ pub struct GameRecord {
     pub series: Option<crate::series::SeriesGame>,
     /// It counts for its players' ratings. A voided game doesn't.
     pub rated: bool,
-    /// What it could have been dealt. Absent from an Arena game's record only until the
-    /// server that first kept it has sorted the older ones.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<GamePool>,
+    /// The card pool it is in: always in one when rated.
+    #[serde(
+        default,
+        deserialize_with = "kept_pool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pool: Option<Pool>,
     /// When it was voided, in milliseconds since the Unix epoch: a rated game taken out of
     /// the record, which changes no rating and counts in no tally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1773,17 +1879,25 @@ pub struct Profile {
     /// For one of the server's agents: its current description as offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
-    /// Their General rating over every rated game they finished on that ladder, oldest
-    /// first.
+    /// Their Wide rating over every rated game they finished in that pool, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rating_history: Vec<RatingChange>,
-    /// Their Limited rating, once they have played a rated game on that ladder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limited: Option<RatingInfo>,
+    /// Their ratings in the other pools they have played rated games in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub limited_history: Vec<RatingChange>,
+    pub pools: Vec<PoolRating>,
     /// Their latest games, newest first.
     pub recent: Vec<PastGame>,
+}
+
+/// A player's rating in a card pool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolRating {
+    pub pool: Pool,
+    pub rating: RatingInfo,
+    /// On their page: what every rated game in it did, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<RatingChange>,
 }
 
 /// What one rated game did to a player's Arena rating.
@@ -1928,9 +2042,9 @@ pub enum Ranked {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaderboardQuery {
-    /// Which leaderboard (default: General).
+    /// Which card pool's leaderboard (default: Wide).
     #[serde(default)]
-    pub ladder: Ladder,
+    pub pool: Pool,
     #[serde(default)]
     pub include_hidden: bool,
     #[serde(default)]
@@ -2088,9 +2202,9 @@ pub struct PastGame {
     pub started: u64,
     pub ended: u64,
     pub rated: bool,
-    /// What an Arena game could have been dealt, and so the ladder it counts on when rated.
+    /// The card pool an Arena game is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<GamePool>,
+    pub pool: Option<Pool>,
     /// When it was taken out of the rated record (`GameRecord::voided`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voided: Option<u64>,

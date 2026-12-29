@@ -19,7 +19,7 @@ use dominion_protocol::api::{Progress, Replay, ReplayTurn, SeatProgress, UndoReq
 use dominion_protocol::events::History;
 use dominion_protocol::lobby::{
     AgentAttempt, AgentRun, AgentSetup, Clock, ClockInfo, ClockStatus, ClockView, FeaturedPool,
-    GameMeta, GamePool, Ladder, MyGame, RatingInfo, SeatAgent, Source, UndoRule, UserRef,
+    GameMeta, MyGame, Pool, RatingInfo, SeatAgent, Source, UndoRule, UserRef,
 };
 use dominion_protocol::view::GameInfo;
 use rand::Rng;
@@ -123,9 +123,12 @@ pub struct Meta {
     /// When it was taken out of the rated record (milliseconds since the Unix epoch): it
     /// was rated, and no longer is.
     pub voided: Option<u64>,
-    /// What it could have been dealt, and so the ladder it counts on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pool: Option<GamePool>,
+    /// The card pool it is in, and is rated in if it is.
+    #[serde(
+        deserialize_with = "dominion_protocol::lobby::kept_pool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pool: Option<Pool>,
     pub watchable: bool,
     /// The deciding seat forfeits when it is away or takes too long ([`Timing`]).
     pub timed: bool,
@@ -934,7 +937,7 @@ impl Index {
 
 type OnEnd = Box<dyn Fn(Ended) + Send + Sync>;
 type Users = Box<dyn Fn(&[Option<String>]) -> Vec<Option<UserRef>> + Send + Sync>;
-type Ratings = Box<dyn Fn(&[Option<String>], Ladder) -> Vec<Option<RatingInfo>> + Send + Sync>;
+type Ratings = Box<dyn Fn(&[Option<String>], Pool) -> Vec<Option<RatingInfo>> + Send + Sync>;
 type Announce = Box<dyn Fn(&str, &str) + Send + Sync>;
 type CompleteAgents = Box<dyn Fn(Vec<&mut SeatAgent>) + Send + Sync>;
 
@@ -960,7 +963,7 @@ pub struct Hub {
     on_end: OnceLock<OnEnd>,
     /// Account ids to players, called with no lock held.
     users: OnceLock<Users>,
-    /// Account ids to their ratings on a ladder, called with no lock held.
+    /// Account ids to their ratings in a card pool, called with no lock held.
     ratings: OnceLock<Ratings>,
     /// Says a line in a game's chat (its id, the line), called with no lock held.
     announce: OnceLock<Announce>,
@@ -1636,13 +1639,13 @@ impl Hub {
     }
 
     /// `on_end` is called whenever a game ends, `users` to name the accounts playing a
-    /// game's seats, `ratings` for their ratings on its ladder and `announce` to say a line in a
+    /// game's seats, `ratings` for their ratings in its pool and `announce` to say a line in a
     /// game's chat. None may be set twice.
     pub fn set_hooks(
         &self,
         on_end: impl Fn(Ended) + Send + Sync + 'static,
         users: impl Fn(&[Option<String>]) -> Vec<Option<UserRef>> + Send + Sync + 'static,
-        ratings: impl Fn(&[Option<String>], Ladder) -> Vec<Option<RatingInfo>> + Send + Sync + 'static,
+        ratings: impl Fn(&[Option<String>], Pool) -> Vec<Option<RatingInfo>> + Send + Sync + 'static,
         announce: impl Fn(&str, &str) + Send + Sync + 'static,
     ) {
         let _ = self.on_end.set(Box::new(on_end));
@@ -1668,9 +1671,10 @@ impl Hub {
     }
 
     fn ratings(&self, owners: &[Option<String>], meta: &GameMeta) -> Vec<Option<RatingInfo>> {
-        let ladder = meta.pool.as_ref().map(|p| p.ladder).unwrap_or_default();
         match self.ratings.get() {
-            Some(ratings) if owners.iter().any(Option::is_some) => ratings(owners, ladder),
+            Some(ratings) if owners.iter().any(Option::is_some) => {
+                ratings(owners, meta.pool.unwrap_or_default())
+            }
             _ => vec![],
         }
     }
@@ -2457,7 +2461,7 @@ impl Hub {
             series: meta.series.clone(),
             rated: meta.rated,
             voided: meta.voided.is_some(),
-            pool: meta.pool.clone(),
+            pool: meta.pool,
             watchable: meta.watchable && table.watchable(),
             timed: meta.timed,
             users: vec![],

@@ -13,9 +13,8 @@ use crate::rating::{OnlineRatingCard, OnlineRatingSelect, RecordedLevelCard};
 use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
-    Beyond, HouseModel, Ladder, Leader, Leaderboard, LeaderboardVisibility, Matchup,
-    OfficialPlayer, OfficialSkill, PlayedBy, Profile, Ranked, RatingInfo, RecordedLevels, Sitter,
-    UserKind,
+    Beyond, HouseModel, Leader, Leaderboard, LeaderboardVisibility, Matchup, OfficialPlayer,
+    OfficialSkill, PlayedBy, Pool, Profile, Ranked, RatingInfo, RecordedLevels, Sitter, UserKind,
 };
 use dominion_protocol::series::Contestant;
 
@@ -43,24 +42,11 @@ const RANKED: [(Option<Ranked>, &str, &str); 5] = [
     ),
 ];
 
-/// The Arena's ladders.
-const LADDERS: [(Ladder, &str, &str); 2] = [
-    (
-        Ladder::General,
-        "All expansions",
-        "Games dealt from every expansion, or all but three at most",
-    ),
-    (
-        Ladder::Limited,
-        "Limited cards",
-        "Games dealt from fewer expansions, such as the Base set alone",
-    ),
-];
-
-/// The Leaderboard tab's boards.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Board {
-    Arena,
+/// The Leaderboard tab's boards, each at an address of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Board {
+    /// Arena's players, by the card pool of the games that rated them.
+    Pool(Pool),
     Series,
     Online,
 }
@@ -68,18 +54,68 @@ enum Board {
 impl Board {
     fn label(self) -> &'static str {
         match self {
-            Board::Arena => "Arena",
+            Board::Pool(_) => "Arena",
             Board::Series => "Coach’s Pick",
             Board::Online => "dominion.games",
+        }
+    }
+
+    pub fn route(self) -> Route {
+        match self {
+            Board::Pool(Pool::Wide) => Route::Leaderboard {},
+            Board::Pool(pool) => Route::PoolLeaderboard { pool },
+            Board::Series => Route::SeriesLeaderboard {},
+            Board::Online => Route::OnlineLeaderboard {},
         }
     }
 }
 
 #[component]
-pub fn LeaderboardTab() -> Element {
+pub fn LeaderboardTab(board: Board) -> Element {
+    let nav = use_navigator();
+    // dominion.games' board is offered when this server keeps an official account.
+    let official = use_resource(|| async { api::online_accounts().await });
+    let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
+    let mut boards = vec![Board::Pool(Pool::Wide), Board::Series];
+    if official || board == Board::Online {
+        boards.push(Board::Online);
+    }
+    let on = (boards.iter())
+        .position(|b| b.label() == board.label())
+        .unwrap_or(0);
+    let tabs = boards
+        .iter()
+        .map(|b| b.label().to_string())
+        .collect::<Vec<_>>();
+    rsx! {
+        LobbyFrame { tab: Tab::Leaderboard,
+            div { class: "lb-board-page",
+                Fieldset {
+                    class: "lb-board",
+                    after_title: rsx! {
+                        super::history::PaneTabs {
+                            tabs,
+                            on,
+                            onpick: move |i: usize| { nav.push(boards[i].route()); },
+                        }
+                    },
+                    match board {
+                        Board::Pool(pool) => rsx! { ArenaBoard { key: "{pool}", pool } },
+                        Board::Series => rsx! { SeriesBoard {} },
+                        Board::Online => rsx! { super::online_board::OnlineBoard {} },
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The rated players of a card pool.
+#[component]
+fn ArenaBoard(pool: Pool) -> Element {
     const PAGE: usize = 50;
+    let nav = use_navigator();
     let mut only = use_signal(|| None::<Ranked>);
-    let mut ladder = use_signal(Ladder::default);
     let account = use_account();
     let admin = move || account.me.read().as_ref().is_some_and(|me| me.admin);
     let mut edit = use_signal(|| false);
@@ -90,11 +126,11 @@ pub fn LeaderboardTab() -> Element {
     let mut error = use_signal(String::new);
     let mut board = use_resource(move || {
         let include = show_hidden() || (edit() && admin());
-        let (ladder, only, offset) = (ladder(), only(), offset());
+        let (only, offset) = (only(), offset());
         async move {
-            let board = api::leaderboard(ladder, only, include, offset, PAGE + 1).await;
+            let board = api::leaderboard(pool, only, include, offset, PAGE + 1).await;
             if let Ok(board) = &board
-                && ladder == Ladder::General
+                && pool == Pool::Wide
                 && only.is_none()
                 && !include
                 && offset == 0
@@ -104,7 +140,7 @@ pub fn LeaderboardTab() -> Element {
             board
         }
     });
-    let last = use_hook(store::opening_board);
+    let last = use_hook(|| (pool == Pool::Wide).then(store::opening_board).flatten());
     let change = move |request: LeaderboardVisibility| {
         if saving() {
             return;
@@ -119,118 +155,82 @@ pub fn LeaderboardTab() -> Element {
             saving.set(false);
         });
     };
-    // dominion.games' board is offered when this server keeps an official account.
-    let official = use_resource(|| async { api::online_accounts().await });
-    let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
-    let mut pick = use_signal(|| Board::Arena);
-    let boards: Vec<Board> = [Board::Arena, Board::Series, Board::Online]
-        .into_iter()
-        .filter(|b| *b != Board::Online || official)
-        .collect();
-    let on = boards.iter().position(|b| *b == pick()).unwrap_or(0);
-    let tabs = boards
-        .iter()
-        .map(|b| b.label().to_string())
-        .collect::<Vec<_>>();
     rsx! {
-        LobbyFrame { tab: Tab::Leaderboard,
-            div { class: "lb-board-page",
-                Fieldset {
-                    class: "lb-board",
-                    after_title: rsx! {
-                        super::history::PaneTabs {
-                            tabs,
-                            on,
-                            onpick: {
-                                let boards = boards.clone();
-                                move |i: usize| pick.set(boards[i])
-                            },
-                        }
-                    },
-                    if boards[on] == Board::Online {
-                        super::online_board::OnlineBoard {}
-                    } else if boards[on] == Board::Series {
-                        SeriesBoard {}
-                    } else {
-                        div { class: "lb-history-filters lb-board-filters",
-                            div { class: "lb-multibutton", role: "group", "aria-label": "Cards played with",
-                                for (l, label, title) in LADDERS {
-                                    Oval {
-                                        key: "{label}",
-                                        active: ladder() == l,
-                                        title,
-                                        "data-ladder": "{label}",
-                                        onclick: move |_| { offset.set(0); ladder.set(l); },
-                                        "{label}"
-                                    }
-                                }
-                            }
-                            div { class: "lb-multibutton", role: "group", "aria-label": "Players ranked",
-                                for (r, label, title) in RANKED {
-                                    Oval {
-                                        key: "{label}",
-                                        active: only() == r,
-                                        title,
-                                        "data-ranked": "{label}",
-                                        onclick: move |_| { offset.set(0); only.set(r); },
-                                        "{label}"
-                                    }
-                                }
-                            }
-                            if !managing {
-                                Oval {
-                                    active: show_hidden(),
-                                    onclick: move |_| { offset.set(0); show_hidden.toggle(); },
-                                    "Show hidden"
-                                }
-                            }
-                            if admin() {
-                                Oval {
-                                    active: managing,
-                                    onclick: move |_| { offset.set(0); error.set(String::new()); edit.toggle(); },
-                                    "Manage visibility"
-                                }
-                            }
-                        }
-                        if managing {
-                            p { class: "lb-note", "Choose which accounts everyone sees by default. Changes save immediately. Ratings and games stay intact." }
-                        }
-                        if !error().is_empty() {
-                            p { class: "lb-error", role: "alert", "{error}" }
-                        }
-                        match (*board.read()).as_ref().map_or(last.as_ref().map(Ok), |b| Some(b.as_ref())) {
-                            None => rsx! {},
-                            Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
-                            Some(Ok(Leaderboard { players })) => rsx! {
-                                if managing {
-                                    div { class: "lb-list lb-board-list",
-                                        if players.is_empty() {
-                                            p { class: "lb-note", "No rated players in this group." }
-                                        }
-                                        for p in players.iter().take(PAGE) {
-                                            VisibilityRow { key: "{p.user.name}", leader: p.clone(), saving: saving(), onchange: change }
-                                        }
-                                    }
-                                } else {
-                                    Standings {
-                                        players: players.iter().take(PAGE).cloned().collect(),
-                                        ladder: ladder(),
-                                        filtered: only().is_some(),
-                                    }
-                                }
-                                if offset() > 0 || players.len() > PAGE {
-                                    div { class: "lb-history-filters lb-board-filters",
-                                        button { class: "lb-button lb-stone", disabled: offset() == 0,
-                                            onclick: move |_| offset.set(offset().saturating_sub(PAGE as u32)), "Previous" }
-                                        button { class: "lb-button lb-stone", disabled: players.len() <= PAGE,
-                                            onclick: move |_| offset.set(offset() + PAGE as u32), "Next" }
-                                    }
-                                }
-                            },
-                        }
+        div { class: "lb-history-filters lb-board-filters",
+            div { class: "lb-multibutton", role: "group", "aria-label": "Card pool",
+                for p in Pool::ALL {
+                    Oval {
+                        key: "{p}",
+                        active: pool == p,
+                        title: p.about(),
+                        "data-pool": "{p}",
+                        onclick: move |_| { nav.push(Board::Pool(p).route()); },
+                        {p.name()}
                     }
                 }
             }
+            div { class: "lb-multibutton", role: "group", "aria-label": "Players ranked",
+                for (r, label, title) in RANKED {
+                    Oval {
+                        key: "{label}",
+                        active: only() == r,
+                        title,
+                        "data-ranked": "{label}",
+                        onclick: move |_| { offset.set(0); only.set(r); },
+                        "{label}"
+                    }
+                }
+            }
+            if !managing {
+                Oval {
+                    active: show_hidden(),
+                    onclick: move |_| { offset.set(0); show_hidden.toggle(); },
+                    "Show hidden"
+                }
+            }
+            if admin() {
+                Oval {
+                    active: managing,
+                    onclick: move |_| { offset.set(0); error.set(String::new()); edit.toggle(); },
+                    "Manage visibility"
+                }
+            }
+        }
+        if managing {
+            p { class: "lb-note", "Choose which accounts everyone sees by default. Changes save immediately. Ratings and games stay intact." }
+        }
+        if !error().is_empty() {
+            p { class: "lb-error", role: "alert", "{error}" }
+        }
+        match (*board.read()).as_ref().map_or(last.as_ref().map(Ok), |b| Some(b.as_ref())) {
+            None => rsx! {},
+            Some(Err(e)) => rsx! { p { class: "lb-error", "{e.message}" } },
+            Some(Ok(Leaderboard { players })) => rsx! {
+                if managing {
+                    div { class: "lb-list lb-board-list",
+                        if players.is_empty() {
+                            p { class: "lb-note", "No rated players in this group." }
+                        }
+                        for p in players.iter().take(PAGE) {
+                            VisibilityRow { key: "{p.user.name}", leader: p.clone(), saving: saving(), onchange: change }
+                        }
+                    }
+                } else {
+                    Standings {
+                        players: players.iter().take(PAGE).cloned().collect(),
+                        pool,
+                        filtered: only().is_some(),
+                    }
+                }
+                if offset() > 0 || players.len() > PAGE {
+                    div { class: "lb-history-filters lb-board-filters",
+                        button { class: "lb-button lb-stone", disabled: offset() == 0,
+                            onclick: move |_| offset.set(offset().saturating_sub(PAGE as u32)), "Previous" }
+                        button { class: "lb-button lb-stone", disabled: players.len() <= PAGE,
+                            onclick: move |_| offset.set(offset() + PAGE as u32), "Next" }
+                    }
+                }
+            },
         }
     }
 }
@@ -265,7 +265,7 @@ fn VisibilityRow(
 
 /// The rated players' lines under their heading, and how to read them.
 #[component]
-fn Standings(players: Vec<Leader>, ladder: Ladder, filtered: bool) -> Element {
+fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
     let official = players.iter().any(|p| p.rating.official.is_some());
     let line = if official {
         "lb-board-line lb-board-official"
@@ -288,8 +288,8 @@ fn Standings(players: Vec<Leader>, ladder: Ladder, filtered: bool) -> Element {
         div { class: "lb-list lb-board-list",
             if players.is_empty() && filtered {
                 p { class: "lb-note", "No rated players to show in this group." }
-            } else if players.is_empty() && ladder == Ladder::Limited {
-                p { class: "lb-note", "No rated games with limited cards yet." }
+            } else if players.is_empty() && pool != Pool::Wide {
+                p { class: "lb-note", "No rated games in this card pool yet. Pick it under Automatch or at your table to play one." }
             } else if players.is_empty() {
                 p { class: "lb-note", "No rated players to show. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
             }
@@ -299,10 +299,8 @@ fn Standings(players: Vec<Leader>, ladder: Ladder, filtered: bool) -> Element {
         }
         p { class: "lb-board-foot",
             if filtered { "Ranked among the players shown. " }
-            match ladder {
-                Ladder::General => "Rated games dealt from every expansion, or all but three at most; the rest count under Limited cards. ",
-                Ladder::Limited => "Rated games dealt without four or more expansions, or on a kingdom from three sets or fewer. They change no rating under All expansions. ",
-            }
+            strong { "{pool.name()}: " }
+            "{pool.about()}. Each card pool has ratings of its own, and a game counts in the smallest one with all its cards. "
             "Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Faded players are provisional (deviation over 150)."
         }
     }
@@ -558,14 +556,17 @@ fn ProfileCard(profile: Profile) -> Element {
         agent,
         about,
         rating_history,
-        limited,
-        limited_history,
+        pools,
         ..
     } = profile;
-    let general = rating.games > 0;
-    let unrated = !general && limited.is_none();
+    let wide = rating.games > 0;
+    let unrated = !wide && pools.is_empty();
+    let main_pool = (pools.first()).map_or(Pool::Wide, |r| if wide { Pool::Wide } else { r.pool });
     let record = format!("{} won of {} Arena games", stats.wins, stats.games);
-    let limited_stats = (!general).then(|| stats.clone());
+    // The tally of every game goes with the first rating shown.
+    let pools: Vec<_> = (pools.into_iter().enumerate())
+        .map(|(i, r)| (r, (!wide && i == 0).then(|| stats.clone())))
+        .collect();
     let what = match (user.kind, &user.owner, &agent) {
         (_, _, Some(a)) => agent_title(a),
         (UserKind::Registered, _, _) => "Registered player".to_string(),
@@ -609,17 +610,23 @@ fn ProfileCard(profile: Profile) -> Element {
                         span { class: "lb-profile-sub", "{games(official_games)} on dominion.games" }
                     }
                 }
-                Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
+                Link { class: "lb-note-link", to: Board::Pool(main_pool).route(), "Leaderboard" }
             }
-            if general {
-                crate::rating::ArenaRating { rating, history: rating_history, stats: Some(stats) }
-            }
-            if let Some(rating) = limited {
+            if wide {
                 crate::rating::ArenaRating {
-                    title: "Limited cards rating",
                     rating,
-                    history: limited_history,
-                    stats: limited_stats,
+                    history: rating_history,
+                    stats: Some(stats),
+                    pool: Pool::Wide,
+                }
+            }
+            for (r, stats) in pools {
+                crate::rating::ArenaRating {
+                    key: "{r.pool}",
+                    pool: r.pool,
+                    rating: r.rating,
+                    history: r.history,
+                    stats,
                 }
             }
             if unrated {

@@ -2,9 +2,11 @@
 
 use crate::api;
 use crate::cards::CardDb;
+use crate::lobby::Board;
 use crate::platform;
 use dioxus::prelude::*;
 use dominion_protocol::api::WebSettings;
+use dominion_protocol::lobby::Pool;
 use std::rc::Rc;
 
 const TOKENS_CSS: &str = include_str!("../assets/tokens.css");
@@ -27,6 +29,12 @@ pub enum Route {
     Cardlists {},
     #[route("/leaderboard")]
     Leaderboard {},
+    #[route("/leaderboard/pool/:pool")]
+    PoolLeaderboard { pool: Pool },
+    #[route("/leaderboard/coachs-pick")]
+    SeriesLeaderboard {},
+    #[route("/leaderboard/dominion.games")]
+    OnlineLeaderboard {},
     #[route("/stats?:player&:vs&:vs_model")]
     Stats { player: Option<String>, vs: Option<String>, vs_model: Option<String> },
     #[route("/round-robins")]
@@ -184,7 +192,22 @@ fn Cardlists() -> Element {
 
 #[component]
 fn Leaderboard() -> Element {
-    rsx! { crate::lobby::LeaderboardTab {} }
+    rsx! { crate::lobby::LeaderboardTab { board: Board::Pool(Pool::Wide) } }
+}
+
+#[component]
+fn PoolLeaderboard(pool: Pool) -> Element {
+    rsx! { crate::lobby::LeaderboardTab { board: Board::Pool(pool) } }
+}
+
+#[component]
+fn SeriesLeaderboard() -> Element {
+    rsx! { crate::lobby::LeaderboardTab { board: Board::Series } }
+}
+
+#[component]
+fn OnlineLeaderboard() -> Element {
+    rsx! { crate::lobby::LeaderboardTab { board: Board::Online } }
 }
 
 #[component]

@@ -292,7 +292,8 @@ fn rating_key(line: &Line) -> Option<(i64, usize, i32)> {
     for r in line
         .seats
         .iter()
-        .filter_map(|s| s.user.as_ref().and_then(|u| u.rating.or(u.limited)))
+        .filter_map(|s| s.user.as_ref().and_then(|u| u.main_rating()))
+        .map(|(_, r)| r)
     {
         sum += i64::from(r);
         count += 1;

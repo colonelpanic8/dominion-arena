@@ -1,18 +1,18 @@
-//! Which ladder (leaderboard) a game counts on, decided from the cards it could have been dealt
-//! when it is made and kept with it: General when they cover all but a few expansions,
-//! else Limited.
+//! Which card pool a game is in, and so the leaderboard it counts on: the smallest that has
+//! every card it could be dealt, if its players play enough of that pool.
 
-use dominion_engine::{Card, KINGDOM_PILES, Set};
-use dominion_protocol::lobby::{GamePool, Ladder};
+use super::db::Standing;
+use crate::hub;
+use dominion_engine::{Card, Set};
+use dominion_protocol::lobby::{Pool, TableSpec};
 use std::collections::{BTreeSet, HashMap};
 
-/// The most expansions a game on the General ladder may leave out.
-pub(super) const MAY_MISS: usize = 3;
-/// A kingdom of no more sets than this is Limited however it came about: ten piles dealt
-/// from every set practically never are.
-const NARROW: usize = 3;
-/// How many games show what an account without a kept pool was dealt from.
-const TELLING: usize = 10;
+/// An account's standings by pool (its slug).
+pub(super) type Standings = HashMap<String, Standing>;
+
+pub(super) fn standing(standings: &Standings, pool: Pool) -> Standing {
+    standings.get(pool.slug()).copied().unwrap_or_default()
+}
 
 /// Promos are no expansion, and Arcana isn't out yet.
 fn counted(set: Set) -> bool {
@@ -26,79 +26,113 @@ fn piles(set: Set) -> impl Iterator<Item = Card> {
     })
 }
 
-fn sets_of(kingdom: &[Card]) -> BTreeSet<Set> {
-    kingdom.iter().map(|c| c.set()).collect()
-}
-
-fn narrow(kingdom: &[Card]) -> bool {
-    !kingdom.is_empty() && sets_of(kingdom).len() <= NARROW
-}
-
-/// The pool of a game with `kingdom`, `named` of whose piles were asked for, the rest dealt
-/// from `sets` (empty: every set) but `out`, which its players don't play or have banned.
-/// An expansion is in it when three quarters of its Kingdom piles are.
-pub(super) fn of(sets: &[Set], out: &BTreeSet<String>, named: usize, kingdom: &[Card]) -> GamePool {
-    let dealt = |set: Set| sets.is_empty() || named >= KINGDOM_PILES || sets.contains(&set);
-    let plays = |set: Set| {
-        let (mut all, mut left) = (0, 0);
-        for c in piles(set) {
-            all += 1;
-            left += usize::from(!out.contains(c.name()));
-        }
-        4 * left >= 3 * all
-    };
-    let missing: Vec<Set> = (Set::ALL.iter().copied())
-        .filter(|&s| counted(s) && !(dealt(s) && plays(s)))
-        .collect();
-    let limited = missing.len() > MAY_MISS || narrow(kingdom);
-    GamePool {
-        ladder: if limited {
-            Ladder::Limited
-        } else {
-            Ladder::General
-        },
-        missing: missing.iter().map(|s| s.name().to_string()).collect(),
+fn sets_of(pool: Pool) -> BTreeSet<Set> {
+    match pool.sets() {
+        [] => Set::ALL.iter().copied().collect(),
+        sets => sets.iter().map(|s| hub::set(s).expect("a set")).collect(),
     }
 }
 
-/// The ladders of games that kept no pool, each given as its kingdom and the accounts that
-/// played it. Their kingdoms are all there is to tell by: a narrow one is Limited, and so
-/// are an account's others when enough of them together never left a limited pool.
-pub(super) fn of_past(games: &[(Vec<Card>, &[String])]) -> Vec<Ladder> {
-    let mut seen: HashMap<&str, (usize, BTreeSet<Set>)> = HashMap::new();
-    for (kingdom, users) in games.iter().filter(|(k, _)| !narrow(k)) {
-        for user in *users {
-            let (n, sets) = seen.entry(user).or_default();
-            *n += 1;
-            sets.extend(sets_of(kingdom).into_iter().filter(|&s| counted(s)));
-        }
+/// Whether three quarters of `set`'s Kingdom piles are left without `out`.
+fn plays(set: Set, out: &BTreeSet<String>) -> bool {
+    let (mut all, mut left) = (0, 0);
+    for c in piles(set) {
+        all += 1;
+        left += usize::from(!out.contains(c.name()));
     }
-    let expansions = Set::ALL.iter().filter(|&&s| counted(s)).count();
-    let limited = |user: &String| {
-        (seen.get(user.as_str()))
-            .is_some_and(|(n, sets)| *n >= TELLING && sets.len() + MAY_MISS < expansions)
-    };
-    (games.iter())
-        .map(
-            |(kingdom, users)| match narrow(kingdom) || users.iter().any(limited) {
-                true => Ladder::Limited,
-                false => Ladder::General,
-            },
-        )
+    4 * left >= 3 * all
+}
+
+/// The expansions of `pool` that a deal from `sets` (empty: every one) without `out`
+/// leaves out.
+pub(super) fn missing(pool: Pool, sets: &[Set], out: &BTreeSet<String>) -> Vec<Set> {
+    (sets_of(pool).into_iter())
+        .filter(|s| counted(*s))
+        .filter(|s| !(sets.is_empty() || sets.contains(s)) || !plays(*s, out))
         .collect()
+}
+
+/// Whether players who are never dealt `out` can be rated in `pool`.
+pub(super) fn open_to(pool: Pool, out: &BTreeSet<String>) -> bool {
+    missing(pool, &[], out).len() <= pool.may_miss()
+}
+
+/// The pool of a game with `cards` for certain and the rest dealt from `sets` (none: there
+/// is no rest; empty: every set) without `out`.
+pub(super) fn of(cards: &[Card], sets: Option<&[Set]>, out: &BTreeSet<String>) -> Option<Pool> {
+    let mut from: BTreeSet<Set> = cards.iter().map(|c| c.set()).collect();
+    if let Some(sets) = sets {
+        from.extend(Set::ALL.iter().filter(|s| {
+            (sets.is_empty() || sets.contains(s))
+                && Card::in_set(**s).any(|c| {
+                    (c.def().kingdom || c.kind().is_landscape())
+                        && !c.def().unimplemented
+                        && !out.contains(c.name())
+                })
+        }));
+    }
+    (Pool::ALL.into_iter().rev()).find(|&pool| {
+        from.is_subset(&sets_of(pool))
+            && missing(pool, sets.unwrap_or_default(), out).len() <= pool.may_miss()
+    })
+}
+
+/// The pool of a game already dealt, by its cards alone.
+pub(super) fn of_dealt(kingdom: &[String], landscapes: &[String]) -> Pool {
+    let names = kingdom.iter().chain(landscapes);
+    let cards: Vec<Card> = names.filter_map(|n| Card::from_name(n)).collect();
+    match cards.is_empty() {
+        true => Pool::Wide,
+        false => of(&cards, None, &BTreeSet::new()).unwrap_or_default(),
+    }
+}
+
+/// The pool of the game a table's rules deal to players who are never dealt `out`, or the
+/// expansions that keep it out of the widest.
+pub(super) fn of_table(spec: &TableSpec, out: &BTreeSet<String>) -> Result<Pool, Vec<String>> {
+    let sets =
+        |names: &[String]| -> Vec<Set> { names.iter().filter_map(|s| hub::set(s).ok()).collect() };
+    let mut cards: Vec<Card> = (spec.kingdom.iter().chain(&spec.landscapes))
+        .filter_map(|n| Card::from_name(n))
+        .collect();
+    if let Some(Ok(featured)) = spec.featured.as_ref().map(hub::featured_pool) {
+        cards.extend(featured.cards);
+    }
+    // One pile of each stands for the set.
+    cards.extend(
+        sets(&spec.from_sets)
+            .into_iter()
+            .flat_map(|s| piles(s).take(1)),
+    );
+    let whole = spec.kingdom.len() >= dominion_engine::KINGDOM_PILES
+        && (spec.slots.as_ref()).is_some_and(|slots| slots.len() <= spec.landscapes.len());
+    let from = sets(&spec.sets);
+    of(&cards, (!whole).then_some(&from), out).ok_or_else(|| {
+        (missing(Pool::Wide, &from, out).iter())
+            .map(|s| s.name().to_string())
+            .collect()
+    })
+}
+
+/// The pools as they are now: games are sorted again when this changes.
+pub(super) fn definition() -> String {
+    let pools = Pool::ALL.map(|p| format!("{p}={}-{}", p.sets().join("+"), p.may_miss()));
+    pools.join(";")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn all_but(n: usize) -> Vec<Set> {
-        let left: Vec<Set> = (Set::ALL.iter().copied())
-            .filter(|&s| counted(s))
-            .take(n)
-            .collect();
-        (Set::ALL.iter().copied())
-            .filter(|s| !left.contains(s))
+    fn expansions() -> Vec<Set> {
+        Set::ALL.iter().copied().filter(|&s| counted(s)).collect()
+    }
+
+    /// What someone who plays only `sets` is never dealt.
+    fn all_but(sets: &[Set]) -> BTreeSet<String> {
+        (Card::ALL.iter())
+            .filter(|c| !sets.contains(&c.set()))
+            .map(|c| c.name().to_string())
             .collect()
     }
 
@@ -106,86 +140,55 @@ mod tests {
         names.iter().map(|n| Card::from_name(n).unwrap()).collect()
     }
 
-    /// Ten piles, each of another set.
-    fn wide() -> Vec<Card> {
-        (Set::ALL.iter().filter(|&&s| counted(s)).take(10))
-            .map(|&s| piles(s).next().unwrap())
-            .collect()
+    fn six() -> Vec<Set> {
+        sets_of(Pool::BasePlusFive).into_iter().collect()
     }
 
     #[test]
-    fn a_general_game_leaves_out_at_most_three_expansions() {
-        let ladder = |sets: &[Set]| of(sets, &BTreeSet::new(), 0, &wide()).ladder;
-        assert_eq!(ladder(&[]), Ladder::General);
-        assert_eq!(ladder(&all_but(3)), Ladder::General);
-        assert_eq!(ladder(&all_but(4)), Ladder::Limited);
-        assert_eq!(ladder(&[Set::Base]), Ladder::Limited);
-        let no_previews: Vec<Set> = all_but(3).into_iter().filter(|&s| counted(s)).collect();
-        assert_eq!(
-            ladder(&no_previews),
-            Ladder::General,
-            "promos and Arcana don't count"
-        );
-    }
-
-    #[test]
-    fn a_card_list_leaves_out_an_expansion_it_has_under_three_quarters_of() {
-        let out = |keep: fn(usize) -> usize| -> BTreeSet<String> {
-            (Set::ALL.iter().filter(|&&s| counted(s)).take(4))
-                .flat_map(|&s| {
-                    let all: Vec<Card> = piles(s).collect();
-                    all[keep(all.len())..].to_vec()
-                })
-                .map(|c| c.name().to_string())
-                .collect()
-        };
-        let enough = of(&[], &out(|n| (3 * n).div_ceil(4)), 0, &wide());
-        assert_eq!((enough.ladder, enough.missing.len()), (Ladder::General, 0));
-        let less = of(&[], &out(|n| (3 * n).div_ceil(4) - 1), 0, &wide());
-        assert_eq!((less.ladder, less.missing.len()), (Ladder::Limited, 4));
-    }
-
-    #[test]
-    fn a_named_kingdom_is_limited_when_narrow_or_when_a_player_is() {
+    fn a_random_deal_is_in_the_smallest_pool_it_covers() {
         let none = BTreeSet::new();
-        assert_eq!(of(&[Set::Base], &none, 10, &wide()).ladder, Ladder::General);
-        let base = cards(&[
-            "Cellar", "Chapel", "Moat", "Village", "Smithy", "Market", "Witch", "Mine", "Militia",
-            "Library",
-        ]);
-        assert_eq!(of(&[], &none, 10, &base).ladder, Ladder::Limited);
-        let out = (Set::ALL.iter().filter(|&&s| s != Set::Base))
-            .flat_map(|&s| piles(s))
-            .map(|c| c.name().to_string())
-            .collect();
-        assert_eq!(of(&[], &out, 10, &wide()).ladder, Ladder::Limited);
+        let deal = |sets: &[Set]| of(&[], Some(sets), &none);
+        assert_eq!(deal(&[]), Some(Pool::Wide));
+        assert_eq!(deal(&expansions()[3..]), Some(Pool::Wide));
+        assert_eq!(deal(&expansions()[4..]), None);
+        assert_eq!(deal(&six()), Some(Pool::BasePlusFive));
+        assert_eq!(deal(&six()[1..]), None);
+        assert_eq!(deal(&[Set::Base]), Some(Pool::Base));
+        assert_eq!(deal(&[Set::Base, Set::Promos]), None);
     }
 
     #[test]
-    fn past_games_are_told_by_their_kingdoms() {
-        let of_sets = |sets: &[Set], n: usize| -> Vec<Card> {
-            (0..10)
-                .map(|i| piles(sets[(i + n) % sets.len()]).nth(n).unwrap())
-                .collect()
-        };
-        let every: Vec<Set> = Set::ALL.iter().copied().filter(|&s| counted(s)).collect();
-        let few = &every[..6];
-        let (small, both, big) = (["s".to_string()], ["s".into(), "b".into()], ["b".into()]);
-        let mut games: Vec<(Vec<Card>, &[String])> = vec![];
-        for n in 0..9 {
-            games.push((of_sets(few, n), &small));
-            games.push((of_sets(&every, n), &big));
-        }
-        games.push((of_sets(&[Set::Base], 0), &big));
-        let ladders = of_past(&games);
-        assert_eq!(ladders.last(), Some(&Ladder::Limited));
-        assert!(
-            ladders[..18].iter().all(|b| *b == Ladder::General),
-            "too few to tell"
+    fn players_lists_decide_the_pool_as_the_sets_do() {
+        let with = |sets: &[Set]| of(&[], Some(&[]), &all_but(sets));
+        assert_eq!(with(&six()), Some(Pool::BasePlusFive));
+        assert_eq!(with(&[Set::Base]), Some(Pool::Base));
+        assert_eq!(with(&[Set::Base, Set::Prosperity]), None);
+        assert!(open_to(Pool::Base, &all_but(&six())));
+        assert!(!open_to(Pool::Wide, &all_but(&six())));
+    }
+
+    #[test]
+    fn a_set_is_played_with_three_quarters_of_its_piles() {
+        let base: Vec<Card> = piles(Set::Base).collect();
+        let without = |n: usize| base[..n].iter().map(|c| c.name().to_string()).collect();
+        let most = base.len() / 4;
+        assert!(open_to(Pool::Base, &without(most)));
+        assert!(!open_to(Pool::Base, &without(most + 1)));
+    }
+
+    #[test]
+    fn chosen_cards_are_in_the_smallest_pool_that_has_them_all() {
+        let none = BTreeSet::new();
+        let of = |names: &[&str]| super::of(&cards(names), None, &none);
+        assert_eq!(of(&["Cellar", "Witch"]), Some(Pool::Base));
+        assert_eq!(of(&["Bank", "City"]), Some(Pool::BasePlusFive));
+        assert_eq!(of(&["Cellar", "Fleet"]), Some(Pool::BasePlusFive));
+        assert_eq!(
+            of(&["Cellar", "Witch", "Way of the Mouse"]),
+            Some(Pool::Wide)
         );
-        games.push((of_sets(few, 9), &both));
-        let ladders = of_past(&games);
-        assert!((0..18).all(|i| (ladders[i] == Ladder::Limited) == (i % 2 == 0)));
-        assert_eq!(ladders.last(), Some(&Ladder::Limited));
+        let base_only = all_but(&[Set::Base]);
+        let wharf = super::of(&cards(&["Cellar", "Wharf"]), None, &base_only);
+        assert_eq!(wharf, None);
     }
 }

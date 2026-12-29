@@ -21,7 +21,7 @@ use dominion_agent::{AgentView, Answer, Answered, WayChoice};
 use dominion_engine::PlayerId;
 use dominion_protocol::api::DealRequest;
 use dominion_protocol::lobby::{
-    AgentCards, ChatKind, LeaderboardVisibility, MatchRequest, MyGame, Opponents, QueueState,
+    AgentCards, ChatKind, LeaderboardVisibility, MatchRequest, MyGame, Opponents, Pool, QueueState,
     SeatKind,
 };
 use dominion_protocol::round_robin::NewRoundRobin;
@@ -197,6 +197,11 @@ pub struct FindMatchParams {
     pub players: Option<Vec<u8>>,
     /// Who you may be paired with: "any" (default), "humans" or "agents".
     pub opponents: Option<Opponents>,
+    /// The card pool to play in, each with ratings of its own: "wide" (every expansion, or
+    /// all but three at most), "base-plus-five" (Base, Intrigue, Seaside, Prosperity,
+    /// Hinterlands and Renaissance) or "base". Default: the widest you and your opponent
+    /// both play.
+    pub pool: Option<Pool>,
     /// Accept a rated game (default true; guests' games are never rated).
     pub rated: Option<bool>,
     /// How long to wait for a game, in milliseconds (default 30000, at most 600000).
@@ -819,7 +824,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `featured` ({preset?, cards?, kingdom?, landscapes?}: a random kingdom deals `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, names of cards or sets, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\" (3 of Arcana's Kingdom cards and 1 of its Projects), `cards` adding to it and counts given overriding it; with it `kingdom` and `landscapes` are cards the kingdom must have, the rest dealt from `sets`), `opening` (every player's starting deck in the order they draw it, instead of shuffled ones), `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings (no undo). Returns the game id and secret tokens only for seats without agents."
+        description = "Create a game. Give `players` and optionally `kingdom`, `landscapes`, `sets`, `seed`, `turn_limit`, `names`, `featured` ({preset?, cards?, kingdom?, landscapes?}: a random kingdom deals `kingdom` (default 3) Kingdom piles and `landscapes` (default 1) landscapes from `cards`, names of cards or sets, first; `preset` names a pool with its own cards and counts, e.g. \"Arcana Preview\" (3 of Arcana's Kingdom cards and 1 of its Projects), `cards` adding to it and counts given overriding it; with it `kingdom` and `landscapes` are cards the kingdom must have, the rest dealt from `sets`), `opening` (every player's starting deck in the order they draw it, instead of shuffled ones), `clock` (a chess clock: {initial, increment} in seconds; a seat whose time runs out forfeits). `agents` assigns a profile name (Classic) or {agent, strategy?, speed?} to each seat (null for a token seat); two agents play each other. Requires a registered account to seat agents. Anyone may watch a game unless `watchable` is false. `briefs` gives each seat's player text to read before the game (null for none): a plan to play, notes from earlier games; a server agent gets it with its first view, a token seat on joining. `debrief` is a question every server agent answers once the game is over, before it leaves; game_report collects the answers. `rated: true` counts a game with a different server agent in every seat for their ratings in the card pool its cards are in (no undo); it is refused if they fit none, such as a deal from two expansions. Returns the game id and secret tokens only for seats without agents."
     )]
     async fn create_game(
         &self,
@@ -1127,6 +1132,7 @@ impl Session {
         let asked = p.players.is_some()
             || p.opponents.is_some()
             || p.rated.is_some()
+            || p.pool.is_some()
             || p.agent.is_some()
             || p.strategy.is_some()
             || p.speed.is_some();
@@ -1140,6 +1146,7 @@ impl Session {
             },
             rated: p.rated.unwrap_or(defaults.rated),
             agent: p.agent,
+            pool: p.pool,
         };
         let searching = (self.arena.queue_status(&ident))
             .is_some_and(|q| q.state == QueueState::Searching && (!asked || q.request == request));
@@ -1612,7 +1619,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Get an Arena leaderboard of rated players, best first. `ladder` is `general` (default; games dealt from every expansion but three at most) or `limited` (fewer), each with its own ratings. Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
+        description = "Get an Arena leaderboard of rated players, best first. Each card pool has ratings of its own; `pool` is `wide` (default; every expansion, or all but three at most), `base-plus-five` (Base, Intrigue, Seaside, Prosperity, Hinterlands and Renaissance) or `base`. Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
     )]
     async fn leaderboard(
         &self,
@@ -2955,7 +2962,7 @@ mod tests {
 
         let board = session
             .leaderboard(Parameters(LeaderboardParams {
-                ladder: Default::default(),
+                pool: Default::default(),
                 include_hidden: false,
                 offset: 0,
                 only: None,

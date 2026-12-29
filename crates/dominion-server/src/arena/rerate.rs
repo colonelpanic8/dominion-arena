@@ -5,10 +5,9 @@ use super::db::{self, Standing};
 use super::{Arena, Error, Result, pool};
 use crate::hub::now_ms;
 use crate::rating::{self, Rating};
-use dominion_engine::Card;
-use dominion_protocol::lobby::{GamePool, GameRecord, Ladder};
+use dominion_protocol::lobby::{GameRecord, Pool};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How to void games.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,8 +23,8 @@ pub struct VoidHow {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Voided {
     pub games: Vec<String>,
-    /// Each rating that changes: whose, on which ladder, then before and after.
-    pub ratings: Vec<(String, Ladder, f64, f64)>,
+    /// Each rating that changes: whose, in which card pool, then before and after.
+    pub ratings: Vec<(String, String, f64, f64)>,
     /// Each account the games counted for: its name, then the games and wins taken off
     /// its tally of every game.
     #[serde(default)]
@@ -45,20 +44,38 @@ pub struct Seating {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rerated {
     pub games: Vec<String>,
-    /// Each rating that changes: whose, on which ladder, then before and after.
-    pub ratings: Vec<(String, Ladder, f64, f64)>,
+    /// Each rating that changes: whose, in which card pool, then before and after.
+    pub ratings: Vec<(String, String, f64, f64)>,
     /// Each account the games now count for that they didn't: its name, then the games
     /// and wins added to its tally of every game.
     pub tallies: Vec<(String, u32, u32)>,
 }
 
-/// Accounts' standings by ladder and account (or account gone, as `gone:name`).
-type Standings = HashMap<(Ladder, String), Standing>;
+/// Accounts' standings by account (or account gone, as `gone:name`), then pool. Pools go by
+/// their slugs here, so that ratings in one no longer there can still be checked.
+type Standings = HashMap<(String, String), Standing>;
 
-const LADDERS: [Ladder; 2] = [Ladder::General, Ladder::Limited];
+/// The pool each record is rated in.
+fn pools_of(played: &[(GameRecord, Vec<String>)]) -> Vec<String> {
+    let pool = |r: &GameRecord| r.pool.unwrap_or_default().to_string();
+    played.iter().map(|(r, _)| pool(r)).collect()
+}
 
-fn ladder_of(record: &GameRecord) -> Ladder {
-    record.pool.as_ref().map(|p| p.ladder).unwrap_or_default()
+/// Each account's id with every pool any of `standings` has a rating in.
+fn everywhere<'a>(
+    accounts: &'a [db::Rated],
+    standings: &[&Standings],
+) -> Vec<(&'a db::Rated, String)> {
+    let mut pools: BTreeSet<&String> = accounts.iter().flat_map(|a| a.standings.keys()).collect();
+    pools.extend(
+        standings
+            .iter()
+            .flat_map(|s| s.keys())
+            .map(|(_, pool)| pool),
+    );
+    (accounts.iter())
+        .flat_map(|a| pools.iter().map(move |p| (a, p.to_string())))
+        .collect()
 }
 
 /// How far a rating kept may be from the one worked out again: the records keep them
@@ -66,7 +83,7 @@ fn ladder_of(record: &GameRecord) -> Ladder {
 const EPSILON: f64 = 1e-6;
 
 impl Arena {
-    /// Copy only the point estimate of the General rating, keeping a fresh agent's
+    /// Copy only the point estimate of the Wide rating, keeping a fresh agent's
     /// uncertainty and tallies.
     pub fn seed_agent_rating(&self, agent: &str, from: &str) -> Result<f64> {
         let source = self.account_id(from)?.0;
@@ -79,24 +96,29 @@ impl Arena {
             };
             let source = get(&source)?;
             let target = get(&target)?;
-            if source.general.games == 0 {
+            let from = source.standing(Pool::Wide);
+            if from.games == 0 {
                 return super::bad("the source has no rated games");
             }
-            if !matches!(target.login, super::Login::House) || target.general.games != 0 {
+            if !matches!(target.login, super::Login::House)
+                || target.standing(Pool::Wide).games != 0
+            {
                 return super::conflict("only a house agent without rated games can be seeded");
             }
-            db::seed_rating(tx, &target.id, source.general.rating.rating)?;
-            Ok(source.general.rating.rating)
+            db::seed_rating(tx, &target.id, from.rating.rating)?;
+            Ok(from.rating.rating)
         })?;
         self.bump();
         Ok(rating)
     }
 
-    /// Gives the records from before games had a pool theirs, and every account the ratings
-    /// that makes. The ratings must be what the records make them, as for a void.
+    /// Sorts the rated games into the card pools there are, if those have changed since they
+    /// last were, and gives every account the ratings that makes. The ratings must be what
+    /// the records make them, as for a void.
     pub(super) fn sort_past_games(&self) -> Result<()> {
         let sorted = self.db.transaction(|tx| {
-            if !db::unpooled(tx)? {
+            let definition = pool::definition();
+            if db::sorted_into(tx)?.as_ref() == Some(&definition) {
                 return Ok(None);
             }
             let mut played = db::arena_records(tx)?;
@@ -106,34 +128,36 @@ impl Arena {
                 .collect();
             let keys = rated_keys(&played, &names)?;
             let at = now_ms();
-            let kept = kept_standings(&mut played, &keys, &accounts, at)?;
-            let kingdoms: Vec<(Vec<Card>, &[String])> = (played.iter())
-                .map(|(r, users)| {
-                    let kingdom = r.kingdom.iter().filter_map(|n| Card::from_name(n));
-                    (kingdom.collect(), users.as_slice())
-                })
+            let mut named = db::named_pools(tx)?;
+            let old: Vec<String> = (played.iter())
+                .map(|(r, _)| named.remove(&r.game_id).unwrap_or_default())
                 .collect();
-            let ladders = pool::of_past(&kingdoms);
-            let mut limited = 0;
-            for ((record, _), ladder) in played.iter_mut().zip(ladders) {
-                if record.pool.is_none() {
-                    record.pool = Some(GamePool {
-                        ladder,
-                        missing: vec![],
-                    });
-                    limited += usize::from(record.rated && ladder == Ladder::Limited);
-                }
+            let kept = kept_standings(&mut played, &keys, &old, &accounts, at)?;
+            let mut counts: BTreeMap<Pool, usize> = BTreeMap::new();
+            for (record, _) in played.iter_mut().filter(|(r, _)| r.rated) {
+                let pool = pool::of_dealt(&record.kingdom, &record.landscapes);
+                record.pool = Some(pool);
+                *counts.entry(pool).or_default() += 1;
             }
-            let after = replay(&mut played, &keys, &accounts, &HashSet::new(), at, false)
+            let new = pools_of(&played);
+            let none = HashSet::new();
+            let after = replay(&mut played, &keys, &new, &accounts, &none, at, false)
                 .map_err(Error::Conflict)?;
             apply_ratings(tx, &accounts, &kept, &after, false)?;
             for (record, _) in &played {
                 db::set_record(tx, record)?;
             }
-            Ok(Some(limited))
+            db::set_sorted_into(tx, &definition)?;
+            Ok(Some(counts))
         })?;
-        if let Some(limited) = sorted {
-            eprintln!("dominion: {limited} past rated games count on the Limited leaderboard");
+        if let Some(counts) = sorted.filter(|c| !c.is_empty()) {
+            let counts: Vec<String> = (counts.iter())
+                .map(|(pool, n)| format!("{n} in {}", pool.name()))
+                .collect();
+            eprintln!(
+                "dominion: past rated games by card pool: {}",
+                counts.join(", ")
+            );
             self.invalidate_stats();
         }
         Ok(())
@@ -191,9 +215,10 @@ impl Arena {
                 });
             }
             let keys = rated_keys(&played, &names)?;
-            let kept = kept_standings(&mut played, &keys, &accounts, at)?;
-            let after =
-                replay(&mut played, &keys, &accounts, &void, at, false).map_err(Error::Conflict)?;
+            let pools = pools_of(&played);
+            let kept = kept_standings(&mut played, &keys, &pools, &accounts, at)?;
+            let after = replay(&mut played, &keys, &pools, &accounts, &void, at, false)
+                .map_err(Error::Conflict)?;
             let ratings = apply_ratings(tx, &accounts, &kept, &after, dry_run)?;
             if !dry_run {
                 for (record, _) in &played {
@@ -244,7 +269,8 @@ impl Arena {
                 .map(|a| (a.id.as_str(), a.name.as_str()))
                 .collect();
             let keys = rated_keys(&played, &names)?;
-            let kept = kept_standings(&mut played, &keys, &accounts, at)?;
+            let pools = pools_of(&played);
+            let kept = kept_standings(&mut played, &keys, &pools, &accounts, at)?;
             let mut tallies: Vec<(String, u32, u32)> = vec![];
             let mut joined: Vec<(String, String, u64)> = vec![];
             let mut left: Vec<(String, String)> = vec![];
@@ -347,9 +373,14 @@ impl Arena {
                 }
                 r.rated = true;
                 r.voided = None;
+                r.pool = r
+                    .pool
+                    .or_else(|| Some(pool::of_dealt(&r.kingdom, &r.landscapes)));
             }
             let keys = rated_keys(&played, &names)?;
-            let after = replay(&mut played, &keys, &accounts, &HashSet::new(), at, false)
+            let pools = pools_of(&played);
+            let none = HashSet::new();
+            let after = replay(&mut played, &keys, &pools, &accounts, &none, at, false)
                 .map_err(Error::Conflict)?;
             let ratings = apply_ratings(tx, &accounts, &kept, &after, dry_run)?;
             if !dry_run {
@@ -402,14 +433,15 @@ fn rated_keys(
 fn kept_standings(
     played: &mut [(GameRecord, Vec<String>)],
     keys: &[Vec<Option<String>>],
+    pools: &[String],
     accounts: &[db::Rated],
     at: u64,
 ) -> Result<Standings> {
-    let kept =
-        replay(played, keys, accounts, &HashSet::new(), at, true).map_err(Error::Conflict)?;
-    for (a, ladder) in accounts.iter().flat_map(|a| LADDERS.map(|l| (a, l))) {
-        let stored = a.standing(ladder);
-        let expected = (kept.get(&(ladder, a.id.clone())).copied()).unwrap_or_default();
+    let none = HashSet::new();
+    let kept = replay(played, keys, pools, accounts, &none, at, true).map_err(Error::Conflict)?;
+    for (a, pool) in everywhere(accounts, &[&kept]) {
+        let stored = a.standings.get(&pool).copied().unwrap_or_default();
+        let expected = (kept.get(&(a.id.clone(), pool)).copied()).unwrap_or_default();
         if !same(stored, expected) {
             return Err(Error::Conflict(format!(
                 "{}'s rating is not what the records make it ({:.2} kept, {:.2} \
@@ -422,27 +454,27 @@ fn kept_standings(
 }
 
 /// Sets each account's standings from `kept` to `after` where they change; with `dry_run`,
-/// only says so. Each such account's name and ladder, then its rating before and after.
+/// only says so. Each such account's name and pool, then its rating before and after.
 fn apply_ratings(
     tx: &rusqlite::Transaction<'_>,
     accounts: &[db::Rated],
     kept: &Standings,
     after: &Standings,
     dry_run: bool,
-) -> Result<Vec<(String, Ladder, f64, f64)>> {
+) -> Result<Vec<(String, String, f64, f64)>> {
     let mut changed = vec![];
-    for (a, ladder) in accounts.iter().flat_map(|a| LADDERS.map(|l| (a, l))) {
-        let key = (ladder, a.id.clone());
+    for (a, pool) in everywhere(accounts, &[kept, after]) {
+        let key = (a.id.clone(), pool);
         let (old, new) = (kept.get(&key), after.get(&key));
         if old == new {
             continue;
         }
         let new = new.copied().unwrap_or_default();
         let old = old.copied().unwrap_or_default();
-        changed.push((a.name.clone(), ladder, old.rating.rating, new.rating.rating));
         if !dry_run {
-            db::set_rating(tx, &a.id, ladder, &new)?;
+            db::set_rating(tx, &a.id, &key.1, &new)?;
         }
+        changed.push((a.name.clone(), key.1, old.rating.rating, new.rating.rating));
     }
     Ok(changed)
 }
@@ -538,13 +570,14 @@ fn seat_keys(
     Ok(keys)
 }
 
-/// Plays the rated records again but `void`'s, each on its ladder, from fresh ratings,
+/// Plays the rated records again but `void`'s, each in its pool of `pools`, from fresh ratings,
 /// giving each its players' ratings before and after and voiding `void`'s at `at`. With `check`,
 /// changes nothing and fails at the first rating a record keeps that isn't the one
 /// worked out.
 fn replay(
     played: &mut [(GameRecord, Vec<String>)],
     keys: &[Vec<Option<String>>],
+    pools: &[String],
     accounts: &[db::Rated],
     void: &HashSet<&str>,
     at: u64,
@@ -554,7 +587,7 @@ fn replay(
     for account in accounts {
         if let Some(rating) = account.seed {
             standings.insert(
-                (Ladder::General, account.id.clone()),
+                (account.id.clone(), Pool::Wide.to_string()),
                 Standing {
                     rating: Rating {
                         rating,
@@ -565,7 +598,7 @@ fn replay(
             );
         }
     }
-    for ((record, _), keys) in played.iter_mut().zip(keys) {
+    for (((record, _), keys), pool) in played.iter_mut().zip(keys).zip(pools) {
         if !record.rated {
             continue;
         }
@@ -577,9 +610,8 @@ fn replay(
             }
             continue;
         }
-        let ladder = ladder_of(record);
-        let keys: Option<Vec<(Ladder, String)>> = (keys.iter())
-            .map(|k| k.clone().map(|k| (ladder, k)))
+        let keys: Option<Vec<(String, String)>> = (keys.iter())
+            .map(|k| k.clone().map(|k| (k, pool.clone())))
             .collect();
         let Some(keys) = keys else {
             return Err(format!(
@@ -665,7 +697,10 @@ mod tests {
                     for u in users {
                         accounts.push(db::user_in(tx, u)?.unwrap());
                     }
-                    let before: Vec<Rating> = accounts.iter().map(|u| u.general.rating).collect();
+                    let before: Vec<Rating> = accounts
+                        .iter()
+                        .map(|u| u.standing(Pool::Wide).rating)
+                        .collect();
                     let ended = (n as u64 + 1) * 86_400_000;
                     let after = rating::after_game(&before, &[1, 2], ended / 1000);
                     let mut record = GameRecord {
@@ -695,7 +730,7 @@ mod tests {
                                 user: users[i],
                                 win: i == 0,
                                 tie: false,
-                                rating: Some((Ladder::General, after[i])),
+                                rating: Some((Pool::Wide, after[i])),
                             },
                         )?;
                     }
@@ -708,8 +743,13 @@ mod tests {
     }
 
     fn standing(arena: &Arena, name: &str) -> (f64, u32, u32) {
+        standing_in(arena, Pool::Wide, name)
+    }
+
+    fn standing_in(arena: &Arena, pool: Pool, name: &str) -> (f64, u32, u32) {
         let u = arena.db.user_by_name(name).unwrap().unwrap();
-        (u.general.rating.rating, u.general.games, u.general.wins)
+        let s = u.standing(pool);
+        (s.rating.rating, s.games, s.wins)
     }
 
     /// An account's tally of every game: games, wins.
@@ -763,7 +803,7 @@ mod tests {
             ..Rating::default()
         };
         let new = arena.db.user_by_name("New").unwrap().unwrap();
-        assert_eq!(new.general.rating, fresh);
+        assert_eq!(new.standing(Pool::Wide).rating, fresh);
         arena.void_ratings(&["g1".into()], VOID).unwrap();
         let seat = Seating {
             game: "g1".into(),
@@ -775,7 +815,7 @@ mod tests {
         arena.void_ratings(&["g1".into()], VOID).unwrap();
         assert_eq!(standing(&arena, "New"), (seed, 0, 0));
         let new = arena.db.user_by_name("New").unwrap().unwrap();
-        assert_eq!(new.general.rating, fresh);
+        assert_eq!(new.standing(Pool::Wide).rating, fresh);
     }
 
     #[test]
@@ -1019,61 +1059,109 @@ mod tests {
     }
 
     #[test]
-    fn past_games_are_sorted_onto_two_ladders_once() {
+    fn past_games_are_sorted_again_when_the_pools_change() {
         const BASE: [&str; 3] = ["Cellar", "Moat", "Village"];
-        const MIXED: [&str; 4] = ["Cellar", "Swindler", "Wharf", "Goons"];
+        const SIX: [&str; 3] = ["Cellar", "Wharf", "Bank"];
+        const MIXED: [&str; 3] = ["Cellar", "Wharf", "Bridge Troll"];
         let arena = arena();
-        let sort = || arena.sort_past_games().unwrap();
-        for (id, kingdom) in [("g1", &BASE[..]), ("g2", &MIXED), ("g3", &MIXED)] {
+        let set_kingdom = |id: &str, kingdom: &[&str]| {
             let mut r = record(&arena, id);
             r.kingdom = kingdom.iter().map(|n| n.to_string()).collect();
             arena.db.transaction(|tx| db::set_record(tx, &r)).unwrap();
-        }
-        sort();
-        let limited = |name: &str| {
-            let u = arena.db.user_by_name(name).unwrap().unwrap();
-            (u.limited.rating.rating, u.limited.games, u.limited.wins)
         };
+        set_kingdom("g1", &BASE);
+        set_kingdom("g2", &SIX);
+        set_kingdom("g3", &MIXED);
+        let of = |pool, name: &str| standing_in(&arena, pool, name);
+        let wide = ["Ada", "Bo", "Cy"].map(|n| of(Pool::Wide, n));
+        arena.sort_past_games().unwrap();
+        assert_eq!(["Ada", "Bo", "Cy"].map(|n| of(Pool::Wide, n)), wide);
+
+        let other_pools = || {
+            (arena.db)
+                .transaction(|tx| db::set_sorted_into(tx, "other pools"))
+                .unwrap();
+            arena.sort_past_games().unwrap();
+        };
+        other_pools();
         let fresh = Rating::default();
-        let g1 = rating::after_game(&[fresh, fresh], &[1, 2], 86_400);
-        let g2 = rating::after_game(&[fresh, fresh], &[1, 2], 2 * 86_400);
-        let g3 = rating::after_game(&[fresh, g2[1]], &[1, 2], 3 * 86_400);
-        assert_eq!(limited("Ada"), (g1[0].rating, 1, 1));
-        assert_eq!(limited("Bo"), (g1[1].rating, 1, 0));
-        assert_eq!(limited("Cy"), (fresh.rating, 0, 0));
-        assert_eq!(standing(&arena, "Ada"), (g3[0].rating, 1, 1));
-        assert_eq!(standing(&arena, "Bo"), (g2[0].rating, 1, 1));
-        assert_eq!(standing(&arena, "Cy"), (g3[1].rating, 2, 0));
-        let board = |ladder| {
+        let game = |day: u64| rating::after_game(&[fresh, fresh], &[1, 2], day * 86_400);
+        let none = (fresh.rating, 0, 0);
+        for (pool, winner, loser, other, day) in [
+            (Pool::Base, "Ada", "Bo", "Cy", 1),
+            (Pool::BasePlusFive, "Bo", "Cy", "Ada", 2),
+            (Pool::Wide, "Ada", "Cy", "Bo", 3),
+        ] {
+            assert_eq!(of(pool, winner), (game(day)[0].rating, 1, 1), "{pool}");
+            assert_eq!(of(pool, loser), (game(day)[1].rating, 1, 0), "{pool}");
+            assert_eq!(of(pool, other), none, "{pool}");
             let q = LeaderboardQuery {
-                ladder,
+                pool,
                 ..Default::default()
             };
             let players = arena.leaderboard(&q).unwrap().players;
-            players.into_iter().map(|p| p.user.name).collect::<Vec<_>>()
-        };
-        assert_eq!(board(Ladder::Limited), ["Ada", "Bo"]);
-        assert_eq!(board(Ladder::General).len(), 3);
+            let names: Vec<_> = players.into_iter().map(|p| p.user.name).collect();
+            assert_eq!(names, [winner, loser], "{pool}");
+        }
         let ada = arena.profile("Ada").unwrap();
-        assert_eq!(
-            (ada.rating_history.len(), ada.limited_history.len()),
-            (1, 1)
-        );
-        assert_eq!(ada.limited.unwrap().rating, g1[0].rating);
+        assert_eq!(ada.rating_history.len(), 1);
+        let [base] = &ada.pools[..] else {
+            panic!("{:?}", ada.pools);
+        };
+        assert_eq!((base.pool, base.history.len()), (Pool::Base, 1));
 
-        // What it said of a game stays, whatever that game's kingdom would say now.
-        let mut r = record(&arena, "g2");
-        r.kingdom = BASE.map(String::from).to_vec();
-        arena.db.transaction(|tx| db::set_record(tx, &r)).unwrap();
-        sort();
-        assert_eq!(standing(&arena, "Bo"), (g2[0].rating, 1, 1));
-
-        // Voiding a Limited game changes no General rating.
+        // Voiding a game changes only its own pool's ratings.
         let voided = arena.void_ratings(&["g1".into()], VOID).unwrap();
-        assert!(voided.ratings.iter().all(|r| r.1 == Ladder::Limited));
-        assert_eq!(limited("Ada"), (fresh.rating, 0, 0));
-        assert_eq!(standing(&arena, "Ada"), (g3[0].rating, 1, 1));
-        assert_eq!(board(Ladder::Limited), Vec::<String>::new());
+        assert!(voided.ratings.iter().all(|r| r.1 == "base"));
+        assert_eq!(of(Pool::Base, "Ada"), none);
+        assert_eq!(of(Pool::Wide, "Ada"), (game(3)[0].rating, 1, 1));
+
+        // A pool left empty keeps no ratings.
+        set_kingdom("g2", &MIXED);
+        other_pools();
+        assert_eq!(of(Pool::BasePlusFive, "Bo"), none);
+        assert_eq!(of(Pool::Wide, "Cy").1, 2);
+    }
+
+    /// The database as it was with a General and a Limited leaderboard.
+    #[test]
+    fn ratings_of_the_limited_leaderboard_are_checked_then_sorted_into_the_pools() {
+        let arena = arena();
+        let ids = ["Ada", "Bo"].map(|n| arena.db.user_by_name(n).unwrap().unwrap().id);
+        let (g1, fresh) = (record(&arena, "g1"), Rating::default());
+        let limited = rating::after_game(&[fresh, fresh], &[1, 2], g1.ended / 1000);
+        arena.void_ratings(&["g1".into()], VOID).unwrap();
+        (arena.db)
+            .transaction(|tx| {
+                db::set_record(tx, &g1)?;
+                tx.execute(
+                    "UPDATE games SET record = json_set(record, \
+                     '$.pool', json('{\"ladder\":\"limited\"}'), \
+                     '$.kingdom', json('[\"Cellar\",\"Bank\"]')) WHERE id = 'g1'",
+                    [],
+                )?;
+                for (i, id) in ids.iter().enumerate() {
+                    let s = Standing {
+                        rating: limited[i],
+                        games: 1,
+                        wins: u32::from(i == 0),
+                        ties: 0,
+                    };
+                    db::set_rating(tx, id, "limited", &s)?;
+                }
+                db::set_sorted_into(tx, "general and limited")
+            })
+            .unwrap();
+        let wide = standing(&arena, "Ada");
+        arena.sort_past_games().unwrap();
+        assert_eq!(record(&arena, "g1").pool, Some(Pool::BasePlusFive));
+        assert_eq!(
+            standing_in(&arena, Pool::BasePlusFive, "Ada"),
+            (limited[0].rating, 1, 1)
+        );
+        assert_eq!(standing(&arena, "Ada"), wide);
+        let ada = arena.db.user_by_name("Ada").unwrap().unwrap();
+        assert!(!ada.standings.contains_key("limited"));
     }
 
     #[test]
@@ -1104,9 +1192,9 @@ mod tests {
             .transaction(|tx| {
                 let kept = Standing {
                     rating: Rating::default(),
-                    ..bo.general
+                    ..bo.standing(Pool::Wide)
                 };
-                db::set_rating(tx, &bo.id, Ladder::General, &kept)
+                db::set_rating(tx, &bo.id, Pool::Wide.slug(), &kept)
             })
             .unwrap();
         assert!(matches!(

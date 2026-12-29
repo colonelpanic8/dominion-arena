@@ -3,12 +3,13 @@
 use dominion_agent::Answer;
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{
-    Arranged, Beyond, ChatKind, Credentials, FeaturedPool, GamePool, History, HistoryQuery, Ladder,
-    Leader, LeaderboardQuery, MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState,
+    Arranged, Beyond, ChatKind, Credentials, FeaturedPool, History, HistoryQuery, Leader,
+    LeaderboardQuery, MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, Pool, QueueState,
     Ranked, SeatEdit, SeatKind, Source, TableSpec, UndoRule, UserKind, Venue,
 };
 use dominion_server::arena::{Arena, Error, Ident, Settings, SkillAnchor};
 use dominion_server::hub::{Hub, Seat, Timing};
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -481,22 +482,51 @@ fn automatch_deals_only_from_the_players_allowed_cards() {
     assert!(config.landscapes.is_empty());
 }
 
+const BASE_PLUS_FIVE: [&str; 6] = [
+    "Base",
+    "Intrigue",
+    "Seaside",
+    "Prosperity",
+    "Hinterlands",
+    "Renaissance",
+];
+
+/// The sets the last game to end was dealt from.
+fn dealt(arena: &Arena) -> HashSet<&'static str> {
+    let record = &finished(arena, None, 1).unwrap().games[0];
+    (record.kingdom.iter().chain(&record.landscapes))
+        .map(|n| dominion_engine::Card::from_name(n).unwrap().set().name())
+        .collect()
+}
+
+fn in_pool(pool: Pool) -> MatchRequest {
+    MatchRequest {
+        pool: Some(pool),
+        ..MatchRequest::default()
+    }
+}
+
 #[test]
-fn a_game_of_few_expansions_moves_only_the_limited_rating() {
+fn a_game_is_dealt_from_the_widest_pool_its_players_share_and_moves_only_ratings_there() {
     let arena = arena();
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
     rated_win(&arena, &ada, &bo);
-    arena.set_allowed_cards(&bo, &["Base".into()]).unwrap();
+    let lists: Vec<String> = BASE_PLUS_FIVE.map(String::from).to_vec();
+    arena.set_allowed_cards(&bo, &lists).unwrap();
     rated_win(&arena, &bo, &ada);
+    assert!(dealt(&arena).iter().all(|s| BASE_PLUS_FIVE.contains(s)));
 
     let [ada_now, bo_now] = [&ada, &bo].map(|who| arena.me(who).unwrap());
     assert!(ada_now.rating.rating > 1500.0 && bo_now.rating.rating < 1500.0);
-    let (ada_limited, bo_limited) = (ada_now.limited.unwrap(), bo_now.limited.unwrap());
-    assert!(ada_limited.rating < 1500.0 && bo_limited.rating > 1500.0);
-    assert_eq!((ada_now.rating.games, ada_limited.games), (1, 1));
-    let names = |ladder| {
+    let ([ada_five], [bo_five]) = (&ada_now.pools[..], &bo_now.pools[..]) else {
+        panic!("{:?} {:?}", ada_now.pools, bo_now.pools);
+    };
+    assert_eq!(ada_five.pool, Pool::BasePlusFive);
+    assert!(ada_five.rating.rating < 1500.0 && bo_five.rating.rating > 1500.0);
+    assert_eq!((ada_now.rating.games, ada_five.rating.games), (1, 1));
+    let names = |pool| {
         let q = LeaderboardQuery {
-            ladder,
+            pool,
             ..LeaderboardQuery::default()
         };
         let board = arena.leaderboard(&q).unwrap();
@@ -504,34 +534,76 @@ fn a_game_of_few_expansions_moves_only_the_limited_rating() {
             .map(|p| p.user.name)
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(Ladder::General), ["Ada", "Bo"]);
-    assert_eq!(names(Ladder::Limited), ["Bo", "Ada"]);
+    assert_eq!(names(Pool::Wide), ["Ada", "Bo"]);
+    assert_eq!(names(Pool::BasePlusFive), ["Bo", "Ada"]);
+    assert!(names(Pool::Base).is_empty());
     let record = &finished(&arena, None, 10).unwrap().games[0];
-    let pool = record.pool.as_ref().unwrap();
-    assert_eq!((pool.ladder, pool.missing.len()), (Ladder::Limited, 15));
+    assert_eq!(record.pool, Some(Pool::BasePlusFive));
     let bo_row = record.players.iter().find(|p| p.name == "Bo").unwrap();
-    assert_eq!(bo_row.rating, Some((1500.0, bo_limited.rating)));
+    assert_eq!(bo_row.rating, Some((1500.0, bo_five.rating.rating)));
 }
 
 #[test]
-fn a_table_says_which_leaderboard_its_game_counts_on() {
+fn a_search_may_ask_for_a_card_pool() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    arena.search(&ada, &in_pool(Pool::Base)).unwrap();
+    let other = arena.search(&bo, &in_pool(Pool::Wide)).unwrap();
+    assert_eq!(other.state, QueueState::Searching);
+    let found = arena.search(&bo, &MatchRequest::default()).unwrap();
+    let game = found.game_id.unwrap();
+    (arena.hub)
+        .resign(&my_seat(&arena, &ada, &game), "resigned")
+        .unwrap();
+    let record = &finished(&arena, None, 1).unwrap().games[0];
+    assert!(record.rated);
+    assert_eq!(record.pool, Some(Pool::Base));
+    assert_eq!(dealt(&arena), HashSet::from(["Base"]));
+
+    arena.set_allowed_cards(&bo, &["Base".into()]).unwrap();
+    assert!(matches!(
+        arena.search(&bo, &in_pool(Pool::Wide)),
+        Err(Error::Conflict(_))
+    ));
+}
+
+#[test]
+fn players_no_pool_fits_play_unrated() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let two = ["Intrigue", "Prosperity"].map(String::from);
+    arena.set_allowed_cards(&bo, &two).unwrap();
+    arena.search(&ada, &MatchRequest::default()).unwrap();
+    let found = arena.search(&bo, &MatchRequest::default()).unwrap();
+    let game = found.game_id.unwrap();
+    (arena.hub)
+        .resign(&my_seat(&arena, &ada, &game), "resigned")
+        .unwrap();
+    let record = &finished(&arena, None, 1).unwrap().games[0];
+    assert_eq!((record.rated, record.pool), (false, None));
+    assert!(arena.me(&ada).unwrap().pools.is_empty());
+}
+
+#[test]
+fn a_table_says_which_card_pool_its_game_is_in() {
     let arena = arena();
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
     let table = arena.new_table(&ada, &NewTable::default()).unwrap();
-    assert_eq!(table.pool, GamePool::default());
-    let spec = |sets: &[&str]| TableSpec {
-        sets: sets.iter().map(|s| s.to_string()).collect(),
-        ..TableSpec::default()
+    assert_eq!((table.pool, table.missing.len()), (Some(Pool::Wide), 0));
+    let set = |sets: &[&str]| {
+        let spec = TableSpec {
+            sets: sets.iter().map(|s| s.to_string()).collect(),
+            ..TableSpec::default()
+        };
+        arena.set_spec(&ada, &table.id, &spec).unwrap()
     };
-    let few = arena
-        .set_spec(&ada, &table.id, &spec(&["Base", "Intrigue"]))
-        .unwrap();
-    assert_eq!(few.pool.ladder, Ladder::Limited);
-    let all = arena.set_spec(&ada, &table.id, &spec(&[])).unwrap();
-    assert_eq!(all.pool.ladder, Ladder::General);
+    assert_eq!(set(&BASE_PLUS_FIVE).pool, Some(Pool::BasePlusFive));
+    let few = set(&["Base", "Intrigue"]);
+    assert_eq!((few.pool, few.missing.len()), (None, 14));
+    assert_eq!(set(&[]).pool, Some(Pool::Wide));
     arena.set_allowed_cards(&bo, &["Base".into()]).unwrap();
     let joined = arena.join_table(&bo, &table.id, None).unwrap();
-    assert_eq!(joined.pool.ladder, Ladder::Limited);
+    assert_eq!(joined.pool, Some(Pool::Base));
 }
 
 #[test]

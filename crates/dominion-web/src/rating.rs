@@ -3,11 +3,11 @@
 //! by a player's page, the Account tab and the table's ratings window. The arithmetic
 //! and the shapes are pure.
 
-use crate::lobby::Oval;
+use crate::lobby::{Board, Oval};
 use dioxus::prelude::*;
 use dominion_protocol::api::{OnlineOutcome, OnlineRating, OnlineRatingType};
 use dominion_protocol::lobby::{
-    Beyond, OfficialSkill, RatingChange, RatingInfo, RecordedLevels, SeatLevel, Stats,
+    Beyond, OfficialSkill, Pool, RatingChange, RatingInfo, RecordedLevels, SeatLevel, Stats,
 };
 use std::f64::consts::PI;
 
@@ -569,14 +569,14 @@ fn Hero(value: String, plus: String, caption: Element, #[props(default)] teal: b
     }
 }
 
-/// A player's Arena rating in full: the number and its range, its curve, what it is made
+/// A player's rating in a card pool in full: the number and its range, its curve, what it is made
 /// of, its course over every rated game, the record and dominion.games' scale.
 #[component]
 pub fn ArenaRating(
+    pool: Pool,
     rating: RatingInfo,
     history: Vec<RatingChange>,
     stats: Option<Stats>,
-    #[props(default = "Arena rating")] title: &'static str,
 ) -> Element {
     let r = rating;
     let (lo, hi) = interval(r.rating, r.deviation);
@@ -594,7 +594,7 @@ pub fn ArenaRating(
     rsx! {
         div { class: "rt rt-card",
             div { class: "rt-head",
-                span { class: "rt-title", "{title}" }
+                Link { class: "rt-title", to: Board::Pool(pool).route(), title: pool.about(), "{pool.name()} rating" }
                 span { class: "rt-pill", "Glicko-2" }
                 if r.deviation > PROVISIONAL { span { class: "rt-pill rt-warn", "provisional" } }
                 span { class: "rt-spacer" }
