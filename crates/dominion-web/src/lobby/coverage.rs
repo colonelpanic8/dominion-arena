@@ -110,7 +110,7 @@ fn CoverageChart(expansions: Vec<Expansion>, players: Vec<PlayerCoverage>) -> El
                 span { "Player" }
                 span { class: "lb-board-num", title: "Kingdom piles they play, of {piles}", "Piles" }
                 span { class: "lb-board-num", title: "Landscapes they play, of {landscapes}", "Lands." }
-                span { class: "lb-board-num", title: "Expansions they play three quarters of or more", "Sets" }
+                span { class: "lb-board-num lb-cover-sets", title: "Expansions they play three quarters of or more", "Sets" }
                 for e in expansions.iter() {
                     span { key: "{e.name}", class: "lb-cover-name", span { "{e.name}" } }
                 }
@@ -139,15 +139,15 @@ fn CoverageLine(player: PlayerCoverage, expansions: Vec<Expansion>) -> Element {
     let sets = (cells.iter())
         .filter(|(e, c)| c.is_enough_of(e.cards))
         .count();
+    let name = user.name.clone();
     rsx! {
-        Link {
-            class: "lb-cover-line lb-board-player",
-            to: Route::User { name: user.name.clone() },
-            "data-player": "{user.name}",
-            Who { user, agent }
+        div { class: "lb-cover-line lb-board-player", "data-player": "{name}",
+            Link { class: "lb-cover-who", to: Route::User { name: name.clone() },
+                Who { user, agent }
+            }
             span { class: "lb-board-num", "{piles}" }
             span { class: "lb-board-num", "{landscapes}" }
-            span { class: "lb-board-num", "{sets}" }
+            span { class: "lb-board-num lb-cover-sets", "{sets}" }
             for (e, plays) in cells {
                 Cell { key: "{e.name}", expansion: e, plays }
             }
