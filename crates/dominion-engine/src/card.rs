@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::LazyLock;
 
 macro_rules! cards {
     ($($(#[$doc:meta])* $name:ident,)*) => {
@@ -305,11 +306,19 @@ impl Card {
 
     /// Possible cards of a mixed or split pile, in card-data order, not stack order.
     pub fn pile_members(self) -> Vec<Card> {
-        Card::ALL
-            .iter()
-            .copied()
-            .filter(|c| c.def().pile == Some(self) || (*c == self && self.kind() == Kind::Card))
-            .collect()
+        static MEMBERS: LazyLock<Vec<Vec<Card>>> = LazyLock::new(|| {
+            let mut members = vec![vec![]; Card::ALL.len()];
+            for &card in Card::ALL {
+                if let Some(pile) = card.def().pile {
+                    members[pile as usize].push(card);
+                }
+                if card.kind() == Kind::Card && card.def().pile != Some(card) {
+                    members[card as usize].push(card);
+                }
+            }
+            members
+        });
+        MEMBERS[self as usize].clone()
     }
 
     /// Looks a card up by name, ignoring case, spaces and punctuation.

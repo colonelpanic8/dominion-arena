@@ -43,6 +43,9 @@ pub struct Mind<C: Ord, I: Eq + std::hash::Hash, Z> {
     /// within the discard pile are unknown.
     #[serde(default)]
     arrived: Vec<Vec<I>>,
+    /// Whether `tighten` would change nothing.
+    #[serde(skip)]
+    tight: bool,
 }
 
 /// Cards a viewer watched leave a held set for one place without seeing which they were.
@@ -203,6 +206,9 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
     }
 
     fn tighten(&mut self) {
+        if std::mem::replace(&mut self.tight, true) {
+            return;
+        }
         for group in &mut self.groups {
             if let Some(ids) = &mut group.ids
                 && let Some(all) = group.family.and_then(|f| self.families[f].ids.as_ref())
@@ -246,6 +252,7 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
         self.arrived.push(set);
     }
     pub fn change(&mut self, card: I, from: C, to: C) {
+        self.tight = false;
         let group = &mut self.groups[self.group_of[card.index()]];
         if let Some(ids) = &mut group.ids {
             remove(ids, from);
@@ -281,6 +288,7 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
     pub fn add_to(&mut self, g: usize, card: I, is: C) {
         self.ensure(card);
         self.group_of[card.index()] = g;
+        self.tight = false;
         let group = &mut self.groups[g];
         group.cards.push(card);
         if let Some(ids) = &mut group.ids {
@@ -310,7 +318,17 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
     fn identify_exact(&mut self, card: I, is: C) {
         self.tighten();
         let g = self.group_of[card.index()];
-        let family = self.groups[g].family;
+        let group = &self.groups[g];
+        let family = group.family;
+        if family.is_none()
+            && group.cards.len() == 1
+            && let Some(ids) = &group.ids
+            && ids.len() == 1
+            && ids.get(&is) == Some(&1)
+        {
+            return;
+        }
+        self.tight = false;
         let removed = if self.groups[g]
             .ids
             .as_ref()
@@ -360,11 +378,11 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
             let known: Vec<_> = self
                 .groups
                 .iter()
+                .filter(|g| g.family.is_some())
                 .filter_map(|g| {
                     let ids = g.ids.as_ref()?;
                     (ids.len() == 1
                         && !g.cards.is_empty()
-                        && g.family.is_some()
                         && ids.keys().next().copied() != self.unknown)
                         .then(|| (g.cards.clone(), *ids.keys().next().unwrap()))
                 })
@@ -406,6 +424,7 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
             if out.is_empty() {
                 continue;
             }
+            self.tight = false;
             let group = &self.groups[g];
             let (ids, extra) = (group.ids.clone(), group.extra);
             let family = match group.family {
@@ -490,6 +509,7 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
             .flat_map(|&g| self.groups[g].cards.iter().copied())
             .collect();
         self.merge(blank.iter().copied());
+        self.tight = false;
         let ids = self.groups[self.group_of[blank[0].index()]]
             .ids
             .as_mut()
@@ -650,6 +670,7 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
         if rest.is_empty() {
             return;
         }
+        self.tight = false;
         let mut families: Vec<usize> = groups
             .iter()
             .filter_map(|&g| self.groups[g].family)
@@ -728,6 +749,7 @@ impl<C: Ord, I: Eq + std::hash::Hash, Z> Default for Mind<C, I, Z> {
             leaving: None,
             arrived: vec![],
             unknown: None,
+            tight: false,
         }
     }
 }
@@ -835,7 +857,24 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
                 whole_zones.push((*zone, *n, ids));
             }
         }
-        let groups = self.groups.iter().filter(|g| !g.cards.is_empty());
+        let mut rest = vec![];
+        for group in self.groups.iter().filter(|g| !g.cards.is_empty()) {
+            // Most cards are ones the viewer can follow.
+            if let ([c], None, Some(ids)) = (&group.cards[..], group.family, &group.ids)
+                && ids.len() == 1
+            {
+                let zone = zone_of(*c);
+                let zones = [(zone, 1)];
+                own(&zones, Some(ids));
+                let z = out.zones.entry(zone).or_default();
+                z.count += 1;
+                let is = visible_as(*c).or(ids.keys().next().copied());
+                is.into_iter().for_each(|is| add(&mut z.known, is, 1));
+            } else {
+                rest.push(group);
+            }
+        }
+        let groups = rest.iter();
         for (group, zones) in groups.map(|g| (g, zones_of(&mut g.cards.iter().copied()))) {
             if group.family.is_none() {
                 own(&zones, group.ids.as_ref());
@@ -848,7 +887,7 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
                 add(&mut z.known, c, k);
             }
         }
-        for group in self.groups.iter().filter(|g| !g.cards.is_empty()) {
+        for group in rest {
             if group.family.is_some_and(|f| whole.contains(&f)) {
                 continue;
             }
@@ -951,10 +990,37 @@ impl<C: Copy + Ord + std::fmt::Debug, I: Instance, Z: Location> Mind<C, I, Z> {
         out
     }
 
+    /// Drops the empty groups and families merging leaves behind, keeping the others in
+    /// order.
+    pub fn compact(&mut self) {
+        let renumber = |kept: &mut dyn Iterator<Item = bool>| -> Vec<usize> {
+            let mut next = 0;
+            kept.map(|kept| {
+                next += kept as usize;
+                next.wrapping_sub(1)
+            })
+            .collect()
+        };
+        let groups = renumber(&mut self.groups.iter().map(|g| !g.cards.is_empty()));
+        let families = renumber(&mut self.families.iter().map(|f| !f.groups.is_empty()));
+        self.groups.retain(|g| !g.cards.is_empty());
+        self.families.retain(|f| !f.groups.is_empty());
+        for g in self.group_of.iter_mut().filter(|g| **g != usize::MAX) {
+            *g = groups[*g];
+        }
+        for group in &mut self.groups {
+            group.family = group.family.map(|f| families[f]);
+        }
+        for family in &mut self.families {
+            family.groups.iter_mut().for_each(|g| *g = groups[*g]);
+        }
+    }
+
     /// Recomputes every known group and family multiset from `is`, preserving which
     /// cards are grouped together. Used after permuting hidden identities for another
     /// viewer so this mind stays consistent with the underlying cards.
     pub fn recount(&mut self, is: &[C]) {
+        self.tight = false;
         for group in &mut self.groups {
             if group.family.is_none() && group.ids.is_some() && !group.cards.is_empty() {
                 let mut counts = Counts::new();
