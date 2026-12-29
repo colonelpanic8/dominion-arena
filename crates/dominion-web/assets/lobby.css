@@ -1238,10 +1238,10 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-board :is(.lb-fieldset-title, .lb-board-filters, .lb-board-foot) { position: sticky; left: 0; }
 
 /* The Cards board: a square for each expansion a bot or agent plays, filled by its share. */
-.lb-cover { min-width: calc(28.5rem + var(--expansions) * 2.95rem); }
+.lb-cover { min-width: calc(24.6rem + var(--expansions) * 2.95rem); }
 .lb-cover-line {
   display: grid;
-  grid-template-columns: minmax(13rem, 1fr) 3.2rem 3.2rem 3.3rem repeat(var(--expansions), 2.6rem);
+  grid-template-columns: minmax(12.4rem, 1fr) 3.2rem 3.2rem 3.3rem repeat(var(--expansions), 2.6rem);
   align-items: center;
   column-gap: .35rem;
   padding: 0 .6rem;
@@ -1267,6 +1267,9 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-cover-share.most { border-color: var(--gold); }
 .lb-cover-share.all { border-color: var(--gold); background: var(--gold); color: var(--panel-2); font-weight: 700; }
 .lb-cover-share.none { color: var(--text-faint); }
+/* Arcana and the promos, which no card pool counts. */
+.lb-cover .aside { --gold: #7fa6c9; --line: color-mix(in srgb, var(--gold) 45%, transparent); }
+.lb-cover-name.aside { color: var(--gold); }
 @media (max-width: 56rem) {
   /* The names stay, unlike the other boards' heads, and the players beside what they play. */
   .lb-cover { min-width: calc(19.3rem + var(--expansions) * 2.95rem); }

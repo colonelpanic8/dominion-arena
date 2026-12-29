@@ -2007,7 +2007,7 @@ pub struct Leaderboard {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardCoverage {
-    /// The expansions the card pools count, in the order they came out.
+    /// The expansions in the order they came out, then Arcana's previews and the promos.
     pub expansions: Vec<Expansion>,
     /// Those that play the most Kingdom piles first.
     pub players: Vec<PlayerCoverage>,
@@ -2017,6 +2017,8 @@ pub struct CardCoverage {
 #[serde(rename_all = "camelCase")]
 pub struct Expansion {
     pub name: String,
+    /// Whether the card pools count it. They don't count Arcana or promos.
+    pub counted: bool,
     /// All it has.
     pub cards: CardCount,
 }

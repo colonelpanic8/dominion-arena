@@ -1206,6 +1206,7 @@ fn a_square_says_how_much_of_an_expansion_is_played() {
     }
     let expansion = |cards| Expansion {
         name: "Renaissance".into(),
+        counted: true,
         cards,
     };
     assert_eq!(

@@ -15,7 +15,7 @@ pub(super) fn standing(standings: &Standings, pool: Pool) -> Standing {
 }
 
 /// Promos are no expansion, and Arcana isn't out yet.
-fn counted(set: Set) -> bool {
+pub(super) fn counted(set: Set) -> bool {
     !matches!(set, Set::Promos | Set::Arcana)
 }
 
@@ -33,8 +33,13 @@ fn sets_of(pool: Pool) -> BTreeSet<Set> {
     }
 }
 
+/// The expansions the pools count, then the other sets that can be dealt.
+pub(super) fn covered() -> impl Iterator<Item = Set> {
+    expansions().chain([Set::Arcana, Set::Promos])
+}
+
 /// The expansions the pools count.
-pub(super) fn expansions() -> impl Iterator<Item = Set> {
+fn expansions() -> impl Iterator<Item = Set> {
     Set::ALL.iter().copied().filter(|&s| counted(s))
 }
 

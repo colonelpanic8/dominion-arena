@@ -162,8 +162,15 @@ fn the_leaderboard_says_how_much_of_each_expansion_a_bot_plays() {
     let names: Vec<_> = (coverage.expansions.iter())
         .map(|e| e.name.as_str())
         .collect();
-    assert_eq!(names.len(), 16);
-    assert!(!names.contains(&"Promos") && !names.contains(&"Arcana"));
+    assert_eq!(names.len(), 18);
+    // Shown last: the card pools don't count them.
+    let uncounted: Vec<_> = (coverage.expansions.iter())
+        .filter(|e| !e.counted)
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(uncounted, ["Arcana", "Promos"]);
+    assert_eq!(names[16..], uncounted);
+    assert!(coverage.expansions.iter().all(|e| e.cards.piles > 0));
     // The people they met aren't there, and a bot without a list plays everything.
     let [bobot, adabot] = &coverage.players[..] else {
         panic!("{:?}", coverage.players);

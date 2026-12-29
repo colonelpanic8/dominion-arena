@@ -543,17 +543,18 @@ impl Arena {
             players.push(PlayerCoverage {
                 user: self.user_ref(u),
                 agent: self.leader_agent(u, &setups)?,
-                plays: pool::expansions().map(|s| pool::count(s, &out)).collect(),
+                plays: pool::covered().map(|s| pool::count(s, &out)).collect(),
             });
         }
         // Stable: ties stay in order of name.
         players.sort_by_key(|p| std::cmp::Reverse(p.piles()));
         let expansion = |s: dominion_engine::Set| Expansion {
             name: s.name().to_string(),
+            counted: pool::counted(s),
             cards: pool::count(s, &BTreeSet::new()),
         };
         Ok(CardCoverage {
-            expansions: pool::expansions().map(expansion).collect(),
+            expansions: pool::covered().map(expansion).collect(),
             players,
         })
     }

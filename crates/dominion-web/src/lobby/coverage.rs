@@ -60,6 +60,11 @@ pub fn cell_title(expansion: &Expansion, plays: CardCount) -> String {
     title
 }
 
+/// The class that sets apart the columns the card pools don't count.
+fn aside(expansion: &Expansion) -> &'static str {
+    if expansion.counted { "" } else { "aside" }
+}
+
 #[component]
 pub fn CoverageBoard() -> Element {
     let mut only = use_signal(|| Ranked::Machines);
@@ -110,9 +115,9 @@ fn CoverageChart(expansions: Vec<Expansion>, players: Vec<PlayerCoverage>) -> El
                 span { "Player" }
                 span { class: "lb-board-num", title: "Kingdom piles they play, of {piles}", "Piles" }
                 span { class: "lb-board-num", title: "Landscapes they play, of {landscapes}", "Lands." }
-                span { class: "lb-board-num lb-cover-sets", title: "Expansions they play three quarters of or more", "Sets" }
+                span { class: "lb-board-num lb-cover-sets", title: "Expansions they play three quarters of or more, Arcana and promos aside", "Sets" }
                 for e in expansions.iter() {
-                    span { key: "{e.name}", class: "lb-cover-name", span { "{e.name}" } }
+                    span { key: "{e.name}", class: "lb-cover-name {aside(e)}", span { "{e.name}" } }
                 }
             }
             div { class: "lb-list lb-board-list",
@@ -125,7 +130,7 @@ fn CoverageChart(expansions: Vec<Expansion>, players: Vec<PlayerCoverage>) -> El
             }
         }
         p { class: "lb-board-foot",
-            "The share of each expansion that a bot’s Allowed cards list has, or that an agent isn’t kept from: its Kingdom piles in the square and, where it has them, its landscapes (Events, Projects, Ways and the like) in the strip below. A gold edge marks three quarters or more. That much of the Kingdom piles is enough for the expansion to count towards a card pool; landscapes don’t matter for that. Point at one for the numbers."
+            "The share of each expansion that a bot’s Allowed cards list has, or that an agent isn’t kept from: its Kingdom piles in the square and, where it has them, its landscapes (Events, Projects, Ways and the like) in the strip below. A bright edge marks three quarters or more. That much of the Kingdom piles is enough for the expansion to count towards a card pool; landscapes don’t matter for that, nor do Arcana’s previews and the promos, in blue. Point at one for the numbers."
         }
     }
 }
@@ -137,7 +142,7 @@ fn CoverageLine(player: PlayerCoverage, expansions: Vec<Expansion>) -> Element {
     let PlayerCoverage { user, agent, plays } = player;
     let cells: Vec<(Expansion, CardCount)> = expansions.into_iter().zip(plays).collect();
     let sets = (cells.iter())
-        .filter(|(e, c)| c.is_enough_of(e.cards))
+        .filter(|(e, c)| e.counted && c.is_enough_of(e.cards))
         .count();
     let name = user.name.clone();
     rsx! {
@@ -160,7 +165,7 @@ fn Cell(expansion: Expansion, plays: CardCount) -> Element {
     let all = expansion.cards;
     let title = cell_title(&expansion, plays);
     rsx! {
-        span { class: "lb-cover-cell", role: "img", title: "{title}", "aria-label": "{title}",
+        span { class: "lb-cover-cell {aside(&expansion)}", role: "img", title: "{title}", "aria-label": "{title}",
             Share { class: "lb-cover-piles", plays: plays.piles, all: all.piles }
             if all.landscapes > 0 {
                 Share { class: "lb-cover-landscapes", plays: plays.landscapes, all: all.landscapes }
