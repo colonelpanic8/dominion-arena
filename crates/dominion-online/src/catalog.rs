@@ -20,12 +20,19 @@ const PREV_2_4_0_BODY_SHA256: &str =
 const PREV_2_5_0_VERSION: &str = "2.5.0";
 const PREV_2_5_0_BODY_SHA256: &str =
     "7520e4c88c492921ca8ac2f4ec2221a65b303dba9ca66240638f3d2995a707cb";
-pub const LIVE_VERSION: &str = "2.5.1";
-pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.5.1.min.js";
-const LIVE_BODY_SHA256: &str = "037dabab1c26af2b4e3012fc8d4ac5a76f0c4746d766de333848cd7651430801";
+const PREV_2_5_1_VERSION: &str = "2.5.1";
+const PREV_2_5_1_BODY_SHA256: &str =
+    "037dabab1c26af2b4e3012fc8d4ac5a76f0c4746d766de333848cd7651430801";
+pub const LIVE_VERSION: &str = "2.6.0";
+pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.6.0.min.js";
+const LIVE_BODY_SHA256: &str = "6e86d03511c191c2dd6d64eaaff89e185710d9f032189e82031e54e51b9ea5c5";
 /// Earlier client versions whose verified bundles still read their recordings.
-pub const PREVIOUS_VERSIONS: [&str; 3] =
-    [PREV_2_5_0_VERSION, PREV_2_4_0_VERSION, PREV_2_3_8_VERSION];
+pub const PREVIOUS_VERSIONS: [&str; 4] = [
+    PREV_2_5_1_VERSION,
+    PREV_2_5_0_VERSION,
+    PREV_2_4_0_VERSION,
+    PREV_2_3_8_VERSION,
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CardInfo {
@@ -70,7 +77,8 @@ impl Catalog {
             PREV_2_3_8_VERSION => (PREV_2_3_8_BODY_SHA256, (881, 35)),
             PREV_2_4_0_VERSION => (PREV_2_4_0_BODY_SHA256, (881, 35)),
             PREV_2_5_0_VERSION => (PREV_2_5_0_BODY_SHA256, (952, 36)),
-            LIVE_VERSION => (LIVE_BODY_SHA256, (952, 36)),
+            PREV_2_5_1_VERSION => (PREV_2_5_1_BODY_SHA256, (952, 36)),
+            LIVE_VERSION => (LIVE_BODY_SHA256, (881, 35)),
             _ => return Err(Error::Unsupported(format!("client version {version}"))),
         };
         let hash = format!("{:x}", Sha256::digest(bytes));
@@ -554,6 +562,7 @@ mod tests {
             PREV_2_3_8_VERSION,
             PREV_2_4_0_VERSION,
             PREV_2_5_0_VERSION,
+            PREV_2_5_1_VERSION,
             LIVE_VERSION,
         ] {
             let err = Catalog::from_bundle_for(version, b"CardNames={}").unwrap_err();
@@ -622,11 +631,14 @@ mod tests {
         let version =
             std::env::var("DOMINION_ONLINE_TEST_VERSION").unwrap_or_else(|_| VERSION.into());
         let catalog = Catalog::from_bundle_for(&version, &std::fs::read(path).unwrap()).unwrap();
-        let live = [PREV_2_5_0_VERSION, LIVE_VERSION].contains(&version.as_str());
-        assert_eq!(catalog.cards.len(), if live { 952 } else { 881 });
-        assert_eq!(catalog.enums["ZoneNames"].len(), if live { 36 } else { 35 });
+        let arcana = [PREV_2_5_0_VERSION, PREV_2_5_1_VERSION].contains(&version.as_str());
+        assert_eq!(catalog.cards.len(), if arcana { 952 } else { 881 });
+        assert_eq!(
+            catalog.enums["ZoneNames"].len(),
+            if arcana { 36 } else { 35 }
+        );
         let limits = match version.as_str() {
-            PREV_2_5_0_VERSION | LIVE_VERSION => Some(crate::wire::Limits::LIVE),
+            LIVE_VERSION => Some(crate::wire::Limits::LIVE),
             VERSION => Some(crate::wire::Limits::PINNED),
             _ => None,
         };
@@ -675,7 +687,7 @@ mod tests {
         assert_eq!(catalog.enums["FailureReasons"], crate::transport::FAILURES);
         assert_eq!(
             catalog.enums["CardModes"].len(),
-            if live { 231 } else { 221 }
+            if arcana { 231 } else { 221 }
         );
         assert_eq!(catalog.enums["GameButtons"].len(), 8);
         assert_eq!(catalog.enums["DeclineButtonIds"].len(), 71);
@@ -708,7 +720,7 @@ mod tests {
         assert_eq!(
             catalog.texts.len(),
             match version.as_str() {
-                LIVE_VERSION => 889,
+                PREV_2_5_1_VERSION => 889,
                 PREV_2_5_0_VERSION => 881,
                 _ => 871,
             }
