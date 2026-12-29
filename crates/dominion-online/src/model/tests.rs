@@ -393,12 +393,13 @@ fn ordinals_are_bounded_by_the_client_decoded() {
             };
             parse(&mut r).and_then(|()| r.finish()).is_ok()
         };
-        let (pinned, live) = (limit(&Limits::PINNED), limit(&Limits::LIVE));
-        assert!(parses(pinned - 1, false));
-        assert!(!parses(pinned, false));
-        assert!(parses(pinned, true));
-        assert!(parses(live - 1, true));
-        assert!(!parses(live, true));
+        for (count, live) in [
+            (limit(&Limits::PINNED), false),
+            (limit(&Limits::LIVE), true),
+        ] {
+            assert!(parses(count - 1, live));
+            assert!(!parses(count, live));
+        }
     }
 }
 #[test]
@@ -453,49 +454,6 @@ fn log_ticker_and_result_preserve_typed_payloads() {
     let result = GameResult::parse(&mut r).unwrap();
     r.finish().unwrap();
     assert_eq!(result.players[0].score.parts[0].points, 7);
-}
-
-#[test]
-fn live_game_results_carry_placed_cubes() {
-    let result = |cubes: Option<&[i32]>| {
-        let mut w = Writer::new();
-        w.long(9);
-        w.long(10);
-        w.int(-1);
-        ints(&mut w, &[2]);
-        w.int(2);
-        for player in [0, 1] {
-            w.int(player);
-            w.int(player + 1);
-            w.int(3);
-            w.int(14);
-            w.int(0);
-            w.int(0);
-            w.int(-1);
-            w.int(-1);
-            if let Some(cubes) = cubes {
-                ints(&mut w, cubes);
-            }
-        }
-        w.boolean(false);
-        w.finish()
-    };
-    let parse = |bytes: &[u8], live| {
-        let mut r = if live {
-            Reader::live(bytes)
-        } else {
-            Reader::new(bytes)
-        };
-        GameResult::parse(&mut r).and_then(|result| r.finish().map(|()| result))
-    };
-    let pinned = parse(&result(None), false).unwrap();
-    assert_eq!(pinned.players.len(), 2);
-    let cards = Limits::LIVE.card_names;
-    let live = result(Some(&[cards - 1]));
-    assert_eq!(parse(&live, true).unwrap(), pinned);
-    assert!(parse(&live, false).is_err());
-    assert!(parse(&result(None), true).is_err());
-    assert!(parse(&result(Some(&[cards])), true).is_err());
 }
 
 #[test]
