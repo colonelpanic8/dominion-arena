@@ -35,8 +35,8 @@ use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use dominion_protocol::api::SeatToken;
 use dominion_protocol::lobby::{
-    AgentSelection, Lobby, LobbyChange, Me, NewTable, QueueState, SeatEdit, TableInfo, TableSpec,
-    UserKind, UserRef,
+    AgentSelection, Lobby, LobbyChange, Me, NewTable, Pool, QueueState, SeatEdit, TableInfo,
+    TableSpec, UserKind, UserRef,
 };
 use futures_util::StreamExt;
 use rules::TableRules;
@@ -46,7 +46,7 @@ pub use account::AccountTab;
 pub use cardlists::CardlistsTab;
 pub use history::HistoryTab;
 pub use home::AutomatchTab;
-pub use leaderboard::{LeaderboardTab, OfficialPlayerPage, UserPage};
+pub use leaderboard::{Board, LeaderboardTab, OfficialPlayerPage, UserPage};
 pub use my_table::MyTableTab;
 pub use series::SeriesTab;
 pub use stats::StatsTab;
@@ -694,10 +694,12 @@ pub fn UserName(user: UserRef, #[props(default)] link: bool) -> Element {
             if let Some(m) = mark {
                 span { class: "lb-user-kind", "{m}" }
             }
-            if let Some(r) = user.rating {
-                span { class: "lb-user-rating", "{r}" }
-            } else if let Some(r) = user.limited {
-                span { class: "lb-user-rating", title: "Rated {r} with limited cards", "{r} limited" }
+            match user.main_rating() {
+                Some((Pool::Wide, r)) => rsx! { span { class: "lb-user-rating", "{r}" } },
+                Some((pool, r)) => rsx! {
+                    span { class: "lb-user-rating", title: pool.about(), "{r} in {pool.name()}" }
+                },
+                None => rsx! {},
             }
         }
     }

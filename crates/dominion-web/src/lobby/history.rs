@@ -18,8 +18,8 @@ use crate::platform;
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use dominion_protocol::lobby::{
-    Arranged, HeadToHeadQuery, History, HistoryQuery, Ladder, Matchup, PastGame, PastPlayer,
-    PlayedBy, Venue,
+    Arranged, HeadToHeadQuery, History, HistoryQuery, Matchup, PastGame, PastPlayer, PlayedBy,
+    Pool, Venue,
 };
 
 /// Games asked for at a time.
@@ -854,16 +854,18 @@ fn how(game: &PastGame) -> String {
     // A voided game says so in a badge of its own.
     match (game.rated, game.voided) {
         (_, Some(_)) => {}
-        (true, None) if limited(game) => parts.push("Rated, limited cards".into()),
-        (true, None) => parts.push("Rated".into()),
+        (true, None) => parts.push(match narrow_pool(game) {
+            Some(pool) => format!("Rated in {}", pool.name()),
+            None => "Rated".into(),
+        }),
         (false, None) => parts.push("Unrated".into()),
     }
     parts.join(" · ")
 }
 
-/// Whether it counts on the Limited cards leaderboard.
-fn limited(game: &PastGame) -> bool {
-    (game.pool.as_ref()).is_some_and(|p| p.ladder == Ladder::Limited)
+/// The card pool it is in, if not the widest.
+fn narrow_pool(game: &PastGame) -> Option<Pool> {
+    game.pool.filter(|p| *p != Pool::Wide)
 }
 
 /// The last turn played: its number, and the last seat (in seat order) to take it: the
@@ -1307,10 +1309,12 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                         others: game.others.clone(),
                         match (game.rated, game.voided) {
                             (_, Some(_)) => rsx! { span { class: "lb-history-rated void", title: VOIDED, "Voided" } },
-                            (true, None) if limited(&game) => rsx! {
-                                span { class: "lb-history-rated", title: "Rated on the Limited cards leaderboard", "Limited" }
+                            (true, None) => match narrow_pool(&game) {
+                                Some(pool) => rsx! {
+                                    span { class: "lb-history-rated", title: "Rated in the {pool.name()} card pool: {pool.about()}", {pool.name()} }
+                                },
+                                None => rsx! { span { class: "lb-history-rated", "Rated" } },
                             },
-                            (true, None) => rsx! { span { class: "lb-history-rated", "Rated" } },
                             (false, None) => rsx! { span { class: "lb-history-rated no", "Unrated" } },
                         }
                         span { class: "lb-history-score",

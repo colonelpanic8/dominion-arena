@@ -5,7 +5,7 @@
 use crate::cards::{CardDb, LANDSCAPE_KINDS};
 use dominion_protocol::api::{CardInfo, DealRequest, DealSlot, Dealt};
 use dominion_protocol::lobby::{
-    Clock, FeaturedPool, FeaturedPreset, SeatEdit, SeatKind, TableInfo, TableSeat, TableSpec,
+    Clock, FeaturedPool, FeaturedPreset, Pool, SeatEdit, SeatKind, TableInfo, TableSeat, TableSpec,
     UndoRule,
 };
 use serde::{Deserialize, Serialize};
@@ -427,6 +427,14 @@ impl Featured {
     }
 }
 
+fn pool_sets(pool: Pool, all: &[String]) -> BTreeSet<String> {
+    let sets = pool.sets();
+    (all.iter())
+        .filter(|s| sets.is_empty() || sets.contains(&s.as_str()))
+        .cloned()
+        .collect()
+}
+
 impl TableRules {
     /// A new table's rules: every expansion, the default landscape slots.
     pub fn new(sets: &[String]) -> TableRules {
@@ -628,6 +636,16 @@ impl TableRules {
             .filter(|s| self.sets.contains(*s))
             .cloned()
             .collect();
+    }
+
+    /// Deals from `pool`'s expansions of `all`, and no others.
+    pub fn deal_from(&mut self, pool: Pool, all: &[String]) {
+        self.sets = pool_sets(pool, all);
+        self.removed_from.retain(|s| self.sets.contains(s));
+    }
+
+    pub fn deals_from(&self, pool: Pool, all: &[String]) -> bool {
+        self.sets == pool_sets(pool, all)
     }
 
     /// "All": none when any is on, else every one.

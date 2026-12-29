@@ -70,7 +70,7 @@ pub fn ProfileCard(me: Me) -> Element {
                 UserName {
                     user: UserRef {
                         rating: None,
-                        limited: me.user.limited.filter(|_| unrated),
+                        pools: (me.user.pools.iter().copied()).filter(|_| unrated).collect(),
                         ..me.user.clone()
                     },
                     link: true,

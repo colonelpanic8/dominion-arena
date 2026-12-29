@@ -13,8 +13,8 @@ use super::seat_link::SeatLink;
 use super::selector::CardSelector;
 use super::store;
 use super::{
-    Fieldset, LobbyCtx, LobbyFrame, OptionRow, Switch, Tab, TooltipLayer, UserName, create_table,
-    flash, handed_out, show_tooltip, use_lobby, use_toast, use_tooltip,
+    Board, Fieldset, LobbyCtx, LobbyFrame, OptionRow, Switch, Tab, TooltipLayer, UserName,
+    create_table, flash, handed_out, show_tooltip, use_lobby, use_toast, use_tooltip,
 };
 use crate::account::use_account;
 use crate::api;
@@ -26,7 +26,7 @@ use crate::session;
 use dioxus::prelude::*;
 use dominion_protocol::api::GameSummary;
 use dominion_protocol::lobby::{
-    Clock, House, HouseModel, Ladder, SeatEdit, SeatKind, TableInfo, TableSeat, UndoRule,
+    Clock, House, HouseModel, Pool, SeatEdit, SeatKind, TableInfo, TableSeat, UndoRule,
     house_choice,
 };
 
@@ -213,6 +213,7 @@ pub fn KingdomOptions(selector: Signal<bool>, study: Signal<Option<String>>) -> 
             if !code.is_empty() {
                 div { class: "lb-kingdom-code", "data-kingdom-code": "{code}", "{code}" }
             }
+            CardPools {}
             Expansions {}
             RemovedCards {}
             div { class: "lb-special-rules",
@@ -458,6 +459,44 @@ fn LandscapeSelector(index: usize, slot: LandscapeSlot) -> Element {
     }
 }
 
+/// The card pools, each turning on its own expansions.
+#[component]
+fn CardPools() -> Element {
+    let ctx = use_lobby();
+    let cards = use_cards();
+    let all = expansions(&cards);
+    let host = ctx.is_host();
+    let Some(r) = ctx.rules.read().clone() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "lb-row", role: "group", "aria-label": "Card pool",
+            div { class: "lb-row-label", title: "Rated games count in the smallest pool with all their cards, each with ratings of its own", "Card Pool" }
+            div { class: "lb-row-rule" }
+            div { class: "lb-multibutton",
+                for pool in Pool::ALL {
+                    {
+                        let active = r.deals_from(pool, &all);
+                        let all = all.clone();
+                        rsx! {
+                            button {
+                                key: "{pool}",
+                                class: if active { "lb-multi active" } else { "lb-multi" },
+                                "data-pool": "{pool}",
+                                "aria-pressed": active,
+                                disabled: !host,
+                                title: pool.about(),
+                                onclick: move |_| { let all = all.clone(); ctx.edit(move |r| r.deal_from(pool, &all)); },
+                                {pool.name()}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The expansions random cards come from, and All.
 #[component]
 fn Expansions() -> Element {
@@ -632,6 +671,28 @@ fn SpecialSelector(colonies: bool, value: Ternary) -> Element {
     }
 }
 
+/// The card pool a rated table's game counts in, or why it can't be rated.
+#[component]
+fn PoolNote(pool: Option<Pool>, missing: Vec<String>) -> Element {
+    rsx! {
+        p { class: "lb-note", "data-pool": pool.map_or("none", Pool::slug),
+            match pool {
+                Some(pool) => rsx! {
+                    "Rated in the "
+                    Link { class: "lb-seat-link", to: Board::Pool(pool).route(), title: pool.about(), {pool.name()} }
+                    " card pool."
+                },
+                None => rsx! {
+                    "Won’t be rated: the cards fit no card pool. "
+                    span { title: "Left out by the table or a player’s card lists: {missing.join(\", \")}",
+                        "Pick one above, or leave out {Pool::Wide.may_miss()} expansions at most (now {missing.len()})."
+                    }
+                },
+            }
+        }
+    }
+}
+
 #[component]
 pub fn GameOptions() -> Element {
     let ctx = use_lobby();
@@ -656,12 +717,8 @@ pub fn GameOptions() -> Element {
                 span { class: "lb-row-rule" }
                 Switch { on: r.rated, fixed: !host, onclick: move |_| ctx.edit(|r| r.rated = !r.rated) }
             }
-            if let Some(pool) = ctx.table().map(|t| t.pool).filter(|p| r.rated && p.ladder == Ladder::Limited) {
-                p { class: "lb-note", "data-ladder": "limited",
-                    "Counts on the Limited cards leaderboard"
-                    if !pool.missing.is_empty() { ": dealt without {pool.missing.join(\", \")}" }
-                    "."
-                }
+            if let Some(table) = ctx.table().filter(|_| r.rated) {
+                PoolNote { pool: table.pool, missing: table.missing }
             }
             label { class: "lb-row", "data-option": "watchable", title: "Anyone may watch the game, signed in or not, with every player's hand and full deck visible",
                 span { class: "lb-row-label", "Spectators allowed" }

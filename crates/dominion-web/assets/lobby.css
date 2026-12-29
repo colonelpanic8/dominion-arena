@@ -403,6 +403,7 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-rule-input { width: 14vh; height: 3vh; font-size: 1.8vh; text-align: center; padding: 0 .5vh; }
 .lb-error { color: var(--bad); font-size: 1.8vh; margin: .5vh 1vh; }
 .lb-note { color: var(--text-soft); font: 1.6vh var(--ui); margin: .6vh 2.5vh; line-height: 1.3; }
+.lb-note a { color: var(--gold); }
 .lb-note-link { color: var(--gold); font: 1.8vh var(--ui); margin: 1vh 2.5vh; }
 .lb-value { font: 2vh var(--num); }
 .lb-form { display: flex; flex-direction: column; gap: 1vh; padding: 1vh 2.5vh; }

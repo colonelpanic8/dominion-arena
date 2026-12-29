@@ -31,6 +31,8 @@
 .rt-head { display: flex; flex-wrap: wrap; align-items: center; gap: calc(.5 * var(--rt)) calc(1 * var(--rt)); }
 .rt-head > * { white-space: nowrap; }
 .rt-title { font: 700 calc(1.8 * var(--rt)) var(--title); color: #fff; letter-spacing: .04em; }
+a.rt-title { text-decoration: none; }
+a.rt-title:hover { text-decoration: underline; }
 .rt-pill {
   display: inline-block; margin-left: calc(.6 * var(--rt));
   padding: calc(.2 * var(--rt)) calc(.7 * var(--rt)); border: 1px solid currentColor; border-radius: 99px;

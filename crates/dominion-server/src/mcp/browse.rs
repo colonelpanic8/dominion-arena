@@ -7,8 +7,8 @@
 use dominion_engine::Card;
 use dominion_protocol::api::{Dealt, OnlineLeaderboard, OnlineRating, OnlineRatingType};
 use dominion_protocol::lobby::{
-    ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Ladder, Leaderboard,
-    LeaderboardQuery, Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
+    ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
+    Lobby, Me, MyGame, OfficialPlayer, Pool, PoolRating, Profile, Ranked, TableInfo, Venue,
     house_display_name,
 };
 use dominion_protocol::round_robin::{RoundRobinList, RoundRobinSummary, RoundRobinView};
@@ -77,10 +77,11 @@ impl HistoryParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LeaderboardParams {
-    /// `"general"` (default): games dealt from every expansion but three at most.
-    /// `"limited"`: games dealt from fewer. Ratings on the two are separate.
+    /// The card pool, each with ratings of its own: `"wide"` (default; every expansion, or
+    /// all but three at most), `"base-plus-five"` (Base, Intrigue, Seaside, Prosperity,
+    /// Hinterlands and Renaissance) or `"base"`.
     #[serde(default)]
-    pub ladder: Ladder,
+    pub pool: Pool,
     /// Include accounts hidden from the default leaderboard.
     #[serde(default)]
     pub include_hidden: bool,
@@ -96,7 +97,7 @@ pub struct LeaderboardParams {
 impl LeaderboardParams {
     pub fn into_query(self) -> LeaderboardQuery {
         LeaderboardQuery {
-            ladder: self.ladder,
+            pool: self.pool,
             include_hidden: self.include_hidden,
             offset: self.offset,
             limit: self.limit,
@@ -801,11 +802,16 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
         "  arena: {} games ({}W), rated {} games ({}W-{}T)",
         p.stats.games, p.stats.wins, p.rating.games, p.rating.wins, p.rating.ties,
     );
-    if let Some(r) = &p.limited {
+    for PoolRating { pool, rating, .. } in &p.pools {
         let _ = writeln!(
             text,
-            "  limited cards: rating {:.0} (±{:.0}), {} games ({}W-{}T)",
-            r.rating, r.deviation, r.games, r.wins, r.ties,
+            "  {} card pool: rating {:.0} (±{:.0}), {} games ({}W-{}T)",
+            pool.name(),
+            rating.rating,
+            rating.deviation,
+            rating.games,
+            rating.wins,
+            rating.ties,
         );
     }
     if p.official_games > 0 {
@@ -838,7 +844,12 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
     }
     let shown = Profile {
         rating_history: latest(&p.rating_history),
-        limited_history: latest(&p.limited_history),
+        pools: (p.pools.iter())
+            .map(|r| PoolRating {
+                history: latest(&r.history),
+                ..r.clone()
+            })
+            .collect(),
         ..p.clone()
     };
     let value = serde_json::to_value(shown).expect("Profile serializes");

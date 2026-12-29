@@ -2658,7 +2658,7 @@ mod tests {
                         UserKind::Registered
                     },
                     rating: Some(1500),
-                    limited: None,
+                    pools: vec![],
                     owner: None,
                     avatar: None,
                 },
@@ -3294,7 +3294,7 @@ mod tests {
                     name: name.into(),
                     kind: UserKind::Registered,
                     rating: Some(1500),
-                    limited: None,
+                    pools: vec![],
                     owner: None,
                     avatar: None,
                 },

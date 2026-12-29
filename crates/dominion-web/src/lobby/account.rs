@@ -185,9 +185,11 @@ fn Summary(me: Me) -> Element {
             OptionRow { label: "Rating",
                 span { class: "lb-value", "data-rating": "{rating}", "{rating} ± {deviation}" }
             }
-            if let Some(r) = &me.limited {
-                OptionRow { label: "Limited cards rating",
-                    span { class: "lb-value", "{r.rating.round()} ± {r.deviation.round()}, {r.games} rated" }
+            for r in &me.pools {
+                OptionRow { key: "{r.pool}", label: "{r.pool.name()} rating",
+                    span { class: "lb-value", title: r.pool.about(),
+                        "{r.rating.rating.round()} ± {r.rating.deviation.round()}, {r.rating.games} rated"
+                    }
                 }
             }
             OptionRow { label: "Rated games",

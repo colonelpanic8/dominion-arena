@@ -1255,20 +1255,22 @@ fn a_rated_agent_game_takes_the_arcana_preview_preset() {
 }
 
 #[test]
-fn a_search_prefers_an_agent_that_plays_most_expansions() {
-    use dominion_protocol::lobby::{Ladder, MatchRequest, Opponents};
-    let few = ["Base", "Intrigue", "Seaside", "Prosperity", "Hinterlands"];
+fn a_search_prefers_an_agent_that_plays_the_widest_pool() {
+    use dominion_protocol::lobby::{MatchRequest, Opponents, Pool};
+    let others: Vec<String> = (dominion_engine::Set::ALL.iter())
+        .map(|s| s.name().to_string())
+        .filter(|s| !Pool::BasePlusFive.sets().contains(&s.as_str()))
+        .collect();
     for (narrow, wide) in [("Opus", "TGG Search"), ("TGG Search", "Opus")] {
         let settings = Settings {
             agent_seats_per_day: 0,
-            agent_excluded_cards: [(narrow.to_lowercase(), few.map(String::from).to_vec())].into(),
+            agent_excluded_cards: [(narrow.to_lowercase(), others.clone())].into(),
             ..Settings::default()
         };
         let arena = Arena::open(Arc::default(), settings).unwrap();
         let _told = runner(&arena, &["TGG Search", "Opus"]);
         let bo = register(&arena, "Bo");
-        // An opponent on the Limited ladder is found when it is the only one.
-        for (agent, ladder) in [(None, Ladder::General), (Some(narrow), Ladder::Limited)] {
+        for (agent, pool) in [(None, Pool::Wide), (Some(narrow), Pool::BasePlusFive)] {
             let search = MatchRequest {
                 opponents: Opponents::Agents,
                 agent: agent.map(String::from),
@@ -1279,7 +1281,7 @@ fn a_search_prefers_an_agent_that_plays_most_expansions() {
             let record = &arena.history(&Default::default()).unwrap().games[0];
             let faced = record.players.iter().find(|p| p.name != "Bo").unwrap();
             assert_eq!(faced.name, agent.unwrap_or(wide));
-            assert_eq!(record.pool.as_ref().unwrap().ladder, ladder);
+            assert_eq!((record.pool, record.rated), (Some(pool), true));
         }
     }
 }

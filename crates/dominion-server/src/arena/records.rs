@@ -1,19 +1,17 @@
 //! Finished games: each lobby game's record, its players' ratings and tallies.
 
-use super::accounts::unlisted;
 use super::db::{self, Db, Tally};
 use super::history::{self, Ask, GameSource};
 use super::house::Setups;
 use super::{Arena, Error, Login, Result, User};
 use crate::hub::{Ended, Hub, lock, now_ms};
 use crate::rating::{self, Scale};
-use dominion_engine::{Card, KINGDOM_PILES};
 use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    KeptAccount, Ladder, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility,
-    OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy, Profile, RatingChange,
-    RecordPlayer, RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef,
-    Venue, split_model_effort,
+    KeptAccount, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility, OfficialName,
+    OfficialPlayer, PastGame, PastPlayer, PlayedBy, Pool, Profile, RatingChange, RecordPlayer,
+    RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue,
+    split_model_effort,
 };
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -127,16 +125,12 @@ impl Arena {
             }
             let rated = meta.rated && accounts.iter().all(Option::is_some);
             let voided = meta.voided.filter(|_| accounts.iter().all(Option::is_some));
-            let kingdom: Vec<Card> = (info.kingdom.iter())
-                .filter_map(|n| Card::from_name(n))
-                .collect();
-            // A game made before pools were kept goes by its players' lists.
-            let pool = meta.pool.clone().unwrap_or_else(|| {
-                let out = accounts.iter().flatten().flat_map(unlisted).collect();
-                super::pool::of(&[], &out, KINGDOM_PILES, &kingdom)
-            });
+            // A game made before pools were kept goes by its cards.
+            let pool = (meta.pool)
+                .or_else(|| rated.then(|| super::pool::of_dealt(&info.kingdom, &info.landscapes)));
+            let counts_in = pool.unwrap_or_default();
             let before: Vec<rating::Rating> = (accounts.iter())
-                .map(|u| u.as_ref().map(|u| u.standing(pool.ladder).rating))
+                .map(|u| u.as_ref().map(|u| u.standing(counts_in).rating))
                 .map(Option::unwrap_or_default)
                 .collect();
             let ranks: Vec<u32> = result.players.iter().map(|p| p.rank).collect();
@@ -152,7 +146,7 @@ impl Arena {
                         user: &user.id,
                         win: p.rank == 1 && won,
                         tie: !won,
-                        rating: rated.then_some((pool.ladder, after[i])),
+                        rating: rated.then_some((counts_in, after[i])),
                     };
                     db::tally(tx, &tally)?;
                 }
@@ -197,7 +191,7 @@ impl Arena {
                 source: meta.source,
                 series: meta.series.clone(),
                 rated,
-                pool: Some(pool),
+                pool,
                 voided,
                 reason: (meta.ended.clone())
                     .or(result.reason.clone())
@@ -222,17 +216,16 @@ impl Arena {
         })
     }
 
-    /// The line from General ratings here to dominion.games skill, through the anchors whose
+    /// The line from Wide ratings here to dominion.games skill, through the anchors whose
     /// rating here is settled.
     pub(super) fn skill_scale(&self) -> Option<Scale> {
         let now = now_ms() / 1000;
         let points: Vec<(f64, f64)> = (self.settings.skill_anchors.iter())
             .filter_map(|a| {
                 let user = self.db.user_by_name(&a.player).ok().flatten()?;
-                let general = user.general;
-                let settled =
-                    general.games > 0 && general.rating.deviation_at(now) <= ANCHOR_DEVIATION;
-                settled.then_some((general.rating.rating, a.skill))
+                let wide = user.standing(Pool::Wide);
+                let settled = wide.games > 0 && wide.rating.deviation_at(now) <= ANCHOR_DEVIATION;
+                settled.then_some((wide.rating.rating, a.skill))
             })
             .collect();
         Scale::fit(&points, ANCHOR_DEVIATION)
@@ -257,25 +250,27 @@ impl Arena {
         let setups = self.agent_setups();
         complete_agents(&mut recent, &setups);
         let agent = matches!(user.login, Login::House).then(|| agent_of(&user, &setups, &recent));
-        let (rating_history, limited_history) = self.rating_history(&user)?;
+        let mut histories = self.rating_histories(&user)?;
+        let mut pools = user.pool_ratings();
+        for p in &mut pools {
+            p.history = histories.remove(&p.pool).unwrap_or_default();
+        }
         Ok(Profile {
             user: self.user_ref(&user),
-            rating: user.rating_info(Ladder::General, self.skill_scale().as_ref()),
-            limited: user.limited_info(),
+            rating: user.rating_info(Pool::Wide, self.skill_scale().as_ref()),
             stats: user.stats(),
             official_games: self.history.count(&user.id, Venue::Official)?,
             official_names: self.official_names(&user)?,
             agent,
             about,
-            rating_history,
-            limited_history,
+            rating_history: histories.remove(&Pool::Wide).unwrap_or_default(),
+            pools,
             recent,
         })
     }
 
-    /// What each rated game `user` finished did to their General rating, and to their
-    /// Limited one, oldest first.
-    fn rating_history(&self, user: &User) -> Result<(Vec<RatingChange>, Vec<RatingChange>)> {
+    /// What each rated game `user` finished did to their rating in its pool, oldest first.
+    fn rating_histories(&self, user: &User) -> Result<HashMap<Pool, Vec<RatingChange>>> {
         let ask = Ask {
             user: Some(&user.id),
             venue: Some(Venue::Arena),
@@ -285,22 +280,19 @@ impl Arena {
         let theirs = |p: &&PastPlayer| {
             (p.account.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(&user.name))
         };
-        let (mut general, mut limited) = (vec![], vec![]);
+        let mut histories: HashMap<Pool, Vec<RatingChange>> = HashMap::new();
         for g in self.history.all(&ask)?.iter().rev() {
             let Some((before, after)) = g.players.iter().find(theirs).and_then(|p| p.rating) else {
                 continue;
             };
-            let history = match g.pool.as_ref().map(|p| p.ladder).unwrap_or_default() {
-                Ladder::General => &mut general,
-                Ladder::Limited => &mut limited,
-            };
+            let history = histories.entry(g.pool.unwrap_or_default()).or_default();
             history.push(RatingChange {
                 ended: g.ended,
                 before,
                 after,
             });
         }
-        Ok((general, limited))
+        Ok(histories)
     }
 
     /// The names `user` played under on dominion.games, most games first.
@@ -484,7 +476,7 @@ impl Arena {
         })
     }
 
-    /// The rated players `q` asks for on its ladder, best first.
+    /// The rated players `q` asks for, best first.
     pub fn leaderboard(&self, q: &LeaderboardQuery) -> Result<Leaderboard> {
         let limit = q.limit.unwrap_or(50).clamp(1, 200);
         let hidden: Vec<_> = lock(&self.leaderboard)
@@ -497,7 +489,7 @@ impl Arena {
         } else {
             &hidden[..]
         };
-        let leaders = (self.db).leaders(q.ladder, q.only, limit, q.offset, excluded)?;
+        let leaders = (self.db).leaders(q.pool, q.only, limit, q.offset, excluded)?;
         let scale = self.skill_scale();
         let setups = self.agent_setups();
         let mut players = vec![];
@@ -523,7 +515,7 @@ impl Arena {
                 rank: q.offset + i as u32 + 1,
                 hidden: q.include_hidden && hidden.contains(&u.name.to_lowercase()),
                 user: self.user_ref(u),
-                rating: u.rating_info(q.ladder, scale.as_ref()),
+                rating: u.rating_info(q.pool, scale.as_ref()),
                 agent,
             });
         }
@@ -664,7 +656,8 @@ impl Arena {
         for u in &users {
             let key = u.name.to_ascii_lowercase();
             let agent = matches!(u.login, Login::House).then(|| agent_of(u, &setups, &[]));
-            let rating = (u.general.games > 0).then_some(u.general.rating.rating);
+            let wide = u.standing(Pool::Wide);
+            let rating = (wide.games > 0).then_some(wide.rating.rating);
             by_key.insert(key, (self.user_ref(u), agent, rating));
         }
         let key = (q.clone(), by_key);

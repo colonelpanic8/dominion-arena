@@ -7,9 +7,8 @@ mod common;
 use common::card_db;
 use dominion_protocol::api::{DealSlot, GameSummary, Progress, SeatProgress};
 use dominion_protocol::lobby::{
-    FeaturedPreset, GamePool, Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo,
-    Searching, SeatAgent, SeatEdit, SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec,
-    UserRef,
+    FeaturedPreset, Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo, Searching,
+    SeatAgent, SeatEdit, SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
 };
 use dominion_web::lobby::rules::{
     Featured, KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
@@ -303,7 +302,8 @@ fn info(id: &str, seats: Vec<TableSeat>) -> TableInfo {
             .find_map(|s| s.user.as_ref().map(|u| u.name.clone()))
             .unwrap_or_default(),
         spec: TableSpec::default(),
-        pool: GamePool::default(),
+        pool: None,
+        missing: vec![],
         seats,
         spectators: vec![],
         host_ready: false,
@@ -419,7 +419,7 @@ fn the_tables_tab_offers_what_each_line_allows() {
         version: 1,
         you: Some(Me {
             user: user("Ada"),
-            limited: None,
+            pools: vec![],
             rating: RatingInfo {
                 rating: 1500.0,
                 deviation: 350.0,
@@ -1068,7 +1068,8 @@ fn versioned_model_names_carry_through_history_and_tables() {
             id: "t1".into(),
             host: "Ada".into(),
             spec: TableSpec::default(),
-            pool: GamePool::default(),
+            pool: None,
+            missing: vec![],
             seats: vec![
                 TableSeat {
                     kind: SeatKind::Player,
@@ -1181,4 +1182,29 @@ fn a_line_finds_what_the_models_say_of_its_game() {
     let ys: Vec<f64> = points(&unclear, 4, 0.0).iter().map(|p| p.1).collect();
     assert!(ys[0] < 50.0 && ys[1] > 50.0);
     assert_eq!(latest(&said(&[(1, "winning")])), None);
+}
+
+#[test]
+fn each_leaderboard_has_an_address() {
+    use dominion_protocol::lobby::Pool;
+    use dominion_web::app::Route;
+    use dominion_web::lobby::Board;
+    for (board, address) in [
+        (Board::Pool(Pool::Wide), "/leaderboard"),
+        (
+            Board::Pool(Pool::BasePlusFive),
+            "/leaderboard/pool/base-plus-five",
+        ),
+        (Board::Pool(Pool::Base), "/leaderboard/pool/base"),
+        (Board::Series, "/leaderboard/coachs-pick"),
+        (Board::Online, "/leaderboard/dominion.games"),
+    ] {
+        assert_eq!(board.route().to_string(), address);
+        assert_eq!(address.parse::<Route>().ok(), Some(board.route()));
+    }
+    for pool in Pool::ALL {
+        assert_eq!(serde_json::to_value(pool).unwrap(), pool.slug());
+    }
+    let unknown = "/leaderboard/pool/nonsense".parse::<Route>().unwrap();
+    assert!(matches!(unknown, Route::NotFound { .. }));
 }
