@@ -721,10 +721,7 @@ async fn serve(config: Config) -> Result<(), String> {
         official_server,
         online_cards: Arc::new(online_cards),
         online: dominion_server::online::Hosted::start_all(&config).await?,
-        online_recordings: (config.online_accounts()?.iter())
-            .filter(|a| a.serve)
-            .map(|a| dominion_server::online::recordings::dir(&a.state_dir))
-            .collect(),
+        online_recordings: config.online_recordings()?,
     };
     dominion_server::serve(listener, Arc::new(hub), options, stop)
         .await

@@ -340,6 +340,26 @@ impl Config {
         Ok(all)
     }
 
+    /// Where the official accounts kept by `dominion serve` record their games, then those
+    /// an account no longer configured left in the default state directories.
+    pub fn online_recordings(&self) -> Result<Vec<PathBuf>, String> {
+        let mut states: Vec<PathBuf> = (self.online_accounts()?.into_iter())
+            .filter(|a| a.serve)
+            .map(|a| a.state_dir)
+            .collect();
+        if let Some(state) = self.online_state_dir()
+            && let Ok(entries) = std::fs::read_dir(state.join("accounts"))
+        {
+            let mut left: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            left.retain(|dir| !states.contains(dir));
+            left.sort();
+            states.extend(left);
+        }
+        Ok((states.iter())
+            .map(|dir| crate::online::recordings::dir(dir))
+            .collect())
+    }
+
     /// The account `id` names, or by default the `online_*` one (else the only one).
     pub fn online_account(&self, id: Option<&str>) -> Result<crate::online::Account, String> {
         let mut all = self.online_accounts()?;
@@ -710,6 +730,24 @@ mod tests {
                 "[[online_accounts]]\nid = \"x\"\naccount = \"x\"\npassword = \"p\""
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_removed_official_account_keeps_its_recordings() {
+        let state = tempfile::tempdir().unwrap();
+        let accounts = state.path().join("accounts");
+        for id in ["astra", "sol"] {
+            std::fs::create_dir_all(accounts.join(id).join("games")).unwrap();
+        }
+        let config = Config {
+            online_state_dir: Some(state.path().into()),
+            ..toml::from_str("[[online_accounts]]\nid = \"sol\"\naccount = \"SolDominion\"")
+                .unwrap()
+        };
+        assert_eq!(
+            config.online_recordings().unwrap(),
+            [accounts.join("sol/games"), accounts.join("astra/games")]
         );
     }
 
