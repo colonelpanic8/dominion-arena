@@ -46,6 +46,10 @@ const ON_GAIN: [Card; 10] = [
     Card::Berserker,
 ];
 
+fn has_action_in_play(g: &Game, p: PlayerId) -> bool {
+    g.in_play(p).iter().any(|&c| g.is(c, Types::ACTION))
+}
+
 impl SetRules for Rules {
     fn reconstruct_lasting(
         _g: &Game,
@@ -77,7 +81,7 @@ impl SetRules for Rules {
         Some(match (f.card, f.hook) {
             (Card::Berserker, Hook::Ability(GAINED)) => {
                 let this = f.this();
-                if f.pc == 0 && still_gained(g, this) {
+                if f.pc == 0 && still_gained(g, this) && has_action_in_play(g, f.player) {
                     f.pc = 1;
                     return Some(Flow::Call(Frame::play(f.player, this, true, vec![])));
                 }
@@ -390,18 +394,13 @@ impl SetRules for Rules {
                 bought,
             } => {
                 let kind = g.card(card);
-                if ON_GAIN.contains(&kind) {
-                    let applies = kind != Card::Berserker
-                        || (still_gained(g, card)
-                            && g.in_play(player).iter().any(|&c| g.is(c, Types::ACTION)));
-                    if applies {
-                        let t = Trigger::new(player, kind, GAINED).on(card);
-                        out.push(if kind == Card::Berserker {
-                            t.plays(g, card)
-                        } else {
-                            t
-                        });
-                    }
+                if ON_GAIN.contains(&kind) && (kind != Card::Berserker || still_gained(g, card)) {
+                    let t = Trigger::new(player, kind, GAINED).on(card);
+                    out.push(if kind == Card::Berserker {
+                        t.plays(g, card).idle_if(!has_action_in_play(g, player))
+                    } else {
+                        t
+                    });
                 }
                 if kind == Card::Trail && not_cleanup && still_gained(g, card) {
                     out.push(

@@ -963,8 +963,8 @@ fn ally_trigger(g: &Game, ally: Card, occ: &Occasion) -> Option<Trigger> {
                 Card::FellowshipOfScribes => {
                     g.is(card, Types::ACTION) && g.hand(player).len() <= 4 && n >= 1
                 }
-                Card::LeagueOfShopkeepers if liaison && n >= 5 => {
-                    return Some(Trigger::new(player, ally, REACT));
+                Card::LeagueOfShopkeepers if liaison => {
+                    return Some(Trigger::new(player, ally, REACT).idle_if(n < 5));
                 }
                 _ => false,
             };

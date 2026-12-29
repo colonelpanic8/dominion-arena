@@ -370,7 +370,7 @@ fn cargo_ships_say_what_keeps_them_in_play() {
     assert_eq!(
         labels,
         &[
-            "Cargo Ship played by Throne Room: set Silver aside on Cargo Ship (optional)",
+            "Cargo Ship played by Throne Room (2 uses left): set Silver aside on Cargo Ship (optional)",
             "Cargo Ship: set Silver aside on Cargo Ship (optional)",
             "Decline all"
         ]
@@ -405,6 +405,51 @@ fn separately_played_cargo_ships_are_one_option() {
     assert_eq!(kinds(&g, &g.player(P0).set_aside), [Card::Silver]);
     assert_eq!(g.turn().player, P1);
     assert_eq!(in_play_kinds(&g, P0), [Card::CargoShip]);
+}
+
+/// One Cargo Ship replayed by Citadel holds two cards on one card; beside another, which
+/// of them is used decides how many stay in play.
+#[test]
+fn a_twice_played_cargo_ship_is_told_apart_from_another() {
+    let mut g = setup(&[Card::CargoShip, Card::Village]);
+    give_project(&mut g, P0, Card::Citadel);
+    hand(
+        &mut g,
+        P0,
+        &[Card::CargoShip, Card::Village, Card::CargoShip],
+    );
+    deck(&mut g, P0, &[Card::Copper; 15]);
+    g.start();
+    g.turn.actions = 2;
+    play(&mut g, Card::CargoShip);
+    play(&mut g, Card::Village);
+    play(&mut g, Card::CargoShip);
+    g.turn.buys = 3;
+    to_buy(&mut g);
+    buy(&mut g, Card::Copper);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        [
+            "Cargo Ship (2 uses left): set Copper aside on Cargo Ship (optional)",
+            "Cargo Ship: set Copper aside on Cargo Ship (optional)",
+            "Decline all"
+        ]
+    );
+    respond(&mut g, Response::option(Opt::Trigger(0)));
+    buy(&mut g, Card::Estate);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        [
+            "Cargo Ship (holding Copper): set Estate aside on Cargo Ship (optional)",
+            "Cargo Ship: set Estate aside on Cargo Ship (optional)",
+            "Decline all"
+        ]
+    );
+    respond(&mut g, Response::option(Opt::Trigger(1)));
+    assert_eq!(
+        in_play_kinds(&g, P0),
+        [Card::CargoShip, Card::Village, Card::CargoShip]
+    );
 }
 
 /// "You may use Improve to trash it during Clean-up and gain a different card. If you do,
@@ -471,7 +516,7 @@ fn throne_room_cargo_ship_sets_aside_two_cards_and_both_stay() {
     assert_eq!(
         super::intrigue::trigger_labels(&g),
         [
-            "Cargo Ship played by Throne Room: set Village aside on Cargo Ship (optional)",
+            "Cargo Ship played by Throne Room (2 uses left): set Village aside on Cargo Ship (optional)",
             "Decline"
         ]
     );
@@ -1981,5 +2026,31 @@ fn sinister_plot_token_is_logged() {
         }),
         "{:?}",
         g.log()
+    );
+}
+
+/// Another player's Black Cat has the Curse set aside on the declined Cargo Ship, which
+/// changes how its other use is named but not that it was declined.
+#[test]
+fn a_declined_cargo_ship_is_not_offered_again_once_its_label_changes() {
+    let mut g = setup(&[Card::CargoShip, Card::BlackCat]);
+    give_project(&mut g, P0, Card::Citadel);
+    hand(&mut g, P0, &[Card::CargoShip]);
+    hand(&mut g, P1, &[Card::BlackCat]);
+    deck(&mut g, P0, &[Card::Copper; 15]);
+    deck(&mut g, P1, &[Card::Copper; 15]);
+    g.start();
+    play(&mut g, Card::CargoShip);
+    to_buy(&mut g);
+    buy(&mut g, Card::Estate);
+    no(&mut g);
+    assert_eq!(trigger_cards(&g), [Card::BlackCat]);
+    respond(&mut g, Response::option(Opt::Trigger(0)));
+    assert_eq!(trigger_cards(&g), [Card::CargoShip]);
+    respond(&mut g, Response::option(Opt::Trigger(0)));
+    assert!(
+        matches!(g.pending().unwrap().kind, DecisionKind::Turn { .. }),
+        "{:?}",
+        super::intrigue::trigger_labels(&g)
     );
 }

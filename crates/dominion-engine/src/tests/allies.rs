@@ -3150,3 +3150,25 @@ fn family_of_inventors_logs_the_pile_receiving_a_token() {
     let (a, b) = (world(Card::Smithy), world(Card::Silver));
     assert_ne!(a.log(), b.log());
 }
+
+#[test]
+fn league_of_shopkeepers_counts_the_favors_held_when_it_resolves() {
+    // Citadel's replay gives the fifth Favor, and is a play of its own.
+    for (first, coins) in [(Card::LeagueOfShopkeepers, 1), (Card::Citadel, 2)] {
+        let mut g = setup_with(GameConfig {
+            colonies: Some(false),
+            shelters: Some(false),
+            landscapes: vec![Card::LeagueOfShopkeepers, Card::Citadel],
+            ..GameConfig::new(2, vec![Card::Underling], 7)
+        });
+        g.players[0].projects.push(Card::Citadel);
+        set_favors(&mut g, P0, 3);
+        hand(&mut g, P0, &[Card::Underling]);
+        deck(&mut g, P0, &[Card::Copper; 5]);
+        g.start();
+        play(&mut g, Card::Underling);
+        super::intrigue::trigger(&mut g, first);
+        assert_eq!(favors(&g, P0), 5);
+        assert_eq!(g.turn().coins, coins, "{first} first");
+    }
+}

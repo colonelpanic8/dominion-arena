@@ -612,6 +612,24 @@ fn shaman_with_nothing_to_gain_is_no_start_of_turn_ability() {
     assert_eq!(g.turn().actions, 2);
 }
 
+/// Only an ability that could fill the trash is ordered against an empty-handed Shaman.
+#[test]
+fn shaman_is_ordered_against_start_of_turn_abilities_that_may_trash() {
+    for (card, asks) in [(Card::SwampHag, false), (Card::Pirate, true)] {
+        let mut g = setup(&[Card::Shaman, card]);
+        hand(&mut g, P0, &[card]);
+        deck(&mut g, P0, &[Card::Copper; 15]);
+        g.trash.clear();
+        g.start();
+        play(&mut g, card);
+        to_buy(&mut g);
+        next_turn(&mut g);
+        next_turn(&mut g);
+        assert_eq!(g.turn().player, P0);
+        assert_eq!(purpose(&g) == Purpose::Trigger, asks, "{card}");
+    }
+}
+
 #[test]
 fn shaman_gains_nothing_with_nothing_cheap_enough_in_the_trash() {
     let mut g = setup(&[Card::Shaman]);
@@ -3574,6 +3592,47 @@ fn a_hasty_card_gained_with_quartermaster_is_not_on_the_quartermaster() {
     assert!(in_play_kinds(&g, P0).contains(&Card::Village));
 }
 
+/// Each Quartermaster's questions say which one asks, and the plays of one replayed by a
+/// Throne Room share its cards, so they are told apart from another Quartermaster.
+#[test]
+fn quartermasters_say_which_of_them_asks() {
+    let mut g = setup(&[Card::Quartermaster, Card::ThroneRoom, Card::Village]);
+    hand(
+        &mut g,
+        P0,
+        &[
+            Card::Village,
+            Card::ThroneRoom,
+            Card::Quartermaster,
+            Card::Quartermaster,
+        ],
+    );
+    deck(&mut g, P0, &[Card::Copper; 40]);
+    let question = |g: &Game| g.pending().unwrap().question.clone().unwrap();
+    g.start();
+    play(&mut g, Card::Village);
+    play(&mut g, Card::ThroneRoom);
+    choose_kinds(&mut g, &[Card::Quartermaster]);
+    play(&mut g, Card::Quartermaster);
+    next_turn(&mut g);
+    next_turn(&mut g);
+    // Three plays with no cards yet: the first is the Throne Room's.
+    assert_eq!(question(&g), "with no cards on it, choose one");
+    mode(&mut g, 0);
+    choose_pile(&mut g, Card::Silver);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        ["Quartermaster (Silver)", "Quartermaster"]
+    );
+    respond(&mut g, Response::option(Opt::Trigger(0)));
+    assert_eq!(question(&g), "with Silver on it, choose one");
+    mode(&mut g, 0);
+    assert_eq!(
+        question(&g),
+        "with Silver on it, gain a card costing up to $4"
+    );
+}
+
 #[test]
 fn a_farmhands_gained_with_quartermaster_is_on_it_while_its_card_waits() {
     let mut g = setup(&[Card::Quartermaster, Card::Farmhands]);
@@ -3804,5 +3863,121 @@ fn duration_play_stamps_do_not_create_an_order_between_identical_effects() {
                 g.pending()
             );
         }
+    }
+}
+
+fn buy_wealthy_village_with_charm() -> Game {
+    let mut g = setup(&[Card::WealthyVillage, Card::BuriedTreasure, Card::Charm]);
+    hand(&mut g, P0, &[Card::Platinum, Card::Charm]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Platinum);
+    play(&mut g, Card::Charm);
+    mode(&mut g, 1);
+    g.turn.buys = 2;
+    buy(&mut g, Card::WealthyVillage);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        ["Charm", "Wealthy Village (does nothing now)"]
+    );
+    g
+}
+
+#[test]
+fn wealthy_village_resolved_before_charms_buried_treasure_gains_no_loot() {
+    let mut g = buy_wealthy_village_with_charm();
+    let i = trigger_index(&g, Card::WealthyVillage);
+    respond(&mut g, Response::option(Opt::Trigger(i)));
+    choose_pile(&mut g, Card::BuriedTreasure);
+    assert!(in_play_kinds(&g, P0).contains(&Card::BuriedTreasure));
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert_eq!(loot_gained(&g, P0), 0);
+}
+
+#[test]
+fn wealthy_village_resolved_after_charms_buried_treasure_gains_a_loot() {
+    let mut g = buy_wealthy_village_with_charm();
+    let i = trigger_index(&g, Card::Charm);
+    respond(&mut g, Response::option(Opt::Trigger(i)));
+    choose_pile(&mut g, Card::BuriedTreasure);
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert_eq!(loot_gained(&g, P0), 1);
+}
+
+#[test]
+fn an_idle_ability_alone_is_settled_without_a_question_or_a_log_line() {
+    let mut g = setup(&[Card::WealthyVillage]);
+    hand(&mut g, P0, &[Card::Platinum]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Platinum);
+    money(&mut g, 0, 2);
+    buy(&mut g, Card::WealthyVillage);
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert!(!g.log().iter().any(|e| matches!(
+        e,
+        Event::Resolved {
+            card: Card::WealthyVillage,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn declining_the_optional_abilities_settles_the_idle_ones() {
+    let mut g = setup(&[Card::WealthyVillage, Card::RoyalSeal]);
+    hand(&mut g, P0, &[Card::Platinum, Card::RoyalSeal]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Platinum);
+    play(&mut g, Card::RoyalSeal);
+    money(&mut g, 0, 2);
+    buy(&mut g, Card::WealthyVillage);
+    assert_eq!(trigger_cards(&g), [Card::RoyalSeal, Card::WealthyVillage]);
+    no(&mut g);
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert_eq!(discard_kinds(&g, P0), [Card::WealthyVillage]);
+}
+
+#[test]
+fn frigate_can_be_resolved_before_citadels_replay() {
+    let mut g = setup_l(&[Card::Frigate, Card::Smithy], &[Card::Citadel]);
+    g.players[1].projects.push(Card::Citadel);
+    hand(&mut g, P0, &[Card::Frigate]);
+    hand(&mut g, P1, &[Card::Smithy, Card::Copper]);
+    deck(&mut g, P1, &[Card::Estate; 10]);
+    g.start();
+    play(&mut g, Card::Frigate);
+    next_turn(&mut g);
+    play(&mut g, Card::Smithy);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        [
+            "Citadel (Smithy)",
+            "P1's Frigate: discard down to 4 cards in hand (does nothing now)"
+        ]
+    );
+    let i = trigger_index(&g, Card::Frigate);
+    respond(&mut g, Response::option(Opt::Trigger(i)));
+    // The replay's own.
+    choose_kinds(&mut g, &[Card::Estate; 3]);
+    assert_eq!(g.hand(P1).len(), 4);
+    assert!(matches!(
+        g.pending().unwrap().kind,
+        DecisionKind::Turn { .. }
+    ));
+}
+
+#[test]
+fn shaman_can_be_resolved_before_cathedral_fills_the_trash() {
+    for (first, curses) in [(Card::Shaman, 0), (Card::Cathedral, 1)] {
+        let mut g = setup_l(&[Card::Shaman], &[Card::Cathedral]);
+        g.players[0].projects.push(Card::Cathedral);
+        hand(&mut g, P0, &[Card::Curse]);
+        g.trash.clear();
+        g.start();
+        let i = trigger_index(&g, first);
+        respond(&mut g, Response::option(Opt::Trigger(i)));
+        assert_eq!(g.count_owned(P0, Card::Curse), curses, "{first} first");
     }
 }

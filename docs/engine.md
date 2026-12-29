@@ -126,8 +126,11 @@ them.
 - **Triggers** (`trigger.rs`). Each set's `SetRules::triggers(g, occ, out)` adds the
   `Trigger`s that apply right now; the window resolves them (turn player first, then
   in turn order, each player ordering their own; optional ones can be declined) and
-  re-asks after each resolution, so check every condition (including where the
-  card is: the stop-moving rule) when producing a trigger. A declined ability stays
+  re-asks after each resolution. Check the occasion and the stop-moving rule when
+  producing a trigger. For a mandatory "when X, if C" whose C can change in the window,
+  produce it on X with `idle_if(!C)` and check C when it runs. Resolving it while idle
+  uses it up. A player with only idle abilities resolves them silently, as does one
+  declining all their other abilities. A declined ability stays
   declined, except that a Reaction (a Reaction card's own ability: its producer says so
   with `Trigger::reaction`, never inferred from a card's types, since an ability about a
   gained Tunnel is no Reaction) another player uses gives the players who declined theirs

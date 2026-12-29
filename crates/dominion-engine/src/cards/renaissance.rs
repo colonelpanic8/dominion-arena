@@ -545,19 +545,44 @@ fn gain_triggers(g: &Game, gainer: PlayerId, card: CardId, out: &mut Vec<Trigger
         let mut t = Trigger::new(gainer, Card::CargoShip, CARGO_SET_ASIDE)
             .via_lasting(l.id)
             .optional(format!("set {} aside on Cargo Ship", g.card(card)));
-        // Which Cargo Ship stays in play: one played by a Throne Room keeps that too.
-        let by: Vec<String> = l
-            .data
-            .cards
-            .iter()
-            .skip(1)
-            .map(|&c| g.card(c).to_string())
-            .collect();
-        if !by.is_empty() {
-            t = t.labelled(format!("Cargo Ship played by {}", by.join(", ")));
+        if let Some(label) = cargo_ship_label(g, l) {
+            t = t.labelled(label);
         }
         out.push(t);
     }
+}
+
+/// Which Cargo Ship `l` is an effect of, when its name doesn't say: what played it and so
+/// stays in play with it, how often it can still be used, and what it already holds.
+fn cargo_ship_label(g: &Game, l: &crate::Lasting) -> Option<String> {
+    let mut label = Card::CargoShip.to_string();
+    let by: Vec<&str> = (l.data.cards.iter().skip(1))
+        .map(|&c| g.card(c).name())
+        .collect();
+    if !by.is_empty() {
+        label += &format!(" played by {}", by.join(", "));
+    }
+    let same_ship =
+        |o: &&crate::Lasting| o.card == l.card && o.source.is_some() && o.source == l.source;
+    let uses = this_turn(g, Card::CargoShip, l.owner)
+        .filter(same_ship)
+        .count();
+    let holding: Vec<&str> = (g.lasting().iter().filter(same_ship))
+        .filter_map(|o| o.data.pick)
+        .filter(|&c| g.zone(c) == Zone::SetAside(l.owner))
+        .map(|c| g.card(c).name())
+        .collect();
+    let mut notes = vec![];
+    if uses > 1 {
+        notes.push(format!("{uses} uses left"));
+    }
+    if !holding.is_empty() {
+        notes.push(format!("holding {}", holding.join(", ")));
+    }
+    if !notes.is_empty() {
+        label += &format!(" ({})", notes.join(", "));
+    }
+    (label != Card::CargoShip.name()).then_some(label)
 }
 
 fn trash_triggers(g: &Game, trasher: PlayerId, card: CardId, out: &mut Vec<Trigger>) {

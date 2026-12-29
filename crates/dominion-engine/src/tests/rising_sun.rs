@@ -2015,3 +2015,22 @@ fn fishmonger_can_be_played_from_the_deck_in_the_buy_phase_with_capitalism() {
     respond(&mut g, Response::Move(Move::Play(ids[1])));
     assert_eq!((g.turn().coins, g.turn().buys), (1, 2));
 }
+
+#[test]
+fn biding_time_with_an_empty_hand_can_wait_for_a_card_gained_to_it() {
+    for (first, aside) in [
+        (Card::BidingTime, vec![]),
+        (Card::RiverShrine, vec![Card::GhostTown]),
+    ] {
+        let mut g = with_prophecy(&[Card::RiverShrine, Card::GhostTown], Card::BidingTime);
+        hand(&mut g, P0, &[Card::RiverShrine]);
+        g.start();
+        play(&mut g, Card::RiverShrine);
+        while matches!(g.pending().unwrap().kind, DecisionKind::Turn { .. }) {
+            end_phase(&mut g);
+        }
+        super::intrigue::trigger(&mut g, first);
+        choose_pile(&mut g, Card::GhostTown);
+        assert_eq!(kinds(&g, &g.player(P0).set_aside), aside, "{first} first");
+    }
+}

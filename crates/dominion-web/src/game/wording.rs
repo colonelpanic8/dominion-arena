@@ -281,6 +281,12 @@ pub fn prompt_parts(d: &AgentDecision, cards: &CardDb, asking: &Asking) -> Vec<S
         let card = d.source.as_deref().unwrap_or("it");
         return vec!["Consider the Way you play".into(), with_article(card)];
     }
+    // Its own prompt names the cards on it, which tell one Quartermaster from another.
+    if d.source.as_deref() == Some("Quartermaster")
+        && let Some((_, own)) = own_prompt(d).split_once(": with ")
+    {
+        return vec![format!("With {own}")];
+    }
     question_prompt(d, cards, asking).unwrap_or_else(|| vec![generic_prompt(d, cards)])
 }
 

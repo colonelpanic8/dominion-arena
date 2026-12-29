@@ -256,7 +256,16 @@ impl SetRules for Rules {
                 | Card::Labyrinth,
                 Hook::Ability(TAKE),
             ) => {
-                take_landmark_vp(g, f.player, f.card, 2);
+                let met = match (f.card, &f.occ) {
+                    (Card::Basilica, _) => g.turn.coins >= 2,
+                    (Card::Colonnade, Some(Occasion::Gain { card, .. })) => {
+                        copy_in_play(g, f.player, *card)
+                    }
+                    _ => true,
+                };
+                if met {
+                    take_landmark_vp(g, f.player, f.card, 2);
+                }
                 Flow::done()
             }
             (Card::MountainPass, Hook::Ability(MOUNTAIN_PASS_BID)) => mountain_pass(g, f, input),
@@ -734,23 +743,27 @@ fn gain_triggers(g: &Game, player: PlayerId, card: CardId, out: &mut Vec<Trigger
         .and_then(|st| st.turn_index);
     let my_turn = player == g.turn.player;
     let buy_phase = my_turn && g.gain_phase(card) == Some(Phase::Buy);
-    let own = match kind {
+    let pile_vp = g
+        .home_pile(g.printed(card))
+        .map_or(0, |pile| g.pile(pile).vp_tokens);
+    let idle = match kind {
         Card::Rocks
         | Card::CrumblingCastle
         | Card::Forum
         | Card::SprawlingCastle
         | Card::GrandCastle
-        | Card::Villa => true,
-        Card::Emporium => actions_in_play(g, player) >= 5,
-        Card::Fortune => gladiators_in_play(g, player) > 0,
-        Card::HauntedCastle => my_turn,
-        Card::Temple => g
-            .home_pile(Card::Temple)
-            .is_some_and(|pile| g.pile(pile).vp_tokens > 0),
-        _ => false,
+        | Card::Villa => Some(false),
+        Card::HauntedCastle if my_turn => Some(false),
+        Card::Emporium => Some(actions_in_play(g, player) < 5),
+        Card::Fortune => Some(gladiators_in_play(g, player) == 0),
+        Card::Temple => Some(
+            g.home_pile(Card::Temple)
+                .is_none_or(|pile| g.pile(pile).vp_tokens == 0),
+        ),
+        _ => None,
     };
-    if own {
-        out.push(Trigger::new(player, kind, GAINED).on(card));
+    if let Some(idle) = idle {
+        out.push(Trigger::new(player, kind, GAINED).on(card).idle_if(idle));
     }
     for l in g.lasting() {
         if l.card == Card::Charm
@@ -774,53 +787,55 @@ fn gain_triggers(g: &Game, player: PlayerId, card: CardId, out: &mut Vec<Trigger
             }
         }
     }
-    let pile_vp = g
-        .home_pile(g.printed(card))
-        .map_or(0, |pile| g.pile(pile).vp_tokens);
+    // Only a Gathering card can put VP on its pile while its gain resolves.
+    let movable = pile_vp > 0 || g.is(card, Types::GATHERING);
     let has = |l: Card| g.has_landscape(l);
     let tokens = |l: Card| g.landmark_vp(l) > 0;
     if has(Card::Aqueduct) {
-        if g.is(card, Types::TREASURE) && pile_vp > 0 {
-            out.push(Trigger::new(player, Card::Aqueduct, MOVE));
+        if g.is(card, Types::TREASURE) && movable {
+            out.push(Trigger::new(player, Card::Aqueduct, MOVE).idle_if(pile_vp == 0));
         }
-        if victory && tokens(Card::Aqueduct) {
-            out.push(Trigger::new(player, Card::Aqueduct, TAKE));
+        if victory {
+            out.push(Trigger::new(player, Card::Aqueduct, TAKE).idle_if(!tokens(Card::Aqueduct)));
         }
     }
     if has(Card::DefiledShrine) {
-        if action && pile_vp > 0 {
-            out.push(Trigger::new(player, Card::DefiledShrine, MOVE));
+        if action && movable {
+            out.push(Trigger::new(player, Card::DefiledShrine, MOVE).idle_if(pile_vp == 0));
         }
-        if kind == Card::Curse && buy_phase && tokens(Card::DefiledShrine) {
-            out.push(Trigger::new(player, Card::DefiledShrine, TAKE));
+        if kind == Card::Curse && buy_phase {
+            out.push(
+                Trigger::new(player, Card::DefiledShrine, TAKE)
+                    .idle_if(!tokens(Card::DefiledShrine)),
+            );
         }
     }
-    if has(Card::Basilica) && buy_phase && g.turn.coins >= 2 && tokens(Card::Basilica) {
-        out.push(Trigger::new(player, Card::Basilica, TAKE));
+    // Nothing else in the window cares when these are taken.
+    let take = |l: Card| Trigger::new(player, l, TAKE).quiet();
+    if has(Card::Basilica) && buy_phase && tokens(Card::Basilica) {
+        out.push(take(Card::Basilica).idle_if(g.turn.coins < 2));
     }
     if has(Card::Battlefield) && victory && tokens(Card::Battlefield) {
-        out.push(Trigger::new(player, Card::Battlefield, TAKE));
+        out.push(take(Card::Battlefield));
     }
-    if has(Card::Colonnade)
-        && action
-        && buy_phase
-        && tokens(Card::Colonnade)
-        && g.in_play(player).iter().any(|&c| g.card(c) == kind)
-    {
-        out.push(Trigger::new(player, Card::Colonnade, TAKE));
+    if has(Card::Colonnade) && action && buy_phase && tokens(Card::Colonnade) {
+        out.push(take(Card::Colonnade).idle_if(!copy_in_play(g, player, card)));
     }
     if has(Card::Labyrinth) && index == Some(1) && tokens(Card::Labyrinth) {
-        out.push(Trigger::new(player, Card::Labyrinth, TAKE));
+        out.push(take(Card::Labyrinth));
     }
     if has(Card::MountainPass) && kind == Card::Province && !g.ext.empires.province_gained {
         out.push(Trigger::new(player, Card::MountainPass, MOUNTAIN_PASS_BID));
     }
     if has(Card::Tax)
         && buy_phase
-        && g.home_pile(g.printed(card))
-            .is_some_and(|pile| g.pile(pile).debt_tokens > 0)
+        && let Some(pile) = g.home_pile(g.printed(card))
     {
-        out.push(Trigger::new(player, Card::Tax, TAX_DEBT));
+        let idle = g.pile(pile).debt_tokens == 0;
+        // Harsh Winter can put Debt on the pile first.
+        if !idle || g.prophecy_active(Card::HarshWinter) {
+            out.push(Trigger::new(player, Card::Tax, TAX_DEBT).idle_if(idle));
+        }
     }
 }
 
@@ -929,6 +944,10 @@ fn actions_in_play(g: &Game, p: PlayerId) -> usize {
         .iter()
         .filter(|&&c| g.is(c, Types::ACTION))
         .count()
+}
+
+fn copy_in_play(g: &Game, p: PlayerId, card: CardId) -> bool {
+    g.in_play(p).iter().any(|&c| g.card(c) == g.card(card))
 }
 
 fn gladiators_in_play(g: &Game, p: PlayerId) -> usize {

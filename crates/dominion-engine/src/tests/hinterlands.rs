@@ -1127,3 +1127,40 @@ fn mandarin_puts_a_card_from_hand_onto_the_deck() {
     assert_eq!(deck_kinds(&g, P0)[0], Card::Gold);
     assert_eq!(g.turn().coins, 3);
 }
+
+/// Charm gains a Ferryman, whose Trail plays itself: the Action in play Berserker needs.
+#[test]
+fn berserker_beside_charm_checks_for_an_action_when_it_resolves() {
+    for (first, plays) in [(Card::Berserker, false), (Card::Charm, true)] {
+        let mut g = super::cornucopia_guilds::with_setup_choice(
+            &[Card::Berserker, Card::Charm, Card::Ferryman],
+            Card::Ferryman,
+            Card::Trail,
+        );
+        hand(&mut g, P0, &[Card::Platinum, Card::Charm]);
+        g.start();
+        if matches!(
+            g.pending().unwrap().kind,
+            DecisionKind::Turn {
+                phase: Phase::Action,
+                ..
+            }
+        ) {
+            end_phase(&mut g);
+        }
+        play(&mut g, Card::Platinum);
+        play(&mut g, Card::Charm);
+        mode(&mut g, 1);
+        g.turn.buys = 2;
+        buy(&mut g, Card::Berserker);
+        super::intrigue::trigger(&mut g, first);
+        choose_pile(&mut g, Card::Ferryman);
+        super::intrigue::trigger(&mut g, Card::Trail);
+        assert!(kinds(&g, g.in_play(P0)).contains(&Card::Trail));
+        assert_eq!(
+            kinds(&g, g.in_play(P0)).contains(&Card::Berserker),
+            plays,
+            "{first} first"
+        );
+    }
+}

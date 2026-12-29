@@ -2432,3 +2432,178 @@ fn annex_does_not_say_whether_it_kept_a_card_revealed_in_the_discard_pile() {
     assert_eq!(public_table(&kept, P1), public_table(&shuffled, P1));
     assert_eq!(kept.log(), shuffled.log());
 }
+
+/// An idle ability resolved first is used up, even if its condition is met later in the
+/// window; left for later, it applies.
+#[test]
+fn emporium_beside_innovation_checks_its_condition_when_it_resolves() {
+    for (first, want) in [(Card::Emporium, 0), (Card::Innovation, 2)] {
+        let mut g = setup_landscapes(&[Card::Patrician, Card::Village], &[Card::Innovation]);
+        g.players[0].projects.push(Card::Innovation);
+        strip(&mut g, Card::Patrician, 5);
+        let mut cards = vec![Card::Village; 4];
+        cards.extend([Card::Gold, Card::Gold]);
+        hand(&mut g, P0, &cards);
+        g.start();
+        for _ in 0..4 {
+            play(&mut g, Card::Village);
+        }
+        to_buy(&mut g);
+        play_all(&mut g, Card::Gold);
+        g.turn.buys = 2;
+        buy(&mut g, Card::Emporium);
+        assert_eq!(
+            trigger_labels(&g),
+            [
+                "Emporium (does nothing now)",
+                "Innovation: play Emporium (optional)",
+                "Decline all"
+            ]
+        );
+        trigger(&mut g, first);
+        if first == Card::Emporium {
+            trigger(&mut g, Card::Innovation);
+        }
+        assert_eq!(vp(&g, P0), want, "{first} first");
+        assert_eq!(phase(&g), Phase::Buy);
+    }
+}
+
+#[test]
+fn fortune_counts_the_gladiators_in_play_when_it_resolves() {
+    for (first, golds) in [(Card::Fortune, 0), (Card::Haggler, 1)] {
+        let mut g = setup(&[Card::Gladiator, Card::Haggler, Card::Gondola]);
+        strip(&mut g, Card::Gladiator, 5);
+        hand(&mut g, P0, &[Card::Haggler, Card::Gladiator]);
+        hand(&mut g, P1, &[Card::Copper]);
+        g.start();
+        play(&mut g, Card::Haggler);
+        to_buy(&mut g);
+        g.turn.coins = 8;
+        g.pending = None;
+        g.run(crate::frame::Input::Start);
+        buy(&mut g, Card::Fortune);
+        trigger(&mut g, first);
+        choose_pile(&mut g, Card::Gondola);
+        trigger(&mut g, Card::Gondola);
+        while !matches!(g.pending().unwrap().kind, DecisionKind::Turn { .. }) {
+            let all = candidates(&g);
+            choose(&mut g, &all[..1]);
+        }
+        assert!(in_play_kinds(&g, P0).contains(&Card::Gladiator));
+        assert_eq!(g.count_owned(P0, Card::Gold), golds, "{first} first");
+    }
+}
+
+#[test]
+fn temple_beside_innovation_takes_what_is_on_its_pile_when_it_resolves() {
+    for (first, mine, left) in [(Card::Temple, 1, 1), (Card::Innovation, 2, 0)] {
+        let mut g = setup_landscapes(&[Card::Temple], &[Card::Innovation]);
+        g.players[0].projects.push(Card::Innovation);
+        hand(&mut g, P0, &[Card::Gold, Card::Gold]);
+        g.start();
+        to_buy(&mut g);
+        play_all(&mut g, Card::Gold);
+        buy(&mut g, Card::Temple);
+        trigger(&mut g, first);
+        if first == Card::Temple {
+            trigger(&mut g, Card::Innovation);
+        }
+        assert_eq!((vp(&g, P0), pile_vp(&g, Card::Temple)), (mine, left));
+    }
+}
+
+#[test]
+fn basilica_and_colonnade_check_their_conditions_when_they_resolve() {
+    for landmark in [Card::Basilica, Card::Colonnade] {
+        for (first, want) in [(landmark, 0), (Card::Innovation, 2)] {
+            let mut g = setup_landscapes(&[Card::Festival], &[landmark, Card::Innovation]);
+            g.players[0].projects.push(Card::Innovation);
+            hand(&mut g, P0, &[Card::Gold, Card::Silver]);
+            g.start();
+            to_buy(&mut g);
+            play_all(&mut g, Card::Gold);
+            play_all(&mut g, Card::Silver);
+            buy(&mut g, Card::Festival);
+            trigger(&mut g, first);
+            if first == landmark {
+                trigger(&mut g, Card::Innovation);
+            }
+            assert_eq!(g.turn().coins, 2);
+            assert_eq!(vp(&g, P0), want, "{landmark}, {first} first");
+        }
+    }
+}
+
+#[test]
+fn an_idle_basilica_asks_nothing_beside_a_battlefield() {
+    let mut g = setup_landscapes(&[Card::Festival], &[Card::Basilica, Card::Battlefield]);
+    hand(&mut g, P0, &[Card::Gold, Card::Silver]);
+    g.start();
+    to_buy(&mut g);
+    play_all(&mut g, Card::Gold);
+    play_all(&mut g, Card::Silver);
+    buy(&mut g, Card::Duchy);
+    assert_eq!(vp(&g, P0), 2);
+    assert_eq!(g.turn().player, P1);
+}
+
+#[test]
+fn aqueduct_gives_what_is_on_it_when_it_resolves() {
+    for (first, mine, left) in [(Card::Aqueduct, 0, 1), (Card::Haggler, 1, 0)] {
+        let mut g = setup_landscapes(&[Card::Haggler], &[Card::Aqueduct]);
+        hand(&mut g, P0, &[Card::Haggler, Card::Gold]);
+        g.start();
+        play(&mut g, Card::Haggler);
+        to_buy(&mut g);
+        play(&mut g, Card::Gold);
+        buy(&mut g, Card::Duchy);
+        trigger(&mut g, first);
+        choose_pile(&mut g, Card::Silver);
+        assert_eq!((vp(&g, P0), g.landmark_vp(Card::Aqueduct)), (mine, left));
+    }
+}
+
+#[test]
+fn defiled_shrine_is_idle_only_for_a_pile_that_can_still_get_vp() {
+    let mut g = setup_landscapes(
+        &[Card::Temple, Card::Village],
+        &[Card::DefiledShrine, Card::Innovation],
+    );
+    g.players[0].projects.push(Card::Innovation);
+    let village = g.supply_pile(Card::Village).unwrap();
+    g.piles[village.index()].vp_tokens = 0;
+    hand(&mut g, P0, &[Card::Gold, Card::Gold, Card::Gold]);
+    g.start();
+    to_buy(&mut g);
+    g.turn.buys = 2;
+    play_all(&mut g, Card::Gold);
+    buy(&mut g, Card::Village);
+    assert_eq!(
+        trigger_labels(&g),
+        ["Innovation: play Village (optional)", "Decline"]
+    );
+    no(&mut g);
+    buy(&mut g, Card::Temple);
+    trigger(&mut g, Card::DefiledShrine);
+    trigger(&mut g, Card::Innovation);
+    assert_eq!((vp(&g, P0), pile_vp(&g, Card::Temple)), (2, 0));
+    assert_eq!(g.landmark_vp(Card::DefiledShrine), 0);
+}
+
+#[test]
+fn tax_takes_the_debt_harsh_winter_put_there_unless_it_resolved_first() {
+    for (first, debt) in [(Card::Tax, 0), (Card::HarshWinter, 2)] {
+        let mut g = setup_landscapes(&[Card::Daimyo], &[Card::Tax, Card::HarshWinter]);
+        g.prophecy = Some((Card::HarshWinter, 0));
+        let copper = g.supply_pile(Card::Copper).unwrap();
+        g.piles[copper.index()].debt_tokens = 0;
+        hand(&mut g, P0, &[]);
+        g.start();
+        to_buy(&mut g);
+        buy(&mut g, Card::Copper);
+        trigger(&mut g, first);
+        assert_eq!(g.player(P0).debt, debt, "{first} first");
+        assert_eq!(g.pile(copper).debt_tokens, 2 - debt as i32);
+    }
+}
