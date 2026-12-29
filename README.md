@@ -443,8 +443,10 @@ waiting for snapshot recovery) or 500.
 | `GET /api/users/{name}` | | a player's page: rating, tallies, latest games and `ratingHistory`, what every rated game did to their rating (`{ended, before, after}`, oldest first); both are of the Wide card pool, and `pools` has the others (`[{pool, rating, history}]`) |
 | `GET /api/users/{name}/avatar` | | their picture; `UserRef.avatar` is the `v` that versions its URL |
 | `GET /api/users/{name}/opponents[?venue=arena\|official][&rated=true]` | | their record against everyone they played, most games together first: `{opponents}`, each a `Matchup` (a win is finishing ahead of them, a loss behind); one of the server's agents that played under more than one model is a `Matchup` for each, its `model` saying which |
-| `GET /api/leaderboard[?pool=wide\|base-plus-five\|base][&limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true]` | | Rated accounts ranked within the selected group on one card pool's leaderboard (`wide` unless asked; see "Card pools"). Hidden accounts are excluded before ranking and paging unless requested. The default limit is 50 and the maximum is 200. |
-| `GET /api/leaderboard/coverage` | | how much of each expansion the bots and agents with a rating play: `{expansions, players}`, each expansion, Arcana and the promos last, with whether the card pools count it (`counted`) and all its `cards` (`{piles, landscapes}`) and each player with what it `plays` of them, in the same order. It follows Allowed cards lists and what agents exclude, not Banned lists. Hidden accounts are left out |
+| `GET /api/leaderboard[?pool=ID][&limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true]` | | Rated accounts ranked within the selected group on one card pool's leaderboard (`wide` unless asked; see "Card pools"). Hidden accounts are excluded before ranking and paging unless requested. The default limit is 50 and the maximum is 200. |
+| `GET /api/leaderboard/pools` | | The current catalog, including retired leaderboards. Each pool has a stable `id`, display `name`, `sets`, `may_miss` and `retired` flag. |
+| `PUT /api/leaderboard/pools` | `{previous, pool}` | Admin session only. Send the previous catalog and one new or updated pool. A stale catalog returns 409. |
+| `GET /api/leaderboard/coverage` | | how much of each expansion the bots and agents with a rating play: `{expansions, players}`, each expansion, Arcana and the promos last, with whether Wide counts it (`counted`) and all its `cards` (`{piles, landscapes}`) and each player with what it `plays` of them, in the same order. It follows Allowed cards lists and what agents exclude, not Banned lists. Hidden accounts are left out |
 | `PUT /api/agents/cards` | `{"agent":"TGG Search","excluded":["Arcana"]}` | the list as kept, after replacing the cards and sets one of the server's agents doesn't play (admin only; `[]` plays every card) |
 | `PUT /api/leaderboard/visibility` | `{"name":"Opus Coached High","visible":false}` | 204, updates the shared Arena leaderboard for one account (admin only) |
 | `GET /api/history[?user=name][&venue=arena\|official][&rated=true][&voided=true][&q=text][&vs=key[&vsModel=model]][&player=name][&style=pattern][&model=model][&boards=json][&before=ended[&afterId=id]][&limit=N]` | | finished games here and on dominion.games, newest first: `{games, next?, nextId?}`; voided games are left out unless `voided=true` (never with `rated=true`), and a voided game has `voided` (when); `q` matches a player, the account behind a seat, an agent's model or program, or a card; `vs` keeps the games against one opponent (a `Matchup`'s `key`), and `vsModel` those where it was played by one model (its `model`; empty for none); `player` those with a seat of that name (a player on dominion.games); continue with `before=next&afterId=nextId` even after an empty page. A timestamp alone skips all games at that millisecond |
@@ -473,9 +475,8 @@ random piles of the pool (default 3, at most 10) and `landscapes` of its landsca
 from it, then the rest as usual, so a featured card is never dealt twice and may also
 come up among the rest. A pool smaller than its counts deals what it has; `0` deals none
 of that kind. Banned cards are never dealt from it. The same rules and seed deal the same
-kingdom. The pool is kept with the game and shown with it in History. A featured pool
-changes nothing about whether a game is rated: a table's is as its `rated` rule says, as
-with a kingdom chosen by hand. Its cards count towards the card pool the game is in.
+kingdom. The pool is kept with the game and shown with it in History. Only admins may
+use a featured pool in a rated game.
 
 A preset is a featured pool the server offers by name (`GET /api/presets` lists them):
 `featured: {"preset": "Arcana Preview"}` is its cards and counts, any `cards` given are
@@ -518,7 +519,7 @@ Games made by `create_game` / `POST /api/games` stay what they were: their seats
 played by token, by whoever holds it. The lobby makes games between accounts:
 
 - **Tables.** A host creates a table with its rules (`TableSpec`: what `POST /api/deal`
-  takes but `banned` and `seed`, `featured` among it, plus `colonies`, `shelters`,
+  takes but `banned` and `seed`, `featured` among it, plus `pool`, `colonies`, `shelters`,
   `turnLimit`, `randomizeOrder`, `respectBanned`, `rated`, `watchable`, `timed`, `clock`,
   `undo`: `off`, `ask` or `free`) and its seats: open ones anyone signed in may take, and
   token seats, which the host fills by handing out the seat's token once the game starts
@@ -568,27 +569,35 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   can tell, and `digest`, a SHA-256 of its files), and every `attempt` (when it started,
   its archive's directory name, the `error` that stopped it, and its `setup` where that
   changed since the first).
-- **Card pools.** Every rated game is in one card pool, each with a leaderboard and
-  ratings of its own: **Wide** (`wide`) is every expansion, **Base + 5**
-  (`base-plus-five`) is Base, Intrigue, Seaside, Prosperity, Hinterlands and Renaissance,
-  and **Base** (`base`) is the Base set. A game is in the smallest pool that has every
-  card it could be dealt, landscapes included, counting the table's sets, the cards
-  chosen for it, its players' Banned and Allowed cards lists and the cards its agents
-  don't play. It must also cover the pool: a game may leave out at most three expansions
-  of Wide and none of the others, where an expansion is left out when fewer than three
-  quarters of its Kingdom piles can be dealt (promos and Arcana aren't counted). A
-  kingdom chosen whole is held only to its players' lists. A game that fits no pool, say
-  one dealt from two expansions, can be played but isn't rated; one made directly with
-  `rated: true` is refused.
-  You pick a pool in Automatch (`pool`), or at a table, where a pool turns on its
-  expansions. The table shows the pool its game would be in (`pool`, or `missing`, the
-  expansions that keep it out of Wide) before it starts, and the game and its record
-  keep it, so changing a list later moves no finished game.
-  Pools are defined in `Pool` (`crates/dominion-protocol/src/lobby.rs`). When a server
-  starts with other pools than its games were last sorted into, it sorts every rated
-  game again by its Kingdom and landscapes and works every rating out again. If the
-  ratings kept aren't what the records give, nothing is changed and the server logs why.
-  dominion.games' scale and `seed-rating` use Wide ratings only.
+- **Card pools.** Each leaderboard has its own ratings and a pool of expansions.
+  The defaults are **Wide** (`wide`, all sets), **Base + 5** (`base-plus-five`, Base,
+  Intrigue, Seaside, Prosperity, Hinterlands and Renaissance) and **Base** (`base`).
+  Exact pools require every current Kingdom pile and landscape in their sets.
+  Wide allows up to three missing expansions by default. An expansion counts when
+  at least 75% of its Kingdom piles are available. Promos and Arcana are outside
+  this calculation. Automatch uses the widest shared pool when none is requested.
+
+  Choose a pool in Automatch or My Table, or supply its ID as `pool` in a search,
+  table spec or `POST /api/games`. For example, `{"pool":"base","rated":true}` in
+  a table spec requests a random Base game. An explicit pool determines the deal
+  and the leaderboard even if the cards drawn happen to fit a smaller pool.
+  Player lists and bot support still apply. The table shows its eligible pool
+  before play. If the seats or their card lists disqualify the deal, it plays unrated.
+
+  Only an admin session may choose cards, featured pools, a seed or setup for a
+  rated game. For example, an admin can set `{"pool":"base-plus-five","rated":true,
+  "kingdom":["Village"]}` to pin Village and deal the remaining piles from Base + 5.
+  Named piles and landscapes must belong to the selected pool. A non-admin request
+  to customize a rated deal returns HTTP 403. Set `rated` to false for custom games.
+
+  In **Leaderboard → Manage pools**, admins can create, rename, edit, retire and
+  restore leaderboards. Changing a deal resets readiness at affected tables and ends searches
+  for that specific pool. Retired boards retain their standings and URLs. Renaming or editing
+  a pool leaves past results and ratings in place. Wide remains the main board
+  for official skill estimates and `seed-rating`. The editor saves the catalog in
+  `$XDG_CONFIG_HOME/dominion/pools.toml` by default. Keep IDs stable when editing
+  the file directly and mark obsolete boards retired. A new board uses the first
+  unused `pool-N` ID starting at `pool-1`.
 - **Game patterns.** In History, filter by matchup, seat pattern or highlight. A
   Playstyles comparison links to the games behind a pattern, keeping its account,
   model and board filters. The history API accepts the pattern key as `style`
@@ -696,7 +705,8 @@ bearer token. Guests never can. `[[agent_limits]]` lets an account seat them wha
 `agent_players` says, and its bots too, but caps the running games with the server's agents
 that it and its bots have together (ones they set up or play a seat of) at `games_at_once`.
 `rated: true` makes a game with a different one of the server's agents in every seat
-count for their ratings; it allows no undo.
+count for their ratings. It allows no undo. Use `pool` to select a leaderboard.
+The server deals the cards at random unless an admin sets them (see “Card pools”).
 
 #### Sharing a seat with a model
 
@@ -1572,6 +1582,7 @@ registration = true            # serve: new accounts can be registered
 guests = true                  # serve: people can play without an account
 admins = []                    # serve: registered accounts that manage invites, leaderboard visibility and the agents' cards
 leaderboard_hidden = []        # initial list of account names until leaderboard_file exists
+# pools_file = "/path/to/pools.toml"  # defaults to $XDG_CONFIG_HOME/dominion/pools.toml
 # leaderboard_file = "/path/to/leaderboard.toml"  # defaults to $XDG_CONFIG_HOME/dominion/leaderboard.toml
 # agent_cards_file = "/path/to/agent-cards.toml"  # serve: the cards the server's agents don't play, as admins set them; defaults to $XDG_CONFIG_HOME/dominion/agent-cards.toml
 max_games = 1000               # serve: the most unfinished games at once

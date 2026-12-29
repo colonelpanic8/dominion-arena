@@ -149,6 +149,7 @@ pub struct Config {
     #[serde(default)]
     pub leaderboard_hidden: Vec<String>,
     pub leaderboard_file: Option<PathBuf>,
+    pub pools_file: Option<PathBuf>,
     /// The cards and sets each of the server's agents doesn't play, by its name, until
     /// `agent_cards_file` exists.
     #[serde(default)]
@@ -464,6 +465,9 @@ impl Config {
             guests: self.guests.unwrap_or(true),
             admins: self.admins.clone().unwrap_or_default(),
             leaderboard_hidden: self.leaderboard_hidden.clone(),
+            pools_file: self.pools_file.clone().or_else(|| {
+                Some(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("dominion/pools.toml"))
+            }),
             leaderboard_file: self.leaderboard_file.clone().or_else(|| {
                 Some(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("dominion/leaderboard.toml"))
             }),

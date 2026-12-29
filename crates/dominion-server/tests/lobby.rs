@@ -865,10 +865,201 @@ async fn leaderboard_visibility_is_shared_by_http_and_mcp_and_requires_an_admin(
     assert!(result.ok, "{}", result.text);
     let board: Value = server.get("/api/leaderboard", None).await.ok().json();
     assert_eq!(board["players"][0]["user"]["name"], "Ada");
-    assert_eq!(board["players"][0]["rating"], players[0]["rating"]);
+    // Deviation grows with wall time, even between two requests.
+    for field in ["rating", "volatility", "games", "wins", "ties"] {
+        assert_eq!(
+            board["players"][0]["rating"][field],
+            players[0]["rating"][field]
+        );
+    }
     server
         .post("/api/auth/logout", Some(&ada), Value::Null)
         .await
         .ok();
     assert!(!admin.call(tool, restore).await.unwrap().ok);
+}
+
+#[tokio::test]
+async fn rated_card_selection_requires_an_admin_even_with_an_explicit_pool() {
+    let mut options = Options::default();
+    options.arena.admins = vec!["Ada".into()];
+    let server = start_with(options).await;
+    let ada = server.register("Ada").await;
+    let bo = server.register("Bo").await;
+    let custom = json!({"pool":"base","rated":true,"kingdom":["Village"]});
+    server
+        .post("/api/tables", Some(&bo), json!({"spec":custom}))
+        .await
+        .error(StatusCode::FORBIDDEN);
+    let table: Value = server
+        .post("/api/tables", Some(&bo), json!({"spec":{"pool":"base"}}))
+        .await
+        .ok()
+        .json();
+    assert_eq!(table["spec"]["sets"], json!(["Base"]));
+    let path = format!("/api/tables/{}/spec", table["id"].as_str().unwrap());
+    for mut spec in [
+        custom.clone(),
+        json!({"slots":[]}),
+        json!({"fromSets":["Base"]}),
+        json!({"landscapes":["Star Chart"]}),
+        json!({"removedFrom":["Base"]}),
+        json!({"colonies":true}),
+    ] {
+        spec["rated"] = json!(true);
+        server
+            .call(Method::PUT, &path, Some(&bo), spec)
+            .await
+            .error(StatusCode::FORBIDDEN);
+    }
+    server.post("/api/games", Some(&bo), json!({"players":2, "agents":["A","B"], "pool":"base","rated":true,"kingdom":["Village"]})).await.error(StatusCode::FORBIDDEN);
+    let t: Value = server
+        .post("/api/tables", Some(&ada), json!({"spec":custom}))
+        .await
+        .ok()
+        .json();
+    assert_eq!(t["pool"], "base");
+    server
+        .post(
+            "/api/tables",
+            Some(&ada),
+            json!({"spec":{"pool":"base","kingdom":["Wharf"]}}),
+        )
+        .await
+        .error(StatusCode::BAD_REQUEST);
+    server
+        .post(
+            "/api/tables",
+            Some(&bo),
+            json!({"spec":{"pool":"base","sets":["Seaside"]}}),
+        )
+        .await
+        .error(StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn an_admin_manages_persistent_pools_without_moving_past_games() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = || {
+        let mut options = Options::default();
+        options.arena.admins = vec!["Ada".into()];
+        options.arena.pools_file = Some(dir.path().join("config/pools.toml"));
+        options
+    };
+    let server = start_with(options()).await;
+    let ada = server.register("Ada").await;
+    let bo = server.register("Bo").await;
+    let path = "/api/leaderboard/pools";
+    let original: Value = server.get(path, None).await.ok().json();
+    let mut pool = json!({"id":"pool-1","name":"On the coast","sets":["Seaside","Base"]});
+    let create = json!({"previous": original, "pool": pool});
+    server
+        .call(Method::PUT, path, Some(&bo), create.clone())
+        .await
+        .error(StatusCode::FORBIDDEN);
+    let saved: Value = server
+        .call(Method::PUT, path, Some(&ada), create.clone())
+        .await
+        .ok()
+        .json();
+    server
+        .call(Method::PUT, path, Some(&ada), create)
+        .await
+        .error(StatusCode::CONFLICT);
+    let lobby: Value = server.get("/api/lobby", None).await.ok().json();
+    assert_eq!(lobby["cardPools"], saved);
+    let search = json!({"pool":"pool-1"});
+    server
+        .post("/api/automatch", Some(&ada), search.clone())
+        .await
+        .ok();
+    let found: QueueStatus = server
+        .post("/api/automatch", Some(&bo), search.clone())
+        .await
+        .ok()
+        .json();
+    let game = found.game_id.unwrap();
+    server
+        .post(&format!("/api/games/{game}/resign"), Some(&bo), Value::Null)
+        .await
+        .ok();
+    let board = "/api/leaderboard?pool=pool-1";
+    let before: Value = server.get(board, None).await.ok().json();
+    assert_eq!(before["players"][0]["user"]["name"], "Ada");
+    let profile: Value = server.get("/api/users/Ada", None).await.ok().json();
+    assert_eq!(profile["pools"][0]["pool"], "pool-1");
+    let record = &profile["recent"][0];
+    assert_eq!(record["pool"], "pool-1");
+    for name in record["kingdom"].as_array().unwrap() {
+        let card = dominion_engine::Card::from_name(name.as_str().unwrap()).unwrap();
+        assert!(matches!(
+            card.set(),
+            dominion_engine::Set::Seaside | dominion_engine::Set::Base
+        ));
+    }
+    let cy = server.register("Cy").await;
+    server
+        .post("/api/automatch", Some(&ada), search.clone())
+        .await
+        .ok();
+    server
+        .post("/api/automatch", Some(&cy), json!({"pool":"base"}))
+        .await
+        .ok();
+    pool["name"] = json!("Coastal");
+    pool["retired"] = json!(true);
+    let retired: Value = server
+        .call(
+            Method::PUT,
+            path,
+            Some(&ada),
+            json!({"previous":saved, "pool":pool}),
+        )
+        .await
+        .ok()
+        .json();
+    server
+        .post("/api/automatch", Some(&ada), search.clone())
+        .await
+        .error(StatusCode::BAD_REQUEST);
+    let lobby: Lobby = server.get("/api/lobby", Some(&ada)).await.ok().json();
+    assert!(lobby.queue.is_none());
+    let lobby: Lobby = server.get("/api/lobby", Some(&cy)).await.ok().json();
+    assert_eq!(
+        lobby.queue.unwrap().request.pool,
+        Some(dominion_protocol::lobby::Pool::Base)
+    );
+    let after: Value = server.get(board, None).await.ok().json();
+    assert_eq!(
+        after["players"][0]["rating"]["games"],
+        before["players"][0]["rating"]["games"]
+    );
+    assert_eq!(after["players"][0]["user"]["name"], "Ada");
+    let restarted = start_with(options()).await;
+    assert_eq!(
+        restarted.get(path, None).await.ok().json::<Value>(),
+        retired
+    );
+    pool["retired"] = json!(false);
+    pool["sets"] = json!(["Base"]);
+    server
+        .call(
+            Method::PUT,
+            path,
+            Some(&ada),
+            json!({"previous":retired, "pool":pool}),
+        )
+        .await
+        .error(StatusCode::BAD_REQUEST);
+    pool["sets"] = json!(["Seaside"]);
+    server
+        .call(
+            Method::PUT,
+            path,
+            Some(&ada),
+            json!({"previous":retired, "pool":pool}),
+        )
+        .await
+        .ok();
+    server.post("/api/automatch", Some(&ada), search).await.ok();
 }

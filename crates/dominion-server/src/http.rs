@@ -24,8 +24,8 @@ use dominion_protocol::lobby::{
     AgentCards, BotClosed, BotGames, BotKey, BotOffer, CardCoverage, ChatKind, ChatLog,
     Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Invite,
     JoinTable, Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby, LobbyChange,
-    MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile,
-    QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
+    MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer,
+    PoolCatalog, PoolEdit, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
@@ -155,6 +155,7 @@ pub fn router(
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
         .route("/leaderboard/coverage", get(card_coverage))
+        .route("/leaderboard/pools", get(card_pools).put(edit_pool))
         .route("/round-robins", get(round_robins).post(new_round_robin))
         .route("/round-robins/{id}", get(round_robin))
         .route("/round-robins/{id}/cancel", post(cancel_round_robin))
@@ -1958,6 +1959,20 @@ async fn leaderboard(State(api): State<Api>, q: Queried<LeaderboardQuery>) -> Js
     let q = query(q)?;
     let arena = api.arena.clone();
     Ok(axum::Json(blocking(move || arena.leaderboard(&q)).await?))
+}
+
+async fn card_pools(State(api): State<Api>) -> Json<PoolCatalog> {
+    Ok(axum::Json(
+        blocking(move || Ok(api.arena.card_pools())).await?,
+    ))
+}
+
+async fn edit_pool(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Json<PoolCatalog> {
+    let ident = api.signed_in(&headers)?;
+    let change: PoolEdit = body(&req)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.edit_pool(&ident, change)).await?,
+    ))
 }
 
 async fn card_coverage(State(api): State<Api>) -> Json<CardCoverage> {

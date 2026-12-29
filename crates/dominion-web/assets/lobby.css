@@ -3326,3 +3326,23 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   .lb-robin-player .lb-seat-mark { display: none; }
   .lb-robin-board .lb-robin-total { font-size: 1.12rem; }
 }
+
+.lb-page .lb-multibutton[data-pools], .lb-board-filters .lb-multibutton { flex-wrap: wrap; }
+.lb-pool-editor {
+  display: grid;
+  gap: var(--gap);
+  padding: var(--inset);
+  background: var(--panel-2);
+  border-block: 1px solid var(--line);
+  font: var(--ui-size) var(--ui);
+}
+.lb-pool-controls { display: flex; align-items: center; gap: var(--gap); flex-wrap: wrap; }
+.lb-pool-controls strong { color: var(--gold-pale); font: 700 1.2rem var(--title); margin-right: auto; }
+.lb-pool-controls .lb-input { min-width: 0; max-width: 100%; font: inherit; }
+.lb-pool-controls input.lb-input { flex: 1 1 12rem; }
+.lb-pool-editor .lb-button { font-size: 1rem; min-height: var(--control-height); padding-inline: 1rem; }
+.lb-pool-sets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .2rem var(--gap); }
+.lb-pool-sets label { display: flex; align-items: center; gap: .45rem; min-height: var(--control-height); cursor: pointer; border-bottom: 1px solid var(--line-soft); }
+.lb-pool-sets label:has(:checked) { color: var(--gold-pale); border-color: var(--gold-deep); }
+.lb-pool-editor input[type=checkbox] { width: 1rem; height: 1rem; accent-color: var(--ember); }
+.lb-pool-sets img { width: 1.35rem; height: 1.35rem; object-fit: contain; }

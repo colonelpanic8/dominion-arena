@@ -88,6 +88,7 @@ fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
         ..FeaturedPool::new(vec!["Lab Rats".into(), "Scribe".into(), "Cairn".into()])
     };
     let spec = TableSpec {
+        rated: false,
         featured: Some(featured.clone()),
         ..TableSpec::default()
     };
@@ -104,6 +105,7 @@ fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
         Some(FeaturedPool::new(vec!["Arcana".into()]))
     );
     let bad = TableSpec {
+        rated: false,
         featured: Some(FeaturedPool::new(vec!["Estate".into()])),
         ..TableSpec::default()
     };
@@ -132,7 +134,7 @@ fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
             "{summary:?}"
         );
     }
-    assert!(summary.rated);
+    assert!(!summary.rated);
     arena
         .hub
         .resign(&my_seat(&arena, &ada, &game), "resigned")
@@ -147,6 +149,7 @@ fn a_table_names_a_preset_and_its_record_keeps_the_name() {
     let ada = register(&arena, "Ada");
     let bo = register(&arena, "Bo");
     let spec: TableSpec = serde_json::from_value(serde_json::json!({
+        "rated": false,
         "sets": ["Base"],
         "featured": {"preset": "Arcana Preview"},
     }))
@@ -590,20 +593,189 @@ fn a_table_says_which_card_pool_its_game_is_in() {
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
     let table = arena.new_table(&ada, &NewTable::default()).unwrap();
     assert_eq!((table.pool, table.missing.len()), (Some(Pool::Wide), 0));
-    let set = |sets: &[&str]| {
+    let set = |sets: &[&str], rated| {
         let spec = TableSpec {
+            rated,
             sets: sets.iter().map(|s| s.to_string()).collect(),
             ..TableSpec::default()
         };
-        arena.set_spec(&ada, &table.id, &spec).unwrap()
+        arena.set_spec(&ada, &table.id, &spec)
     };
-    assert_eq!(set(&BASE_PLUS_FIVE).pool, Some(Pool::BasePlusFive));
-    let few = set(&["Base", "Intrigue"]);
+    assert_eq!(
+        set(&BASE_PLUS_FIVE, true).unwrap().pool,
+        Some(Pool::BasePlusFive)
+    );
+    let two = ["Base", "Intrigue"];
+    assert!(matches!(set(&two, true), Err(Error::BadRequest(_))));
+    let few = set(&two, false).unwrap();
     assert_eq!((few.pool, few.missing.len()), (None, 14));
-    assert_eq!(set(&[]).pool, Some(Pool::Wide));
+    assert_eq!(set(&[], true).unwrap().pool, Some(Pool::Wide));
     arena.set_allowed_cards(&bo, &["Base".into()]).unwrap();
     let joined = arena.join_table(&bo, &table.id, None).unwrap();
     assert_eq!(joined.pool, Some(Pool::Base));
+}
+
+#[test]
+fn only_an_admin_host_can_rate_a_custom_deal() {
+    let settings = Settings {
+        admins: vec!["Ada".into()],
+        ..Settings::default()
+    };
+    let arena = Arena::open(Arc::default(), settings).unwrap();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let custom = TableSpec {
+        pool: Some(Pool::BasePlusFive),
+        kingdom: vec!["Village".into()],
+        ..TableSpec::default()
+    };
+    let new = NewTable {
+        spec: custom.clone(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        arena.new_table(&bo, &new),
+        Err(Error::Forbidden(_))
+    ));
+    let t = arena.new_table(&bo, &NewTable::default()).unwrap();
+    assert!(matches!(
+        arena.set_spec(&bo, &t.id, &custom),
+        Err(Error::Forbidden(_))
+    ));
+    assert_eq!(arena.table(&t.id).unwrap().spec, TableSpec::default());
+    arena.leave_table(&bo);
+    let game = start_table(&arena, custom.clone(), &ada, &[&bo]);
+    let meta = arena.hub.meta(&game).unwrap();
+    assert!(meta.rated);
+    assert_eq!(meta.pool, Some(Pool::BasePlusFive));
+    assert!(
+        arena
+            .hub
+            .configuration(&game)
+            .unwrap()
+            .kingdom
+            .contains(&dominion_engine::Card::Village)
+    );
+    arena
+        .hub
+        .resign(&my_seat(&arena, &ada, &game), "resigned")
+        .unwrap();
+    let table = arena
+        .new_table(
+            &ada,
+            &NewTable {
+                spec: custom,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    arena.join_table(&bo, &table.id, None).unwrap();
+    assert_eq!(table.pool, Some(Pool::BasePlusFive));
+    arena.leave_table(&ada);
+    assert_eq!(arena.table(&table.id).unwrap().pool, None);
+}
+
+#[test]
+fn a_retired_pools_hand_picked_game_keeps_its_rating_after_restart() {
+    use dominion_protocol::lobby::{PoolDefinition, PoolEdit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let hub = Hub::open(dir.path(), Duration::from_secs(3600)).unwrap().0;
+        Arena::open(
+            Arc::new(hub),
+            Settings {
+                admins: vec!["Ada".into()],
+                pools_file: Some(dir.path().join("config/pools.toml")),
+                ..Settings::default()
+            },
+        )
+        .unwrap()
+    };
+    let arena = open();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let previous = arena.card_pools();
+    let id = previous.next_id();
+    let mut pool = PoolDefinition {
+        id,
+        name: "Coastal".into(),
+        sets: vec!["Base".into(), "Seaside".into()],
+        may_miss: 0,
+        retired: false,
+    };
+    let previous = arena
+        .edit_pool(
+            &ada,
+            PoolEdit {
+                previous,
+                pool: pool.clone(),
+            },
+        )
+        .unwrap();
+    let spec = TableSpec {
+        pool: Some(id),
+        kingdom: [
+            "Cellar", "Chapel", "Moat", "Village", "Workshop", "Militia", "Smithy", "Festival",
+            "Market", "Mine",
+        ]
+        .map(String::from)
+        .to_vec(),
+        slots: Some(vec![]),
+        ..Default::default()
+    };
+    let game = start_table(&arena, spec, &ada, &[&bo]);
+    arena
+        .hub
+        .resign(&my_seat(&arena, &bo, &game), "resigned")
+        .unwrap();
+    pool.retired = true;
+    arena.edit_pool(&ada, PoolEdit { previous, pool }).unwrap();
+    drop(arena);
+
+    let arena = open();
+    let profile = arena.profile("Ada").unwrap();
+    assert_eq!(profile.recent[0].pool, Some(id));
+    assert_eq!(profile.pools.len(), 1);
+    assert_eq!(profile.pools[0].pool, id);
+    assert_eq!(profile.pools[0].rating.wins, 1);
+    assert_eq!(profile.pools[0].history.len(), 1);
+    assert!(arena.card_pools().get(id).unwrap().retired);
+}
+
+#[test]
+fn exact_pools_require_every_pile_and_landscape_at_tables_and_in_searches() {
+    let arena = arena();
+    let ada = register(&arena, "Ada");
+    for (pool, name) in [(Pool::Base, "Witch"), (Pool::BasePlusFive, "Star Chart")] {
+        let spec = TableSpec {
+            sets: pool.sets().iter().map(|s| s.to_string()).collect(),
+            ..TableSpec::default()
+        };
+        arena.set_banned_cards(&ada, &[name.to_string()]).unwrap();
+        assert!(matches!(
+            arena.search(&ada, &in_pool(pool)),
+            Err(Error::Conflict(_))
+        ));
+        let table = arena
+            .new_table(
+                &ada,
+                &NewTable {
+                    spec: spec.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(table.pool, None);
+        let full = TableSpec {
+            respect_banned: false,
+            ..spec
+        };
+        assert_eq!(
+            arena.set_spec(&ada, &table.id, &full).unwrap().pool,
+            Some(pool)
+        );
+        arena.set_banned_cards(&ada, &[]).unwrap();
+        assert!(arena.search(&ada, &in_pool(pool)).is_ok());
+    }
 }
 
 #[test]
@@ -627,6 +799,7 @@ fn a_table_starts_its_game_once_every_seat_is_taken_and_ready() {
         Err(Error::Conflict(_))
     ));
     let rules = TableSpec {
+        rated: false,
         kingdom: vec!["Village".into()],
         ..TableSpec::default()
     };
@@ -652,7 +825,7 @@ fn a_table_starts_its_game_once_every_seat_is_taken_and_ready() {
         .find(|g| g.game_id == game)
         .unwrap();
     assert_eq!(summary.source, Source::Table);
-    assert!(summary.rated && summary.watchable);
+    assert!(!summary.rated && summary.watchable);
     assert!(summary.kingdom.contains(&"Village".to_string()));
     let mut names = summary.names.clone();
     names.sort();
@@ -1338,7 +1511,7 @@ fn finished_games_populate_advanced_global_and_player_stats_and_backfill_from_st
             "Festival".into(),
         ],
         turn_limit: Some(4),
-        rated: true,
+        rated: false,
         randomize_order: false,
         ..TableSpec::default()
     };
