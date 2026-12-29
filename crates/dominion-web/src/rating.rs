@@ -576,6 +576,7 @@ pub fn ArenaRating(
     rating: RatingInfo,
     history: Vec<RatingChange>,
     stats: Option<Stats>,
+    #[props(default = "Arena rating")] title: &'static str,
 ) -> Element {
     let r = rating;
     let (lo, hi) = interval(r.rating, r.deviation);
@@ -593,7 +594,7 @@ pub fn ArenaRating(
     rsx! {
         div { class: "rt rt-card",
             div { class: "rt-head",
-                span { class: "rt-title", "Arena rating" }
+                span { class: "rt-title", "{title}" }
                 span { class: "rt-pill", "Glicko-2" }
                 if r.deviation > PROVISIONAL { span { class: "rt-pill rt-warn", "provisional" } }
                 span { class: "rt-spacer" }

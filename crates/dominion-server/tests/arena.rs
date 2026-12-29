@@ -3,9 +3,9 @@
 use dominion_agent::Answer;
 use dominion_engine::PlayerId;
 use dominion_protocol::lobby::{
-    Arranged, Beyond, ChatKind, Credentials, FeaturedPool, History, HistoryQuery, Leader,
-    LeaderboardQuery, MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState, Ranked,
-    SeatEdit, SeatKind, Source, TableSpec, UndoRule, UserKind, Venue,
+    Arranged, Beyond, ChatKind, Credentials, FeaturedPool, GamePool, History, HistoryQuery, Ladder,
+    Leader, LeaderboardQuery, MatchRequest, NewInvite, NewTable, Opponents, PlayedBy, QueueState,
+    Ranked, SeatEdit, SeatKind, Source, TableSpec, UndoRule, UserKind, Venue,
 };
 use dominion_server::arena::{Arena, Error, Ident, Settings, SkillAnchor};
 use dominion_server::hub::{Hub, Seat, Timing};
@@ -479,6 +479,59 @@ fn automatch_deals_only_from_the_players_allowed_cards() {
             .all(|c| base.iter().any(|b| b == c.name()))
     );
     assert!(config.landscapes.is_empty());
+}
+
+#[test]
+fn a_game_of_few_expansions_moves_only_the_limited_rating() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    rated_win(&arena, &ada, &bo);
+    arena.set_allowed_cards(&bo, &["Base".into()]).unwrap();
+    rated_win(&arena, &bo, &ada);
+
+    let [ada_now, bo_now] = [&ada, &bo].map(|who| arena.me(who).unwrap());
+    assert!(ada_now.rating.rating > 1500.0 && bo_now.rating.rating < 1500.0);
+    let (ada_limited, bo_limited) = (ada_now.limited.unwrap(), bo_now.limited.unwrap());
+    assert!(ada_limited.rating < 1500.0 && bo_limited.rating > 1500.0);
+    assert_eq!((ada_now.rating.games, ada_limited.games), (1, 1));
+    let names = |ladder| {
+        let q = LeaderboardQuery {
+            ladder,
+            ..LeaderboardQuery::default()
+        };
+        let board = arena.leaderboard(&q).unwrap();
+        (board.players.into_iter())
+            .map(|p| p.user.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(Ladder::General), ["Ada", "Bo"]);
+    assert_eq!(names(Ladder::Limited), ["Bo", "Ada"]);
+    let record = &finished(&arena, None, 10).unwrap().games[0];
+    let pool = record.pool.as_ref().unwrap();
+    assert_eq!((pool.ladder, pool.missing.len()), (Ladder::Limited, 15));
+    let bo_row = record.players.iter().find(|p| p.name == "Bo").unwrap();
+    assert_eq!(bo_row.rating, Some((1500.0, bo_limited.rating)));
+}
+
+#[test]
+fn a_table_says_which_leaderboard_its_game_counts_on() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let table = arena.new_table(&ada, &NewTable::default()).unwrap();
+    assert_eq!(table.pool, GamePool::default());
+    let spec = |sets: &[&str]| TableSpec {
+        sets: sets.iter().map(|s| s.to_string()).collect(),
+        ..TableSpec::default()
+    };
+    let few = arena
+        .set_spec(&ada, &table.id, &spec(&["Base", "Intrigue"]))
+        .unwrap();
+    assert_eq!(few.pool.ladder, Ladder::Limited);
+    let all = arena.set_spec(&ada, &table.id, &spec(&[])).unwrap();
+    assert_eq!(all.pool.ladder, Ladder::General);
+    arena.set_allowed_cards(&bo, &["Base".into()]).unwrap();
+    let joined = arena.join_table(&bo, &table.id, None).unwrap();
+    assert_eq!(joined.pool.ladder, Ladder::Limited);
 }
 
 #[test]

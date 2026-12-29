@@ -7,8 +7,9 @@ mod common;
 use common::card_db;
 use dominion_protocol::api::{DealSlot, GameSummary, Progress, SeatProgress};
 use dominion_protocol::lobby::{
-    FeaturedPreset, Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo, Searching,
-    SeatAgent, SeatEdit, SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec, UserRef,
+    FeaturedPreset, GamePool, Lobby, Me, MyTable, OfficialAccount, OfficialGame, RatingInfo,
+    Searching, SeatAgent, SeatEdit, SeatKind, Source, Stats, TableInfo, TableSeat, TableSpec,
+    UserRef,
 };
 use dominion_web::lobby::rules::{
     Featured, KINGDOM_SLOTS, LandscapeSlot, Pick, TableRules, TableStatus, Ternary, expansions,
@@ -302,6 +303,7 @@ fn info(id: &str, seats: Vec<TableSeat>) -> TableInfo {
             .find_map(|s| s.user.as_ref().map(|u| u.name.clone()))
             .unwrap_or_default(),
         spec: TableSpec::default(),
+        pool: GamePool::default(),
         seats,
         spectators: vec![],
         host_ready: false,
@@ -417,6 +419,7 @@ fn the_tables_tab_offers_what_each_line_allows() {
         version: 1,
         you: Some(Me {
             user: user("Ada"),
+            limited: None,
             rating: RatingInfo {
                 rating: 1500.0,
                 deviation: 350.0,
@@ -1065,6 +1068,7 @@ fn versioned_model_names_carry_through_history_and_tables() {
             id: "t1".into(),
             host: "Ada".into(),
             spec: TableSpec::default(),
+            pool: GamePool::default(),
             seats: vec![
                 TableSeat {
                     kind: SeatKind::Player,

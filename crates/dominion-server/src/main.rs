@@ -536,8 +536,8 @@ async fn games(
         Reply::Voided { voided, dry_run } => {
             let verb = if dry_run { "would void" } else { "voided" };
             println!("{verb} {}", voided.games.join(" "));
-            for (name, before, after) in &voided.ratings {
-                println!("  {name:<24} {before:>8.1} -> {after:>8.1}");
+            for (name, ladder, before, after) in &voided.ratings {
+                println!("  {name:<24} {ladder:?} {before:>8.1} -> {after:>8.1}");
             }
             for (name, games, wins) in &voided.tallies {
                 println!("  {name:<24} games -{games}, wins -{wins}");
@@ -551,8 +551,8 @@ async fn games(
         Reply::Rerated { rerated, dry_run } => {
             let verb = if dry_run { "would rate" } else { "rated" };
             println!("{verb} {}", rerated.games.join(" "));
-            for (name, before, after) in &rerated.ratings {
-                println!("  {name:<24} {before:>8.1} -> {after:>8.1}");
+            for (name, ladder, before, after) in &rerated.ratings {
+                println!("  {name:<24} {ladder:?} {before:>8.1} -> {after:>8.1}");
             }
             for (name, games, wins) in &rerated.tallies {
                 println!("  {name:<24} games +{games}, wins +{wins}");

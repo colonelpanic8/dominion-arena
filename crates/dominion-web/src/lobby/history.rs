@@ -18,8 +18,8 @@ use crate::platform;
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use dominion_protocol::lobby::{
-    Arranged, HeadToHeadQuery, History, HistoryQuery, Matchup, PastGame, PastPlayer, PlayedBy,
-    Venue,
+    Arranged, HeadToHeadQuery, History, HistoryQuery, Ladder, Matchup, PastGame, PastPlayer,
+    PlayedBy, Venue,
 };
 
 /// Games asked for at a time.
@@ -854,10 +854,16 @@ fn how(game: &PastGame) -> String {
     // A voided game says so in a badge of its own.
     match (game.rated, game.voided) {
         (_, Some(_)) => {}
+        (true, None) if limited(game) => parts.push("Rated, limited cards".into()),
         (true, None) => parts.push("Rated".into()),
         (false, None) => parts.push("Unrated".into()),
     }
     parts.join(" · ")
+}
+
+/// Whether it counts on the Limited cards leaderboard.
+fn limited(game: &PastGame) -> bool {
+    (game.pool.as_ref()).is_some_and(|p| p.ladder == Ladder::Limited)
 }
 
 /// The last turn played: its number, and the last seat (in seat order) to take it: the
@@ -1301,6 +1307,9 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                         others: game.others.clone(),
                         match (game.rated, game.voided) {
                             (_, Some(_)) => rsx! { span { class: "lb-history-rated void", title: VOIDED, "Voided" } },
+                            (true, None) if limited(&game) => rsx! {
+                                span { class: "lb-history-rated", title: "Rated on the Limited cards leaderboard", "Limited" }
+                            },
                             (true, None) => rsx! { span { class: "lb-history-rated", "Rated" } },
                             (false, None) => rsx! { span { class: "lb-history-rated no", "Unrated" } },
                         }
@@ -1845,6 +1854,7 @@ mod tests {
             started: 1,
             ended: 1 + 14 * 60_000,
             rated: true,
+            pool: None,
             voided: None,
             reason: reason.into(),
             kingdom: vec![],

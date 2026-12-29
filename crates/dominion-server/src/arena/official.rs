@@ -305,6 +305,7 @@ impl Arena {
                 source: Source::Official,
                 series: None,
                 rated: game.rated,
+                pool: None,
                 voided: None,
                 reason: result.reason.clone().unwrap_or_default(),
                 kingdom: game.kingdom.clone(),

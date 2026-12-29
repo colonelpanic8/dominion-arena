@@ -5,7 +5,7 @@
 use super::{Error, Login, Result, User};
 use crate::hub::lock;
 use crate::rating::Rating;
-use dominion_protocol::lobby::{GameRecord, Ranked, Source, UserKind, UserRef, Venue};
+use dominion_protocol::lobby::{GameRecord, Ladder, Ranked, Source, UserKind, UserRef, Venue};
 use dominion_protocol::transcript::UsageLedger;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, params};
 use std::collections::HashMap;
@@ -43,7 +43,15 @@ CREATE TABLE IF NOT EXISTS users (
     -- Their own Banned cards list as a JSON array, once they have set one.
     banned_cards TEXT,
     -- The only cards dealt to them at random, as a JSON array; none: every card.
-    allowed_cards TEXT
+    allowed_cards TEXT,
+    -- The same for the Limited ladder; those above are General's.
+    limited_rating REAL NOT NULL DEFAULT 1500,
+    limited_deviation REAL NOT NULL DEFAULT 350,
+    limited_volatility REAL NOT NULL DEFAULT 0.06,
+    limited_at INTEGER NOT NULL DEFAULT 0,
+    limited_games INTEGER NOT NULL DEFAULT 0,
+    limited_wins INTEGER NOT NULL DEFAULT 0,
+    limited_ties INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS users_owner ON users (owner);
 CREATE INDEX IF NOT EXISTS users_rating ON users (rating DESC) WHERE rated_games > 0;
@@ -257,6 +265,77 @@ fn add_allowed_cards(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Gives a database from before the Limited ladder the columns of its ratings.
+fn add_limited_ratings(conn: &Connection) -> rusqlite::Result<()> {
+    let has = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'limited_rating'")?
+        .exists([])?;
+    if has {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "BEGIN;
+         ALTER TABLE users ADD COLUMN limited_rating REAL NOT NULL DEFAULT 1500;
+         ALTER TABLE users ADD COLUMN limited_deviation REAL NOT NULL DEFAULT 350;
+         ALTER TABLE users ADD COLUMN limited_volatility REAL NOT NULL DEFAULT 0.06;
+         ALTER TABLE users ADD COLUMN limited_at INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE users ADD COLUMN limited_games INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE users ADD COLUMN limited_wins INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE users ADD COLUMN limited_ties INTEGER NOT NULL DEFAULT 0;
+         COMMIT;",
+    )
+}
+
+/// An account's standing on a ladder.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Standing {
+    pub rating: Rating,
+    /// Rated games, and those won and tied by everyone.
+    pub games: u32,
+    pub wins: u32,
+    pub ties: u32,
+}
+
+/// The columns of `users` a ladder's standings are in: the rating, deviation, volatility,
+/// when it changed, games, wins and ties.
+fn columns(ladder: Ladder) -> [&'static str; 7] {
+    match ladder {
+        Ladder::General => [
+            "rating",
+            "deviation",
+            "volatility",
+            "rated_at",
+            "rated_games",
+            "rated_wins",
+            "rated_ties",
+        ],
+        Ladder::Limited => [
+            "limited_rating",
+            "limited_deviation",
+            "limited_volatility",
+            "limited_at",
+            "limited_games",
+            "limited_wins",
+            "limited_ties",
+        ],
+    }
+}
+
+/// Reads [`columns`] from `at` on.
+fn read_standing(row: &Row<'_>, at: usize) -> rusqlite::Result<Standing> {
+    Ok(Standing {
+        rating: Rating {
+            rating: row.get(at)?,
+            deviation: row.get(at + 1)?,
+            volatility: row.get(at + 2)?,
+            at: row.get::<_, i64>(at + 3)? as u64,
+        },
+        games: row.get(at + 4)?,
+        wins: row.get(at + 5)?,
+        ties: row.get(at + 6)?,
+    })
+}
+
 /// Whether the account called `name` (lowercased) won `record`: placed first, with
 /// someone placed lower.
 fn rated_win(record: &GameRecord, name: &str) -> bool {
@@ -267,11 +346,12 @@ fn rated_win(record: &GameRecord, name: &str) -> bool {
 }
 
 /// Kept in the file (`PRAGMA user_version`), for the day the schema changes.
-const SCHEMA_VERSION: i32 = 13;
+const SCHEMA_VERSION: i32 = 14;
 
-const USER: &str = "id, name, kind, password, owner, api_key, rating, deviation, volatility, \
-                    rated_at, rated_games, games, wins, banned_cards, rated_wins, rated_ties, \
-                    allowed_cards";
+const USER: &str = "id, name, kind, password, owner, api_key, games, wins, banned_cards, \
+                    allowed_cards, rating, deviation, volatility, rated_at, rated_games, \
+                    rated_wins, rated_ties, limited_rating, limited_deviation, \
+                    limited_volatility, limited_at, limited_games, limited_wins, limited_ties";
 
 /// When account `id`'s picture was set, if it has one.
 fn avatar_set(conn: &Connection, id: &str) -> rusqlite::Result<Option<u64>> {
@@ -313,24 +393,17 @@ fn read_user(row: &Row<'_>) -> rusqlite::Result<User> {
         },
         _ => Login::Guest,
     };
-    let banned: Option<String> = row.get(13)?;
+    let banned: Option<String> = row.get(8)?;
     Ok(User {
         id: id_of(row.get(0)?),
         name: row.get(1)?,
         login,
-        rating: Rating {
-            rating: row.get(6)?,
-            deviation: row.get(7)?,
-            volatility: row.get(8)?,
-            at: row.get::<_, i64>(9)? as u64,
-        },
-        rated_games: row.get(10)?,
-        games: row.get(11)?,
-        wins: row.get(12)?,
-        rated_wins: row.get(14)?,
-        rated_ties: row.get(15)?,
+        general: read_standing(row, 10)?,
+        limited: read_standing(row, 17)?,
+        games: row.get(6)?,
+        wins: row.get(7)?,
         banned_cards: banned.and_then(|b| serde_json::from_str(&b).ok()),
-        allowed_cards: (row.get::<_, Option<String>>(16)?)
+        allowed_cards: (row.get::<_, Option<String>>(9)?)
             .and_then(|a| serde_json::from_str(&a).ok())
             .unwrap_or_default(),
     })
@@ -357,8 +430,8 @@ pub(super) struct Tally<'a> {
     pub win: bool,
     /// Everyone tied for first.
     pub tie: bool,
-    /// Their rating after a rated game.
-    pub rating: Option<Rating>,
+    /// Their rating on the game's ladder after a rated game.
+    pub rating: Option<(Ladder, Rating)>,
 }
 
 /// How long to wait for another program that holds the file.
@@ -518,6 +591,11 @@ impl Db {
         add_rated_wins(&conn)?;
         add_rated_ties(&conn)?;
         add_allowed_cards(&conn)?;
+        add_limited_ratings(&conn)?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS users_limited ON users (limited_rating DESC) \
+             WHERE limited_games > 0",
+        )?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS games_venue ON games (venue, ended DESC)")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         let mut has_usage = false;
@@ -754,7 +832,8 @@ impl Db {
             let owner = u.owner().and_then(|o| user(&conn, o).ok().flatten());
             UserRef {
                 kind: u.kind(),
-                rating: (u.rated_games > 0).then(|| u.rating.rating.round() as i32),
+                rating: u.rounded(Ladder::General),
+                limited: u.rounded(Ladder::Limited),
                 owner: owner.map(|o| o.name),
                 avatar: avatar_set(&conn, id).ok().flatten(),
                 name: u.name,
@@ -1239,9 +1318,10 @@ impl Db {
         )?)
     }
 
-    /// The rated accounts, best first.
+    /// The accounts rated on `ladder`, best first.
     pub fn leaders(
         &self,
+        ladder: Ladder,
         only: Option<Ranked>,
         limit: usize,
         offset: u32,
@@ -1255,10 +1335,11 @@ impl Db {
             Some(Ranked::Agents) => " AND kind = 'bot' AND owner IS NULL",
             Some(Ranked::Bots) => " AND kind = 'bot' AND owner IS NOT NULL",
         };
+        let [rating, _, _, _, games, ..] = columns(ladder);
         let sql = format!(
-            "SELECT {USER} FROM users WHERE rated_games > 0{only} \
+            "SELECT {USER} FROM users WHERE {games} > 0{only} \
              AND name_key NOT IN (SELECT value FROM json_each(?1)) \
-             ORDER BY rating DESC, id LIMIT ?2 OFFSET ?3"
+             ORDER BY {rating} DESC, id LIMIT ?2 OFFSET ?3"
         );
         let mut query = conn.prepare_cached(&sql)?;
         let keys = serde_json::to_string(excluded).expect("account names serialize");
@@ -1284,11 +1365,14 @@ pub(super) fn tally(tx: &Transaction<'_>, t: &Tally<'_>) -> Result<()> {
         "UPDATE users SET games = games + 1, wins = wins + ?2 WHERE id = ?1",
         params![row_of(t.user), t.win as i64],
     )?;
-    if let Some(r) = t.rating {
+    if let Some((ladder, r)) = t.rating {
+        let [rating, deviation, volatility, at, games, wins, ties] = columns(ladder);
         tx.execute(
-            "UPDATE users SET rating = ?2, deviation = ?3, volatility = ?4, rated_at = ?5, \
-             rated_games = rated_games + 1, rated_wins = rated_wins + ?6, \
-             rated_ties = rated_ties + ?7 WHERE id = ?1",
+            &format!(
+                "UPDATE users SET {rating} = ?2, {deviation} = ?3, {volatility} = ?4, \
+                 {at} = ?5, {games} = {games} + 1, {wins} = {wins} + ?6, \
+                 {ties} = {ties} + ?7 WHERE id = ?1"
+            ),
             params![
                 row_of(t.user),
                 r.rating,
@@ -1348,6 +1432,16 @@ pub(super) fn official_records(tx: &Transaction<'_>) -> Result<Vec<GameRecord>> 
     Ok(out)
 }
 
+/// Whether some Arena game's record doesn't say what it could have been dealt.
+pub(super) fn unpooled(tx: &Transaction<'_>) -> Result<bool> {
+    let mut query = tx.prepare(
+        "SELECT 1 FROM games WHERE venue = 'arena' \
+         AND json_extract(record, '$.pool') IS NULL LIMIT 1",
+    )?;
+    Ok(query.exists([])?)
+}
+
+/// Starts an unrated agent's General rating at `rating`.
 pub(super) fn seed_rating(tx: &Transaction<'_>, id: &str, rating: f64) -> Result<()> {
     if tx.execute(
         "INSERT INTO rating_seeds (user, rating) VALUES (?1, ?2) ON CONFLICT(user) DO NOTHING",
@@ -1361,47 +1455,51 @@ pub(super) fn seed_rating(tx: &Transaction<'_>, id: &str, rating: f64) -> Result
     set_rating(
         tx,
         id,
-        Rating {
-            rating,
-            ..Rating::default()
+        Ladder::General,
+        &Standing {
+            rating: Rating {
+                rating,
+                ..Rating::default()
+            },
+            ..Standing::default()
         },
-        0,
-        0,
-        0,
     )
 }
 
-/// An account's rating, rated games, rated wins and rated ties.
+/// An account's standings.
 pub(super) struct Rated {
+    /// The General rating it started from, if not a new account's.
     pub seed: Option<f64>,
     pub id: String,
     pub name: String,
-    pub rating: Rating,
-    pub games: u32,
-    pub wins: u32,
-    pub ties: u32,
+    pub general: Standing,
+    pub limited: Standing,
 }
 
-/// Every account's rating.
+impl Rated {
+    pub fn standing(&self, ladder: Ladder) -> Standing {
+        match ladder {
+            Ladder::General => self.general,
+            Ladder::Limited => self.limited,
+        }
+    }
+}
+
+/// Every account's standings.
 pub(super) fn ratings(tx: &Transaction<'_>) -> Result<Vec<Rated>> {
-    let mut query = tx.prepare(
-        "SELECT id, name, rating, deviation, volatility, rated_at, rated_games, rated_wins, \
-         rated_ties, (SELECT rating FROM rating_seeds WHERE user = users.id) FROM users",
-    )?;
+    let mut query = tx.prepare(&format!(
+        "SELECT id, name, {}, {}, (SELECT rating FROM rating_seeds WHERE user = users.id) \
+         FROM users",
+        columns(Ladder::General).join(", "),
+        columns(Ladder::Limited).join(", "),
+    ))?;
     let rows = query.query_map([], |r| {
         Ok(Rated {
             id: id_of(r.get(0)?),
             name: r.get(1)?,
-            rating: Rating {
-                rating: r.get(2)?,
-                deviation: r.get(3)?,
-                volatility: r.get(4)?,
-                at: r.get::<_, i64>(5)? as u64,
-            },
-            games: r.get(6)?,
-            wins: r.get(7)?,
-            ties: r.get(8)?,
-            seed: r.get(9)?,
+            general: read_standing(r, 2)?,
+            limited: read_standing(r, 9)?,
+            seed: r.get(16)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1436,27 +1534,28 @@ pub(super) fn remove_player(tx: &Transaction<'_>, user: &str, game: &str) -> Res
     Ok(())
 }
 
-/// Sets account `user`'s rating, rated games, rated wins and rated ties.
+/// Sets account `user`'s standing on `ladder`.
 pub(super) fn set_rating(
     tx: &Transaction<'_>,
     user: &str,
-    r: Rating,
-    games: u32,
-    wins: u32,
-    ties: u32,
+    ladder: Ladder,
+    s: &Standing,
 ) -> Result<()> {
+    let [rating, deviation, volatility, at, games, wins, ties] = columns(ladder);
     tx.execute(
-        "UPDATE users SET rating = ?2, deviation = ?3, volatility = ?4, rated_at = ?5, \
-         rated_games = ?6, rated_wins = ?7, rated_ties = ?8 WHERE id = ?1",
+        &format!(
+            "UPDATE users SET {rating} = ?2, {deviation} = ?3, {volatility} = ?4, {at} = ?5, \
+             {games} = ?6, {wins} = ?7, {ties} = ?8 WHERE id = ?1"
+        ),
         params![
             row_of(user),
-            r.rating,
-            r.deviation,
-            r.volatility,
-            r.at as i64,
-            games,
-            wins,
-            ties
+            s.rating.rating,
+            s.rating.deviation,
+            s.rating.volatility,
+            s.rating.at as i64,
+            s.games,
+            s.wins,
+            s.ties
         ],
     )?;
     Ok(())
@@ -1853,6 +1952,7 @@ mod venue_tests {
             source,
             series: None,
             rated: false,
+            pool: None,
             voided: None,
             reason: String::new(),
             kingdom: vec![],
@@ -1929,7 +2029,7 @@ mod venue_tests {
         let db = Db::open(Some(dir.path())).unwrap();
         let rated = |name| {
             let u = db.user_by_name(name).unwrap().unwrap();
-            (u.rated_wins, u.rated_ties)
+            (u.general.wins, u.general.ties)
         };
         assert_eq!((rated("Ada"), rated("Bo")), ((1, 1), (1, 1)));
     }

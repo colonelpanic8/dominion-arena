@@ -67,7 +67,14 @@ pub fn ProfileCard(me: Me) -> Element {
                     onclick: move |_| { nav.push(Route::Account {}); },
                     Avatar { user: me.user.clone(), size: "4.4vh" }
                 }
-                UserName { user: UserRef { rating: None, ..me.user.clone() }, link: true }
+                UserName {
+                    user: UserRef {
+                        rating: None,
+                        limited: me.user.limited.filter(|_| unrated),
+                        ..me.user.clone()
+                    },
+                    link: true,
+                }
             }
             div { class: "lb-profile-card-rating", title,
                 span { class: "lb-profile-card-label", "Rating" }

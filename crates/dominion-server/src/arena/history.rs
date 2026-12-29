@@ -333,6 +333,7 @@ mod tests {
             open: false,
             replayable: false,
             started: ended - 1,
+            pool: None,
             ended,
             rated,
             voided: None,

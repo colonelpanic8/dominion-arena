@@ -1612,7 +1612,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Get the Arena leaderboard of rated players, best first. Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
+        description = "Get an Arena leaderboard of rated players, best first. `ladder` is `general` (default; games dealt from every expansion but three at most) or `limited` (fewer), each with its own ratings. Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
     )]
     async fn leaderboard(
         &self,
@@ -2955,6 +2955,7 @@ mod tests {
 
         let board = session
             .leaderboard(Parameters(LeaderboardParams {
+                ladder: Default::default(),
                 include_hidden: false,
                 offset: 0,
                 only: None,

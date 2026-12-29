@@ -1,12 +1,13 @@
 //! Automatch: players search for a game, and the server pairs those whose searches fit
 //! each other, closest in rating first, into a game with a random kingdom.
 
+use super::db::Standing;
 use super::{Arena, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, Meta, lock, now_ms};
 use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::DealRequest;
 use dominion_protocol::lobby::{
-    MatchRequest, Opponents, QueueState, QueueStatus, Source, UserKind,
+    Ladder, MatchRequest, Opponents, QueueState, QueueStatus, Source, UserKind,
 };
 use rand::seq::SliceRandom;
 use std::collections::BTreeSet;
@@ -21,7 +22,8 @@ pub(super) struct Entry {
     /// A connected bot matched with a search, not one searching itself.
     connected: bool,
     guest: bool,
-    rating: f64,
+    general: Standing,
+    limited: Standing,
     request: MatchRequest,
     /// Milliseconds since the Unix epoch.
     since: u64,
@@ -54,6 +56,22 @@ fn fits(a: &Entry, b: &Entry) -> bool {
         Opponents::Agents => y.agent,
     };
     a.owner != b.owner && wants(a, b) && wants(b, a)
+}
+
+/// How well `b` answers `a`'s search, least first: a game on the General ladder before one
+/// on the Limited, then the closest in rating there. One who hasn't played on the Limited
+/// ladder is judged by their General rating.
+fn distance(a: &Entry, b: &Entry) -> (bool, f64) {
+    let ladder = super::pool::of(&[], &excluded([a, b]), 0, &[]).ladder;
+    let rating = |e: &Entry| match ladder {
+        Ladder::Limited if e.limited.games > 0 => e.limited.rating.rating,
+        _ => e.general.rating.rating,
+    };
+    (ladder == Ladder::Limited, (rating(a) - rating(b)).abs())
+}
+
+fn nearer(x: (bool, f64), y: (bool, f64)) -> std::cmp::Ordering {
+    x.0.cmp(&y.0).then(x.1.total_cmp(&y.1))
 }
 
 /// What no player of `group` is dealt at random.
@@ -98,17 +116,14 @@ impl State {
             sizes.sort_unstable();
             for size in sizes {
                 let mut group = vec![first];
-                let mut others: Vec<usize> = (0..self.queue.len())
+                let mut others: Vec<(usize, (bool, f64))> = (0..self.queue.len())
                     .filter(|&i| {
                         i != first && available(i) && self.queue[i].request.players.contains(&size)
                     })
+                    .map(|i| (i, distance(&self.queue[first], &self.queue[i])))
                     .collect();
-                let rating = self.queue[first].rating;
-                others.sort_by(|&a, &b| {
-                    let far = |i: usize| (self.queue[i].rating - rating).abs();
-                    far(a).total_cmp(&far(b))
-                });
-                for other in others {
+                others.sort_by(|a, b| nearer(a.1, b.1));
+                for (other, _) in others {
                     if group.len() == usize::from(size) {
                         break;
                     }
@@ -220,7 +235,8 @@ impl Arena {
             agent: ident.agent || user.kind() == UserKind::Bot,
             connected: false,
             guest: user.kind() == UserKind::Guest,
-            rating: user.rating.rating,
+            general: user.general,
+            limited: user.limited,
             excluded: self.excluded(&user),
             user: user.id.clone(),
             request,
@@ -286,7 +302,8 @@ impl Arena {
             agent: true,
             connected,
             guest: false,
-            rating: user.rating.rating,
+            general: user.general,
+            limited: user.limited,
             request: entry.request.clone(),
             since: now_ms(),
             excluded: self.excluded_by(&user),
@@ -309,8 +326,10 @@ impl Arena {
         let mut found: Vec<Entry> = (house.chain(bots))
             .filter(|e| super::accounts::kingdom_left(&excluded([entry, e])) >= KINGDOM_PILES)
             .collect();
-        let far = |e: &Entry| (e.rating - entry.rating).abs();
-        found.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        found.sort_by_cached_key(|e| {
+            let (limited, far) = distance(entry, e);
+            (limited, (far * 1000.0) as u64)
+        });
         found
     }
 
@@ -388,11 +407,10 @@ impl Arena {
     }
 
     fn start_match(&self, group: &[Arc<Entry>], house: Option<(&str, &str)>) -> Result<String> {
+        let out = excluded(group.iter().map(Arc::as_ref));
         let request = DealRequest {
             players: group.len() as u8,
-            banned: excluded(group.iter().map(Arc::as_ref))
-                .into_iter()
-                .collect(),
+            banned: out.iter().cloned().collect(),
             ..DealRequest::default()
         };
         let (mut config, _) = hub::deal_config(&request)?;
@@ -427,6 +445,7 @@ impl Arena {
             },
             rated: group.iter().all(|e| e.request.rated && !e.guest)
                 && (1..group.len()).all(|i| group[..i].iter().all(|e| e.owner != group[i].owner)),
+            pool: Some(super::pool::of(&[], &out, 0, &config.kingdom)),
             watchable: true,
             timed: true,
             undo: dominion_protocol::lobby::UndoRule::Ask,

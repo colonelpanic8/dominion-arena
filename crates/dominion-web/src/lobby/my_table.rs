@@ -26,7 +26,8 @@ use crate::session;
 use dioxus::prelude::*;
 use dominion_protocol::api::GameSummary;
 use dominion_protocol::lobby::{
-    Clock, House, HouseModel, SeatEdit, SeatKind, TableInfo, TableSeat, UndoRule, house_choice,
+    Clock, House, HouseModel, Ladder, SeatEdit, SeatKind, TableInfo, TableSeat, UndoRule,
+    house_choice,
 };
 
 /// The table's game as `/api/games` lists it, asked again every few seconds while the
@@ -654,6 +655,13 @@ pub fn GameOptions() -> Element {
                 span { class: "lb-row-label", "Rated game" }
                 span { class: "lb-row-rule" }
                 Switch { on: r.rated, fixed: !host, onclick: move |_| ctx.edit(|r| r.rated = !r.rated) }
+            }
+            if let Some(pool) = ctx.table().map(|t| t.pool).filter(|p| r.rated && p.ladder == Ladder::Limited) {
+                p { class: "lb-note", "data-ladder": "limited",
+                    "Counts on the Limited cards leaderboard"
+                    if !pool.missing.is_empty() { ": dealt without {pool.missing.join(\", \")}" }
+                    "."
+                }
             }
             label { class: "lb-row", "data-option": "watchable", title: "Anyone may watch the game, signed in or not, with every player's hand and full deck visible",
                 span { class: "lb-row-label", "Spectators allowed" }

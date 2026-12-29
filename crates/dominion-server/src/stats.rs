@@ -2461,6 +2461,7 @@ mod tests {
             started: 1_000,
             ended: 2_000,
             rated: true,
+            pool: None,
             voided: None,
             reason: reason.into(),
             kingdom: vec![
@@ -2657,6 +2658,7 @@ mod tests {
                         UserKind::Registered
                     },
                     rating: Some(1500),
+                    limited: None,
                     owner: None,
                     avatar: None,
                 },
@@ -3292,6 +3294,7 @@ mod tests {
                     name: name.into(),
                     kind: UserKind::Registered,
                     rating: Some(1500),
+                    limited: None,
                     owner: None,
                     avatar: None,
                 },

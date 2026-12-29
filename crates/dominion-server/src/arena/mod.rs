@@ -23,6 +23,7 @@ mod house;
 mod invites;
 mod matching;
 mod official;
+mod pool;
 mod records;
 mod rerate;
 mod series;
@@ -34,10 +35,10 @@ pub use transcripts::{is_official, uploaded};
 
 use crate::hub::{Hub, HubError, Timing, lock, now_ms};
 use crate::limits::Limiter;
-use crate::rating::{Rating, Scale};
+use crate::rating::Scale;
 use db::Db;
 use dominion_protocol::lobby::{
-    ChatMessage, Lobby, Me, RatingInfo, Searching, Stats, UserKind, UserRef,
+    ChatMessage, Ladder, Lobby, Me, RatingInfo, Searching, Stats, UserKind, UserRef,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -216,12 +217,10 @@ struct User {
     id: String,
     name: String,
     login: Login,
-    rating: Rating,
-    rated_games: u32,
+    general: db::Standing,
+    limited: db::Standing,
     games: u32,
     wins: u32,
-    rated_wins: u32,
-    rated_ties: u32,
     /// Their own Banned cards list, once they have set one.
     banned_cards: Option<Vec<String>>,
     /// The only Kingdom cards and landscapes dealt to them at random; empty: every one.
@@ -244,18 +243,37 @@ impl User {
         }
     }
 
-    fn rating_info(&self, scale: Option<&Scale>) -> RatingInfo {
-        let deviation = self.rating.deviation_at(now_ms() / 1000);
-        RatingInfo {
-            rating: self.rating.rating,
-            deviation,
-            games: self.rated_games,
-            wins: self.rated_wins,
-            ties: self.rated_ties,
-            volatility: Some(self.rating.volatility),
-            official: (scale.filter(|_| self.rated_games > 0))
-                .map(|s| s.place(self.rating.rating, deviation)),
+    fn standing(&self, ladder: Ladder) -> &db::Standing {
+        match ladder {
+            Ladder::General => &self.general,
+            Ladder::Limited => &self.limited,
         }
+    }
+
+    /// Their rating on `ladder` as a whole number, once they have played there.
+    fn rounded(&self, ladder: Ladder) -> Option<i32> {
+        let s = self.standing(ladder);
+        (s.games > 0).then(|| s.rating.rating.round() as i32)
+    }
+
+    /// Their rating on `ladder`. `scale` reads General ratings: its anchors' are.
+    fn rating_info(&self, ladder: Ladder, scale: Option<&Scale>) -> RatingInfo {
+        let s = self.standing(ladder);
+        let deviation = s.rating.deviation_at(now_ms() / 1000);
+        RatingInfo {
+            rating: s.rating.rating,
+            deviation,
+            games: s.games,
+            wins: s.wins,
+            ties: s.ties,
+            volatility: Some(s.rating.volatility),
+            official: (scale.filter(|_| ladder == Ladder::General && s.games > 0))
+                .map(|scale| scale.place(s.rating.rating, deviation)),
+        }
+    }
+
+    fn limited_info(&self) -> Option<RatingInfo> {
+        (self.limited.games > 0).then(|| self.rating_info(Ladder::Limited, None))
     }
 
     fn stats(&self) -> Stats {
@@ -507,8 +525,8 @@ impl Arena {
                 Some(arena) => arena.user_refs(owners),
                 None => vec![None; owners.len()],
             },
-            move |owners| match ratings.upgrade() {
-                Some(arena) => arena.seat_ratings(owners),
+            move |owners, ladder| match ratings.upgrade() {
+                Some(arena) => arena.seat_ratings(owners, ladder),
                 None => vec![],
             },
             move |game, line| {
@@ -522,6 +540,9 @@ impl Arena {
                 arena.complete_seat_agents(agents);
             }
         });
+        if let Err(e) = arena.sort_past_games() {
+            eprintln!("dominion: sorting past games onto the leaderboards: {e}");
+        }
         arena.restore_model_hosts().map_err(failed)?;
         for bot in &arena.settings.bots {
             if let Err(e) = arena.declare_bot(bot) {
@@ -640,6 +661,7 @@ impl Arena {
             name: user.name.clone(),
             kind: user.kind(),
             rating: None,
+            limited: None,
             owner: None,
             avatar: None,
         })
@@ -649,19 +671,21 @@ impl Arena {
         let bots = self.db.bots_of(&user.id)?;
         Ok(Me {
             user: self.user_ref(user),
-            rating: user.rating_info(self.skill_scale().as_ref()),
+            rating: user.rating_info(Ladder::General, self.skill_scale().as_ref()),
+            limited: user.limited_info(),
             stats: user.stats(),
             bots: bots.iter().map(|b| self.user_ref(b)).collect(),
             admin: self.is_admin(user),
         })
     }
 
-    /// The ratings of the accounts playing a game's seats, for those who have one.
-    fn seat_ratings(&self, owners: &[Option<String>]) -> Vec<Option<RatingInfo>> {
+    /// The ratings on `ladder` of the accounts playing a game's seats, for those who have
+    /// one.
+    fn seat_ratings(&self, owners: &[Option<String>], ladder: Ladder) -> Vec<Option<RatingInfo>> {
         let scale = self.skill_scale();
         let rated = |owner: &Option<String>| {
             let user = self.db.user(owner.as_deref()?).ok().flatten()?;
-            (user.rated_games > 0).then(|| user.rating_info(scale.as_ref()))
+            (user.standing(ladder).games > 0).then(|| user.rating_info(ladder, scale.as_ref()))
         };
         owners.iter().map(rated).collect()
     }
@@ -718,7 +742,7 @@ impl Arena {
                 agents,
             },
             tables: (state.tables.values())
-                .map(|t| t.info(state, &self.db))
+                .map(|t| self.info_of(state, t))
                 .collect(),
             table: mine.and_then(|id| {
                 let table = state.tables.get(state.seated.get(id)?)?;

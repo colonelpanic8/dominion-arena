@@ -917,6 +917,7 @@ mod tests {
                 name: account.into(),
                 kind: UserKind::Bot,
                 rating: None,
+                limited: None,
                 owner: None,
                 avatar: None,
             },

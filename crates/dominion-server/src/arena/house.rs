@@ -385,7 +385,7 @@ impl Arena {
         for agent in agents.iter().flatten() {
             unplayable.extend(self.unplayable(&self.user(&agent.user)?));
         }
-        let banned: Vec<String> = unplayable.into_iter().collect();
+        let banned: Vec<String> = unplayable.iter().cloned().collect();
         let mut config = crate::hub::config_without(&req, &banned)?;
         if req.kingdom.is_empty()
             && !banned.is_empty()
@@ -406,6 +406,14 @@ impl Arena {
             timed: true,
             clock: req.clock.map(crate::hub::ClockState::new),
             rated,
+            pool: Some(super::pool::of(
+                &(req.sets.iter())
+                    .map(|s| crate::hub::set(s))
+                    .collect::<std::result::Result<Vec<_>, _>>()?,
+                &unplayable,
+                req.kingdom.len(),
+                &config.kingdom,
+            )),
             undo: match rated {
                 true => lobby::UndoRule::Off,
                 false => lobby::UndoRule::Ask,
