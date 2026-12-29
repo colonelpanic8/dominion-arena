@@ -1128,6 +1128,37 @@ fn harbor_village_counts_plus_coins_given_on_another_players_turn() {
     assert_eq!(g.turn().coins, 0);
 }
 
+/// An Action whose only +$1 the -$1 token took gave no +$, whether the $ is one of its
+/// plain bonuses (Market) or an option (Pawn). One that gave +$2 still gave $1 (Militia).
+#[test]
+fn harbor_village_gives_nothing_after_the_minus_coin_token_takes_all_the_coins() {
+    for (next, token, coins) in [
+        (Card::Market, false, 1 + 1),
+        (Card::Market, true, 0),
+        (Card::Pawn, false, 1 + 1),
+        (Card::Pawn, true, 0),
+        (Card::Militia, true, 1 + 1),
+    ] {
+        let mut g = setup(&[Card::HarborVillage, next]);
+        hand(&mut g, P0, &[Card::HarborVillage, next]);
+        deck(&mut g, P0, &[Card::Copper; 10]);
+        hand(&mut g, P1, &[Card::Copper; 3]);
+        g.players[0].minus_coin = token;
+        g.start();
+        play(&mut g, Card::HarborVillage);
+        assert_eq!(g.player(P0).minus_coin, token, "{next}");
+        play(&mut g, next);
+        if next == Card::Pawn {
+            // +1 Action and +$1.
+            respond(&mut g, Response::Options(vec![Opt::Mode(1), Opt::Mode(3)]));
+        }
+        assert_eq!(g.turn().coins, coins, "{next}, token: {token}");
+        assert!(!g.player(P0).minus_coin, "{next}");
+        // Harbor Village is done, whether or not it paid.
+        assert!(g.lasting().is_empty(), "{next}");
+    }
+}
+
 #[test]
 fn harbor_village_played_twice_by_throne_room_pays_only_for_the_second_play() {
     let mut g = setup(&[Card::HarborVillage, Card::Militia, Card::ThroneRoom]);

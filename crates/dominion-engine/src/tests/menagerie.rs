@@ -430,6 +430,22 @@ fn bounty_hunter_gives_three_only_for_a_card_with_no_copy_in_exile() {
     );
 }
 
+/// With no card to Exile there is no "it" to lack a copy of in Exile: no +$3, whatever is
+/// in Exile already.
+#[test]
+fn bounty_hunter_with_an_empty_hand_gives_only_its_action() {
+    for in_exile in [&[][..], &[Card::Estate]] {
+        let mut g = setup(&[Card::BountyHunter]);
+        hand(&mut g, P0, &[Card::BountyHunter]);
+        exiled(&mut g, P0, in_exile);
+        g.start();
+        play(&mut g, Card::BountyHunter);
+        assert_eq!(purpose(&g), Purpose::Turn);
+        assert_eq!((g.turn().coins, g.turn().actions), (0, 1));
+        assert_eq!(exile_kinds(&g, P0), in_exile);
+    }
+}
+
 #[test]
 fn camel_train_exiles_a_non_victory_card_and_a_gold_when_gained() {
     let mut g = setup(&[Card::CamelTrain, Card::Smithy]);

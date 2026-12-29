@@ -11,6 +11,7 @@ mod elder;
 mod empires;
 mod fuzz;
 mod hinterlands;
+mod interactions;
 mod intrigue;
 mod journal;
 mod knowledge;

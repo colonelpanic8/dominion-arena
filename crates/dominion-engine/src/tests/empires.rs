@@ -840,6 +840,30 @@ fn gladiator_gives_a_coin_and_trashes_a_gladiator_unless_the_left_player_has_a_c
     assert_eq!(pile_kinds(&g, Card::Gladiator).len(), 9);
 }
 
+/// With no card to reveal, the player to the left doesn't reveal a copy of it either: +$1,
+/// and a Gladiator is trashed.
+#[test]
+fn gladiator_with_an_empty_hand_gives_three_and_trashes_a_gladiator() {
+    let mut g = setup(&[Card::Gladiator]);
+    hand(&mut g, P0, &[Card::Gladiator]);
+    hand(&mut g, P1, &[Card::Copper, Card::Gladiator]);
+    g.start();
+    let trashed = |g: &Game| {
+        let trash = kinds(g, g.trash());
+        trash.iter().filter(|&&c| c == Card::Gladiator).count()
+    };
+    let (pile, trash) = (pile_kinds(&g, Card::Gladiator).len(), trashed(&g));
+    play(&mut g, Card::Gladiator);
+    // No one is asked anything.
+    let d = g.pending().unwrap();
+    assert_eq!((d.player, d.purpose), (P0, Purpose::Turn));
+    assert_eq!(g.turn().coins, 3);
+    assert_eq!(pile_kinds(&g, Card::Gladiator).len(), pile - 1);
+    assert_eq!(trashed(&g), trash + 1);
+    let revealed = |e: &Event| matches!(e, Event::Revealed { .. });
+    assert!(!g.log().iter().any(revealed));
+}
+
 #[test]
 fn fortune_doubles_once_a_turn_and_gains_a_gold_per_gladiator_in_play() {
     let mut g = setup(&[Card::Gladiator, Card::Village]);

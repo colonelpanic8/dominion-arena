@@ -164,7 +164,8 @@ fn merchant_after_a_silver_does_nothing() {
 fn merchant_played_while_the_first_silver_resolves_boosts_it() {
     let mut g = setup(&[Card::Sauna, Card::Catacombs, Card::Merchant]);
     g.players[0].projects.push(Card::Innovation);
-    hand(&mut g, P0, &[Card::Sauna, Card::Silver, Card::Catacombs]);
+    let cards = [Card::Sauna, Card::Silver, Card::Silver, Card::Catacombs];
+    hand(&mut g, P0, &cards);
     deck(&mut g, P0, &[Card::Estate; 3]);
     g.start();
     play(&mut g, Card::Sauna);
@@ -176,6 +177,10 @@ fn merchant_played_while_the_first_silver_resolves_boosts_it() {
     super::intrigue::trigger(&mut g, Card::Innovation);
     assert_eq!(g.turn().played, [Card::Sauna, Card::Silver, Card::Merchant]);
     assert_eq!(g.turn().coins, 2 + 1);
+    // Not the next Silver, after which Sauna's offer comes again.
+    play(&mut g, Card::Silver);
+    no(&mut g);
+    assert_eq!(g.turn().coins, 3 + 2);
 }
 
 /// The first Silver is the one played first, even when Kiln's copy of it is played (Mining
@@ -215,6 +220,100 @@ fn merchant_on_another_players_turn_boosts_its_players_first_silver() {
     play_out_of_turn(&mut g, P1, Card::Silver);
     assert_eq!(g.player(P1).coins_got, 2 + 1 + 2);
     assert_eq!(g.turn().coins, 0);
+}
+
+/// P0's Witch gives P1 a Curse, to which P1 can react with the Sheepdogs in `cards`, their
+/// hand. Way of the Mouse's card is Vassal.
+fn sheepdogs_on_another_players_turn(kingdom: &[Card], cards: &[Card], top: &[Card]) -> Game {
+    let mut config = GameConfig {
+        colonies: Some(false),
+        shelters: Some(false),
+        landscapes: vec![Card::WayOfTheMouse],
+        ..GameConfig::new(2, [&[Card::Witch, Card::Sheepdog], kingdom].concat(), 7)
+    };
+    let choices = &mut config.setup_choices;
+    choices.insert(Card::WayOfTheMouse, vec![Card::Vassal]);
+    if kingdom.contains(&Card::BlackMarket) {
+        let market = vec![Card::Cellar, Card::Laboratory, Card::Moat];
+        choices.insert(Card::BlackMarket, market);
+    }
+    let mut g = setup_with(config);
+    hand(&mut g, P0, &[Card::Witch]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    hand(&mut g, P1, cards);
+    deck(&mut g, P1, top);
+    g.start();
+    play(&mut g, Card::Witch);
+    respond(&mut g, Response::option(Opt::No));
+    g
+}
+
+/// P1 plays a Sheepdog as Way of the Mouse's Vassal, which plays `hit` from their deck.
+fn sheepdog_as_vassal_plays(g: &mut Game, hit: Card) {
+    assert_eq!(g.pending().unwrap().player, P1);
+    super::intrigue::trigger(g, Card::Sheepdog);
+    respond(g, Response::option(Opt::Card(Card::WayOfTheMouse)));
+    yes(g);
+    assert_eq!(purpose(g), Purpose::Way);
+    no(g);
+    assert_eq!(g.turn().played_count(P1, hit), 1);
+}
+
+/// Merchant and a Silver both played on another player's turn, by cards that can really be
+/// played then: Sheepdogs as Vassal hit the Merchant and a Black Market.
+#[test]
+fn merchant_boosts_a_silver_black_market_plays_on_another_players_turn() {
+    let mut g = sheepdogs_on_another_players_turn(
+        &[Card::Merchant, Card::BlackMarket],
+        &[Card::Sheepdog, Card::Sheepdog, Card::Silver],
+        // Merchant draws the Estate.
+        &[Card::Merchant, Card::Estate, Card::BlackMarket],
+    );
+    sheepdog_as_vassal_plays(&mut g, Card::Merchant);
+    assert_eq!(g.player(P1).coins_got, 2);
+    sheepdog_as_vassal_plays(&mut g, Card::BlackMarket);
+    // Two Vassals and the Black Market.
+    assert_eq!(g.player(P1).coins_got, 2 + 2 + 2);
+    assert_eq!(
+        (g.pending().unwrap().player, purpose(&g)),
+        (P1, Purpose::Play)
+    );
+    choose_kinds(&mut g, &[Card::Silver]);
+    assert_eq!(g.player(P1).coins_got, 6 + 2 + 1);
+    assert_eq!((g.turn().player, g.turn().coins), (P0, 0));
+}
+
+/// $, Actions and Buys got on another player's turn, and Merchant's "this turn", are over
+/// when its player's own turn starts.
+#[test]
+fn nothing_got_on_another_players_turn_is_kept_for_ones_own() {
+    let mut g = sheepdogs_on_another_players_turn(
+        &[Card::Merchant, Card::Festival],
+        &[Card::Sheepdog, Card::Sheepdog, Card::Silver, Card::Village],
+        &[Card::Merchant, Card::Estate, Card::Festival],
+    );
+    sheepdog_as_vassal_plays(&mut g, Card::Merchant);
+    sheepdog_as_vassal_plays(&mut g, Card::Festival);
+    // Two Vassals and the Festival.
+    assert_eq!(g.player(P1).coins_got, 2 + 2 + 2);
+    // None of it is P0's.
+    let turn = g.turn();
+    assert_eq!(
+        (turn.player, turn.actions, turn.buys, turn.coins),
+        (P0, 0, 1, 0)
+    );
+    while g.turn().player == P0 {
+        end_phase(&mut g);
+    }
+    let turn = g.turn();
+    assert_eq!(turn.phase, Phase::Action);
+    assert_eq!(
+        (turn.player, turn.actions, turn.buys, turn.coins),
+        (P1, 1, 1, 0)
+    );
+    end_phase(&mut g);
+    play(&mut g, Card::Silver);
+    assert_eq!(g.turn().coins, 2);
 }
 
 #[test]

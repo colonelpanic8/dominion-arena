@@ -2148,6 +2148,29 @@ fn sorcerer_curses_each_player_who_names_wrong_and_leaves_the_card() {
     assert_eq!(deck_kinds(&g, P1), [Card::Gold]);
 }
 
+/// A player with no card to reveal isn't wrong about it. One whose deck is empty but not
+/// their discard pile shuffles, and has a card to be wrong about.
+#[test]
+fn sorcerer_does_not_curse_a_player_with_no_card_to_reveal() {
+    for (discarded, curses) in [(&[][..], 0), (&[Card::Estate], 1)] {
+        let mut g = game(&[Card::Wizards]);
+        hand(&mut g, P0, &[Card::Sorcerer]);
+        deck(&mut g, P0, &[Card::Copper; 5]);
+        deck(&mut g, P1, &[]);
+        discard(&mut g, P1, discarded);
+        g.start();
+        play(&mut g, Card::Sorcerer);
+        // They still name a card.
+        let d = g.pending().unwrap();
+        assert_eq!((d.player, d.purpose), (P1, Purpose::Name));
+        respond(&mut g, Response::Name(Card::Gold));
+        assert_eq!(g.pending().unwrap().player, P0);
+        assert_eq!(g.count_owned(P1, Card::Curse), curses);
+        let revealed = |e: &&Event| matches!(e, Event::Revealed { player: P1, .. });
+        assert_eq!(g.log().iter().filter(revealed).count(), discarded.len());
+    }
+}
+
 /// The revealed card stays on the deck ("After revealing it, return it to wherever it
 /// was"), so a Sheepdog played when the Curse is gained draws it.
 #[test]
