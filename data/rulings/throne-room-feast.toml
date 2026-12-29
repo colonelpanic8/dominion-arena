@@ -1,0 +1,14 @@
+name = "Throne Room on Feast gains two cards, though Feast is trashed only once"
+source = "Feast, Dominion first edition rulebook"
+kingdom = ["Laboratory", "Market"]
+
+[p1]
+hand = ["Throne Room", "Feast"]
+
+[[steps]]
+do = "p1: play Throne Room; pick Feast; pick Laboratory; pick Market"
+[steps.expect]
+trash = ["Feast"]
+p1.discard = ["Laboratory", "Market"]
+p1.in_play = ["Throne Room"]
+piles = { Laboratory = 9, Market = 9 }

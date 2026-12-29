@@ -1,0 +1,14 @@
+name = "Two Merchants each give +$1 for the first Silver, and nothing for the second"
+source = "Merchant, Dominion second edition rulebook"
+
+[p1]
+hand = ["Merchant x2", "Silver x2"]
+deck = ["Estate x2"]
+
+[[steps]]
+do = "p1: play Merchant x2; play Silver"
+expect = { coins = 4 }
+
+[[steps]]
+do = "p1: play Silver"
+expect = { coins = 6 }

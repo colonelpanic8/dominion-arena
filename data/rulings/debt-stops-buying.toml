@@ -1,0 +1,21 @@
+name = "A player with Debt can't buy anything until it is paid off"
+source = "Empires rulebook, Debt"
+
+[p1]
+hand = ["Copper x3"]
+debt = 1
+
+[[steps]]
+do = "p1: treasures"
+[steps.expect]
+coins = 3
+offers = ["Pay off 1 Debt"]
+not_offers = ["Buy Estate"]
+
+[[steps]]
+do = "p1: pay 1"
+[steps.expect]
+coins = 2
+offers = ["Buy Estate"]
+not_offers = ["Buy Silver"]
+p1.debt = 0

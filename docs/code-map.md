@@ -38,6 +38,7 @@ crates/dominion-engine/
   src/knowledge.rs        per-player perfect-recall knowledge built from the trace
   src/chance.rs           sites of random choices and the outcomes supplied on replay
   src/position.rs         PositionTemplate builds mid-game positions for sampling
+  src/stage.rs            Stage: a position named by hand, for testing rulings
 crates/dominion-knowledge/
   src/lib.rs              Mind tracks groups of indistinguishable cards and constraints
                           shared by the engine and the official client. Each adapter
@@ -251,6 +252,9 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           seat's token, playing over the HTTP API
   src/t3.rs               T3 MCP client bridge: per-seat conversations, game tool calls,
                           OAuth sign-in
+  src/scenario.rs         rules scenarios (docs/scenarios.md): a staged position, steps from any
+                          seat, checks and the whole table after; `dominion scenario`, MCP
+                          `run_scenario` and `tests/rulings.rs` over `data/rulings`
   src/solo.rs             `dominion solo`: a game kept in a file, its other seats idle
   src/study/              `dominion study` coordinates kingdom experiments from the CLI.
                           `rounds.rs` collects proposals and critiques through `research.rs`,

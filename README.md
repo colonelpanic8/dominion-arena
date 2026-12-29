@@ -1880,6 +1880,13 @@ A step that belongs to a later phase ends the current one first. `do` prints wha
 happened, your cards and the open question; `--full` adds the Supply, the landscapes and
 the idle seats, as `show` does. A step that can't be done says what is open instead.
 
+## Testing rulings
+
+`dominion scenario FILE...` stages a position, plays steps from it as any seat and checks
+what should then be so, and the MCP tool `run_scenario` does the same with no account or
+game. [docs/scenarios.md](docs/scenarios.md) describes the format. The scenarios in
+[`data/rulings`](data/rulings) are run as tests.
+
 ## Kingdom studies
 
 `dominion study` tests strategies on one kingdom across repeated, seat-swapped
