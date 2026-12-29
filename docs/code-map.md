@@ -147,8 +147,13 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           played each seat, kept in its record (an agent's `AgentRun` as
                           its runner reported it, else its setup as last offered; a bot's
                           owner) and shown as `PlayedBy`
-    rerate.rs             voiding rated games (`dominion games void`): their records marked
-                          voided and taken off their players' tallies, every rating worked
+    pool.rs               which leaderboard (`Ladder`) a game counts on, from the cards it
+                          could be dealt (`of`), or for records from before that was kept,
+                          from their kingdoms (`of_past`). Decided when a game is made,
+                          kept in its `Meta` and record, never worked out again
+    rerate.rs             sorting those older records onto the two leaderboards at startup
+                          (`sort_past_games`); voiding rated games (`dominion games void`):
+                          their records marked voided and taken off their players' tallies, every rating worked
                           out again from the rated records left, refused unless the
                           records as they stand give the ratings kept; `--record-only`
                           marks games voided before records kept it; rating unrated or

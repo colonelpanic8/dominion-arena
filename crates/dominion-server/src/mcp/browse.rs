@@ -7,8 +7,9 @@
 use dominion_engine::Card;
 use dominion_protocol::api::{Dealt, OnlineLeaderboard, OnlineRating, OnlineRatingType};
 use dominion_protocol::lobby::{
-    ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Leaderboard, LeaderboardQuery,
-    Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue, house_display_name,
+    ChatLog, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Ladder, Leaderboard,
+    LeaderboardQuery, Lobby, Me, MyGame, OfficialPlayer, Profile, Ranked, TableInfo, Venue,
+    house_display_name,
 };
 use dominion_protocol::round_robin::{RoundRobinList, RoundRobinSummary, RoundRobinView};
 use dominion_protocol::series::{
@@ -76,6 +77,10 @@ impl HistoryParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LeaderboardParams {
+    /// `"general"` (default): games dealt from every expansion but three at most.
+    /// `"limited"`: games dealt from fewer. Ratings on the two are separate.
+    #[serde(default)]
+    pub ladder: Ladder,
     /// Include accounts hidden from the default leaderboard.
     #[serde(default)]
     pub include_hidden: bool,
@@ -91,6 +96,7 @@ pub struct LeaderboardParams {
 impl LeaderboardParams {
     pub fn into_query(self) -> LeaderboardQuery {
         LeaderboardQuery {
+            ladder: self.ladder,
             include_hidden: self.include_hidden,
             offset: self.offset,
             limit: self.limit,
@@ -795,6 +801,13 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
         "  arena: {} games ({}W), rated {} games ({}W-{}T)",
         p.stats.games, p.stats.wins, p.rating.games, p.rating.wins, p.rating.ties,
     );
+    if let Some(r) = &p.limited {
+        let _ = writeln!(
+            text,
+            "  limited cards: rating {:.0} (±{:.0}), {} games ({}W-{}T)",
+            r.rating, r.deviation, r.games, r.wins, r.ties,
+        );
+    }
     if p.official_games > 0 {
         let names: Vec<String> = p
             .official_names
@@ -825,6 +838,7 @@ pub fn render_profile(p: &Profile) -> (Value, String) {
     }
     let shown = Profile {
         rating_history: latest(&p.rating_history),
+        limited_history: latest(&p.limited_history),
         ..p.clone()
     };
     let value = serde_json::to_value(shown).expect("Profile serializes");

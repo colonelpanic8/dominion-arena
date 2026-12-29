@@ -28,9 +28,12 @@ pub enum UserKind {
 pub struct UserRef {
     pub name: String,
     pub kind: UserKind,
-    /// Their rating, once they have played a rated game.
+    /// Their General rating, once they have played a rated game on that ladder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<i32>,
+    /// Their Limited rating, once they have played a rated game on that ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited: Option<i32>,
     /// A bot's owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
@@ -38,6 +41,29 @@ pub struct UserRef {
     /// `/api/users/<name>/avatar?v=<this>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<u64>,
+}
+
+/// The Arena leaderboards, each with ratings of its own. A game counts on one of them, by
+/// the cards it could have been dealt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum Ladder {
+    /// Games dealt from every expansion but three at most.
+    #[default]
+    General,
+    /// Games dealt from fewer.
+    Limited,
+}
+
+/// What a game could have been dealt, and so the ladder it counts on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamePool {
+    pub ladder: Ladder,
+    /// The expansions left out. Not known for games made before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 /// A Glicko-2 rating on the Glicko scale.
@@ -98,7 +124,11 @@ pub struct Stats {
 #[serde(rename_all = "camelCase")]
 pub struct Me {
     pub user: UserRef,
+    /// Their General rating.
     pub rating: RatingInfo,
+    /// Their Limited rating, once they have played a rated game on that ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited: Option<RatingInfo>,
     pub stats: Stats,
     /// Their bots.
     #[serde(default)]
@@ -473,6 +503,10 @@ pub struct TableInfo {
     /// The host's name: the one who sets the rules and the seats.
     pub host: String,
     pub spec: TableSpec,
+    /// What its rules and players leave to be dealt, and so the ladder its game would count
+    /// on if rated.
+    #[serde(default)]
+    pub pool: GamePool,
     pub seats: Vec<TableSeat>,
     /// Those at the table without a seat, who watch its game.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1106,6 +1140,9 @@ pub struct GameMeta {
     /// It was to be rated, and was taken out of the rated record.
     #[serde(default, skip_serializing_if = "is_false")]
     pub voided: bool,
+    /// What an Arena game could have been dealt, and so the ladder it counts on when rated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<GamePool>,
     pub watchable: bool,
     pub timed: bool,
     /// Per seat: the account playing it, if one is.
@@ -1125,8 +1162,8 @@ pub struct GameMeta {
     /// began, once known (none for a bot or an unrated player).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<Option<f64>>,
-    /// In an Arena game: per seat, the account's rating as it stands, once they have
-    /// played a rated game.
+    /// In an Arena game: per seat, the account's rating as it stands on the game's ladder,
+    /// once they have played a rated game there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ratings: Vec<Option<RatingInfo>>,
     /// In a dominion.games game: per seat, the rating `levels` is the level of.
@@ -1686,6 +1723,10 @@ pub struct GameRecord {
     pub series: Option<crate::series::SeriesGame>,
     /// It counts for its players' ratings. A voided game doesn't.
     pub rated: bool,
+    /// What it could have been dealt. Absent from an Arena game's record only until the
+    /// server that first kept it has sorted the older ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<GamePool>,
     /// When it was voided, in milliseconds since the Unix epoch: a rated game taken out of
     /// the record, which changes no rating and counts in no tally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1732,9 +1773,15 @@ pub struct Profile {
     /// For one of the server's agents: its current description as offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
-    /// Their Arena rating over every rated game they finished, oldest first.
+    /// Their General rating over every rated game they finished on that ladder, oldest
+    /// first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rating_history: Vec<RatingChange>,
+    /// Their Limited rating, once they have played a rated game on that ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited: Option<RatingInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited_history: Vec<RatingChange>,
     /// Their latest games, newest first.
     pub recent: Vec<PastGame>,
 }
@@ -1881,6 +1928,9 @@ pub enum Ranked {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaderboardQuery {
+    /// Which leaderboard (default: General).
+    #[serde(default)]
+    pub ladder: Ladder,
     #[serde(default)]
     pub include_hidden: bool,
     #[serde(default)]
@@ -2038,6 +2088,9 @@ pub struct PastGame {
     pub started: u64,
     pub ended: u64,
     pub rated: bool,
+    /// What an Arena game could have been dealt, and so the ladder it counts on when rated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<GamePool>,
     /// When it was taken out of the rated record (`GameRecord::voided`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voided: Option<u64>,

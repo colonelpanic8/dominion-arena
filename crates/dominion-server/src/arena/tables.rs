@@ -5,11 +5,11 @@
 use super::db::Db;
 use super::{Arena, Error, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, ClockState, Meta, lock, seat_name};
-use dominion_engine::KINGDOM_PILES;
+use dominion_engine::{Card, KINGDOM_PILES};
 use dominion_protocol::api::{DealRequest, SeatToken};
 use dominion_protocol::lobby::{
-    ChatKind, MyTable, NewTable, SeatEdit, SeatKind, Source, TableInfo, TableSeat, TableSpec,
-    UserKind,
+    ChatKind, GamePool, MyTable, NewTable, SeatEdit, SeatKind, Source, TableInfo, TableSeat,
+    TableSpec, UserKind,
 };
 use rand::seq::SliceRandom;
 use std::collections::BTreeSet;
@@ -110,11 +110,12 @@ impl Table {
         seats && (self.host_ready || self.sits(&self.host))
     }
 
-    pub(super) fn info(&self, state: &State, db: &Db) -> TableInfo {
+    fn info(&self, state: &State, db: &Db) -> TableInfo {
         TableInfo {
             id: self.id.clone(),
             host: db.user_ref(&self.host).map(|u| u.name).unwrap_or_default(),
             spec: self.spec.clone(),
+            pool: GamePool::default(),
             seats: (self.seats.iter())
                 .map(|seat| match seat {
                     Seat::Open => TableSeat::default(),
@@ -205,6 +206,19 @@ fn deal_request(spec: &TableSpec, players: usize, banned: Vec<String>) -> DealRe
         featured: spec.featured.clone(),
         seed: None,
     }
+}
+
+/// What `spec` deals without `banned`: `kingdom`, once it is dealt.
+fn pool_of(spec: &TableSpec, banned: &BTreeSet<String>, kingdom: &[Card]) -> GamePool {
+    let sets: Vec<_> = spec.sets.iter().filter_map(|s| hub::set(s).ok()).collect();
+    let named: Vec<Card> = (spec.kingdom.iter())
+        .filter_map(|n| Card::from_name(n))
+        .collect();
+    let whole = match kingdom {
+        [] if named.len() >= KINGDOM_PILES => &named,
+        dealt => dealt,
+    };
+    super::pool::of(&sets, banned, named.len(), whole)
 }
 
 /// Refuses rules no game can be set up with.
@@ -405,10 +419,18 @@ impl Arena {
         Ok(())
     }
 
+    pub(super) fn info_of(&self, state: &State, table: &Table) -> TableInfo {
+        let banned = self.banned_at(table, &self.users_at(table));
+        TableInfo {
+            pool: pool_of(&table.spec, &banned, &[]),
+            ..table.info(state, &self.db)
+        }
+    }
+
     fn table_info(&self, state: &State, id: &str) -> Result<TableInfo> {
         let table = state.tables.get(id);
         table
-            .map(|t| t.info(state, &self.db))
+            .map(|t| self.info_of(state, t))
             .ok_or_else(|| Error::NotFound(format!("there is no table {id}")))
     }
 
@@ -881,13 +903,18 @@ impl Arena {
         self.table(id)
     }
 
-    fn starting(&self, table: &Table) -> Start {
-        let users: Vec<User> = (table.players().chain(table.agents()))
+    /// Those playing `table`'s game, seated agents among them.
+    fn users_at(&self, table: &Table) -> Vec<User> {
+        (table.players().chain(table.agents()))
             .filter_map(|u| self.db.user(u).ok().flatten())
-            .collect();
+            .collect()
+    }
+
+    /// What `table`'s game is never dealt, with `users` playing it.
+    fn banned_at(&self, table: &Table, users: &[User]) -> BTreeSet<String> {
         let bots = bots(&table.seats);
         let mut banned: BTreeSet<String> = BTreeSet::new();
-        for user in &users {
+        for user in users {
             let bot = bots.iter().any(|(bot, _)| *bot == user.id);
             if table.spec.respect_banned && (bot || table.sits(&user.id)) {
                 banned.extend(self.excluded(user));
@@ -895,6 +922,12 @@ impl Arena {
                 banned.extend(self.unplayable(user));
             }
         }
+        banned
+    }
+
+    fn starting(&self, table: &Table) -> Start {
+        let users = self.users_at(table);
+        let banned = self.banned_at(table, &users);
         // A bot against its owner, or two bots of one owner, play for no rating.
         let owners: std::collections::HashSet<&str> =
             users.iter().map(super::bots::owner).collect();
@@ -929,6 +962,7 @@ impl Arena {
                  play leave fewer than {KINGDOM_PILES} Kingdom piles to deal"
             ));
         }
+        let pool = pool_of(&start.spec, &start.banned, &config.kingdom);
         config.colonies = start.spec.colonies;
         config.shelters = start.spec.shelters;
         config.turn_limit = start.spec.turn_limit;
@@ -979,6 +1013,7 @@ impl Arena {
             host: Some(start.host.clone()),
             owners: owners.clone(),
             rated: start.rated,
+            pool: Some(pool),
             watchable: start.spec.watchable,
             timed: start.spec.timed,
             clock: start.spec.clock.map(ClockState::new),

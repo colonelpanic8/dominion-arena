@@ -4,7 +4,7 @@
 
 use crate::rating::SeatRating;
 use dominion_protocol::ResultPlayer;
-use dominion_protocol::lobby::{ClockView, GameMeta, UserKind};
+use dominion_protocol::lobby::{ClockView, GameMeta, Ladder, UserKind};
 
 /// The account playing a seat.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +63,10 @@ pub fn account(meta: &GameMeta, seat: u8) -> Option<SeatAccount> {
     Some(SeatAccount {
         name: user.name.clone(),
         kind: user.kind,
-        rating: user.rating,
+        rating: match &meta.pool {
+            Some(p) if p.ladder == Ladder::Limited => user.limited,
+            _ => user.rating,
+        },
         connected: meta.connected.get(i).copied().unwrap_or(true),
     })
 }
@@ -281,6 +284,7 @@ mod tests {
             name: name.into(),
             kind,
             rating,
+            limited: None,
             owner: None,
             avatar: None,
         })

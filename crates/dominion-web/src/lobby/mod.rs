@@ -696,6 +696,8 @@ pub fn UserName(user: UserRef, #[props(default)] link: bool) -> Element {
             }
             if let Some(r) = user.rating {
                 span { class: "lb-user-rating", "{r}" }
+            } else if let Some(r) = user.limited {
+                span { class: "lb-user-rating", title: "Rated {r} with limited cards", "{r} limited" }
             }
         }
     }

@@ -13,8 +13,9 @@ use crate::rating::{OnlineRatingCard, OnlineRatingSelect, RecordedLevelCard};
 use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
-    Beyond, HouseModel, Leader, Leaderboard, LeaderboardVisibility, Matchup, OfficialPlayer,
-    OfficialSkill, PlayedBy, Profile, Ranked, RatingInfo, RecordedLevels, Sitter, UserKind,
+    Beyond, HouseModel, Ladder, Leader, Leaderboard, LeaderboardVisibility, Matchup,
+    OfficialPlayer, OfficialSkill, PlayedBy, Profile, Ranked, RatingInfo, RecordedLevels, Sitter,
+    UserKind,
 };
 use dominion_protocol::series::Contestant;
 
@@ -42,6 +43,20 @@ const RANKED: [(Option<Ranked>, &str, &str); 5] = [
     ),
 ];
 
+/// The Arena's ladders.
+const LADDERS: [(Ladder, &str, &str); 2] = [
+    (
+        Ladder::General,
+        "All expansions",
+        "Games dealt from every expansion, or all but three at most",
+    ),
+    (
+        Ladder::Limited,
+        "Limited cards",
+        "Games dealt from fewer expansions, such as the Base set alone",
+    ),
+];
+
 /// The Leaderboard tab's boards.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Board {
@@ -64,6 +79,7 @@ impl Board {
 pub fn LeaderboardTab() -> Element {
     const PAGE: usize = 50;
     let mut only = use_signal(|| None::<Ranked>);
+    let mut ladder = use_signal(Ladder::default);
     let account = use_account();
     let admin = move || account.me.read().as_ref().is_some_and(|me| me.admin);
     let mut edit = use_signal(|| false);
@@ -74,10 +90,11 @@ pub fn LeaderboardTab() -> Element {
     let mut error = use_signal(String::new);
     let mut board = use_resource(move || {
         let include = show_hidden() || (edit() && admin());
-        let (only, offset) = (only(), offset());
+        let (ladder, only, offset) = (ladder(), only(), offset());
         async move {
-            let board = api::leaderboard(only, include, offset, PAGE + 1).await;
+            let board = api::leaderboard(ladder, only, include, offset, PAGE + 1).await;
             if let Ok(board) = &board
+                && ladder == Ladder::General
                 && only.is_none()
                 && !include
                 && offset == 0
@@ -136,6 +153,18 @@ pub fn LeaderboardTab() -> Element {
                         SeriesBoard {}
                     } else {
                         div { class: "lb-history-filters lb-board-filters",
+                            div { class: "lb-multibutton", role: "group", "aria-label": "Cards played with",
+                                for (l, label, title) in LADDERS {
+                                    Oval {
+                                        key: "{label}",
+                                        active: ladder() == l,
+                                        title,
+                                        "data-ladder": "{label}",
+                                        onclick: move |_| { offset.set(0); ladder.set(l); },
+                                        "{label}"
+                                    }
+                                }
+                            }
                             div { class: "lb-multibutton", role: "group", "aria-label": "Players ranked",
                                 for (r, label, title) in RANKED {
                                     Oval {
@@ -183,7 +212,11 @@ pub fn LeaderboardTab() -> Element {
                                         }
                                     }
                                 } else {
-                                    Standings { players: players.iter().take(PAGE).cloned().collect(), filtered: only().is_some() }
+                                    Standings {
+                                        players: players.iter().take(PAGE).cloned().collect(),
+                                        ladder: ladder(),
+                                        filtered: only().is_some(),
+                                    }
                                 }
                                 if offset() > 0 || players.len() > PAGE {
                                     div { class: "lb-history-filters lb-board-filters",
@@ -232,7 +265,7 @@ fn VisibilityRow(
 
 /// The rated players' lines under their heading, and how to read them.
 #[component]
-fn Standings(players: Vec<Leader>, filtered: bool) -> Element {
+fn Standings(players: Vec<Leader>, ladder: Ladder, filtered: bool) -> Element {
     let official = players.iter().any(|p| p.rating.official.is_some());
     let line = if official {
         "lb-board-line lb-board-official"
@@ -255,6 +288,8 @@ fn Standings(players: Vec<Leader>, filtered: bool) -> Element {
         div { class: "lb-list lb-board-list",
             if players.is_empty() && filtered {
                 p { class: "lb-note", "No rated players to show in this group." }
+            } else if players.is_empty() && ladder == Ladder::Limited {
+                p { class: "lb-note", "No rated games with limited cards yet." }
             } else if players.is_empty() {
                 p { class: "lb-note", "No rated players to show. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
             }
@@ -264,7 +299,11 @@ fn Standings(players: Vec<Leader>, filtered: bool) -> Element {
         }
         p { class: "lb-board-foot",
             if filtered { "Ranked among the players shown. " }
-            "Rated games only. Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Faded players are provisional (deviation over 150)."
+            match ladder {
+                Ladder::General => "Rated games dealt from every expansion, or all but three at most; the rest count under Limited cards. ",
+                Ladder::Limited => "Rated games dealt without four or more expansions, or on a kingdom from three sets or fewer. They change no rating under All expansions. ",
+            }
+            "Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Faded players are provisional (deviation over 150)."
         }
     }
 }
@@ -519,8 +558,14 @@ fn ProfileCard(profile: Profile) -> Element {
         agent,
         about,
         rating_history,
+        limited,
+        limited_history,
         ..
     } = profile;
+    let general = rating.games > 0;
+    let unrated = !general && limited.is_none();
+    let record = format!("{} won of {} Arena games", stats.wins, stats.games);
+    let limited_stats = (!general).then(|| stats.clone());
     let what = match (user.kind, &user.owner, &agent) {
         (_, _, Some(a)) => agent_title(a),
         (UserKind::Registered, _, _) => "Registered player".to_string(),
@@ -566,10 +611,19 @@ fn ProfileCard(profile: Profile) -> Element {
                 }
                 Link { class: "lb-note-link", to: Route::Leaderboard {}, "Leaderboard" }
             }
-            if rating.games > 0 {
+            if general {
                 crate::rating::ArenaRating { rating, history: rating_history, stats: Some(stats) }
-            } else {
-                p { class: "lb-note", "No rated games yet: {stats.wins} won of {stats.games} Arena games." }
+            }
+            if let Some(rating) = limited {
+                crate::rating::ArenaRating {
+                    title: "Limited cards rating",
+                    rating,
+                    history: limited_history,
+                    stats: limited_stats,
+                }
+            }
+            if unrated {
+                p { class: "lb-note", "No rated games yet: {record}." }
             }
         }
     }

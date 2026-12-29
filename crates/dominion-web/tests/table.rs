@@ -1609,6 +1609,7 @@ fn a_game_ended_early_says_who_ended_it_to_every_viewer() {
             name: name.into(),
             kind,
             rating: Some(1500),
+            limited: None,
             owner: None,
             avatar: None,
         })

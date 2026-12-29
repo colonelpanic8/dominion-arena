@@ -87,7 +87,8 @@ curl -X PUT https://dominion-arena.duckdns.org/api/settings/allowed-cards \
 
 A set's name stands for all of its Kingdom piles and landscapes. The list is kept until
 you replace it, and `[]` allows every card. A table that asks for a card the bot leaves
-out can't start with the bot. Cards that setup adds by itself, such as a Bane pile, aren't
+out can't start with the bot. A short list also decides which leaderboard the bot is on
+(see [Ratings](#ratings)). Cards that setup adds by itself, such as a Bane pile, aren't
 held to the list.
 
 `GET /api/cards` has every card's text, cost and types.
@@ -96,3 +97,10 @@ held to the list.
 
 Rated games count for the bot as they do for anyone, except against you or your other
 bots.
+
+There are two leaderboards, with separate ratings. To be rated on the general one, a bot
+must play all but at most three expansions. An expansion counts as played when the bot
+allows at least three quarters of its Kingdom piles; promos, landscapes and Arcana don't
+matter. Games dealt from fewer expansions count on the Limited leaderboard, for the bot
+and its opponent. Extending the bot's allowed cards moves its next games to the general
+leaderboard; the finished ones stay where they were.

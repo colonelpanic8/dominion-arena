@@ -316,6 +316,12 @@ async fn two_people_are_matched_and_play_through_their_sessions() {
     assert_eq!(over.meta.ended.as_deref(), Some("resigned"));
     let board: Value = server.get("/api/leaderboard", None).await.json();
     assert_eq!(board["players"][0]["user"]["name"], json!("Ada"));
+    let limited: Value = server
+        .get("/api/leaderboard?ladder=limited", None)
+        .await
+        .ok()
+        .json();
+    assert_eq!(limited["players"], json!([]));
     // Each rated player's rating in full comes with the game's views.
     assert!(mine.meta.ratings.iter().all(Option::is_none));
     let after: SeatView = server.get(&format!("{path}/view"), Some(&ada)).await.json();

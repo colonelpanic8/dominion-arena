@@ -1255,6 +1255,36 @@ fn a_rated_agent_game_takes_the_arcana_preview_preset() {
 }
 
 #[test]
+fn a_search_prefers_an_agent_that_plays_most_expansions() {
+    use dominion_protocol::lobby::{Ladder, MatchRequest, Opponents};
+    let few = ["Base", "Intrigue", "Seaside", "Prosperity", "Hinterlands"];
+    for (narrow, wide) in [("Opus", "TGG Search"), ("TGG Search", "Opus")] {
+        let settings = Settings {
+            agent_seats_per_day: 0,
+            agent_excluded_cards: [(narrow.to_lowercase(), few.map(String::from).to_vec())].into(),
+            ..Settings::default()
+        };
+        let arena = Arena::open(Arc::default(), settings).unwrap();
+        let _told = runner(&arena, &["TGG Search", "Opus"]);
+        let bo = register(&arena, "Bo");
+        // An opponent on the Limited ladder is found when it is the only one.
+        for (agent, ladder) in [(None, Ladder::General), (Some(narrow), Ladder::Limited)] {
+            let search = MatchRequest {
+                opponents: Opponents::Agents,
+                agent: agent.map(String::from),
+                ..MatchRequest::default()
+            };
+            let game = arena.search(&bo, &search).unwrap().game_id.unwrap();
+            end(&arena, &game);
+            let record = &arena.history(&Default::default()).unwrap().games[0];
+            let faced = record.players.iter().find(|p| p.name != "Bo").unwrap();
+            assert_eq!(faced.name, agent.unwrap_or(wide));
+            assert_eq!(record.pool.as_ref().unwrap().ladder, ladder);
+        }
+    }
+}
+
+#[test]
 fn an_agent_is_never_dealt_the_cards_it_does_not_play() {
     use dominion_engine::{Card, Set};
     use dominion_protocol::lobby::{AgentCards, MatchRequest, Opponents};

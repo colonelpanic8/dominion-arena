@@ -7,9 +7,10 @@ use dominion_protocol::api::{
 };
 use dominion_protocol::lobby::{
     BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    Invite, JoinTable, Leaderboard, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me,
-    MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer,
-    Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
+    Invite, JoinTable, Ladder, Leaderboard, LeaderboardVisibility, Lobby, LobbyChange,
+    MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX,
+    OfficialPlayer, Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec,
+    Venue,
 };
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{
@@ -400,8 +401,9 @@ pub async fn official_player(name: &str) -> Result<OfficialPlayer> {
     imp::get(&format!("/api/dominion.games/{}", encode(name)), None).await
 }
 
-/// The rated players, best first: only those `only` names, ranked among themselves.
+/// The rated players on `ladder`, best first: only those `only` names, ranked among themselves.
 pub async fn leaderboard(
+    ladder: Ladder,
     only: Option<Ranked>,
     include_hidden: bool,
     offset: u32,
@@ -414,8 +416,13 @@ pub async fn leaderboard(
         Some(Ranked::Agents) => "&only=agents",
         Some(Ranked::Bots) => "&only=bots",
     };
+    let ladder = match ladder {
+        Ladder::General => "general",
+        Ladder::Limited => "limited",
+    };
     let url = format!(
-        "/api/leaderboard?includeHidden={include_hidden}&offset={offset}&limit={limit}{only}"
+        "/api/leaderboard?ladder={ladder}&includeHidden={include_hidden}&offset={offset}\
+         &limit={limit}{only}"
     );
     imp::get(&url, None).await
 }
