@@ -23,7 +23,7 @@ impl Support {
         match plays {
             0 => Support::None,
             n if n >= all => Support::All,
-            n if 4 * n >= 3 * all => Support::Most,
+            n if CardCount::covers(n, all) => Support::Most,
             _ => Support::Some,
         }
     }

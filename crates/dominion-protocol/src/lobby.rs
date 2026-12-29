@@ -2035,7 +2035,12 @@ impl CardCount {
     /// Whether this much of an expansion with `all` puts it in a player's card pools:
     /// three quarters of its Kingdom piles.
     pub fn is_enough_of(self, all: CardCount) -> bool {
-        self.piles > 0 && 4 * self.piles >= 3 * all.piles
+        Self::covers(self.piles, all.piles)
+    }
+
+    /// The threshold shown for both piles and landscapes on the Cards board.
+    pub fn covers(plays: u32, all: u32) -> bool {
+        plays > 0 && 4 * u64::from(plays) >= 3 * u64::from(all)
     }
 }
 

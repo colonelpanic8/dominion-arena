@@ -10,8 +10,8 @@ use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, CardCoverage, Expansion, GameRecord, HeadToHead,
     HeadToHeadQuery, History, HistoryQuery, KeptAccount, Leader, Leaderboard, LeaderboardQuery,
     LeaderboardVisibility, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
-    PlayerCoverage, Pool, Profile, Ranked, RatingChange, RecordPlayer, RecordedLevel,
-    RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue, split_model_effort,
+    PlayerCoverage, Pool, Profile, RatingChange, RecordPlayer, RecordedLevel, RecordedLevels,
+    SeatAgent, Sitter, Source, UserKind, UserRef, Venue, split_model_effort,
 };
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -530,15 +530,10 @@ impl Arena {
 
     /// How much of each expansion the bots and agents rated in any pool play.
     pub fn card_coverage(&self) -> Result<CardCoverage> {
-        let hidden = self.hidden_leaders();
-        let mut rated: BTreeMap<String, User> = BTreeMap::new();
-        for pool in Pool::ALL {
-            let leaders = (self.db).leaders(pool, Some(Ranked::Machines), 1000, 0, &hidden)?;
-            rated.extend(leaders.into_iter().map(|u| (u.name.to_lowercase(), u)));
-        }
+        let rated = self.db.rated_machines(&self.hidden_leaders())?;
         let setups = self.agent_setups();
         let mut players = vec![];
-        for u in rated.values() {
+        for u in &rated {
             let out = self.unplayable(u);
             players.push(PlayerCoverage {
                 user: self.user_ref(u),

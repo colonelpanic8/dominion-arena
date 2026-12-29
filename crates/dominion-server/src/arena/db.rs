@@ -1319,6 +1319,19 @@ impl Db {
         )?)
     }
 
+    /// Visible bots and house agents rated in any pool, once each, in name order.
+    pub fn rated_machines(&self, excluded: &[String]) -> Result<Vec<User>> {
+        let conn = self.reader()?;
+        let mut query = conn.prepare_cached(&format!(
+            "SELECT {USER} FROM users WHERE kind = 'bot' \
+             AND (rated_games > 0 OR id IN (SELECT user FROM pool_ratings)) \
+             AND name_key NOT IN (SELECT value FROM json_each(?1)) ORDER BY name_key"
+        ))?;
+        let keys = serde_json::to_string(excluded).expect("account names serialize");
+        let rows = query.query_map([keys], |r| read_user(&conn, r))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The accounts rated in `pool`, best first.
     pub fn leaders(
         &self,
