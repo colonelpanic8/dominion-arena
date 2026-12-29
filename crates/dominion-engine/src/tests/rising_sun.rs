@@ -328,6 +328,41 @@ fn river_shrine_counts_every_buy_phase_of_the_turn() {
     assert_eq!(g.count_owned(P0, Card::Silver), 0);
 }
 
+/// Played on another player's turn, it gains in that turn's Clean-up: its player had no Buy
+/// phase to gain a card in, whatever the turn's player gained in theirs.
+#[test]
+fn river_shrine_gains_in_another_players_cleanup() {
+    let mut g = setup_with(GameConfig {
+        colonies: Some(false),
+        shelters: Some(false),
+        landscapes: vec![Card::WayOfTheMouse],
+        setup_choices: [(Card::WayOfTheMouse, vec![Card::Vassal])].into(),
+        ..GameConfig::new(2, vec![Card::Witch, Card::Sheepdog, Card::RiverShrine], 7)
+    });
+    hand(&mut g, P0, &[Card::Witch]);
+    deck(&mut g, P0, &coppers(10));
+    hand(&mut g, P1, &[Card::Sheepdog, Card::Estate]);
+    deck(&mut g, P1, &[Card::RiverShrine, Card::Copper]);
+    g.start();
+    play(&mut g, Card::Witch);
+    no(&mut g);
+    super::intrigue::trigger(&mut g, Card::Sheepdog);
+    respond(&mut g, Response::option(Opt::Card(Card::WayOfTheMouse)));
+    yes(&mut g);
+    no(&mut g);
+    choose_kinds(&mut g, &[Card::Estate]);
+    to_buy(&mut g);
+    buy(&mut g, Card::Copper);
+
+    let d = g.pending().unwrap();
+    assert_eq!((d.player, d.purpose), (P1, Purpose::Gain));
+    assert_eq!(g.turn().player, P0);
+    choose_pile(&mut g, Card::Silver);
+    assert_eq!(g.count_owned(P1, Card::Silver), 1);
+    assert_eq!(g.count_owned(P0, Card::Silver), 0);
+    assert_eq!(g.turn().player, P1);
+}
+
 #[test]
 fn rustic_village_may_discard_two_cards_for_a_card() {
     let mut g = setup(&[Card::RusticVillage]);
