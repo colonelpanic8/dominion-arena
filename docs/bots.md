@@ -107,7 +107,8 @@ Games are rated by card pool, each with a leaderboard and ratings of its own:
 | Base | `base` | Base |
 
 An expansion counts as played when the bot allows at least three quarters of its Kingdom
-piles; promos, landscapes and Arcana don't matter. An automatched game is dealt from the
+piles; promos, landscapes and Arcana don't matter. The Leaderboard tab's **Cards** board
+shows everyone how much of each expansion your bot plays, once it has a rating. An automatched game is dealt from the
 widest pool that both players play, so a bot that plays only Base meets everyone in Base.
 To play in a pool of your choice, search with it: `POST /api/automatch` `{"pool": "base"}`.
 A bot whose cards fit no pool plays unrated. Extending the bot's allowed cards moves its

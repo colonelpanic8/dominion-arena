@@ -4,7 +4,7 @@
 use super::db::Standing;
 use crate::hub;
 use dominion_engine::{Card, Set};
-use dominion_protocol::lobby::{Pool, TableSpec};
+use dominion_protocol::lobby::{CardCount, Pool, TableSpec};
 use std::collections::{BTreeSet, HashMap};
 
 /// An account's standings by pool (its slug).
@@ -33,14 +33,25 @@ fn sets_of(pool: Pool) -> BTreeSet<Set> {
     }
 }
 
+/// The expansions the pools count.
+pub(super) fn expansions() -> impl Iterator<Item = Set> {
+    Set::ALL.iter().copied().filter(|&s| counted(s))
+}
+
+/// How much of `set` is left without `out`.
+pub(super) fn count(set: Set, out: &BTreeSet<String>) -> CardCount {
+    let left = |c: &Card| !out.contains(c.name());
+    let landscapes = Card::in_set(set)
+        .filter(|c| c.kind().is_landscape() && !c.def().removed && !c.def().unimplemented);
+    CardCount {
+        piles: piles(set).filter(left).count() as u32,
+        landscapes: landscapes.filter(left).count() as u32,
+    }
+}
+
 /// Whether three quarters of `set`'s Kingdom piles are left without `out`.
 fn plays(set: Set, out: &BTreeSet<String>) -> bool {
-    let (mut all, mut left) = (0, 0);
-    for c in piles(set) {
-        all += 1;
-        left += usize::from(!out.contains(c.name()));
-    }
-    4 * left >= 3 * all
+    count(set, out).is_enough_of(count(set, &BTreeSet::new()))
 }
 
 /// The expansions of `pool` that a deal from `sets` (empty: every one) without `out`
@@ -124,10 +135,6 @@ pub(super) fn definition() -> String {
 mod tests {
     use super::*;
 
-    fn expansions() -> Vec<Set> {
-        Set::ALL.iter().copied().filter(|&s| counted(s)).collect()
-    }
-
     /// What someone who plays only `sets` is never dealt.
     fn all_but(sets: &[Set]) -> BTreeSet<String> {
         (Card::ALL.iter())
@@ -147,10 +154,11 @@ mod tests {
     #[test]
     fn a_random_deal_is_in_the_smallest_pool_it_covers() {
         let none = BTreeSet::new();
+        let expansions: Vec<Set> = expansions().collect();
         let deal = |sets: &[Set]| of(&[], Some(sets), &none);
         assert_eq!(deal(&[]), Some(Pool::Wide));
-        assert_eq!(deal(&expansions()[3..]), Some(Pool::Wide));
-        assert_eq!(deal(&expansions()[4..]), None);
+        assert_eq!(deal(&expansions[3..]), Some(Pool::Wide));
+        assert_eq!(deal(&expansions[4..]), None);
         assert_eq!(deal(&six()), Some(Pool::BasePlusFive));
         assert_eq!(deal(&six()[1..]), None);
         assert_eq!(deal(&[Set::Base]), Some(Pool::Base));

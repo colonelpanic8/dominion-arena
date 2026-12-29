@@ -2001,6 +2001,60 @@ pub struct Leaderboard {
     pub players: Vec<Leader>,
 }
 
+/// `GET /api/leaderboard/coverage`: how much of each expansion the bots and the server's
+/// agents on the leaderboard play, by their Allowed cards lists and what the agents
+/// exclude. A Banned list is taste, and counts for nothing here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardCoverage {
+    /// The expansions the card pools count, in the order they came out.
+    pub expansions: Vec<Expansion>,
+    /// Those that play the most Kingdom piles first.
+    pub players: Vec<PlayerCoverage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Expansion {
+    pub name: String,
+    /// All it has.
+    pub cards: CardCount,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardCount {
+    /// Kingdom piles.
+    pub piles: u32,
+    pub landscapes: u32,
+}
+
+impl CardCount {
+    /// Whether this much of an expansion with `all` puts it in a player's card pools:
+    /// three quarters of its Kingdom piles.
+    pub fn is_enough_of(self, all: CardCount) -> bool {
+        4 * self.piles >= 3 * all.piles
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerCoverage {
+    pub user: UserRef,
+    /// For one of the server's agents: what it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<SeatAgent>,
+    /// What they play of each of `CardCoverage::expansions`, in its order.
+    pub plays: Vec<CardCount>,
+}
+
+impl PlayerCoverage {
+    /// Every Kingdom pile they play.
+    pub fn piles(&self) -> u32 {
+        self.plays.iter().map(|c| c.piles).sum()
+    }
+}
+
 /// Set one account's visibility on the shared Arena leaderboard.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

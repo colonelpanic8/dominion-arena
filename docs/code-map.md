@@ -547,6 +547,8 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           Join / Open / Play / Watch
     assessments.rs        a model's view of its own game on Tables: `Lean`, the gauge on its
                           seat, and `Outlook`, the chart and notes beside the hovered cards
+    coverage.rs           the Leaderboard tab's Cards board: how much of each expansion the
+                          bots and agents play
     leaderboard.rs        the Leaderboard tab, its boards (`Board`) each at an address of
                           its own, and a player's page (`/user/:name`): their
                           profile in a tab beside their games (the left pane is one or

@@ -21,11 +21,11 @@ use dominion_protocol::api::{
     SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
-    AgentCards, BotClosed, BotGames, BotKey, BotOffer, ChatKind, ChatLog, Credentials,
-    GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Invite, JoinTable,
-    Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me,
-    MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready,
-    Say, SeatEdit, TableInfo, TableSpec,
+    AgentCards, BotClosed, BotGames, BotKey, BotOffer, CardCoverage, ChatKind, ChatLog,
+    Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Invite,
+    JoinTable, Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby, LobbyChange,
+    MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile,
+    QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
@@ -154,6 +154,7 @@ pub fn router(
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
+        .route("/leaderboard/coverage", get(card_coverage))
         .route("/round-robins", get(round_robins).post(new_round_robin))
         .route("/round-robins/{id}", get(round_robin))
         .route("/round-robins/{id}/cancel", post(cancel_round_robin))
@@ -1957,6 +1958,11 @@ async fn leaderboard(State(api): State<Api>, q: Queried<LeaderboardQuery>) -> Js
     let q = query(q)?;
     let arena = api.arena.clone();
     Ok(axum::Json(blocking(move || arena.leaderboard(&q)).await?))
+}
+
+async fn card_coverage(State(api): State<Api>) -> Json<CardCoverage> {
+    let arena = api.arena.clone();
+    Ok(axum::Json(blocking(move || arena.card_coverage()).await?))
 }
 
 async fn set_leaderboard_visibility(

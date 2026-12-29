@@ -14,7 +14,8 @@ use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
     Beyond, HouseModel, Leader, Leaderboard, LeaderboardVisibility, Matchup, OfficialPlayer,
-    OfficialSkill, PlayedBy, Pool, Profile, Ranked, RatingInfo, RecordedLevels, Sitter, UserKind,
+    OfficialSkill, PlayedBy, Pool, Profile, Ranked, RatingInfo, RecordedLevels, SeatAgent, Sitter,
+    UserKind, UserRef,
 };
 use dominion_protocol::series::Contestant;
 
@@ -22,7 +23,7 @@ const OFFICIAL_TITLE: &str =
     "Skill on dominion.games' scale (mu, not level), read off agents rated on both servers";
 
 /// The leaderboard's filters: which players it ranks.
-const RANKED: [(Option<Ranked>, &str, &str); 5] = [
+pub(super) const RANKED: [(Option<Ranked>, &str, &str); 5] = [
     (None, "Everyone", "Every rated player"),
     (
         Some(Ranked::People),
@@ -47,6 +48,8 @@ const RANKED: [(Option<Ranked>, &str, &str); 5] = [
 pub enum Board {
     /// Arena's players, by the card pool of the games that rated them.
     Pool(Pool),
+    /// Which expansions each bot and agent plays.
+    Cards,
     Series,
     Online,
 }
@@ -55,6 +58,7 @@ impl Board {
     fn label(self) -> &'static str {
         match self {
             Board::Pool(_) => "Arena",
+            Board::Cards => "Cards",
             Board::Series => "Coach’s Pick",
             Board::Online => "dominion.games",
         }
@@ -64,6 +68,7 @@ impl Board {
         match self {
             Board::Pool(Pool::Wide) => Route::Leaderboard {},
             Board::Pool(pool) => Route::PoolLeaderboard { pool },
+            Board::Cards => Route::CardCoverage {},
             Board::Series => Route::SeriesLeaderboard {},
             Board::Online => Route::OnlineLeaderboard {},
         }
@@ -76,7 +81,7 @@ pub fn LeaderboardTab(board: Board) -> Element {
     // dominion.games' board is offered when this server keeps an official account.
     let official = use_resource(|| async { api::online_accounts().await });
     let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
-    let mut boards = vec![Board::Pool(Pool::Wide), Board::Series];
+    let mut boards = vec![Board::Pool(Pool::Wide), Board::Cards, Board::Series];
     if official || board == Board::Online {
         boards.push(Board::Online);
     }
@@ -101,6 +106,7 @@ pub fn LeaderboardTab(board: Board) -> Element {
                     },
                     match board {
                         Board::Pool(pool) => rsx! { ArenaBoard { key: "{pool}", pool } },
+                        Board::Cards => rsx! { super::coverage::CoverageBoard {} },
                         Board::Series => rsx! { SeriesBoard {} },
                         Board::Online => rsx! { super::online_board::OnlineBoard {} },
                     }
@@ -348,6 +354,33 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
         agent,
         hidden,
     } = leader;
+    let provisional = rating.deviation > crate::rating::PROVISIONAL;
+    rsx! {
+        Link {
+            class: if provisional { "{class} lb-board-player lb-board-provisional" } else { "{class} lb-board-player" },
+            to: Route::User { name: user.name.clone() },
+            title: "{user.name}",
+            "data-leader": "{user.name}",
+            span { class: place(rank as usize), "{rank}" }
+            Who { user, agent, hidden }
+            RatingSpan { rating, scale }
+            if official {
+                span { class: "lb-board-num", title: OFFICIAL_TITLE,
+                    {rating.official.as_ref().map(|o| official_skill(o, false)).unwrap_or_default()}
+                }
+            }
+            Record { rating }
+        }
+    }
+}
+
+/// Who a line is about: their picture, their name and what they are.
+#[component]
+pub(super) fn Who(
+    user: UserRef,
+    agent: Option<SeatAgent>,
+    #[props(default)] hidden: bool,
+) -> Element {
     let (title, effort, caption) = match &agent {
         Some(a) => {
             let lines = leaderboard_lines(&user.name, a);
@@ -363,44 +396,28 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
             (user.name.clone(), None, caption)
         }
     };
-    let provisional = rating.deviation > crate::rating::PROVISIONAL;
+    let played_by = match agent {
+        Some(a) => Some(PlayedBy::Agent(a)),
+        None if user.kind == UserKind::Bot => Some(PlayedBy::Bot {
+            owner: user.owner.clone(),
+        }),
+        None => None,
+    };
     rsx! {
-        Link {
-            class: if provisional { "{class} lb-board-player lb-board-provisional" } else { "{class} lb-board-player" },
-            to: Route::User { name: user.name.clone() },
-            title: "{user.name}",
-            "data-leader": "{user.name}",
-            span { class: place(rank as usize), "{rank}" }
-            span { class: "lb-board-who",
-                Face {
-                    user: user.clone(),
-                    played_by: match &agent {
-                        Some(a) => Some(PlayedBy::Agent(a.clone())),
-                        None if user.kind == UserKind::Bot => Some(PlayedBy::Bot { owner: user.owner.clone() }),
-                        None => None,
-                    },
-                    size: "calc(4.4 * var(--lu))",
-                }
-                span { class: "lb-board-text",
-                    span { class: "lb-board-name",
-                        span { class: "lb-board-title", "{title}" }
-                        if let Some(e) = effort {
-                            span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
-                        }
-                    }
-                    span { class: "lb-caption lb-board-caption",
-                        if hidden { strong { "Hidden" } if !caption.is_empty() { " · " } }
-                        "{caption}"
+        span { class: "lb-board-who",
+            Face { user, played_by, size: "calc(4.4 * var(--lu))" }
+            span { class: "lb-board-text",
+                span { class: "lb-board-name",
+                    span { class: "lb-board-title", "{title}" }
+                    if let Some(e) = effort {
+                        span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
                     }
                 }
-            }
-            RatingSpan { rating, scale }
-            if official {
-                span { class: "lb-board-num", title: OFFICIAL_TITLE,
-                    {rating.official.as_ref().map(|o| official_skill(o, false)).unwrap_or_default()}
+                span { class: "lb-caption lb-board-caption",
+                    if hidden { strong { "Hidden" } if !caption.is_empty() { " · " } }
+                    "{caption}"
                 }
             }
-            Record { rating }
         }
     }
 }

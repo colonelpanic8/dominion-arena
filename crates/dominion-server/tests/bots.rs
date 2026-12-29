@@ -129,6 +129,59 @@ fn a_connected_bot_is_seated_by_others_as_often_as_it_offers() {
 }
 
 #[test]
+fn the_leaderboard_says_how_much_of_each_expansion_a_bot_plays() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let mut bots = vec![];
+    for (owner, name) in [(&ada, "Adabot"), (&bo, "Bobot")] {
+        let key = arena.new_bot(owner, name).unwrap();
+        bots.push(connect(&arena, &key, BotOffer::default()));
+        let ident = arena.identify(&key.key).unwrap();
+        if name == "Adabot" {
+            let cards = ["Base", "Star Chart", "Research", "Priest"].map(String::from);
+            arena.set_allowed_cards(&ident, &cards).unwrap();
+        }
+    }
+    assert!(arena.card_coverage().unwrap().players.is_empty());
+    for name in ["Adabot", "Bobot"] {
+        // Each meets the other's owner, in a game that rates them.
+        let host = if name == "Adabot" { &bo } else { &ada };
+        let new = NewTable {
+            spec: TableSpec {
+                sets: vec!["Base".into()],
+                ..TableSpec::default()
+            },
+            ..seats(&[name])
+        };
+        let table = arena.new_table(host, &new).unwrap();
+        let game = arena.ready(host, &table.id, true).unwrap().game.unwrap();
+        end(&arena, &game);
+    }
+
+    let coverage = arena.card_coverage().unwrap();
+    let names: Vec<_> = (coverage.expansions.iter())
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(names.len(), 16);
+    assert!(!names.contains(&"Promos") && !names.contains(&"Arcana"));
+    // The people they met aren't there, and a bot without a list plays everything.
+    let [bobot, adabot] = &coverage.players[..] else {
+        panic!("{:?}", coverage.players);
+    };
+    assert_eq!((&*bobot.user.name, &*adabot.user.name), ("Bobot", "Adabot"));
+    let all: Vec<_> = coverage.expansions.iter().map(|e| e.cards).collect();
+    assert_eq!(bobot.plays, all);
+    for ((name, all), plays) in names.iter().zip(&all).zip(&adabot.plays) {
+        let expected = match *name {
+            "Base" => (all.piles, all.landscapes),
+            "Renaissance" => (2, 1),
+            _ => (0, 0),
+        };
+        assert_eq!((plays.piles, plays.landscapes), expected, "{name}");
+    }
+}
+
+#[test]
 fn a_table_holds_to_what_its_bot_can_play() {
     let arena = arena();
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
