@@ -1198,9 +1198,8 @@ fn a_square_says_how_much_of_an_expansion_is_played() {
         (1, Support::Some, 4),
         (0, Support::None, 0),
     ] {
-        let plays = count(piles, 0);
         assert_eq!(
-            (Support::of(plays, all), share(plays, all)),
+            (Support::of(piles, all.piles), share(piles, all.piles)),
             (support, percent),
             "{piles}"
         );

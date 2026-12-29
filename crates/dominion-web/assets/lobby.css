@@ -1238,10 +1238,10 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-board :is(.lb-fieldset-title, .lb-board-filters, .lb-board-foot) { position: sticky; left: 0; }
 
 /* The Cards board: a square for each expansion a bot or agent plays, filled by its share. */
-.lb-cover { min-width: calc(24rem + var(--expansions) * 2.95rem); }
+.lb-cover { min-width: calc(27.6rem + var(--expansions) * 2.95rem); }
 .lb-cover-line {
   display: grid;
-  grid-template-columns: minmax(13rem, 1fr) 3.2rem 2.4rem repeat(var(--expansions), 2.6rem);
+  grid-template-columns: minmax(13rem, 1fr) 3.2rem 3.2rem 2.4rem repeat(var(--expansions), 2.6rem);
   align-items: center;
   column-gap: .35rem;
   padding: 0 .6rem;
@@ -1249,7 +1249,8 @@ a.lb-user-name:hover { text-decoration: underline; }
 }
 .lb-cover-line.lb-board-head { align-items: end; }
 .lb-cover-name { justify-self: center; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
-.lb-cover-cell {
+.lb-cover-cell { display: grid; gap: .2rem; align-self: start; }
+.lb-cover-share {
   display: grid;
   place-items: center;
   height: 1.9rem;
@@ -1258,14 +1259,15 @@ a.lb-user-name:hover { text-decoration: underline; }
   font: 600 .8rem var(--num);
   color: var(--text);
 }
-.lb-cover-cell:is(.some, .most) { background: linear-gradient(0deg, color-mix(in srgb, var(--gold) 34%, transparent) var(--share), transparent var(--share)); }
-.lb-cover-cell.most { border-color: var(--gold); }
-.lb-cover-cell.all { border-color: var(--gold); background: var(--gold); color: var(--panel-2); font-weight: 700; }
-.lb-cover-cell.none { color: var(--text-faint); }
+.lb-cover-landscapes { height: 1.05rem; font-size: .68rem; }
+.lb-cover-share:is(.some, .most) { background: linear-gradient(90deg, color-mix(in srgb, var(--gold) 34%, transparent) var(--share), transparent var(--share)); }
+.lb-cover-share.most { border-color: var(--gold); }
+.lb-cover-share.all { border-color: var(--gold); background: var(--gold); color: var(--panel-2); font-weight: 700; }
+.lb-cover-share.none { color: var(--text-faint); }
 @media (max-width: 56rem) {
   /* The names stay, unlike the other boards' heads, and the players beside what they play. */
-  .lb-cover { min-width: calc(15.5rem + var(--expansions) * 2.95rem); }
-  .lb-board .lb-cover .lb-cover-line { display: grid; grid-template-columns: 9rem 2.6rem 2.2rem repeat(var(--expansions), 2.6rem); padding: 0 .3rem; }
+  .lb-cover { min-width: calc(18.6rem + var(--expansions) * 2.95rem); }
+  .lb-board .lb-cover .lb-cover-line { display: grid; grid-template-columns: 9rem 2.6rem 2.8rem 2.2rem repeat(var(--expansions), 2.6rem); padding-inline: .3rem; }
   .lb-cover .lb-cover-line > :first-child { position: sticky; left: 0; z-index: 1; align-self: stretch; align-content: center; background: var(--panel-2); box-shadow: -1.5rem 0 var(--panel-2); }
   .lb-cover .lb-board-head > :first-child { align-content: end; }
 }

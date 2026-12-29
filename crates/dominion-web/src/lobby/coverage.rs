@@ -10,41 +10,40 @@ use dominion_protocol::lobby::{CardCount, Expansion, PlayerCoverage, Ranked};
 /// How much of an expansion somebody plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
-    /// Every Kingdom pile.
     All,
-    /// Three quarters or more: it counts towards their card pools.
+    /// Three quarters or more: of the Kingdom piles, it counts towards their card pools.
     Most,
     Some,
     None,
 }
 
 impl Support {
-    pub fn of(plays: CardCount, all: CardCount) -> Support {
-        match plays.piles {
+    /// `plays` of `all` cards of one kind.
+    pub fn of(plays: u32, all: u32) -> Support {
+        match plays {
             0 => Support::None,
-            n if n >= all.piles => Support::All,
-            _ if plays.is_enough_of(all) => Support::Most,
+            n if n >= all => Support::All,
+            n if 4 * n >= 3 * all => Support::Most,
             _ => Support::Some,
         }
     }
 
     fn class(self) -> &'static str {
         match self {
-            Support::All => "lb-cover-cell all",
-            Support::Most => "lb-cover-cell most",
-            Support::Some => "lb-cover-cell some",
-            Support::None => "lb-cover-cell none",
+            Support::All => "all",
+            Support::Most => "most",
+            Support::Some => "some",
+            Support::None => "none",
         }
     }
 }
 
-/// The percentage of an expansion's Kingdom piles they play. Only all of it is 100 and only
-/// none of it is 0.
-pub fn share(plays: CardCount, all: CardCount) -> u32 {
+/// The percentage of `all` they play. Only all of it is 100 and only none of it is 0.
+pub fn share(plays: u32, all: u32) -> u32 {
     match Support::of(plays, all) {
         Support::All => 100,
         Support::None => 0,
-        _ => (100 * plays.piles / all.piles).clamp(1, 99),
+        _ => (100 * plays / all).clamp(1, 99),
     }
 }
 
@@ -103,12 +102,14 @@ pub fn CoverageBoard() -> Element {
 #[component]
 fn CoverageChart(expansions: Vec<Expansion>, players: Vec<PlayerCoverage>) -> Element {
     let piles: u32 = expansions.iter().map(|e| e.cards.piles).sum();
+    let landscapes: u32 = expansions.iter().map(|e| e.cards.landscapes).sum();
     let columns = format!("--expansions: {}", expansions.len());
     rsx! {
         div { class: "lb-cover", style: columns,
             div { class: "lb-cover-line lb-board-head lb-list-head",
                 span { "Player" }
                 span { class: "lb-board-num", title: "Kingdom piles they play, of {piles}", "Piles" }
+                span { class: "lb-board-num", title: "Landscapes they play, of {landscapes}", "Lands." }
                 span { class: "lb-board-num", title: "Expansions they play three quarters of or more", "Sets" }
                 for e in expansions.iter() {
                     span { key: "{e.name}", class: "lb-cover-name", span { "{e.name}" } }
@@ -124,9 +125,7 @@ fn CoverageChart(expansions: Vec<Expansion>, players: Vec<PlayerCoverage>) -> El
             }
         }
         p { class: "lb-board-foot",
-            "The share of each expansion’s Kingdom piles a bot’s Allowed cards list has, or that an agent isn’t kept from. "
-            strong { "All" }
-            " is every pile. A gold edge marks three quarters or more, which is enough for the expansion to count towards a card pool. Point at a square for its piles and landscapes."
+            "The share of each expansion that a bot’s Allowed cards list has, or that an agent isn’t kept from: its Kingdom piles in the square and, where it has them, its landscapes (Events, Projects, Ways and the like) in the strip below. A gold edge marks three quarters or more. That much of the Kingdom piles is enough for the expansion to count towards a card pool; landscapes don’t matter for that. Point at one for the numbers."
         }
     }
 }
@@ -134,6 +133,7 @@ fn CoverageChart(expansions: Vec<Expansion>, players: Vec<PlayerCoverage>) -> El
 #[component]
 fn CoverageLine(player: PlayerCoverage, expansions: Vec<Expansion>) -> Element {
     let piles = player.piles();
+    let landscapes: u32 = player.plays.iter().map(|c| c.landscapes).sum();
     let PlayerCoverage { user, agent, plays } = player;
     let cells: Vec<(Expansion, CardCount)> = expansions.into_iter().zip(plays).collect();
     let sets = (cells.iter())
@@ -146,6 +146,7 @@ fn CoverageLine(player: PlayerCoverage, expansions: Vec<Expansion>) -> Element {
             "data-player": "{user.name}",
             Who { user, agent }
             span { class: "lb-board-num", "{piles}" }
+            span { class: "lb-board-num", "{landscapes}" }
             span { class: "lb-board-num", "{sets}" }
             for (e, plays) in cells {
                 Cell { key: "{e.name}", expansion: e, plays }
@@ -156,11 +157,24 @@ fn CoverageLine(player: PlayerCoverage, expansions: Vec<Expansion>) -> Element {
 
 #[component]
 fn Cell(expansion: Expansion, plays: CardCount) -> Element {
-    let support = Support::of(plays, expansion.cards);
-    let share = share(plays, expansion.cards);
+    let all = expansion.cards;
     let title = cell_title(&expansion, plays);
     rsx! {
-        span { class: support.class(), style: "--share: {share}%", role: "img", title: "{title}", "aria-label": "{title}",
+        span { class: "lb-cover-cell", role: "img", title: "{title}", "aria-label": "{title}",
+            Share { class: "lb-cover-piles", plays: plays.piles, all: all.piles }
+            if all.landscapes > 0 {
+                Share { class: "lb-cover-landscapes", plays: plays.landscapes, all: all.landscapes }
+            }
+        }
+    }
+}
+
+#[component]
+fn Share(class: &'static str, plays: u32, all: u32) -> Element {
+    let support = Support::of(plays, all);
+    let share = share(plays, all);
+    rsx! {
+        span { class: "lb-cover-share {class} {support.class()}", style: "--share: {share}%",
             match support {
                 Support::All => "All".to_string(),
                 Support::None => "–".to_string(),
