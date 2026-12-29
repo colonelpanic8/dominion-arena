@@ -1213,6 +1213,55 @@ fn leaderboard_visibility_follows_individual_agent_accounts_across_restarts() {
 }
 
 #[test]
+fn the_cards_board_has_agents_with_what_they_are_kept_from_but_no_hidden_ones() {
+    use dominion_protocol::lobby::LeaderboardVisibility;
+    let settings = Settings {
+        admins: vec!["Ada".into()],
+        leaderboard_hidden: vec!["Opus Coached High".into()],
+        agent_excluded_cards: [(
+            "opus low".into(),
+            vec!["Alchemy".into(), "Moat".into(), "Star Chart".into()],
+        )]
+        .into(),
+        ..Settings::default()
+    };
+    let arena = Arena::open(Arc::new(Hub::default()), settings).unwrap();
+    let _told = runner(&arena, &["Opus Coached High", "Opus Low"]);
+    let ada = register(&arena, "Ada");
+    let game = arena
+        .create_game(
+            Some(&ada),
+            &agent_game(true, &[Some("Opus Low"), Some("Opus Coached High")]),
+        )
+        .unwrap();
+    end(&arena, &game.game_id);
+
+    let coverage = arena.card_coverage().unwrap();
+    let [low] = &coverage.players[..] else {
+        panic!("{:?}", coverage.players);
+    };
+    assert_eq!(low.user.name, "Opus Low");
+    assert!(low.agent.is_some());
+    for (e, plays) in coverage.expansions.iter().zip(&low.plays) {
+        let mut left = e.cards;
+        match e.name.as_str() {
+            "Alchemy" => left = Default::default(),
+            "Base" => left.piles -= 1,
+            "Renaissance" => left.landscapes -= 1,
+            _ => {}
+        }
+        assert_eq!(*plays, left, "{}", e.name);
+    }
+
+    let show = LeaderboardVisibility {
+        name: "Opus Coached High".into(),
+        visible: true,
+    };
+    arena.set_leaderboard_visibility(&ada, &show).unwrap();
+    assert_eq!(arena.card_coverage().unwrap().players.len(), 2);
+}
+
+#[test]
 fn a_rated_agent_game_takes_the_arcana_preview_preset() {
     let arena = arena(0);
     let _told = runner(&arena, &["GPT-6.3-Astra High", "Neon High"]);

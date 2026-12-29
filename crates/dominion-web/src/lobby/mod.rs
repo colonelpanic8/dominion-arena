@@ -10,6 +10,7 @@ pub mod assessments;
 pub mod avatar;
 mod cardlists;
 mod chat;
+pub mod coverage;
 mod history;
 mod home;
 mod leaderboard;

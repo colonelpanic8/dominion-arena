@@ -1185,6 +1185,41 @@ fn a_line_finds_what_the_models_say_of_its_game() {
 }
 
 #[test]
+fn a_square_says_how_much_of_an_expansion_is_played() {
+    use dominion_protocol::lobby::{CardCount, Expansion};
+    use dominion_web::lobby::coverage::{Support, cell_title, share};
+    let count = |piles, landscapes| CardCount { piles, landscapes };
+    let all = count(25, 20);
+    for (piles, support, percent) in [
+        (25, Support::All, 100),
+        (24, Support::Most, 96),
+        (19, Support::Most, 76),
+        (18, Support::Some, 72),
+        (1, Support::Some, 4),
+        (0, Support::None, 0),
+    ] {
+        assert_eq!(
+            (Support::of(piles, all.piles), share(piles, all.piles)),
+            (support, percent),
+            "{piles}"
+        );
+    }
+    let expansion = |cards| Expansion {
+        name: "Renaissance".into(),
+        counted: true,
+        cards,
+    };
+    assert_eq!(
+        cell_title(&expansion(all), count(19, 20)),
+        "Renaissance: 19 of 25 Kingdom piles, 20 of 20 landscapes"
+    );
+    assert_eq!(
+        cell_title(&expansion(count(25, 0)), count(0, 0)),
+        "Renaissance: 0 of 25 Kingdom piles"
+    );
+}
+
+#[test]
 fn each_leaderboard_has_an_address() {
     use dominion_protocol::lobby::Pool;
     use dominion_web::app::Route;
@@ -1196,6 +1231,7 @@ fn each_leaderboard_has_an_address() {
             "/leaderboard/pool/base-plus-five",
         ),
         (Board::Pool(Pool::Base), "/leaderboard/pool/base"),
+        (Board::Cards, "/leaderboard/cards"),
         (Board::Series, "/leaderboard/coachs-pick"),
         (Board::Online, "/leaderboard/dominion.games"),
     ] {
