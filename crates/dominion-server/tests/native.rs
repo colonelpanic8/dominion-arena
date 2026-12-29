@@ -194,10 +194,14 @@ struct Harness {
 }
 
 async fn setup(program: &str) -> Harness {
+    setup_with(program, Default::default()).await
+}
+
+async fn setup_with(program: &str, settings: dominion_server::arena::Settings) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let stop = CancellationToken::new();
     let hub = Arc::new(Hub::default());
-    let arena = Arena::open(hub, Default::default()).unwrap();
+    let arena = Arena::open(hub, settings).unwrap();
     let (_, token) = arena
         .register(
             "127.0.0.1".parse().unwrap(),
@@ -1154,6 +1158,60 @@ async fn history_and_stats_include_late_public_usage_once_and_exclude_private_ga
 }
 
 #[tokio::test]
+async fn assessments_are_listed_only_for_running_games_anyone_may_watch() {
+    use dominion_protocol::transcript::{
+        Assessment, Assessments, SeatAssessments, TranscriptInput, TranscriptKind,
+    };
+    let mut h = setup("codex").await;
+    let base = h.config.server().trim_end_matches("/mcp").to_string();
+    let http = common::http_client();
+    let input = |offset, kind, text: &str| TranscriptInput {
+        usage: Default::default(),
+        evaluation: None,
+        batch: None,
+        attempt: "attempt-1".into(),
+        offset,
+        time: 10,
+        kind,
+        block: format!("b{offset}"),
+        append: false,
+        text: text.into(),
+    };
+    let said = [
+        input(1, TranscriptKind::Game, "Astra starts turn 2"),
+        input(2, TranscriptKind::Standing, "slightly ahead"),
+        input(3, TranscriptKind::Read, "Thinner deck."),
+    ];
+    let listed = async || -> Assessments {
+        let reply = http.get(format!("{base}/api/assessments")).send().await;
+        serde_json::from_str(&reply.unwrap().text().await.unwrap()).unwrap()
+    };
+    for watchable in [false, true] {
+        let mut request = request();
+        request.watchable = Some(watchable);
+        let created = h.arena.create_game(Some(&h.who), &request).unwrap();
+        let jobs = dispatched(&mut h.jobs);
+        let seat = h.arena.hub.claim(&created.game_id, &jobs[0].token).unwrap();
+        h.arena.append_transcript(&seat, said.to_vec()).unwrap();
+        let expected = SeatAssessments {
+            seat: seat.seat.0,
+            history: vec![Assessment {
+                turn: 2,
+                standing: "slightly ahead".into(),
+            }],
+            read: "Thinner deck.".into(),
+        };
+        let shown = listed().await;
+        assert_eq!(
+            shown.get(&created.game_id),
+            watchable.then(|| vec![expected]).as_ref()
+        );
+        h.arena.hub.resign(&seat, "finished").unwrap();
+        assert!(listed().await.is_empty(), "over");
+    }
+}
+
+#[tokio::test]
 async fn transcripts_follow_game_visibility_and_retry_without_duplicate_entries() {
     use dominion_protocol::transcript::{TranscriptInput, TranscriptKind, TranscriptPage};
     let mut h = setup("codex").await;
@@ -1332,6 +1390,16 @@ print(json.dumps({'type':'system','subtype':'init','tools':['mcp__dominion__'+n 
 effort = sys.argv[sys.argv.index('--effort')+1]
 if 'submit_pick' in names or 'submit_brief' in names:
     assert '# You are the coach' in rules and '# context/strategy.md' in rules and 'Strategy here.' in rules
+    assert ('scout' in names) == ('## Round robin' in rules)
+    if "Planned by a coach" in prompt: assert 'Your saved draft' in prompt
+    if 'scout' in names:
+        field = call('scout', {'contestant':0})
+        assert 'standings after' in field
+        if 'event round 1 of' not in prompt:
+            game = re.search(r'- (g\d+) \(event round', field).group(1)
+            record = call('scout', {'game':game})
+            assert '## Log' in record and 'Chapel' in record
+            assert 'Open Silver.' not in record and 'Remember this.' not in record
     assert 'Buy Provinces.' not in prompt + rules
     late = 'TIME IS UP' in prompt
     assert effort == ('low' if late else 'high')
@@ -1346,6 +1414,11 @@ if 'submit_pick' in names:
 elif 'submit_brief' in names:
     assert 'Remember this.' in prompt
     assert 'You are done' in call('submit_brief', {'brief':'Buy Gold.','reason':'It is quick.'})
+elif 'finish' in names:
+    assert 'your time between picks' in rules and 'You have time between picks' in prompt
+    call('watch', {})
+    call('save_draft', {'kingdom':['Cellar','Chapel','Moat','Village','Smithy','Militia','Market','Mine','Witch','Festival'],'brief':'Planned by a coach.'})
+    # Ending the turn is as good as calling finish.
 else:
     assert "Your coach's brief:" in prompt
     if 'you go first' in prompt: call('resign', {'why':'The fixture always loses going first.'})
@@ -1354,11 +1427,35 @@ else:
 print(json.dumps({'type':'result','is_error':False,'result':'It went as planned.'}))
 "#;
 
-#[tokio::test]
-#[ignore = "requires bubblewrap and Linux user namespaces"]
-async fn the_runner_coaches_and_plays_a_series_and_warns_a_slow_coach() {
-    use dominion_protocol::series::{NewContestant, NewSeries, SeriesSettings, SeriesStage};
-    let mut h = setup("claude").await;
+struct SeriesRunner {
+    harness: Harness,
+    logs: std::path::PathBuf,
+    stop: CancellationToken,
+    runner: tokio::task::JoinHandle<Result<(), String>>,
+    listening: tokio::task::JoinHandle<()>,
+}
+
+impl SeriesRunner {
+    async fn stop(&mut self) {
+        self.stop.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(40), &mut self.runner)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        self.listening.abort();
+    }
+}
+
+async fn series_runner(opponents: &[&str]) -> SeriesRunner {
+    let mut h = setup_with(
+        "claude",
+        dominion_server::arena::Settings {
+            agent_seats_per_day: 0,
+            ..Default::default()
+        },
+    )
+    .await;
     let command = h._dir.path().join("fixture");
     let fixture = std::fs::read_to_string(&command).unwrap();
     let python = fixture.lines().next().unwrap();
@@ -1370,9 +1467,11 @@ async fn the_runner_coaches_and_plays_a_series_and_warns_a_slow_coach() {
     agents[0].effort = Some("high".into());
     agents[0].playbook_dir = Some(playbook);
     agents[0].response_seconds = Some(90);
-    let mut slow = agents[0].clone();
-    slow.name = "Slow".into();
-    agents.push(slow);
+    for &name in opponents {
+        let mut opponent = agents[0].clone();
+        opponent.name = name.into();
+        agents.push(opponent);
+    }
     let socket = h._dir.path().join("agents.sock");
     h.config.agent_socket = Some(socket.clone());
     let (arena, stop) = (h.arena.clone(), h.stop.clone());
@@ -1397,6 +1496,22 @@ async fn the_runner_coaches_and_plays_a_series_and_warns_a_slow_coach() {
         .unwrap()
         .unwrap();
 
+    SeriesRunner {
+        harness: h,
+        logs,
+        stop: runner_stop,
+        runner,
+        listening,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires bubblewrap and Linux user namespaces"]
+async fn the_runner_coaches_and_plays_a_series_and_warns_a_slow_coach() {
+    use dominion_protocol::series::{NewContestant, NewSeries, SeriesSettings, SeriesStage};
+    let mut fixture = series_runner(&["Slow"]).await;
+    let h = &fixture.harness;
+    let second = std::time::Duration::from_secs(1);
     let contestants = ["Test", "Slow"].map(|name| NewContestant {
         player: dominion_protocol::lobby::AgentSelection::from(name.to_string()),
         coach: None,
@@ -1440,11 +1555,7 @@ async fn the_runner_coaches_and_plays_a_series_and_warns_a_slow_coach() {
         let mut own = transcript.entries.iter().filter(own);
         assert!(own.all(|e| e.agent == name));
     }
-    runner_stop.cancel();
-    (tokio::time::timeout(40 * second, runner).await)
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    fixture.stop().await;
     // The slow coach's first session ended with its warning, and another turned in its pick.
     let coaching = |path: std::path::PathBuf| {
         let records = records(&path);
@@ -1453,10 +1564,64 @@ async fn the_runner_coaches_and_plays_a_series_and_warns_a_slow_coach() {
         (seat["coaching"]["agent"] == "Slow" && seat["coaching"]["stage"] == "pick")
             .then(|| end["result"]["Ok"].as_str().unwrap_or("failed").to_string())
     };
-    let mut ends: Vec<String> = (std::fs::read_dir(logs).unwrap())
+    let mut ends: Vec<String> = (std::fs::read_dir(&fixture.logs).unwrap())
         .filter_map(|entry| coaching(entry.unwrap().path()))
         .collect();
     ends.sort();
     assert_eq!(ends, ["Done", "Late"]);
-    listening.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires bubblewrap and Linux user namespaces"]
+async fn the_runner_scouts_prior_rounds_over_the_coach_bridge() {
+    use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinStage};
+    use dominion_protocol::series::NewContestant;
+    let mut fixture = series_runner(&["North", "South"]).await;
+    let h = &fixture.harness;
+    let event = NewRoundRobin {
+        contestants: ["Test", "North", "South"]
+            .map(|name| NewContestant {
+                player: name.into(),
+                coach: None,
+                uncoached: false,
+            })
+            .into(),
+        settings: Default::default(),
+    };
+    let id = h
+        .arena
+        .create_round_robin(&h.who, &event)
+        .unwrap()
+        .summary
+        .id;
+    let second = std::time::Duration::from_secs(1);
+    let finished = tokio::time::timeout(60 * second, async {
+        loop {
+            h.arena.drive_series(dominion_server::hub::now_ms());
+            let event = h.arena.round_robin(None, &id).unwrap();
+            if event.summary.stage == RoundRobinStage::Finished {
+                break event;
+            }
+            tokio::time::sleep(second / 10).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        finished
+            .standings
+            .iter()
+            .all(|s| s.points == 2. && s.rank == 1)
+    );
+    for round in finished.rounds {
+        let meeting = round.pairings[0].series.as_ref().unwrap();
+        let series = h.arena.series(None, &meeting.id).unwrap();
+        assert!(
+            series.rounds[0]
+                .boards
+                .iter()
+                .all(|b| !b.dealt && b.briefs.iter().all(Option::is_some))
+        );
+    }
+    fixture.stop().await;
 }

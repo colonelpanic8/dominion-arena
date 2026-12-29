@@ -1089,7 +1089,7 @@ fn contraband(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
     }
 }
 
-fn counting_house(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+pub(super) fn counting_house(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
     let p = f.player;
     match f.pc {
         0 => {

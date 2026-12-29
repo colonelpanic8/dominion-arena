@@ -320,7 +320,12 @@ pub(super) fn start(
         };
     }
     tasks.spawn(async move {
-        let brief = "Give the player an opening and game plan from this public setup. Explain your evaluation of the kingdom, the main alternative and what would change your plan in a short paragraph for spectators. Finish with STRATEGY NOTE: and an actionable opening for the player in under 100 words.";
+        let brief = "Write a detailed Kingdom analysis and game plan for spectators from this public setup. \
+            Explain which cards and landscapes work together, how the deck functions and what limits it. \
+            Compare the strongest competing strategy against the recommended one with a concrete example of what each can achieve. \
+            Give openings for the possible splits, priorities through the first shuffles, when to start scoring and likely endings. \
+            Identify the biggest uncertainty and how to respond if the opponent or a contested pile changes the plan. \
+            Use paragraphs. Finish with STRATEGY NOTE: followed by concise, actionable opening advice. Only that advice goes to the player.";
         let review = Review::start(&advice, None);
         match analyze(&analyst, &dir, board, brief).await {
             Ok(answer) => {

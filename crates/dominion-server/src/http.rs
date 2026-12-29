@@ -21,11 +21,13 @@ use dominion_protocol::api::{
     SeatView, ServerVersion, UndoAsk, ViewQuery, WebSettings,
 };
 use dominion_protocol::lobby::{
-    BotKey, ChatKind, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
-    HistoryQuery, Invite, JoinTable, Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby,
-    LobbyChange, MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable,
-    OfficialPlayer, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
+    AgentCards, BotClosed, BotGames, BotKey, BotOffer, ChatKind, ChatLog, Credentials,
+    GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery, Invite, JoinTable,
+    Leaderboard, LeaderboardQuery, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me,
+    MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer, Profile, QueueStatus, Ready,
+    Say, SeatEdit, TableInfo, TableSpec,
 };
+use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use futures_util::{Stream, StreamExt};
@@ -102,6 +104,7 @@ pub fn router(
         .route("/settings/banned-cards", put(set_banned_cards))
         .route("/settings/allowed-cards", put(set_allowed_cards))
         .route("/games", get(list).post(create))
+        .route("/assessments", get(assessments))
         .route("/deal", post(deal))
         .route("/seat", get(seat))
         .route("/games/{id}/model", get(model_seats).post(model_action))
@@ -133,6 +136,7 @@ pub fn router(
         .route("/me/bots/{name}/key", post(new_bot_key))
         .route("/invites", get(invites).post(new_invite))
         .route("/invites/{code}", delete(revoke_invite))
+        .route("/bot/events", get(bot_events))
         .route("/lobby", get(lobby))
         .route("/lobby/events", get(lobby_events))
         .route("/tables", post(new_table))
@@ -150,6 +154,9 @@ pub fn router(
         .route("/users/{name}/avatar", get(avatar))
         .route("/users/{name}/opponents", get(opponents))
         .route("/leaderboard", get(leaderboard))
+        .route("/round-robins", get(round_robins).post(new_round_robin))
+        .route("/round-robins/{id}", get(round_robin))
+        .route("/round-robins/{id}/cancel", post(cancel_round_robin))
         .route("/series", get(series_list).post(new_series))
         .route("/series/leaderboard", get(series_leaderboard))
         .route("/series/events", get(series_events))
@@ -160,6 +167,7 @@ pub fn router(
         .route("/series/{id}/cancel", post(cancel_series))
         .route("/series/{id}/void", post(void_series))
         .route("/leaderboard/visibility", put(set_leaderboard_visibility))
+        .route("/agents/cards", put(set_agent_cards))
         .route("/history", get(history))
         .route("/dominion.games/{name}", get(official_player))
         .merge(
@@ -1341,6 +1349,10 @@ async fn transcript(
     Ok(axum::Json(page))
 }
 
+async fn assessments(State(api): State<Api>) -> Json<dominion_protocol::transcript::Assessments> {
+    Ok(axum::Json(blocking(move || api.arena.assessments()).await?))
+}
+
 async fn publish_transcript(
     State(api): State<Api>,
     Path(id): Path<String>,
@@ -1674,6 +1686,81 @@ async fn lobby_events(State(api): State<Api>, headers: HeaderMap) -> Events {
     feed(&api, version, chat, held, change)
 }
 
+/// A bot's own feed: while it is open others may play the bot. A `games` event on
+/// connecting and whenever they change lists the seats it holds in running games, and a
+/// `closed` event says why the server ends it.
+async fn bot_events(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    offer: Queried<BotOffer>,
+) -> Result<Events> {
+    let (arena, lobby) = (api.arena.clone(), api.arena.subscribe().0);
+    let (connection, closed) = game(move || {
+        let offer = query(offer)?;
+        let key = bearer(&headers).ok_or_else(|| {
+            Error::new(
+                StatusCode::UNAUTHORIZED,
+                "send the bot's API key as Authorization: Bearer dk_...",
+            )
+        })?;
+        Ok(arena.connect_bot(key, &offer)?)
+    })
+    .await?;
+    let feed = BotFeed {
+        connection: Arc::new(connection),
+        closed: Some(closed),
+        lobby,
+        told: None,
+    };
+    let events = futures_util::stream::unfold(feed, |mut feed| async move {
+        let event = feed.next().await?;
+        Some((Ok::<_, Infallible>(event), feed))
+    });
+    let events = Box::pin(events.take_until(api.stop.clone().cancelled_owned()));
+    Ok(Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
+
+struct BotFeed {
+    connection: Arc<arena::BotConnection>,
+    /// None once it has said why.
+    closed: Option<tokio::sync::oneshot::Receiver<BotClosed>>,
+    lobby: tokio::sync::watch::Receiver<u64>,
+    /// The games it was told of last.
+    told: Option<Vec<MyGame>>,
+}
+
+impl BotFeed {
+    async fn next(&mut self) -> Option<Event> {
+        loop {
+            if self.told.is_some() {
+                tokio::select! {
+                    why = self.closed.as_mut()? => {
+                        self.closed = None;
+                        return Some(bot_event("closed", &why.ok()?));
+                    }
+                    changed = self.lobby.changed() => changed.ok()?,
+                }
+                // A burst of changes is one event.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            self.lobby.borrow_and_update();
+            let bot = self.connection.clone();
+            let games = crate::blocking::run(move || bot.games()).await.ok()?;
+            if self.told.as_ref() != Some(&games) {
+                self.told = Some(games.clone());
+                return Some(bot_event("games", &BotGames { games }));
+            }
+        }
+    }
+}
+
+fn bot_event<T: serde::Serialize>(name: &str, data: &T) -> Event {
+    let data = serde_json::to_string(data).unwrap_or_default();
+    Event::default().event(name).data(data)
+}
+
 async fn new_table(State(api): State<Api>, headers: HeaderMap, req: Bytes) -> Result<Response> {
     let ident = api.signed_in(&headers)?;
     let new: NewTable = body_or_default(&req)?;
@@ -1883,8 +1970,76 @@ async fn set_leaderboard_visibility(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn series_list(State(api): State<Api>) -> Json<SeriesList> {
-    Ok(axum::Json(blocking(move || api.arena.series_list()).await?))
+async fn set_agent_cards(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Json<AgentCards> {
+    let ident = api.signed_in(&headers)?;
+    let change: AgentCards = body(&req)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.set_agent_cards(&ident, &change)).await?,
+    ))
+}
+
+async fn round_robins(State(api): State<Api>) -> Json<RoundRobinList> {
+    Ok(axum::Json(
+        blocking(move || api.arena.round_robin_list()).await?,
+    ))
+}
+
+async fn new_round_robin(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    req: Bytes,
+) -> Result<Response> {
+    let ident = api.signed_in(&headers)?;
+    let new: NewRoundRobin = body(&req)?;
+    let event = blocking(move || api.arena.create_round_robin(&ident, &new)).await?;
+    Ok((StatusCode::CREATED, axum::Json(event)).into_response())
+}
+
+async fn round_robin(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<RoundRobinView> {
+    game(move || {
+        let ident = api.ident(&headers);
+        Ok(axum::Json(api.arena.round_robin(ident.as_ref(), &id)?))
+    })
+    .await
+}
+
+async fn cancel_round_robin(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<RoundRobinView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_round_robin(&ident, &id)).await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct SeriesListQuery {
+    #[serde(default)]
+    standalone: bool,
+}
+
+async fn series_list(State(api): State<Api>, q: Queried<SeriesListQuery>) -> Json<SeriesList> {
+    let q = query(q)?;
+    Ok(axum::Json(
+        blocking(move || {
+            if q.standalone {
+                api.arena.standalone_series()
+            } else {
+                api.arena.series_list()
+            }
+        })
+        .await?,
+    ))
 }
 
 async fn series_leaderboard(State(api): State<Api>) -> Json<SeriesLeaderboard> {

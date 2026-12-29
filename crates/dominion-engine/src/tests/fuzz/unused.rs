@@ -6,8 +6,8 @@ use super::*;
 
 const KINDS: &[Kind] = &[Kind::Event, Kind::Project, Kind::Way];
 
-/// Landscapes whose setup changes the game before anyone uses them: the Horse and Loot
-/// piles, Tax's Debt tokens, the card Way of the Mouse sets aside.
+/// Landscapes whose setup changes the game before anyone uses them: the Horse, Loot
+/// and Cart piles, Tax's Debt tokens, the card Way of the Mouse sets aside.
 const SETUP: &[Card] = &[
     Card::Bargain,
     Card::Demand,
@@ -19,6 +19,7 @@ const SETUP: &[Card] = &[
     Card::Peril,
     Card::Prosper,
     Card::Tax,
+    Card::Transportation,
     Card::WayOfTheMouse,
 ];
 

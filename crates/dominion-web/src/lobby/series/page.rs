@@ -36,7 +36,7 @@ pub(super) fn SeriesPage(id: String, models: Vec<HouseModel>) -> Element {
         Some(Err(e)) => {
             return rsx! {
                 div { class: "lb-match",
-                    Link { class: "lb-match-back", to: Route::SeriesList {}, "All series" }
+                    Link { class: "lb-match-back", to: Route::SeriesList {}, "Coach’s Pick" }
                     p { class: "lb-error", "{e.message}" }
                 }
             };
@@ -50,7 +50,13 @@ pub(super) fn SeriesPage(id: String, models: Vec<HouseModel>) -> Element {
     let at = picked().filter(|at| *at < last).unwrap_or(last);
     rsx! {
         div { class: "lb-match", "data-series": "{s.id}",
-            Link { class: "lb-match-back", to: Route::SeriesList {}, "All series" }
+            if let Some(meeting) = &s.round_robin {
+                Link { class: "lb-match-back", to: Route::RoundRobin { id: meeting.id.clone() },
+                    "Round robin {meeting.id}, round {meeting.round} of {meeting.rounds}"
+                }
+            } else {
+                Link { class: "lb-match-back", to: Route::SeriesList {}, "Head-to-head series" }
+            }
             Score { summary: s.clone(), sides: sides.clone(), names: names.clone() }
             Lead {
                 leads: leads(&v.rounds),
@@ -62,6 +68,9 @@ pub(super) fn SeriesPage(id: String, models: Vec<HouseModel>) -> Element {
             }
             if let Some(waiting) = &v.waiting {
                 p { class: "lb-note", role: "status", "{waiting}" }
+            }
+            if let Some(work) = super::at_work(&names, &v.studying.iter().map(|&s| usize::from(s)).collect::<Vec<_>>()) {
+                p { class: "lb-note", role: "status", "{work}" }
             }
             if let Some(round) = v.rounds.get(at) {
                 Round {

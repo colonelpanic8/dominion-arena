@@ -1,0 +1,28 @@
+[package]
+name = "dominion-lab"
+description = "Local, resumable experiments with partial Dominion policies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+ciborium = "0.2"
+clap = { version = "4.6.7", features = ["derive"] }
+dominion-agent = { path = "../dominion-agent" }
+dominion-engine = { path = "../dominion-engine" }
+rand.workspace = true
+rand_chacha.workspace = true
+rhai = { version = "1.27", features = ["no_module", "no_time", "no_float", "serde", "only_i64"] }
+rmcp = { version = "3.9.0", features = ["server", "macros", "transport-io"] }
+schemars = "1.2.3"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std", "io-util"] }
+toml = "0.9"
+
+[lints]
+workspace = true

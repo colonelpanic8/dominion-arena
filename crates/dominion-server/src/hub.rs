@@ -288,6 +288,7 @@ pub struct Hosting {
 /// over.
 fn debrief_owed(meta: &Meta, seat: usize, now: u64) -> bool {
     meta.debrief.is_some()
+        && meta.ended.as_deref() != Some("cancelled")
         && meta.agents.get(seat).copied().unwrap_or(false)
         && meta.debriefs.get(seat).is_none_or(Option::is_none)
         && meta
@@ -1122,6 +1123,11 @@ pub fn brief(req: &NewGame, meta: &mut Meta) -> Result<(), HubError> {
 }
 
 pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
+    config_without(req, &[])
+}
+
+/// The game `req` asks for, with none of the cards called `banned` dealt at random.
+pub(crate) fn config_without(req: &NewGame, banned: &[String]) -> Result<GameConfig, HubError> {
     let seed = req.seed.unwrap_or_else(|| rand::rng().random());
     if req.featured.is_some() {
         let (config, _) = deal_config(&DealRequest {
@@ -1129,6 +1135,7 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
             sets: req.sets.clone(),
             kingdom: req.kingdom.clone(),
             landscapes: req.landscapes.clone(),
+            banned: banned.to_vec(),
             featured: req.featured.clone(),
             seed: Some(seed),
             ..DealRequest::default()
@@ -1156,7 +1163,14 @@ pub fn config(req: &NewGame) -> Result<GameConfig, HubError> {
         } else {
             sets
         };
-        let mut config = GameConfig::random(req.players, &sets, seed);
+        let rules = DealRules {
+            sets,
+            banned: (banned.iter())
+                .map(|n| card(n, "card", |_| true))
+                .collect::<Result<_, _>>()?,
+            ..DealRules::default()
+        };
+        let mut config = GameConfig::deal(req.players, &rules, seed);
         if !landscapes.is_empty() {
             config.landscapes = landscapes;
         }
@@ -2092,6 +2106,18 @@ impl Hub {
             .collect();
         self.complete_agents(summaries.iter_mut().flat_map(|s| &mut s.agents));
         summaries
+    }
+
+    /// The ids of the games still running that anyone may watch.
+    pub fn running_watchable(&self) -> Vec<String> {
+        let games: Vec<Arc<Hosted>> = lock(&self.index).running().cloned().collect();
+        (games.iter())
+            .filter_map(|g| {
+                let t = lock(&g.table);
+                let shown = !t.is_over() && t.watchable() && lock(&g.meta).watchable;
+                shown.then(|| t.id().to_string())
+            })
+            .collect()
     }
 
     /// The brief `seat`'s player is shown on joining: none for a server agent's seat,
@@ -3168,6 +3194,30 @@ impl Hub {
     /// ([`Table::play_treasures`]). How many it played.
     pub fn play_treasures(&self, seat: &Seat, decision: &str) -> Result<u32, HubError> {
         self.mutate(seat, |next| next.play_treasures(seat.seat, decision))
+    }
+
+    /// A cancelled meeting no longer needs its players, even if one game ended
+    /// while the other was still running and the players are writing debriefs.
+    pub(crate) fn cancel_series_game(&self, id: &str) -> Result<(), HubError> {
+        let game = self.game(id)?;
+        let ended = {
+            let mut table = lock(&game.table);
+            if table.is_over() {
+                let pending = {
+                    let meta = lock(&game.meta);
+                    (0..table.names().len()).any(|i| debrief_owed(&meta, i, now_ms()))
+                };
+                if pending {
+                    self.commit(&game, &mut table, None, |meta, _| meta.debrief = None)?;
+                    game.version.send_modify(|v| *v += 1);
+                }
+                return Ok(());
+            }
+            game.writable(&table)?;
+            self.resign_locked(&game, &mut table, PlayerId(0), "cancelled")?
+        };
+        self.ended(ended);
+        Ok(())
     }
 
     /// Ends the game with `seat` out of it: `cause` is `resigned`, `abandoned` or

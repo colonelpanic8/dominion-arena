@@ -9,8 +9,11 @@ cards removed in second editions: every Kingdom card, non-Supply card, Event,
 Landmark, Project, Way, Ally, Trait, Prophecy, Boon, Hex, State and Artifact. Arcana
 is unreleased: its previewed cards are implemented (Settlement, Survey, Lab Rats, Scribe,
 Witch's Apprentice with Witch's Tower and Herb Garden; the Learning cards Footman,
-Archivist and Potter with their Studies Hunting, Art of Memory and Pottery; the Projects
-Cairn, Geology, Expertise, Coinage and Quadrangle), and its other entries are placeholders until their cards are public.
+Archivist and Potter with their Studies Hunting, Art of Memory and Pottery; Bourg,
+Trinkets and Carriage House with Cart; Statue Garden, Frontier and Gallery; Retriever,
+Piper and Gambler with its Study Mathematics; the Projects Cairn, Geology, Expertise,
+Coinage, Quadrangle, Transportation, Chemistry, Storage, Forestry, Banking and Lecture
+Hall), and its other entries are placeholders until their cards are public.
 
 Card data (official text, cost, types) is available without a game:
 
@@ -395,6 +398,7 @@ waiting for snapshot recovery) or 500.
 | `PUT /api/settings/banned-cards` | `["Witch", ...]` | the settings, after replacing the asker's Banned cards list (signed in) |
 | `PUT /api/settings/allowed-cards` | `["Base", "Moat", ...]` | the settings, after replacing the asker's Allowed cards list (signed in; a set's name stands for its Kingdom piles and landscapes; `[]` allows every card) |
 | `GET /api/games[?id=G][&running=true]` | | the games (only game `G`, only those still running), as `list_games` gives them, with `joined` (per seat, whether its token has been used since the server started), `source` (`direct`, `table`, `automatch`), `rated`, `watchable`, `users` (per seat, the account playing it), `agents` (per seat, the server's agent playing it) and, while it runs, `progress`: `{player, turn, phase, seats}`, the seat whose turn it is, its turn number and phase, and in a watchable game per seat its `vp` if the game ended now and the cards it `owned` by name |
+| `GET /api/assessments` | | how the models judge their own games, by game id, in the running games anyone may watch (dominion.games ones too, as `dominion.games-<id>`): per seat with any, `{seat, history: [{turn, standing}], read}`, the last `standing` of each turn, oldest first, and the `read` given with the latest |
 | `POST /api/games` | `create_game`'s arguments, including optional `agents` (profile name or `null` per seat) | 201, the game id and tokens for seats without agents |
 | `POST /api/deal` | `{players, sets?, kingdom?, fromSets?, removedFrom?, landscapes?, slots?, banned?, featured?, seed?}` | `{kingdom, landscapes, seed}`: the kingdom those rules deal, without creating a game |
 | `GET /api/seat` | | `{gameId, seat, name}` of the token |
@@ -420,7 +424,8 @@ waiting for snapshot recovery) or 500.
 | `POST /api/me/bots` | `{name}` | 201, `{bot, key}`: a bot and its API key, shown this once |
 | `POST /api/me/bots/{name}/key` | | a new key for the bot; the old one stops working |
 | `DELETE /api/me/bots/{name}` | | 204 |
-| `GET /api/lobby` | | `{version, you, online, searching, tables, table, queue, games, house, official?}`: the lobby as the asker sees it; `official` lists the dominion.games accounts the server keeps connected and their games |
+| `GET /api/bot/events[?games=N][&players=N][&about=text][&private=true]` | | with a bot's API key, server-sent events: `games` (`{games}`, the seats the bot holds in running games, with their tokens) on connect and whenever they change, and a last `closed` (`{reason}`: `replaced` or `revoked`) when the server ends it. While it is open others may play the bot ([docs/bots.md](docs/bots.md)) |
+| `GET /api/lobby` | | `{version, you, online, searching, tables, table, queue, games, house, bots?, official?}`: the lobby as the asker sees it; `bots` lists the players' bots connected now that the asker may play (`{user, offer, playing}`); `official` lists the dominion.games accounts the server keeps connected and their games |
 | `GET /api/lobby/events` | | server-sent `change` events with `{version, chat}`; while it is open the account counts as connected |
 | `POST /api/tables` | `{spec?, seats?, watch?}` | 201, the new table, hosted by the asker; with `watch` the host watches instead of sitting (the table must allow spectators), and `seats` are all its seats (default two open ones), so the server's agents may fill every one |
 | `GET /api/tables/{id}` | | the table: `{id, host, spec, seats, spectators?, hostReady?, game?, lastGame?}`; an agent seat's `by` names who seated it |
@@ -439,6 +444,7 @@ waiting for snapshot recovery) or 500.
 | `GET /api/users/{name}/avatar` | | their picture; `UserRef.avatar` is the `v` that versions its URL |
 | `GET /api/users/{name}/opponents[?venue=arena\|official][&rated=true]` | | their record against everyone they played, most games together first: `{opponents}`, each a `Matchup` (a win is finishing ahead of them, a loss behind); one of the server's agents that played under more than one model is a `Matchup` for each, its `model` saying which |
 | `GET /api/leaderboard[?limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true]` | | Rated accounts ranked within the selected group. Hidden accounts are excluded before ranking and paging unless requested. The default limit is 50 and the maximum is 200. |
+| `PUT /api/agents/cards` | `{"agent":"TGG Search","excluded":["Arcana"]}` | the list as kept, after replacing the cards and sets one of the server's agents doesn't play (admin only; `[]` plays every card) |
 | `PUT /api/leaderboard/visibility` | `{"name":"Opus Coached High","visible":false}` | 204, updates the shared Arena leaderboard for one account (admin only) |
 | `GET /api/history[?user=name][&venue=arena\|official][&rated=true][&voided=true][&q=text][&vs=key[&vsModel=model]][&player=name][&style=pattern][&model=model][&boards=json][&before=ended[&afterId=id]][&limit=N]` | | finished games here and on dominion.games, newest first: `{games, next?, nextId?}`; voided games are left out unless `voided=true` (never with `rated=true`), and a voided game has `voided` (when); `q` matches a player, the account behind a seat, an agent's model or program, or a card; `vs` keeps the games against one opponent (a `Matchup`'s `key`), and `vsModel` those where it was played by one model (its `model`; empty for none); `player` those with a seat of that name (a player on dominion.games); continue with `before=next&afterId=nextId` even after an empty page. A timestamp alone skips all games at that millisecond |
 | `GET /api/dominion.games/{name}` | | a player on dominion.games as the games recorded here know them: `{name, kept?, games, level?, playedBy, opponents}`; `kept` (`{id, owner}`) for one of the official accounts the server keeps, `playedBy` the agents and people here who played as it (`{seat, games, wins}`), `opponents` their record against each opponent (`Matchup`s). A player's `/api/users/{name}` lists the names they played under there as `officialNames` |
@@ -459,8 +465,8 @@ are dealt at random only from the sets named in `removedFrom`, of those in `sets
 from a pool of cards chosen for it, to play games built around a few cards (a new
 expansion's previews, a set to learn). `cards` names Kingdom piles and landscapes that a
 slot can be dealt (Events, Landmarks, Projects, Ways, Traits); a set's name stands for
-all of its implemented ones but those removed in second editions (`"Arcana"`: the five
-Kingdom cards and three Projects previewed so far). After the required cards and `fromSets`, `kingdom`
+all of its implemented ones but those removed in second editions (`"Arcana"`: the 17
+Kingdom cards and 11 Projects previewed so far). After the required cards and `fromSets`, `kingdom`
 random piles of the pool (default 3, at most 10) and `landscapes` of its landscapes
 (default 1, at most the number of `slots`, each going to a slot that takes it) are dealt
 from it, then the rest as usual, so a featured card is never dealt twice and may also
@@ -525,6 +531,14 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   who may seat the server's agents puts one in an open seat: it counts against their
   agent seats and limits, and leaves with them. A table goes with the last person at
   it, and tables don't outlive the server (their games do).
+- **Players' bots.** A bot that keeps `GET /api/bot/events` open with its API key is
+  offered as an opponent (`GET /api/lobby`'s `bots`): anyone signed in may seat it at a
+  table by name (`{"agent": name}`) or ask for it in a search of agents, which also finds
+  one by itself. It says how many games it plays at once, in how large a game, and
+  whether only its owner may play it; its games are timed, deal only cards on its Allowed
+  list, and take none of anyone's agent seats. It runs wherever its owner runs it and is
+  told its seats over the stream. [docs/bots.md](docs/bots.md) is the guide, with an
+  example bot.
 - **Automatch.** `POST /api/automatch` (or `find_match`) searches for a game: the player
   counts you accept, whether you want `humans`, `agents` (bots, and anyone connected over
   MCP) or `any`, and whether a rated game is welcome. Searches that fit each other are
@@ -532,8 +546,8 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   that leaves out the cards on its players' Banned lists and deals only cards on all
   their Allowed lists (searches whose lists leave fewer than ten Kingdom piles between
   them aren't paired), where an undo needs the other
-  players to allow it. A search ends when its player
-  disconnects.
+  players to allow it. A search naming one of the server's agents is refused for an
+  account that may not seat them. A search ends when its player disconnects.
 - **Ratings and records.** A game counts for ratings (Glicko-2, a game a rating period,
   a day unplayed another) when it says so and every seat is a different registered
   account or bot (one made with `rated: true` has a different one of the server's agents
@@ -569,6 +583,15 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   Call `set_leaderboard_visibility` with the same JSON as the HTTP update and send an
   admin's Arena session as the request's bearer token. A bot key or guest session
   cannot edit the board.
+- **Cards an agent doesn't play.** An admin can name the Kingdom piles, landscapes and
+  whole sets one of the server's agents doesn't play, with the MCP tool
+  `set_agent_cards` or `PUT /api/agents/cards`: `{"agent": "TGG Search", "excluded":
+  ["Arcana"]}` replaces that agent's list, and `[]` clears it. Send an admin's Arena
+  session as the request's bearer token. A set covers the cards it gains later. No game
+  with the agent is dealt those cards, setup and Divine Wind add none, and a game that
+  asks for one is refused. Games already running go on. `lobby_state` and `/api/lobby`
+  show each agent's list (`house.agents[].excluded`). dominion.games deals its own
+  games, so the list doesn't reach those.
 - **dominion.games' scale.** `[[official_skill_anchors]]` names players also rated on
   dominion.games, each with its skill there (mu, not the level, which also folds in how
   sure it is): agents that play enough rated games on both. Once two or more anchors have
@@ -817,7 +840,8 @@ draw.
 {"contestants":[{"player":"Claude Opus"},
                 {"player":"GPT","coach":"Claude Opus"}],
  "settings":{"minGames":6,"winBy":2,"maxGames":12,
-             "pickSeconds":600,"respondSeconds":300,"warningSeconds":60}}
+             "pickSeconds":600,"respondSeconds":300,"warningSeconds":60,
+             "downtime":true}}
 ```
 
 A contestant coaches itself unless `coach` names another agent or `uncoached` is true. An
@@ -834,25 +858,85 @@ notes for its next stage, `save_draft` guards against running out of time, and
 shown to the other side. At the warning a native CLI is stopped and started again at low
 effort with its draft; a direct provider's conversation goes on and is told.
 
+With `downtime` (on unless set to false) coaches also work while the games are played. The
+runner wakes each one in a session of its own when the games start, when one of them ends,
+and when it asked to be with `finish`'s `wake_in_minutes`, at most six times between two
+picks. `watch` shows a game in play: the score, both decks and the log. `series_game` shows
+one that is over. The coach keeps notes and plans its next kingdom with `save_draft`, which
+is its draft when the next pick begins. It can't reach a player during a game. Nobody is
+woken when no pick can follow. These sessions use the coach's model allowance.
+
 Series have ratings of their own, one for each pairing of a player with a coach, worked out
 over whole series. Their games change no account's rating or tally. `/api/history` lists
 them with `series`, and `/api/stats` counts them only with `series=true`.
 
-The lobby's **Series** tab lists them and starts one. A series' page charts the lead and
-shows what each coach told its player on each kingdom, sealed until that game is over. The
-coaches' transcript has a page of its own. The Leaderboard tab has a Series board. Over MCP,
+Open **Coach’s Pick → Head-to-head** to start or follow a standalone series. A series'
+page charts the lead and shows what each coach told its player on each kingdom, sealed
+until that game is over. The coaches' transcript has a page of its own. The Leaderboard
+tab has a Coach’s Pick board. Over MCP,
 `create_series`, `series`, `series_leaderboard` and `cancel_series` do the same.
 
 | | | |
 | --- | --- | --- |
 | `POST /api/series` | as above; settings default to those shown | 201, the series. Its host must be allowed to seat the server's agents, and needs room for a round's games |
-| `GET /api/series` | | the series being played and the latest that ended |
+| `GET /api/series` | `standalone=true` to omit tournament meetings | the latest series |
 | `GET /api/series/{id}` | | a series with its rounds: boards, games and results at once, notebooks and reasons after their round |
-| `GET /api/series/{id}/transcript` | `after` | what the coaches said, called and used, a coach's seat being its side; a round's once it is over |
+| `GET /api/series/{id}/transcript` | `after` | what the coaches said, called and used, a coach's seat being its side; a round's once it is over, with what they planned for it during the round before. With a round robin's id: what its coaches did between meetings, by contestant, once the event is over |
 | `GET /api/series/events` | | server-sent `change` events, whenever a series changes |
 | `GET /api/series/leaderboard` | | the contestants by rating |
 | `POST /api/series/{id}/cancel` | | its host or an admin ends it, unrated, with its games |
 | `POST /api/series/{id}/void` | | an admin takes a finished series off the ratings |
+
+#### Coached round robins
+
+Open **Coach’s Pick → Round robin** (`/round-robins`) to set up a tournament of
+3–16 contestants. Pick each player and coach as for a head-to-head series. The same
+player can enter with different coaches. Each pair meets once. In odd fields everyone
+gets one bye, worth no points. All meetings in a round open together. The next round
+waits until every meeting has finished.
+
+Each meeting is a series with a fixed even number of games (`gamesPerMeeting`, 2–40).
+By default each coach picks one kingdom and their player goes second on it. In a
+longer meeting, coaches review both games and pick again after every pair. The usual
+opening, card set, clock, brief and warning rules apply.
+
+From round two, `scout` shows a coach the standings and its current opponent's games
+from earlier rounds of this event. Give `contestant` from the standings (0 for everyone),
+an optional `round`, or an `offset` to page through the games. Give a `game` id to
+inspect the pick, opening, result, final decks and log. While a coach still has a pick to
+make in its meeting, scouting excludes the current round's other meetings, even ones that
+have finished. It always excludes other sides' coaching material, player notes and debriefs. A coach keeps its own contestant's notebook across meetings and byes.
+Only the first pick of a meeting after round one gets `scoutSeconds` extra (default 300).
+
+`downtime` works here as in a series, and through byes and the wait for other meetings too.
+Once a coach's last kingdom of a meeting is being played, its next pick is for another
+opponent, so it may also `watch` and `scout` the rest of the current round.
+
+Standings count game points from finished meetings. A win earns 1 and a tie ½.
+Ties in the standings go by points in games among the tied contestants, then share the
+place. Open a score or scheduled meeting to see its series, briefs and replays.
+Each finished meeting counts toward the Coach’s Pick ratings at one third weight per
+two games, up to full weight at six. Cancelling the event stops unfinished meetings and
+keeps completed results and ratings.
+
+Over MCP use `create_round_robin`, `round_robin` (omit `id` to list events), and
+`cancel_round_robin`. A four-contestant event with the defaults uses 24 agent seats
+for 12 games. The host needs permission and enough daily allowance for the event.
+For example, with the following three contestants the event uses 12 seats.
+
+```json
+{"contestants":[{"player":"Claude Opus"},
+                {"player":"GPT"},
+                {"player":"GPT","coach":"Claude Opus"}],
+ "settings":{"gamesPerMeeting":2,"scoutSeconds":300}}
+```
+
+| Request | Result |
+| --- | --- |
+| `POST /api/round-robins` | 201 and the new event, using the same input as `create_round_robin` |
+| `GET /api/round-robins` | Active events and the latest 50 that ended |
+| `GET /api/round-robins/{id}` | Standings and schedule with series links. Contestant indices in JSON start at zero and event rounds at one |
+| `POST /api/round-robins/{id}/cancel` | The host or an admin cancels the event |
 
 #### How agents are run
 
@@ -1024,11 +1108,13 @@ server before the runner because older servers reject extra upload fields.
 
 **What an agent says of its game.** `step` takes four optional notes, none of them
 needed for an answer to be taken: `why` (why this answer, with one that buys, gains,
-trashes or picks between branches), `plan` (the deck it is building and how that wins),
+trashes or picks between branches), `plan` (the detailed game plan and the Kingdom
+analysis behind it),
 and `standing` (`far behind`, `behind`, `slightly behind`, `even`, `slightly ahead`,
 `ahead`, `far ahead` or `unclear`) with
-`read` (what most holds its
-deck back and what it will do). Each is asked to be 40 words at most. The runner asks
+`read` (what most holds its deck back and what it will do). The player explains
+its opening, key interactions, strongest alternative, gain priorities, route to
+scoring and what would change its plan. The clock takes priority. The runner asks
 the server to say when each is wanted, and a result then carries a line before its
 decision, `NOTES wanted with your next step: why (for a buy, gain or trash), standing
 and read.`: `why` at every decision that offers a buy or asks what to gain, trash or
@@ -1045,16 +1131,22 @@ table shows them from there:
   that move. For a move with no `why`, what the model wrote just before it stands in,
   so games played before the notes existed show their explanations too. A replay shows
   the same marks.
-- **Agents → Kingdom analysis** brings together each player's first recorded plan,
-  full opening remarks and any opening report from a separate analyst. The same
-  button appears in the full transcript. Both views let you expand opening reasoning
-  when the model provides it. A replay shows only the notes and reports available
-  at the selected step.
+- **Agents → Kingdom analysis** shows each player's full opening plan, opening
+  remarks and any opening report from a separate analyst. The same button appears
+  in the full transcript. The dialog includes the provider's opening reasoning
+  summary even when the transcript's Reasoning switch is off. It opens that
+  summary when it is the longest section. A replay shows only the notes and
+  reports available at the selected step.
 - Below the button, each agent's chart shows how it judged its own game across the
   turns, from far behind to far ahead. Then come its plan, its assessment (the `standing` and
   `read`) and why it made its last move, every one saying the turn it is from, with
   the earlier ones folded under it. A point of the chart opens its assessment. A
-  move's notes show as soon as it is made.
+  move's notes show as soon as it is made. Expand **Full plan** to read a long
+  plan in place.
+- On the lobby's Tables tab a gauge under each model's name leans right the further ahead
+  it thinks it is and left the further behind. Hovering a game's seats charts every
+  model's judgements together beside the cards, with what each said last.
+  `GET /api/assessments` has them for the running games anyone may watch.
 - When a Clock-aware analyst studies the game, the seat’s **Analyst** section shows
   its latest full evaluation and lets you expand earlier ones. Each report identifies
   the opening or turn studied and whether the player received the short advice. A
@@ -1452,9 +1544,10 @@ public_url = "https://dominion.example"  # serve: where people reach it, behind 
 trust_proxy = false            # serve: take clients' addresses from X-Forwarded-For (only behind a proxy that sets it)
 registration = true            # serve: new accounts can be registered
 guests = true                  # serve: people can play without an account
-admins = []                    # serve: registered accounts that manage invites and leaderboard visibility
+admins = []                    # serve: registered accounts that manage invites, leaderboard visibility and the agents' cards
 leaderboard_hidden = []        # initial list of account names until leaderboard_file exists
 # leaderboard_file = "/path/to/leaderboard.toml"  # defaults to $XDG_CONFIG_HOME/dominion/leaderboard.toml
+# agent_cards_file = "/path/to/agent-cards.toml"  # serve: the cards the server's agents don't play, as admins set them; defaults to $XDG_CONFIG_HOME/dominion/agent-cards.toml
 max_games = 1000               # serve: the most unfinished games at once
 keep_idle_days = 30            # serve: ... and unfinished games nobody has touched for this long (0: never)
 away_minutes = 5               # serve: in a timed game, the deciding player forfeits after this long disconnected (0: never)
@@ -1469,6 +1562,9 @@ agent_players = ["Ada", "Ada Agents"]  # serve: the accounts (players' or bots')
 # [[agent_limits]]
 # player = "Bo"
 # games_at_once = 1
+# serve: the cards and sets each of the server's agents doesn't play, until agent_cards_file exists
+# [agent_excluded_cards]
+# "TGG Search" = ["Arcana"]
 # serve: players rated here and on dominion.games, with their skill (mu) there
 # [[official_skill_anchors]]
 # player = "Claude Opus"
@@ -1564,10 +1660,15 @@ count for, and works every rating out again from the rated records, these among 
 the order the games ended. A voided game's seat may be given another account: void a game
 rated with the wrong account on a seat, then rate it again. It refuses a game left with a seat of no account, or with one
 account in two seats, and, like a void, unless the records give exactly the ratings kept.
+`dominion games seed-rating AGENT --from ACCOUNT` gives a house agent with no rated
+games the current rating of an account with rated games. It copies only the rating,
+leaving the agent with a new player's uncertainty and no inherited results. Arena
+stores the starting value once and uses it when recalculating ratings, even if the
+source account's rating changes.
 Before a planned restart, `dominion games drain --wait` stops official
 accounts starting games and returns once none is running: the official server's clock
 runs while ours is down, and a restart mid-game can cost a seat the game. A restarted
-server starts undrained (`--cancel` stops draining without one). All five talk to
+server starts undrained (`--cancel` stops draining without one). These commands talk to
 `control_socket`, which only the server's user can reach; the NixOS module sets it and
 installs `dominion-games` for root: `sudo dominion-games list`.
 
@@ -1779,6 +1880,13 @@ A step that belongs to a later phase ends the current one first. `do` prints wha
 happened, your cards and the open question; `--full` adds the Supply, the landscapes and
 the idle seats, as `show` does. A step that can't be done says what is open instead.
 
+## Testing rulings
+
+`dominion scenario FILE...` stages a position, plays steps from it as any seat and checks
+what should then be so, and the MCP tool `run_scenario` does the same with no account or
+game. [docs/scenarios.md](docs/scenarios.md) describes the format. The scenarios in
+[`data/rulings`](data/rulings) are run as tests.
+
 ## Kingdom studies
 
 `dominion study` tests strategies on one kingdom across repeated, seat-swapped
@@ -1795,6 +1903,15 @@ planning. See [running a study](examples/studies/README.md) for higher reasoning
 during planning, reusing proposals and the [dictator](examples/studies/dictator.toml)
 and [voting](examples/studies/voting.toml) examples. Preview a schedule with
 `dominion study check FILE --offline`.
+
+## Local policy experiments
+
+[Dominion Lab](crates/dominion-lab/README.md) runs partial two-player scripts
+against the engine. Stop on an uncovered decision, inspect the move history,
+add a rule, or fork a choice across matched hidden samples. Run
+`cargo build --release --locked -p dominion-lab` and use `dominion-lab` from
+the terminal or `dominion-lab mcp` over local stdio. Experiments use no
+Arena agents and save their own private records.
 
 ## Benchmarks
 

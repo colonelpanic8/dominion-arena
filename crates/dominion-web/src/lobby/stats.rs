@@ -1647,7 +1647,7 @@ fn PlayerStatsBody(stats: Rc<PlayerStats>) -> Element {
             if let Some(name) = against.clone() {
                 h4 { class: "lb-stats-subhead",
                     "Playstyle vs {name} "
-                    span { class: "lb-stats-heading-note", "({p.detailed_games} recorded Arena games)" }
+                    span { class: "lb-stats-heading-note", "({p.detailed_games} recorded Arena games · field shows only {name} in these games)" }
                 }
             } else {
                 h4 { class: "lb-stats-subhead",

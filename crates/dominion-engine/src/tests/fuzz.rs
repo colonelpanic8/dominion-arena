@@ -2828,6 +2828,9 @@ fn recount(g: &Game, p: PlayerId) -> Option<i32> {
             _ => 0,
         };
     }
+    if pl.projects.contains(&Card::Forestry) {
+        total += count(&|c| c.is(Types::VICTORY));
+    }
     Some(total)
 }
 

@@ -54,7 +54,7 @@ impl Board {
     fn label(self) -> &'static str {
         match self {
             Board::Arena => "Arena",
-            Board::Series => "Series",
+            Board::Series => "Coach’s Pick",
             Board::Online => "dominion.games",
         }
     }
@@ -450,7 +450,7 @@ fn SeriesBoard() -> Element {
                     }
                 }
                 p { class: "lb-board-foot",
-                    "Whole series count here, and nothing else does. A player is rated apart with each coach it has had. Faded contestants are provisional (deviation over 150)."
+                    "Each player and coach pairing has its own rating. Head-to-head series count in full. Round-robin meetings count one third per two games, up to full weight at six games. Faded contestants are provisional (deviation over 150)."
                 }
             }
         }

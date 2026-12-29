@@ -12,8 +12,12 @@
 //! list games or give a seat's view with its meta is called with `state` locked.
 
 mod accounts;
+mod agent_cards;
+mod assessments;
+mod bots;
 mod chat;
 mod db;
+mod files;
 pub mod history;
 mod house;
 mod invites;
@@ -42,6 +46,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub use accounts::SESSION_COOKIE;
+pub use bots::BotConnection;
 pub(crate) use chat::line as chat_line;
 pub use house::RunnerId;
 pub use rerate::{Rerated, Seating, VoidHow, Voided};
@@ -88,11 +93,17 @@ pub struct Settings {
     pub registration: bool,
     /// People can play without an account.
     pub guests: bool,
-    /// Registered accounts that manage invites and leaderboard visibility. While there are any,
+    /// Registered accounts that manage invites, leaderboard visibility and the cards the
+    /// server's agents play. While there are any,
     /// an invite code lets someone register without `registration`.
     pub admins: Vec<String>,
     pub leaderboard_file: Option<std::path::PathBuf>,
     pub leaderboard_hidden: Vec<String>,
+    /// Where the cards the server's agents don't play are kept once an admin changes them.
+    pub agent_cards_file: Option<std::path::PathBuf>,
+    /// The cards and sets each of the server's agents doesn't play, by its name, until
+    /// `agent_cards_file` exists.
+    pub agent_excluded_cards: std::collections::BTreeMap<String, Vec<String>>,
     /// The Banned cards list of anyone who hasn't set their own.
     pub banned_cards: Vec<String>,
     pub timing: Timing,
@@ -144,6 +155,8 @@ impl Default for Settings {
             admins: vec![],
             leaderboard_file: None,
             leaderboard_hidden: vec![],
+            agent_cards_file: None,
+            agent_excluded_cards: Default::default(),
             banned_cards: vec![],
             timing: Timing::default(),
             max_games: crate::hub::DEFAULT_MAX_GAMES,
@@ -263,6 +276,7 @@ struct State {
     presence: HashMap<String, Presence>,
     chats: HashMap<String, Chat>,
     house: house::House,
+    bots: bots::Bots,
     /// The official accounts `dominion serve` keeps connected, by id.
     official: BTreeMap<String, official::Official>,
 }
@@ -293,6 +307,7 @@ struct Limits {
     login_name: Limiter<String>,
     create: Limiter<IpAddr>,
     deal: Limiter<IpAddr>,
+    scenario: Limiter<IpAddr>,
     chat: Limiter<String>,
     lobby: Limiter<String>,
     stats: Limiter<IpAddr>,
@@ -308,6 +323,7 @@ impl Default for Limits {
             login_name: Limiter::new(10, minutes(5)),
             create: Limiter::new(30, minutes(10)),
             deal: Limiter::new(60, minutes(1)),
+            scenario: Limiter::new(60, minutes(1)),
             chat: Limiter::new(8, Duration::from_secs(10)),
             lobby: Limiter::new(60, minutes(1)),
             // The Stats page asks twice per change of filters.
@@ -335,6 +351,8 @@ pub struct Arena {
     /// What agents from before models were recorded played ([`Db::unpinned_agent_models`]).
     unpinned: OnceLock<HashMap<String, dominion_protocol::lobby::AgentSetup>>,
     leaderboard: Mutex<records::Visibility>,
+    /// Locked last, for a moment.
+    agent_cards: Mutex<agent_cards::Excluded>,
     settings: Settings,
     state: Mutex<State>,
     /// Bumped whenever what `Arena::lobby` returns may have changed.
@@ -343,6 +361,8 @@ pub struct Arena {
     chat: watch::Sender<u64>,
     /// Bumped whenever an agent playing on dominion.games adds to its transcript.
     official_transcripts: watch::Sender<u64>,
+    /// Running games' transcripts as [`Arena::assessments`] has read them, by game id.
+    assessments: Mutex<HashMap<String, assessments::Reader>>,
     limits: Limits,
     /// When the slow part of [`Arena::sweep`] last ran.
     swept: Mutex<Option<Instant>>,
@@ -436,11 +456,13 @@ impl Arena {
             official_ratings: OnceLock::new(),
             unpinned: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
+            agent_cards: Mutex::new(agent_cards::Excluded::load(&settings)?),
             settings,
             state: Mutex::default(),
             lobby: watch::channel(0).0,
             chat: watch::channel(0).0,
             official_transcripts: watch::channel(0).0,
+            assessments: Mutex::default(),
             limits: Limits::default(),
             swept: Mutex::new(None),
             draining: Default::default(),
@@ -686,6 +708,7 @@ impl Arena {
             queue: mine.and_then(|id| state.queue_status(id)),
             games,
             house,
+            bots: self.ready_bots(state, user.as_ref()),
             official: self.official_accounts(state),
         }
     }
@@ -764,5 +787,10 @@ impl Arena {
     /// Whether `ip` may have another kingdom dealt now.
     pub fn may_deal(&self, ip: IpAddr) -> Result<()> {
         limited(&self.limits.deal, ip, "kingdoms dealt")
+    }
+
+    /// Whether `ip` may have another rules scenario run now.
+    pub fn may_run_scenario(&self, ip: IpAddr) -> Result<()> {
+        limited(&self.limits.scenario, ip, "scenarios run")
     }
 }

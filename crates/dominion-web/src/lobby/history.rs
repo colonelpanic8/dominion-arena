@@ -311,7 +311,9 @@ pub fn GameBrowser(
                         div { class: "lb-list lb-history-list",
                             if let Some(e) = error {
                                 p { class: "lb-error", "{e}" }
-                            } else if games.is_empty() && first.read().is_some() {
+                            } else if first.read().is_none() {
+                                p { class: "lb-note", "Loading games…" }
+                            } else if games.is_empty() {
                                 p { class: "lb-note", "No finished games match." }
                             }
                             for (heading, g, on) in items {

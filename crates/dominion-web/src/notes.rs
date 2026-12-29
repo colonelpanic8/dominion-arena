@@ -46,7 +46,18 @@ pub enum Standing {
 }
 
 impl Standing {
-    fn parse(word: &str) -> Option<Standing> {
+    /// Those that place the game, best first.
+    pub const LEVELS: [Standing; 7] = [
+        Standing::FarAhead,
+        Standing::Ahead,
+        Standing::SlightlyAhead,
+        Standing::Even,
+        Standing::SlightlyBehind,
+        Standing::Behind,
+        Standing::FarBehind,
+    ];
+
+    pub fn parse(word: &str) -> Option<Standing> {
         Some(match word.trim() {
             "far behind" => Standing::FarBehind,
             "behind" => Standing::Behind,

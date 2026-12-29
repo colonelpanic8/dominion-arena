@@ -228,7 +228,7 @@ pub enum Event {
         marker: Marker,
         on: bool,
     },
-    /// `player` returned a State.
+    /// `player` returned a State or removed their cube from a Project (Storage).
     Returned {
         player: PlayerId,
         card: Card,

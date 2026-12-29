@@ -64,10 +64,11 @@ pub(super) fn check_words(brief: &str, reason: &str) -> Result<(), String> {
 }
 
 /// The game `pick` makes with `seed`, everything it left out decided, or what is wrong
-/// with it.
+/// with it. The players don't play the `excluded` cards.
 pub(super) fn check(
     pick: &Pick,
     settings: &SeriesSettings,
+    excluded: &[Card],
     seed: u64,
 ) -> Result<GameConfig, String> {
     check_words(&pick.brief, &pick.reason)?;
@@ -104,6 +105,17 @@ pub(super) fn check(
     {
         return Err(format!("{} is not one of this series' cards", card.name()));
     }
+    if let Some(card) = (config.kingdom.iter())
+        .chain(&config.landscapes)
+        .chain(config.setup_choices.values().flatten())
+        .find(|c| excluded.contains(c))
+    {
+        return Err(format!(
+            "{} is a card one of the players doesn't play",
+            card.name()
+        ));
+    }
+    config.excluded = excluded.to_vec();
     let of = |kind| {
         config
             .landscapes
@@ -137,15 +149,21 @@ pub(super) fn check(
     Ok(config)
 }
 
-/// A kingdom dealt at random from the series' sets.
-pub(super) fn deal(settings: &SeriesSettings, seed: u64) -> Result<GameConfig, String> {
-    let (config, _) = hub::deal_config(&DealRequest {
+/// A kingdom dealt at random from the series' sets, without the `excluded` cards.
+pub(super) fn deal(
+    settings: &SeriesSettings,
+    excluded: &[Card],
+    seed: u64,
+) -> Result<GameConfig, String> {
+    let (mut config, _) = hub::deal_config(&DealRequest {
         players: 2,
         sets: settings.sets.clone(),
+        banned: excluded.iter().map(|c| c.name().to_string()).collect(),
         seed: Some(seed),
         ..DealRequest::default()
     })
     .map_err(|e| e.to_string())?;
+    config.excluded = excluded.to_vec();
     Ok(config)
 }
 
@@ -300,8 +318,8 @@ mod tests {
     #[test]
     fn a_pick_is_ten_allowed_piles_and_two_landscapes() {
         let settings = SeriesSettings::default();
-        let refused = |p: &Pick, settings: &SeriesSettings| check(p, settings, 7).unwrap_err();
-        check(&pick(&BASE, &["Tax", "Way of the Ox"]), &settings, 7).unwrap();
+        let refused = |p: &Pick, settings: &SeriesSettings| check(p, settings, &[], 7).unwrap_err();
+        check(&pick(&BASE, &["Tax", "Way of the Ox"]), &settings, &[], 7).unwrap();
         assert!(refused(&pick(&BASE[..9], &[]), &settings).contains("exactly 10"));
         let three = pick(&BASE, &["Tax", "Way of the Ox", "Fair"]);
         assert!(refused(&three, &settings).contains("at most 2 landscapes"));
@@ -311,14 +329,14 @@ mod tests {
             sets: vec!["Base".into()],
             ..settings
         };
-        check(&pick(&BASE, &[]), &base, 7).unwrap();
+        check(&pick(&BASE, &[]), &base, &[], 7).unwrap();
         assert!(refused(&pick(&with("Goons"), &[]), &base).contains("Goons"));
     }
 
     #[test]
     fn what_a_pick_leaves_out_is_decided_and_shown_as_it_will_be_played() {
         let settings = SeriesSettings::default();
-        let config = check(&pick(&with("Young Witch"), &[]), &settings, 7).unwrap();
+        let config = check(&pick(&with("Young Witch"), &[]), &settings, &[], 7).unwrap();
         assert!(config.colonies.is_some() && config.shelters.is_some());
         let shown = show(&config).unwrap();
         let bane = &shown.setup["Young Witch"];
@@ -335,7 +353,7 @@ mod tests {
         let mut p = pick(&with("Pixie"), &[]);
         p.shelters = Some(false);
         p.opening = Some(vec!["Copper".into(); 10]);
-        let why = check(&p, &SeriesSettings::default(), 7).unwrap_err();
+        let why = check(&p, &SeriesSettings::default(), &[], 7).unwrap_err();
         assert!(why.contains("Goat"), "{why}");
         let mut cards = vec!["Copper".to_string(); 6];
         cards.extend([
@@ -345,7 +363,7 @@ mod tests {
             "Estate".into(),
         ]);
         p.opening = Some(cards);
-        let config = check(&p, &SeriesSettings::default(), 7).unwrap();
+        let config = check(&p, &SeriesSettings::default(), &[], 7).unwrap();
         assert_eq!(
             opening(&config).unwrap(),
             "hand 1: Copper x5; hand 2: Copper, Estate x3, Goat"

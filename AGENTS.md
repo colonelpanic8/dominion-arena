@@ -1,7 +1,7 @@
 # Dominion Arena
 
 This Rust workspace hosts games, connects to dominion.games, runs agents and
-serves a Dioxus web client. The headless rules engine is one of seven crates.
+serves a Dioxus web client. The headless rules engine is one of eight crates.
 Start with the task below, then read the relevant section of the [code map](docs/code-map.md).
 The [README](README.md) covers commands, server settings and user-facing behavior.
 `CLAUDE.md` is a symlink to this file.
@@ -17,12 +17,15 @@ The other crate prefixes work the same way. Paths starting with `crates/` or
 | Task | Start here | Check the other end |
 | --- | --- | --- |
 | Card data, setup or rules | [Engine guide](docs/engine.md), especially [writing a set](docs/engine.md#writing-a-set). Edit `data/cards/<set>.json` at the repo root, `engine/setup.rs` or `engine/cards/<set>.rs`. | `crates/dominion-engine/build.rs` generates the card table. Use `Card::related` and pile helpers for relationships. Possession is deliberately unsupported. |
+| Testing a ruling | [Scenarios](docs/scenarios.md): a file in `data/rulings`, or the MCP tool `run_scenario`. `server/scenario.rs` runs them from positions `engine/stage.rs` stages. | `cargo test -p dominion-server --test rulings`. Rulings that need more than a scenario can say go in `engine/tests/<set>.rs`. |
 | Hidden information | `knowledge/lib.rs` owns `Mind`. The adapters are `engine/knowledge.rs` and `online/knowledge.rs`. | Check both seated and spectator projections. Raw allocation IDs are never evidence of a hidden card's name. |
 | A view or decision | [Protocol and local seats](docs/code-map.md#protocol-and-local-seats). Start in `protocol/view.rs` and `protocol/contract.rs`. | Producers are `agent/project.rs` and `online/reducer.rs`. Check the web board and MCP presentation against both. |
+| Offline policy experiments | [Dominion Lab](crates/dominion-lab/README.md). Start in `lab/spec.rs` and `lab/model.rs`. | Keep player decisions on the agent view and public log. Check replay, role swaps and implicit setup with `cargo test -p dominion-lab`. |
 | A local answer, undo or replay | `server/hub.rs` for admission, `server/hub/persistence.rs` for commits, `agent/table.rs` for the answer history, `engine/game.rs` for execution. | Read [recording and replay](docs/recording.md) before changing how play is saved or randomness is consumed. |
 | Official games | [Official protocol](docs/code-map.md#official-protocol). `server/online/` connects **to** dominion.games. | `server/official_host/` goes the other way, serving Arena games to a compatible client. Check `online/catalog.rs` for the separate live and host pins. |
 | HTTP, lobby, history or stats | [Server map](docs/code-map.md#server). `server/http.rs` routes to `server/arena/` and the hub. Wire types live in `protocol/{api,lobby,stats}.rs`. | `web/api.rs` and `web/lobby/`. Use `server/arena/history.rs` for finished games. Bump `STATS_VERSION` when changing what `extract` in `server/stats.rs` stores. |
 | Coached series | README "Coached series". `server/arena/series.rs` drives one, `server/arena/series/` has its saved state, boards and coach's tools, and `server/runner/coach.rs` runs its coaches. Wire types are in `protocol/series.rs`. | `web/lobby/series.rs` and `server/mcp/browse.rs`. What coaches read is `server/arena/series/coach.md` and the playbook's `coach-series` skill. |
+| Players' own bots | [Bot guide](docs/bots.md). `server/arena/bots.rs` keeps the connections and `bot_events` in `server/http.rs` is their feed. | `server/arena/{tables,matching}.rs` seat them. Run `examples/bots/big_money.py` against a throwaway server. |
 | MCP play or sharing a seat | Put shared tool behavior in `server/mcp/play/seat.rs` over `PlaySeat`. `server/model_control.rs` owns who holds a shared seat and who may answer. | Check Arena and official adapters. `server/arena/house.rs` assigns jobs, `server/house.rs` carries them over the socket, `server/runner.rs` runs them. |
 | Model behavior or transcripts | `server/runner/{strategy,provider}.rs` for openings and provider roles, `server/harness/` for native processes, `server/runner/direct.rs` for shared tool calls and `server/{openai,anthropic}.rs` for provider APIs. | `server/archive.rs` keeps the attempt locally. Follow published activity through `server/transcript.rs`, `server/arena/transcripts.rs` and `web/{transcript,notes}.rs`. |
 | Game UI | [Web map](docs/code-map.md#web-client) and [DESIGN.md](DESIGN.md). Shared features go in `web/game/mod.rs`'s `GameShell` over `GameCtx`. | `web/game/state.rs` merges updates, `web/game/{board,interaction}.rs` model the table, and `web/game/table/` renders it. Check Plain, replay and official sources where applicable. Use `crates/dominion-web/assets/tokens.css` and shared controls. |
@@ -178,6 +181,6 @@ cargo test -p dominion-web --test lobby --test style
   `mcp-session-id` header. Then POST `notifications/initialized` and use `tools/list`
   or `tools/call`. Send `accept: application/json, text/event-stream` with each request.
   Replies arrive as SSE `data:` lines.
-- `dominion_lab` is a separate stdio MCP server for private local experiments
-  (`~/.local/bin/dominion-lab`). Its source is only in the `partial-policies`
-  worktree's `crates/dominion-lab`. It touches no live games.
+- [Dominion Lab](crates/dominion-lab/README.md) runs private two-player
+  experiments locally. Use `dominion-lab mcp` for its separate stdio server.
+  It touches no live games.

@@ -404,19 +404,19 @@
 {"seq":402,"by":390,"type":"pile","pile":"pile/Smithy","card":"Smithy","removed":true,"recipe":{"kind":"stacked","cards":[{"card":"Smithy","count":10}]}}
 {"seq":403,"by":390,"type":"pile","pile":"pile/Market","card":"Market","removed":true,"recipe":{"kind":"stacked","cards":[{"card":"Market","count":10}]}}
 {"seq":404,"by":390,"type":"pile","pile":"pile/Aristocrat","card":"Aristocrat","removed":true,"roles":[{"card":"Young Witch","role":"bane"}],"recipe":{"kind":"stacked","cards":[{"card":"Aristocrat","count":10}]}}
-{"seq":405,"by":390,"type":"chance","site":"kingdom","cards":["Potter","Jack of All Trades","Urchin","Druid","Archive","Settlers","Pilgrim","Raider","Shop","Stash"]}
-{"seq":406,"by":390,"type":"pile","pile":"pile/Potter","card":"Potter","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Potter","count":10}]}}
-{"seq":407,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":408,"by":390,"type":"derived","costs":{"Potter":{"coins":4}}}
-{"seq":409,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":410,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":411,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":412,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":413,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":414,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":415,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":416,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
-{"seq":417,"by":390,"type":"add","cards":["Potter"],"to":"pile/Potter"}
+{"seq":405,"by":390,"type":"chance","site":"kingdom","cards":["Stash","Jack of All Trades","Urchin","Druid","Archive","Settlers","Pilgrim","Raider","Shop","Black Market"]}
+{"seq":406,"by":390,"type":"pile","pile":"pile/Stash","card":"Stash","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Stash","count":10}]}}
+{"seq":407,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":408,"by":390,"type":"derived","costs":{"Stash":{"coins":5}}}
+{"seq":409,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":410,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":411,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":412,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":413,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":414,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":415,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":416,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":417,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
 {"seq":418,"by":390,"type":"pile","pile":"pile/Jack of All Trades","card":"Jack of All Trades","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Jack of All Trades","count":10}]}}
 {"seq":419,"by":390,"type":"add","cards":["Jack of All Trades"],"to":"pile/Jack of All Trades"}
 {"seq":420,"by":390,"type":"derived","costs":{"Jack of All Trades":{"coins":4}}}
@@ -514,18 +514,18 @@
 {"seq":512,"by":390,"type":"add","cards":["Shop"],"to":"pile/Shop"}
 {"seq":513,"by":390,"type":"add","cards":["Shop"],"to":"pile/Shop"}
 {"seq":514,"by":390,"type":"add","cards":["Shop"],"to":"pile/Shop"}
-{"seq":515,"by":390,"type":"pile","pile":"pile/Stash","card":"Stash","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Stash","count":10}]}}
-{"seq":516,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":517,"by":390,"type":"derived","costs":{"Stash":{"coins":5}}}
-{"seq":518,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":519,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":520,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":521,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":522,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":523,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":524,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":525,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
-{"seq":526,"by":390,"type":"add","cards":["Stash"],"to":"pile/Stash"}
+{"seq":515,"by":390,"type":"pile","pile":"pile/Black Market","card":"Black Market","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Black Market","count":10}]}}
+{"seq":516,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":517,"by":390,"type":"derived","costs":{"Black Market":{"coins":3}}}
+{"seq":518,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":519,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":520,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":521,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":522,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":523,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":524,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":525,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
+{"seq":526,"by":390,"type":"add","cards":["Black Market"],"to":"pile/Black Market"}
 {"seq":527,"by":390,"type":"pile","pile":"pile/Mercenary","card":"Mercenary","recipe":{"kind":"stacked","cards":[{"card":"Mercenary","count":10}]}}
 {"seq":528,"by":390,"type":"add","cards":["Mercenary"],"to":"pile/Mercenary"}
 {"seq":529,"by":390,"type":"derived","costs":{"Mercenary":{"coins":0}}}
@@ -538,10 +538,10 @@
 {"seq":536,"by":390,"type":"add","cards":["Mercenary"],"to":"pile/Mercenary"}
 {"seq":537,"by":390,"type":"add","cards":["Mercenary"],"to":"pile/Mercenary"}
 {"seq":538,"by":390,"type":"add","cards":["Mercenary"],"to":"pile/Mercenary"}
-{"seq":539,"by":390,"type":"chance","site":"boons","cards":["The Field's Gift","The Wind's Gift","The Sun's Gift","The Moon's Gift","The Sea's Gift","The Forest's Gift","The Swamp's Gift","The Mountain's Gift","The Earth's Gift","The Sky's Gift","The Flame's Gift","The River's Gift"]}
-{"seq":540,"by":390,"type":"add","cards":["The River's Gift","The Flame's Gift","The Sky's Gift","The Earth's Gift","The Mountain's Gift","The Swamp's Gift","The Forest's Gift","The Sea's Gift","The Moon's Gift","The Sun's Gift","The Wind's Gift","The Field's Gift"],"to":"boons/deck"}
-{"seq":541,"by":390,"type":"chance","site":"choice","card":"Druid","cards":["The Earth's Gift","The Flame's Gift","The Field's Gift"]}
-{"seq":542,"by":390,"type":"set-aside","player":1,"cards":["The Earth's Gift","The Flame's Gift","The Field's Gift"],"from":"boons/deck","to":"boons/druid","pos":[8,9,0]}
+{"seq":539,"by":390,"type":"chance","site":"boons","cards":["The Sky's Gift","The Earth's Gift","The River's Gift","The Moon's Gift","The Mountain's Gift","The Flame's Gift","The Swamp's Gift","The Sea's Gift","The Forest's Gift","The Field's Gift","The Wind's Gift","The Sun's Gift"]}
+{"seq":540,"by":390,"type":"add","cards":["The Sun's Gift","The Wind's Gift","The Field's Gift","The Forest's Gift","The Sea's Gift","The Swamp's Gift","The Flame's Gift","The Mountain's Gift","The Moon's Gift","The River's Gift","The Earth's Gift","The Sky's Gift"],"to":"boons/deck"}
+{"seq":541,"by":390,"type":"chance","site":"choice","card":"Druid","cards":["The River's Gift","The Sea's Gift","The Field's Gift"]}
+{"seq":542,"by":390,"type":"set-aside","player":1,"cards":["The River's Gift","The Sea's Gift","The Field's Gift"],"from":"boons/deck","to":"boons/druid","pos":[2,6,7]}
 {"seq":543,"by":390,"type":"pile","pile":"pile/Will-o'-Wisp","card":"Will-o'-Wisp","recipe":{"kind":"stacked","cards":[{"card":"Will-o'-Wisp","count":12}]}}
 {"seq":544,"by":390,"type":"add","cards":["Will-o'-Wisp"],"to":"pile/Will-o'-Wisp"}
 {"seq":545,"by":390,"type":"derived","costs":{"Will-o'-Wisp":{"coins":0}}}
@@ -556,161 +556,463 @@
 {"seq":554,"by":390,"type":"add","cards":["Will-o'-Wisp"],"to":"pile/Will-o'-Wisp"}
 {"seq":555,"by":390,"type":"add","cards":["Will-o'-Wisp"],"to":"pile/Will-o'-Wisp"}
 {"seq":556,"by":390,"type":"add","cards":["Will-o'-Wisp"],"to":"pile/Will-o'-Wisp"}
-{"seq":557,"by":390,"type":"landscape","card":"Pottery"}
-{"seq":558,"by":390,"type":"counter","counter":"coins","delta":2,"value":2}
-{"seq":559,"by":390,"type":"ask","seat":1,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"}]}
-{"seq":560,"by":390,"type":"answer","seat":1,"indices":[]}
-{"seq":561,"by":386,"type":"phase","phase":"buy"}
-{"seq":562,"by":561,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":4,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":5,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":563,"by":561,"type":"answer","seat":1,"indices":[1]}
-{"seq":564,"by":561,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
-{"seq":565,"by":564,"type":"counter","counter":"coins","delta":1,"value":3}
-{"seq":566,"by":561,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":3,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":4,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":5,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":567,"by":561,"type":"answer","seat":1,"indices":[1]}
-{"seq":568,"by":561,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
-{"seq":569,"by":568,"type":"counter","counter":"coins","delta":1,"value":4}
-{"seq":570,"by":561,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":3,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":4,"group":0,"action":"pay-debt","label":"Pay off 4 Debt with $4","value":4},{"index":5,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":571,"by":561,"type":"answer","seat":1,"indices":[2]}
-{"seq":572,"by":561,"type":"counter","counter":"coins","delta":-2,"value":2}
-{"seq":573,"by":561,"type":"counter","counter":"1/debt","delta":-2,"value":2}
-{"seq":574,"by":561,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":3,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":575,"by":561,"type":"answer","seat":1,"indices":[0]}
-{"seq":576,"by":561,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
-{"seq":577,"by":576,"type":"counter","counter":"coins","delta":1,"value":3}
-{"seq":578,"by":561,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":2,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":579,"by":561,"type":"answer","seat":1,"indices":[0]}
-{"seq":580,"by":561,"type":"counter","counter":"coins","delta":-1,"value":2}
-{"seq":581,"by":561,"type":"counter","counter":"1/debt","delta":-1,"value":1}
-{"seq":582,"by":561,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":583,"by":561,"type":"answer","seat":1,"indices":[1]}
-{"seq":584,"by":386,"type":"phase","phase":"night"}
-{"seq":585,"by":584,"type":"ask","seat":1,"prompt":"Night phase: choose a move","kind":"turn","purpose":"turn","phase":"night","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"end-phase","label":"End your Night phase"}]}
-{"seq":586,"by":584,"type":"answer","seat":1,"indices":[0]}
-{"seq":587,"by":584,"type":"counter","counter":"coins","delta":-1,"value":1}
-{"seq":588,"by":584,"type":"counter","counter":"1/debt","delta":-1,"value":0}
-{"seq":589,"by":386,"type":"phase","phase":"cleanup"}
-{"seq":590,"by":589,"type":"discard","player":1,"cards":["Mountain Shrine","Copper","Copper","Copper"],"from":"1/play","to":"1/discard"}
-{"seq":591,"by":589,"type":"discard","player":1,"cards":["Estate"],"from":"1/hand","to":"1/discard"}
-{"seq":592,"by":589,"type":"shuffle","player":1,"cards":["Mountain Shrine","Copper","Copper","Mountain Shrine","Copper","Estate","Copper","Estate","Copper"],"from":"1/discard","to":"1/deck","at":"bottom","pos":[4,1,1,5,1,0,1,0,0]}
-{"seq":593,"by":589,"type":"draw","player":1,"cards":["Copper","Mountain Shrine","Mountain Shrine","Copper","Copper"],"from":"1/deck","to":"1/hand"}
-{"seq":594,"by":386,"type":"turn-end","player":1}
-{"seq":595,"type":"turn","player":0,"number":7,"kind":"regular"}
-{"seq":596,"by":595,"type":"phase","phase":"action"}
-{"seq":597,"by":596,"type":"ask","seat":0,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"end-phase","label":"End your Action phase"}]}
-{"seq":598,"by":596,"type":"answer","seat":0,"indices":[0]}
-{"seq":599,"by":596,"type":"play","player":0,"card":"Mountain Shrine","from":"0/hand","to":"0/play"}
-{"seq":600,"by":599,"type":"counter","counter":"actions","delta":-1,"value":0}
-{"seq":601,"by":599,"type":"counter","counter":"coins","delta":2,"value":2}
-{"seq":602,"by":599,"type":"ask","seat":0,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"}]}
-{"seq":603,"by":599,"type":"answer","seat":0,"indices":[]}
-{"seq":604,"by":595,"type":"phase","phase":"buy"}
-{"seq":605,"by":604,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":2,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":606,"by":604,"type":"answer","seat":0,"indices":[0]}
-{"seq":607,"by":604,"type":"play","player":0,"card":"Copper","from":"0/hand","to":"0/play"}
-{"seq":608,"by":607,"type":"counter","counter":"coins","delta":1,"value":3}
-{"seq":609,"by":604,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":610,"by":604,"type":"answer","seat":0,"indices":[0]}
-{"seq":611,"by":604,"type":"counter","counter":"coins","delta":-1,"value":2}
-{"seq":612,"by":604,"type":"counter","counter":"0/debt","delta":-1,"value":0}
-{"seq":613,"by":604,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":1,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":2,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":3,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":4,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":5,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":614,"by":604,"type":"answer","seat":0,"indices":[4]}
-{"seq":615,"by":604,"type":"buy","player":0,"card":"Settlers"}
-{"seq":616,"by":615,"type":"counter","counter":"buys","delta":-1,"value":0}
-{"seq":617,"by":615,"type":"counter","counter":"coins","delta":-2,"value":0}
-{"seq":618,"by":615,"type":"counter","counter":"bought","delta":1,"value":1}
-{"seq":619,"by":615,"type":"gain","player":0,"cards":["Settlers"],"from":"pile/Settlers","to":"0/discard"}
-{"seq":620,"by":595,"type":"phase","phase":"night"}
-{"seq":621,"by":595,"type":"phase","phase":"cleanup"}
-{"seq":622,"by":621,"type":"discard","player":0,"cards":["Mountain Shrine","Copper"],"from":"0/play","to":"0/discard"}
-{"seq":623,"by":621,"type":"discard","player":0,"cards":["Estate","Estate","Estate"],"from":"0/hand","to":"0/discard"}
-{"seq":624,"by":621,"type":"draw","player":0,"cards":["Copper","Copper","Copper","Mountain Shrine","Copper"],"from":"0/deck","to":"0/hand"}
-{"seq":625,"by":595,"type":"turn-end","player":0}
-{"seq":626,"type":"turn","player":1,"number":7,"kind":"regular"}
-{"seq":627,"by":626,"type":"phase","phase":"action"}
-{"seq":628,"by":627,"type":"ask","seat":1,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":2,"group":0,"action":"end-phase","label":"End your Action phase"}]}
-{"seq":629,"by":627,"type":"answer","seat":1,"indices":[0]}
-{"seq":630,"by":627,"type":"play","player":1,"card":"Mountain Shrine","from":"1/hand","to":"1/play"}
-{"seq":631,"by":630,"type":"counter","counter":"actions","delta":-1,"value":0}
-{"seq":632,"by":630,"type":"counter","counter":"coins","delta":2,"value":2}
-{"seq":633,"by":630,"type":"ask","seat":1,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"}]}
-{"seq":634,"by":630,"type":"answer","seat":1,"indices":[]}
-{"seq":635,"by":626,"type":"phase","phase":"buy"}
-{"seq":636,"by":635,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":4,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":5,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":6,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":7,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":8,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":637,"by":635,"type":"answer","seat":1,"indices":[7]}
-{"seq":638,"by":635,"type":"buy","player":1,"card":"Settlers"}
-{"seq":639,"by":638,"type":"counter","counter":"buys","delta":-1,"value":0}
-{"seq":640,"by":638,"type":"counter","counter":"coins","delta":-2,"value":0}
-{"seq":641,"by":638,"type":"counter","counter":"bought","delta":1,"value":1}
-{"seq":642,"by":638,"type":"gain","player":1,"cards":["Settlers"],"from":"pile/Settlers","to":"1/discard"}
-{"seq":643,"by":626,"type":"phase","phase":"night"}
-{"seq":644,"by":626,"type":"phase","phase":"cleanup"}
-{"seq":645,"by":644,"type":"discard","player":1,"cards":["Mountain Shrine"],"from":"1/play","to":"1/discard"}
-{"seq":646,"by":644,"type":"discard","player":1,"cards":["Copper","Mountain Shrine","Copper","Copper"],"from":"1/hand","to":"1/discard"}
-{"seq":647,"by":644,"type":"draw","player":1,"cards":["Mountain Shrine","Copper","Estate","Copper","Estate"],"from":"1/deck","to":"1/hand"}
-{"seq":648,"by":626,"type":"turn-end","player":1}
-{"seq":649,"type":"turn","player":0,"number":8,"kind":"regular"}
-{"seq":650,"by":649,"type":"phase","phase":"action"}
-{"seq":651,"by":650,"type":"ask","seat":0,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"end-phase","label":"End your Action phase"}]}
-{"seq":652,"by":650,"type":"answer","seat":0,"indices":[0]}
-{"seq":653,"by":650,"type":"play","player":0,"card":"Mountain Shrine","from":"0/hand","to":"0/play"}
-{"seq":654,"by":653,"type":"counter","counter":"actions","delta":-1,"value":0}
-{"seq":655,"by":653,"type":"counter","counter":"coins","delta":2,"value":2}
-{"seq":656,"by":653,"type":"ask","seat":0,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"}]}
-{"seq":657,"by":653,"type":"answer","seat":0,"indices":[]}
-{"seq":658,"by":649,"type":"phase","phase":"buy"}
-{"seq":659,"by":658,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":4,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":5,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":6,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":7,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":8,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":9,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":660,"by":658,"type":"answer","seat":0,"indices":[3]}
-{"seq":661,"by":658,"type":"play","player":0,"card":"Copper","from":"0/hand","to":"0/play"}
-{"seq":662,"by":661,"type":"counter","counter":"coins","delta":1,"value":3}
-{"seq":663,"by":658,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":4,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":5,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":6,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":7,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":8,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":9,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":10,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":11,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":664,"by":658,"type":"answer","seat":0,"indices":[0]}
-{"seq":665,"by":658,"type":"play","player":0,"card":"Copper","from":"0/hand","to":"0/play"}
-{"seq":666,"by":665,"type":"counter","counter":"coins","delta":1,"value":4}
-{"seq":667,"by":658,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":3,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":4,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":5,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":6,"group":0,"action":"buy","label":"Buy Potter ($4)","card":"Potter","cost":{"coins":4}},{"index":7,"group":0,"action":"buy","label":"Buy Jack of All Trades ($4)","card":"Jack of All Trades","cost":{"coins":4}},{"index":8,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":9,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":10,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":11,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":12,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":668,"by":658,"type":"answer","seat":0,"indices":[7]}
-{"seq":669,"by":658,"type":"buy","player":0,"card":"Jack of All Trades"}
-{"seq":670,"by":669,"type":"counter","counter":"buys","delta":-1,"value":0}
-{"seq":671,"by":669,"type":"counter","counter":"coins","delta":-4,"value":0}
-{"seq":672,"by":669,"type":"counter","counter":"bought","delta":1,"value":1}
-{"seq":673,"by":669,"type":"gain","player":0,"cards":["Jack of All Trades"],"from":"pile/Jack of All Trades","to":"0/discard"}
-{"seq":674,"by":649,"type":"phase","phase":"night"}
-{"seq":675,"by":649,"type":"phase","phase":"cleanup"}
-{"seq":676,"by":675,"type":"discard","player":0,"cards":["Mountain Shrine","Copper","Copper"],"from":"0/play","to":"0/discard"}
-{"seq":677,"by":675,"type":"discard","player":0,"cards":["Copper","Copper"],"from":"0/hand","to":"0/discard"}
-{"seq":678,"by":675,"type":"shuffle","player":0,"cards":["Copper","Mountain Shrine","Mountain Shrine","Estate","Copper","Jack of All Trades","Estate","Settlers","Copper","Copper","Estate","Copper"],"from":"0/discard","to":"0/deck","at":"bottom","pos":[0,3,8,4,0,2,2,4,0,0,0,0]}
-{"seq":679,"by":675,"type":"draw","player":0,"cards":["Copper","Mountain Shrine","Mountain Shrine","Estate","Copper"],"from":"0/deck","to":"0/hand"}
-{"seq":680,"by":649,"type":"turn-end","player":0}
-{"seq":681,"type":"turn","player":1,"number":8,"kind":"regular"}
-{"seq":682,"by":681,"type":"phase","phase":"action"}
-{"seq":683,"by":682,"type":"ask","seat":1,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"end-phase","label":"End your Action phase"}]}
-{"seq":684,"by":682,"type":"answer","seat":1,"indices":[0]}
-{"seq":685,"by":682,"type":"play","player":1,"card":"Mountain Shrine","from":"1/hand","to":"1/play"}
-{"seq":686,"by":685,"type":"counter","counter":"actions","delta":-1,"value":0}
-{"seq":687,"by":685,"type":"counter","counter":"coins","delta":2,"value":2}
-{"seq":688,"by":685,"type":"ask","seat":1,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"}]}
-{"seq":689,"by":685,"type":"answer","seat":1,"indices":[]}
-{"seq":690,"by":681,"type":"phase","phase":"buy"}
-{"seq":691,"by":690,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":3,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":4,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":5,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":6,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":7,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":692,"by":690,"type":"answer","seat":1,"indices":[1]}
-{"seq":693,"by":690,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
-{"seq":694,"by":693,"type":"counter","counter":"coins","delta":1,"value":3}
-{"seq":695,"by":690,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":2,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":3,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":4,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":5,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":6,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":7,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":8,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":9,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":696,"by":690,"type":"answer","seat":1,"indices":[0]}
-{"seq":697,"by":690,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
-{"seq":698,"by":697,"type":"counter","counter":"coins","delta":1,"value":4}
-{"seq":699,"by":690,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":1,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":2,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":3,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":4,"group":0,"action":"buy","label":"Buy Potter ($4)","card":"Potter","cost":{"coins":4}},{"index":5,"group":0,"action":"buy","label":"Buy Jack of All Trades ($4)","card":"Jack of All Trades","cost":{"coins":4}},{"index":6,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":7,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":8,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":9,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":10,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
-{"seq":700,"by":690,"type":"answer","seat":1,"indices":[4]}
-{"seq":701,"by":690,"type":"buy","player":1,"card":"Potter"}
-{"seq":702,"by":701,"type":"counter","counter":"buys","delta":-1,"value":0}
-{"seq":703,"by":701,"type":"counter","counter":"coins","delta":-4,"value":0}
-{"seq":704,"by":701,"type":"counter","counter":"bought","delta":1,"value":1}
-{"seq":705,"by":701,"type":"gain","player":1,"cards":["Potter"],"from":"pile/Potter","to":"1/discard"}
-{"seq":706,"by":681,"type":"phase","phase":"night"}
-{"seq":707,"by":681,"type":"phase","phase":"cleanup"}
-{"seq":708,"by":707,"type":"discard","player":1,"cards":["Mountain Shrine","Copper","Copper"],"from":"1/play","to":"1/discard"}
-{"seq":709,"by":707,"type":"discard","player":1,"cards":["Estate","Estate"],"from":"1/hand","to":"1/discard"}
-{"seq":710,"by":707,"type":"shuffle","player":1,"cards":["Estate","Copper","Copper","Settlers","Mountain Shrine","Estate","Copper","Mountain Shrine","Potter","Mountain Shrine","Copper","Copper"],"from":"1/discard","to":"1/deck","at":"bottom","pos":[0,1,1,8,1,0,1,2,0,2,0,0]}
-{"seq":711,"by":707,"type":"draw","player":1,"cards":["Copper","Estate","Copper","Copper","Settlers"],"from":"1/deck","to":"1/hand"}
-{"seq":712,"by":681,"type":"turn-end","player":1}
-{"seq":713,"type":"game-ending","reason":"turn-limit"}
-{"seq":714,"type":"game-end","reason":"turn-limit","result":[{"seat":0,"vp":3,"turns":8,"rank":1},{"seat":1,"vp":2,"turns":8,"rank":2}]}
+{"seq":557,"by":390,"type":"chance","site":"choice","card":"Black Market","cards":["Mystic","Marauder","Experiment","Changeling","Coin of the Realm","Legionary","Black Cat","Gallery","Seer","Harbinger","Philosopher's Stone","Swap","Infirmary","Alchemist","Fool","Forager","Siren","Haunted Woods","Gear","Priest","Fisherman","Joust","University","Animal Fair","Warehouse","Island","Longship","Ferryman","Farmland","Villa","Magpie","Silk Merchant","Minion","Masquerade","Distant Lands","Raze","Acting Troupe","Grotto","Jester","Dungeon","Merchant Guild","Forge","Ronin","Tracker","Bard","Cargo Ship","Border Village","Cauldron","Envoy","Samurai","Baker","Swashbuckler","Tormentor","Crown","Sack of Loot","Miser","Sculptor","Charm","Overlord","Worker's Village"]}
+{"seq":558,"by":390,"type":"pile","pile":"aside/Black Market","card":"Black Market"}
+{"seq":559,"by":390,"type":"add","cards":["Worker's Village"],"to":"aside/Black Market"}
+{"seq":560,"by":390,"type":"derived","costs":{"Worker's Village":{"coins":4}}}
+{"seq":561,"by":390,"type":"add","cards":["Overlord"],"to":"aside/Black Market"}
+{"seq":562,"by":390,"type":"derived","costs":{"Overlord":{"coins":0,"debt":8}}}
+{"seq":563,"by":390,"type":"add","cards":["Charm"],"to":"aside/Black Market"}
+{"seq":564,"by":390,"type":"derived","costs":{"Charm":{"coins":5}}}
+{"seq":565,"by":390,"type":"add","cards":["Sculptor"],"to":"aside/Black Market"}
+{"seq":566,"by":390,"type":"derived","costs":{"Sculptor":{"coins":5}}}
+{"seq":567,"by":390,"type":"add","cards":["Miser"],"to":"aside/Black Market"}
+{"seq":568,"by":390,"type":"derived","costs":{"Miser":{"coins":4}}}
+{"seq":569,"by":390,"type":"add","cards":["Sack of Loot"],"to":"aside/Black Market"}
+{"seq":570,"by":390,"type":"derived","costs":{"Sack of Loot":{"coins":6}}}
+{"seq":571,"by":390,"type":"add","cards":["Crown"],"to":"aside/Black Market"}
+{"seq":572,"by":390,"type":"derived","costs":{"Crown":{"coins":5}}}
+{"seq":573,"by":390,"type":"add","cards":["Tormentor"],"to":"aside/Black Market"}
+{"seq":574,"by":390,"type":"derived","costs":{"Tormentor":{"coins":5}}}
+{"seq":575,"by":390,"type":"add","cards":["Swashbuckler"],"to":"aside/Black Market"}
+{"seq":576,"by":390,"type":"derived","costs":{"Swashbuckler":{"coins":5}}}
+{"seq":577,"by":390,"type":"add","cards":["Baker"],"to":"aside/Black Market"}
+{"seq":578,"by":390,"type":"derived","costs":{"Baker":{"coins":5}}}
+{"seq":579,"by":390,"type":"add","cards":["Samurai"],"to":"aside/Black Market"}
+{"seq":580,"by":390,"type":"derived","costs":{"Samurai":{"coins":6}}}
+{"seq":581,"by":390,"type":"add","cards":["Envoy"],"to":"aside/Black Market"}
+{"seq":582,"by":390,"type":"derived","costs":{"Envoy":{"coins":4}}}
+{"seq":583,"by":390,"type":"add","cards":["Cauldron"],"to":"aside/Black Market"}
+{"seq":584,"by":390,"type":"derived","costs":{"Cauldron":{"coins":5}}}
+{"seq":585,"by":390,"type":"add","cards":["Border Village"],"to":"aside/Black Market"}
+{"seq":586,"by":390,"type":"derived","costs":{"Border Village":{"coins":6}}}
+{"seq":587,"by":390,"type":"add","cards":["Cargo Ship"],"to":"aside/Black Market"}
+{"seq":588,"by":390,"type":"derived","costs":{"Cargo Ship":{"coins":3}}}
+{"seq":589,"by":390,"type":"add","cards":["Bard"],"to":"aside/Black Market"}
+{"seq":590,"by":390,"type":"derived","costs":{"Bard":{"coins":4}}}
+{"seq":591,"by":390,"type":"add","cards":["Tracker"],"to":"aside/Black Market"}
+{"seq":592,"by":390,"type":"derived","costs":{"Tracker":{"coins":2}}}
+{"seq":593,"by":390,"type":"add","cards":["Ronin"],"to":"aside/Black Market"}
+{"seq":594,"by":390,"type":"derived","costs":{"Ronin":{"coins":5}}}
+{"seq":595,"by":390,"type":"add","cards":["Forge"],"to":"aside/Black Market"}
+{"seq":596,"by":390,"type":"derived","costs":{"Forge":{"coins":7}}}
+{"seq":597,"by":390,"type":"add","cards":["Merchant Guild"],"to":"aside/Black Market"}
+{"seq":598,"by":390,"type":"derived","costs":{"Merchant Guild":{"coins":5}}}
+{"seq":599,"by":390,"type":"add","cards":["Dungeon"],"to":"aside/Black Market"}
+{"seq":600,"by":390,"type":"derived","costs":{"Dungeon":{"coins":3}}}
+{"seq":601,"by":390,"type":"add","cards":["Jester"],"to":"aside/Black Market"}
+{"seq":602,"by":390,"type":"derived","costs":{"Jester":{"coins":5}}}
+{"seq":603,"by":390,"type":"add","cards":["Grotto"],"to":"aside/Black Market"}
+{"seq":604,"by":390,"type":"derived","costs":{"Grotto":{"coins":2}}}
+{"seq":605,"by":390,"type":"add","cards":["Acting Troupe"],"to":"aside/Black Market"}
+{"seq":606,"by":390,"type":"derived","costs":{"Acting Troupe":{"coins":3}}}
+{"seq":607,"by":390,"type":"add","cards":["Raze"],"to":"aside/Black Market"}
+{"seq":608,"by":390,"type":"derived","costs":{"Raze":{"coins":2}}}
+{"seq":609,"by":390,"type":"add","cards":["Distant Lands"],"to":"aside/Black Market"}
+{"seq":610,"by":390,"type":"derived","costs":{"Distant Lands":{"coins":5}}}
+{"seq":611,"by":390,"type":"add","cards":["Masquerade"],"to":"aside/Black Market"}
+{"seq":612,"by":390,"type":"derived","costs":{"Masquerade":{"coins":3}}}
+{"seq":613,"by":390,"type":"add","cards":["Minion"],"to":"aside/Black Market"}
+{"seq":614,"by":390,"type":"derived","costs":{"Minion":{"coins":5}}}
+{"seq":615,"by":390,"type":"add","cards":["Silk Merchant"],"to":"aside/Black Market"}
+{"seq":616,"by":390,"type":"derived","costs":{"Silk Merchant":{"coins":4}}}
+{"seq":617,"by":390,"type":"add","cards":["Magpie"],"to":"aside/Black Market"}
+{"seq":618,"by":390,"type":"derived","costs":{"Magpie":{"coins":4}}}
+{"seq":619,"by":390,"type":"add","cards":["Villa"],"to":"aside/Black Market"}
+{"seq":620,"by":390,"type":"derived","costs":{"Villa":{"coins":4}}}
+{"seq":621,"by":390,"type":"add","cards":["Farmland"],"to":"aside/Black Market"}
+{"seq":622,"by":390,"type":"derived","costs":{"Farmland":{"coins":6}}}
+{"seq":623,"by":390,"type":"add","cards":["Ferryman"],"to":"aside/Black Market"}
+{"seq":624,"by":390,"type":"derived","costs":{"Ferryman":{"coins":5}}}
+{"seq":625,"by":390,"type":"add","cards":["Longship"],"to":"aside/Black Market"}
+{"seq":626,"by":390,"type":"derived","costs":{"Longship":{"coins":5}}}
+{"seq":627,"by":390,"type":"add","cards":["Island"],"to":"aside/Black Market"}
+{"seq":628,"by":390,"type":"derived","costs":{"Island":{"coins":4}}}
+{"seq":629,"by":390,"type":"add","cards":["Warehouse"],"to":"aside/Black Market"}
+{"seq":630,"by":390,"type":"derived","costs":{"Warehouse":{"coins":3}}}
+{"seq":631,"by":390,"type":"add","cards":["Animal Fair"],"to":"aside/Black Market"}
+{"seq":632,"by":390,"type":"derived","costs":{"Animal Fair":{"coins":7}}}
+{"seq":633,"by":390,"type":"add","cards":["University"],"to":"aside/Black Market"}
+{"seq":634,"by":390,"type":"derived","costs":{"University":{"coins":2,"potions":1}}}
+{"seq":635,"by":390,"type":"add","cards":["Joust"],"to":"aside/Black Market"}
+{"seq":636,"by":390,"type":"derived","costs":{"Joust":{"coins":5}}}
+{"seq":637,"by":390,"type":"add","cards":["Fisherman"],"to":"aside/Black Market"}
+{"seq":638,"by":390,"type":"derived","costs":{"Fisherman":{"coins":5}}}
+{"seq":639,"by":390,"type":"add","cards":["Priest"],"to":"aside/Black Market"}
+{"seq":640,"by":390,"type":"derived","costs":{"Priest":{"coins":4}}}
+{"seq":641,"by":390,"type":"add","cards":["Gear"],"to":"aside/Black Market"}
+{"seq":642,"by":390,"type":"derived","costs":{"Gear":{"coins":3}}}
+{"seq":643,"by":390,"type":"add","cards":["Haunted Woods"],"to":"aside/Black Market"}
+{"seq":644,"by":390,"type":"derived","costs":{"Haunted Woods":{"coins":5}}}
+{"seq":645,"by":390,"type":"add","cards":["Siren"],"to":"aside/Black Market"}
+{"seq":646,"by":390,"type":"derived","costs":{"Siren":{"coins":3}}}
+{"seq":647,"by":390,"type":"add","cards":["Forager"],"to":"aside/Black Market"}
+{"seq":648,"by":390,"type":"derived","costs":{"Forager":{"coins":3}}}
+{"seq":649,"by":390,"type":"add","cards":["Fool"],"to":"aside/Black Market"}
+{"seq":650,"by":390,"type":"derived","costs":{"Fool":{"coins":3}}}
+{"seq":651,"by":390,"type":"add","cards":["Alchemist"],"to":"aside/Black Market"}
+{"seq":652,"by":390,"type":"derived","costs":{"Alchemist":{"coins":3,"potions":1}}}
+{"seq":653,"by":390,"type":"add","cards":["Infirmary"],"to":"aside/Black Market"}
+{"seq":654,"by":390,"type":"derived","costs":{"Infirmary":{"coins":3}}}
+{"seq":655,"by":390,"type":"add","cards":["Swap"],"to":"aside/Black Market"}
+{"seq":656,"by":390,"type":"derived","costs":{"Swap":{"coins":5}}}
+{"seq":657,"by":390,"type":"add","cards":["Philosopher's Stone"],"to":"aside/Black Market"}
+{"seq":658,"by":390,"type":"derived","costs":{"Philosopher's Stone":{"coins":3,"potions":1}}}
+{"seq":659,"by":390,"type":"add","cards":["Harbinger"],"to":"aside/Black Market"}
+{"seq":660,"by":390,"type":"derived","costs":{"Harbinger":{"coins":3}}}
+{"seq":661,"by":390,"type":"add","cards":["Seer"],"to":"aside/Black Market"}
+{"seq":662,"by":390,"type":"derived","costs":{"Seer":{"coins":5}}}
+{"seq":663,"by":390,"type":"add","cards":["Gallery"],"to":"aside/Black Market"}
+{"seq":664,"by":390,"type":"derived","costs":{"Gallery":{"coins":5}}}
+{"seq":665,"by":390,"type":"add","cards":["Black Cat"],"to":"aside/Black Market"}
+{"seq":666,"by":390,"type":"derived","costs":{"Black Cat":{"coins":2}}}
+{"seq":667,"by":390,"type":"add","cards":["Legionary"],"to":"aside/Black Market"}
+{"seq":668,"by":390,"type":"derived","costs":{"Legionary":{"coins":5}}}
+{"seq":669,"by":390,"type":"add","cards":["Coin of the Realm"],"to":"aside/Black Market"}
+{"seq":670,"by":390,"type":"derived","costs":{"Coin of the Realm":{"coins":2}}}
+{"seq":671,"by":390,"type":"add","cards":["Changeling"],"to":"aside/Black Market"}
+{"seq":672,"by":390,"type":"derived","costs":{"Changeling":{"coins":3}}}
+{"seq":673,"by":390,"type":"add","cards":["Experiment"],"to":"aside/Black Market"}
+{"seq":674,"by":390,"type":"derived","costs":{"Experiment":{"coins":3}}}
+{"seq":675,"by":390,"type":"add","cards":["Marauder"],"to":"aside/Black Market"}
+{"seq":676,"by":390,"type":"derived","costs":{"Marauder":{"coins":4}}}
+{"seq":677,"by":390,"type":"add","cards":["Mystic"],"to":"aside/Black Market"}
+{"seq":678,"by":390,"type":"pile","pile":"aside/Black Market","card":"Black Market","hidden":true,"roles":[{"card":"Black Market","role":"deck"}]}
+{"seq":679,"by":390,"type":"pile","pile":"pile/Potion","card":"Potion","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Potion","count":16}]}}
+{"seq":680,"by":390,"type":"derived","costs":{"Mystic":{"coins":5}}}
+{"seq":681,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":682,"by":390,"type":"derived","costs":{"Potion":{"coins":4}}}
+{"seq":683,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":684,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":685,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":686,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":687,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":688,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":689,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":690,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":691,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":692,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":693,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":694,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":695,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":696,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":697,"by":390,"type":"add","cards":["Potion"],"to":"pile/Potion"}
+{"seq":698,"by":390,"type":"chance","site":"choice","card":"Ferryman","cards":["Storeroom"]}
+{"seq":699,"by":390,"type":"pile","pile":"pile/Storeroom","card":"Storeroom","supply":true,"recipe":{"kind":"stacked","cards":[{"card":"Storeroom","count":10}]}}
+{"seq":700,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":701,"by":390,"type":"derived","costs":{"Storeroom":{"coins":3}}}
+{"seq":702,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":703,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":704,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":705,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":706,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":707,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":708,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":709,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":710,"by":390,"type":"add","cards":["Storeroom"],"to":"pile/Storeroom"}
+{"seq":711,"by":390,"type":"pile","pile":"pile/Storeroom","card":"Storeroom","roles":[{"card":"Ferryman","role":"extra-pile"}],"recipe":{"kind":"stacked","cards":[{"card":"Storeroom","count":10}]}}
+{"seq":712,"by":390,"type":"pile","pile":"pile/Coronet","card":"Coronet","recipe":{"kind":"stacked","cards":[{"card":"Coronet","count":1}]}}
+{"seq":713,"by":390,"type":"add","cards":["Coronet"],"to":"pile/Coronet"}
+{"seq":714,"by":390,"type":"pile","pile":"pile/Courser","card":"Courser","recipe":{"kind":"stacked","cards":[{"card":"Courser","count":1}]}}
+{"seq":715,"by":390,"type":"derived","costs":{"Coronet":{"coins":0}}}
+{"seq":716,"by":390,"type":"add","cards":["Courser"],"to":"pile/Courser"}
+{"seq":717,"by":390,"type":"pile","pile":"pile/Demesne","card":"Demesne","recipe":{"kind":"stacked","cards":[{"card":"Demesne","count":1}]}}
+{"seq":718,"by":390,"type":"derived","costs":{"Courser":{"coins":0}}}
+{"seq":719,"by":390,"type":"add","cards":["Demesne"],"to":"pile/Demesne"}
+{"seq":720,"by":390,"type":"pile","pile":"pile/Housecarl","card":"Housecarl","recipe":{"kind":"stacked","cards":[{"card":"Housecarl","count":1}]}}
+{"seq":721,"by":390,"type":"derived","costs":{"Demesne":{"coins":0}}}
+{"seq":722,"by":390,"type":"add","cards":["Housecarl"],"to":"pile/Housecarl"}
+{"seq":723,"by":390,"type":"pile","pile":"pile/Huge Turnip","card":"Huge Turnip","recipe":{"kind":"stacked","cards":[{"card":"Huge Turnip","count":1}]}}
+{"seq":724,"by":390,"type":"derived","costs":{"Housecarl":{"coins":0}}}
+{"seq":725,"by":390,"type":"add","cards":["Huge Turnip"],"to":"pile/Huge Turnip"}
+{"seq":726,"by":390,"type":"pile","pile":"pile/Renown","card":"Renown","recipe":{"kind":"stacked","cards":[{"card":"Renown","count":1}]}}
+{"seq":727,"by":390,"type":"derived","costs":{"Huge Turnip":{"coins":0}}}
+{"seq":728,"by":390,"type":"add","cards":["Renown"],"to":"pile/Renown"}
+{"seq":729,"by":390,"type":"derived","costs":{"Renown":{"coins":0}}}
+{"seq":730,"by":390,"type":"chance","site":"pile","card":"Ruins","cards":["Ruined Library","Ruined Village","Ruined Village","Ruined Village","Ruined Market","Ruined Market","Ruined Library","Ruined Village","Abandoned Mine","Survivors"]}
+{"seq":731,"by":390,"type":"pile","pile":"pile/Ruins","card":"Ruins","supply":true,"recipe":{"kind":"shuffled","cards":[{"card":"Abandoned Mine","count":10},{"card":"Ruined Library","count":10},{"card":"Ruined Market","count":10},{"card":"Ruined Village","count":10},{"card":"Survivors","count":10}],"sample":10}}
+{"seq":732,"by":390,"type":"add","cards":["Survivors"],"to":"pile/Ruins"}
+{"seq":733,"by":390,"type":"derived","costs":{"Survivors":{"coins":0}}}
+{"seq":734,"by":390,"type":"add","cards":["Abandoned Mine"],"to":"pile/Ruins"}
+{"seq":735,"by":390,"type":"derived","costs":{"Abandoned Mine":{"coins":0}}}
+{"seq":736,"by":390,"type":"add","cards":["Ruined Village"],"to":"pile/Ruins"}
+{"seq":737,"by":390,"type":"derived","costs":{"Ruined Village":{"coins":0}}}
+{"seq":738,"by":390,"type":"add","cards":["Ruined Library"],"to":"pile/Ruins"}
+{"seq":739,"by":390,"type":"derived","costs":{"Ruined Library":{"coins":0}}}
+{"seq":740,"by":390,"type":"add","cards":["Ruined Market"],"to":"pile/Ruins"}
+{"seq":741,"by":390,"type":"derived","costs":{"Ruined Market":{"coins":0}}}
+{"seq":742,"by":390,"type":"add","cards":["Ruined Market"],"to":"pile/Ruins"}
+{"seq":743,"by":390,"type":"add","cards":["Ruined Village"],"to":"pile/Ruins"}
+{"seq":744,"by":390,"type":"add","cards":["Ruined Village"],"to":"pile/Ruins"}
+{"seq":745,"by":390,"type":"add","cards":["Ruined Village"],"to":"pile/Ruins"}
+{"seq":746,"by":390,"type":"add","cards":["Ruined Library"],"to":"pile/Ruins"}
+{"seq":747,"by":390,"type":"pile","pile":"pile/Spoils","card":"Spoils","recipe":{"kind":"stacked","cards":[{"card":"Spoils","count":15}]}}
+{"seq":748,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":749,"by":390,"type":"derived","costs":{"Spoils":{"coins":0}}}
+{"seq":750,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":751,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":752,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":753,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":754,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":755,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":756,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":757,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":758,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":759,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":760,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":761,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":762,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":763,"by":390,"type":"add","cards":["Spoils"],"to":"pile/Spoils"}
+{"seq":764,"by":390,"type":"chance","site":"hexes","cards":["Haunting","Famine","Bad Omens","Poverty","Greed","Fear","Locusts","Plague","Envy","Misery","War","Delusion"]}
+{"seq":765,"by":390,"type":"add","cards":["Delusion","War","Misery","Envy","Plague","Locusts","Fear","Greed","Poverty","Bad Omens","Famine","Haunting"],"to":"hexes/deck"}
+{"seq":766,"by":390,"type":"pile","pile":"pile/Imp","card":"Imp","recipe":{"kind":"stacked","cards":[{"card":"Imp","count":13}]}}
+{"seq":767,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":768,"by":390,"type":"derived","costs":{"Imp":{"coins":2}}}
+{"seq":769,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":770,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":771,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":772,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":773,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":774,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":775,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":776,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":777,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":778,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":779,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":780,"by":390,"type":"add","cards":["Imp"],"to":"pile/Imp"}
+{"seq":781,"by":390,"type":"landscape","card":"Treasure Chest"}
+{"seq":782,"by":390,"type":"chance","site":"pile","card":"Loot","cards":["Sword","Spell Scroll","Doubloons","Amphora","Amphora","Endless Chalice","Sextant","Puzzle Box","Hammer","Prize Goat","Staff","Hammer","Figurehead","Orb","Puzzle Box","Sextant","Figurehead","Prize Goat","Shield","Jewels","Spell Scroll","Staff","Doubloons","Orb","Shield","Sword","Endless Chalice","Insignia","Insignia","Jewels"]}
+{"seq":783,"by":390,"type":"pile","pile":"pile/Loot","card":"Loot","recipe":{"kind":"shuffled","cards":[{"card":"Amphora","count":2},{"card":"Doubloons","count":2},{"card":"Endless Chalice","count":2},{"card":"Figurehead","count":2},{"card":"Hammer","count":2},{"card":"Insignia","count":2},{"card":"Jewels","count":2},{"card":"Orb","count":2},{"card":"Prize Goat","count":2},{"card":"Puzzle Box","count":2},{"card":"Sextant","count":2},{"card":"Shield","count":2},{"card":"Spell Scroll","count":2},{"card":"Staff","count":2},{"card":"Sword","count":2}]}}
+{"seq":784,"by":390,"type":"add","cards":["Jewels"],"to":"pile/Loot"}
+{"seq":785,"by":390,"type":"derived","costs":{"Jewels":{"coins":7}}}
+{"seq":786,"by":390,"type":"add","cards":["Insignia"],"to":"pile/Loot"}
+{"seq":787,"by":390,"type":"derived","costs":{"Insignia":{"coins":7}}}
+{"seq":788,"by":390,"type":"add","cards":["Insignia"],"to":"pile/Loot"}
+{"seq":789,"by":390,"type":"add","cards":["Endless Chalice"],"to":"pile/Loot"}
+{"seq":790,"by":390,"type":"derived","costs":{"Endless Chalice":{"coins":7}}}
+{"seq":791,"by":390,"type":"add","cards":["Sword"],"to":"pile/Loot"}
+{"seq":792,"by":390,"type":"derived","costs":{"Sword":{"coins":7}}}
+{"seq":793,"by":390,"type":"add","cards":["Shield"],"to":"pile/Loot"}
+{"seq":794,"by":390,"type":"derived","costs":{"Shield":{"coins":7}}}
+{"seq":795,"by":390,"type":"add","cards":["Orb"],"to":"pile/Loot"}
+{"seq":796,"by":390,"type":"derived","costs":{"Orb":{"coins":7}}}
+{"seq":797,"by":390,"type":"add","cards":["Doubloons"],"to":"pile/Loot"}
+{"seq":798,"by":390,"type":"derived","costs":{"Doubloons":{"coins":7}}}
+{"seq":799,"by":390,"type":"add","cards":["Staff"],"to":"pile/Loot"}
+{"seq":800,"by":390,"type":"derived","costs":{"Staff":{"coins":7}}}
+{"seq":801,"by":390,"type":"add","cards":["Spell Scroll"],"to":"pile/Loot"}
+{"seq":802,"by":390,"type":"derived","costs":{"Spell Scroll":{"coins":7}}}
+{"seq":803,"by":390,"type":"add","cards":["Jewels"],"to":"pile/Loot"}
+{"seq":804,"by":390,"type":"add","cards":["Shield"],"to":"pile/Loot"}
+{"seq":805,"by":390,"type":"add","cards":["Prize Goat"],"to":"pile/Loot"}
+{"seq":806,"by":390,"type":"derived","costs":{"Prize Goat":{"coins":7}}}
+{"seq":807,"by":390,"type":"add","cards":["Figurehead"],"to":"pile/Loot"}
+{"seq":808,"by":390,"type":"derived","costs":{"Figurehead":{"coins":7}}}
+{"seq":809,"by":390,"type":"add","cards":["Sextant"],"to":"pile/Loot"}
+{"seq":810,"by":390,"type":"derived","costs":{"Sextant":{"coins":7}}}
+{"seq":811,"by":390,"type":"add","cards":["Puzzle Box"],"to":"pile/Loot"}
+{"seq":812,"by":390,"type":"derived","costs":{"Puzzle Box":{"coins":7}}}
+{"seq":813,"by":390,"type":"add","cards":["Orb"],"to":"pile/Loot"}
+{"seq":814,"by":390,"type":"add","cards":["Figurehead"],"to":"pile/Loot"}
+{"seq":815,"by":390,"type":"add","cards":["Hammer"],"to":"pile/Loot"}
+{"seq":816,"by":390,"type":"derived","costs":{"Hammer":{"coins":7}}}
+{"seq":817,"by":390,"type":"add","cards":["Staff"],"to":"pile/Loot"}
+{"seq":818,"by":390,"type":"add","cards":["Prize Goat"],"to":"pile/Loot"}
+{"seq":819,"by":390,"type":"add","cards":["Hammer"],"to":"pile/Loot"}
+{"seq":820,"by":390,"type":"add","cards":["Puzzle Box"],"to":"pile/Loot"}
+{"seq":821,"by":390,"type":"add","cards":["Sextant"],"to":"pile/Loot"}
+{"seq":822,"by":390,"type":"add","cards":["Endless Chalice"],"to":"pile/Loot"}
+{"seq":823,"by":390,"type":"add","cards":["Amphora"],"to":"pile/Loot"}
+{"seq":824,"by":390,"type":"derived","costs":{"Amphora":{"coins":7}}}
+{"seq":825,"by":390,"type":"add","cards":["Amphora"],"to":"pile/Loot"}
+{"seq":826,"by":390,"type":"add","cards":["Doubloons"],"to":"pile/Loot"}
+{"seq":827,"by":390,"type":"add","cards":["Spell Scroll"],"to":"pile/Loot"}
+{"seq":828,"by":390,"type":"add","cards":["Sword"],"to":"pile/Loot"}
+{"seq":829,"by":390,"type":"pile","pile":"pile/Loot","card":"Loot","hidden":true,"recipe":{"kind":"shuffled","cards":[{"card":"Amphora","count":2},{"card":"Doubloons","count":2},{"card":"Endless Chalice","count":2},{"card":"Figurehead","count":2},{"card":"Hammer","count":2},{"card":"Insignia","count":2},{"card":"Jewels","count":2},{"card":"Orb","count":2},{"card":"Prize Goat","count":2},{"card":"Puzzle Box","count":2},{"card":"Sextant","count":2},{"card":"Shield","count":2},{"card":"Spell Scroll","count":2},{"card":"Staff","count":2},{"card":"Sword","count":2}]}}
+{"seq":830,"by":390,"type":"counter","counter":"coins","delta":2,"value":2}
+{"seq":831,"by":390,"type":"counter","counter":"0/coffers","delta":1,"value":1}
+{"seq":832,"by":390,"type":"counter","counter":"1/coffers","delta":1,"value":1}
+{"seq":833,"by":390,"type":"ask","seat":1,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"}]}
+{"seq":834,"by":390,"type":"answer","seat":1,"indices":[]}
+{"seq":835,"by":386,"type":"phase","phase":"buy"}
+{"seq":836,"by":835,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":4,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":5,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":6,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":837,"by":835,"type":"answer","seat":1,"indices":[1]}
+{"seq":838,"by":835,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
+{"seq":839,"by":838,"type":"counter","counter":"coins","delta":1,"value":3}
+{"seq":840,"by":835,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":3,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":4,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":5,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":6,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":841,"by":835,"type":"answer","seat":1,"indices":[1]}
+{"seq":842,"by":835,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
+{"seq":843,"by":842,"type":"counter","counter":"coins","delta":1,"value":4}
+{"seq":844,"by":835,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":3,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":4,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":5,"group":0,"action":"pay-debt","label":"Pay off 4 Debt with $4","value":4},{"index":6,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":845,"by":835,"type":"answer","seat":1,"indices":[2]}
+{"seq":846,"by":835,"type":"counter","counter":"coins","delta":-1,"value":3}
+{"seq":847,"by":835,"type":"counter","counter":"1/debt","delta":-1,"value":3}
+{"seq":848,"by":835,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":3,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":4,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":5,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":849,"by":835,"type":"answer","seat":1,"indices":[0]}
+{"seq":850,"by":835,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
+{"seq":851,"by":850,"type":"counter","counter":"coins","delta":1,"value":4}
+{"seq":852,"by":835,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":3,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":4,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":853,"by":835,"type":"answer","seat":1,"indices":[0]}
+{"seq":854,"by":835,"type":"counter","counter":"coins","delta":1,"value":5}
+{"seq":855,"by":835,"type":"counter","counter":"1/coffers","delta":-1,"value":0}
+{"seq":856,"by":835,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":3,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":857,"by":835,"type":"answer","seat":1,"indices":[3]}
+{"seq":858,"by":386,"type":"phase","phase":"night"}
+{"seq":859,"by":858,"type":"ask","seat":1,"prompt":"Night phase: choose a move","kind":"turn","purpose":"turn","phase":"night","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 2 Debt with $2","value":2},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 3 Debt with $3","value":3},{"index":3,"group":0,"action":"end-phase","label":"End your Night phase"}]}
+{"seq":860,"by":858,"type":"answer","seat":1,"indices":[1]}
+{"seq":861,"by":858,"type":"counter","counter":"coins","delta":-2,"value":3}
+{"seq":862,"by":858,"type":"counter","counter":"1/debt","delta":-2,"value":1}
+{"seq":863,"by":858,"type":"ask","seat":1,"prompt":"Night phase: choose a move","kind":"turn","purpose":"turn","phase":"night","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"end-phase","label":"End your Night phase"}]}
+{"seq":864,"by":858,"type":"answer","seat":1,"indices":[1]}
+{"seq":865,"by":386,"type":"phase","phase":"cleanup"}
+{"seq":866,"by":865,"type":"discard","player":1,"cards":["Mountain Shrine","Copper","Copper","Copper"],"from":"1/play","to":"1/discard"}
+{"seq":867,"by":865,"type":"discard","player":1,"cards":["Estate"],"from":"1/hand","to":"1/discard"}
+{"seq":868,"by":865,"type":"derived","costs":{"Fisherman":{"coins":2}}}
+{"seq":869,"by":865,"type":"shuffle","player":1,"cards":["Copper","Copper","Mountain Shrine","Estate","Estate","Copper","Copper","Mountain Shrine","Copper"],"from":"1/discard","to":"1/deck","at":"bottom","pos":[1,1,2,0,1,0,0,1,0]}
+{"seq":870,"by":865,"type":"draw","player":1,"cards":["Copper","Mountain Shrine","Copper","Copper","Mountain Shrine"],"from":"1/deck","to":"1/hand"}
+{"seq":871,"by":386,"type":"turn-end","player":1}
+{"seq":872,"by":871,"type":"derived","costs":{"Fisherman":{"coins":5}}}
+{"seq":873,"type":"turn","player":0,"number":7,"kind":"regular"}
+{"seq":874,"by":873,"type":"derived","costs":{"Fisherman":{"coins":2}}}
+{"seq":875,"by":873,"type":"phase","phase":"action"}
+{"seq":876,"by":875,"type":"ask","seat":0,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":2,"group":0,"action":"end-phase","label":"End your Action phase"}]}
+{"seq":877,"by":875,"type":"answer","seat":0,"indices":[0]}
+{"seq":878,"by":875,"type":"play","player":0,"card":"Mountain Shrine","from":"0/hand","to":"0/play"}
+{"seq":879,"by":878,"type":"counter","counter":"actions","delta":-1,"value":0}
+{"seq":880,"by":878,"type":"counter","counter":"coins","delta":2,"value":2}
+{"seq":881,"by":878,"type":"ask","seat":0,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"}]}
+{"seq":882,"by":878,"type":"answer","seat":0,"indices":[3]}
+{"seq":883,"by":878,"type":"trash","player":0,"cards":["Estate"],"from":"0/hand","to":"trash"}
+{"seq":884,"by":873,"type":"phase","phase":"buy"}
+{"seq":885,"by":884,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":3,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":886,"by":884,"type":"answer","seat":0,"indices":[0]}
+{"seq":887,"by":884,"type":"play","player":0,"card":"Copper","from":"0/hand","to":"0/play"}
+{"seq":888,"by":887,"type":"counter","counter":"coins","delta":1,"value":3}
+{"seq":889,"by":884,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"spend-coffers","label":"Spend a Coffers (+$1)","value":1},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":2,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":890,"by":884,"type":"answer","seat":0,"indices":[0]}
+{"seq":891,"by":884,"type":"counter","counter":"coins","delta":1,"value":4}
+{"seq":892,"by":884,"type":"counter","counter":"0/coffers","delta":-1,"value":0}
+{"seq":893,"by":884,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":894,"by":884,"type":"answer","seat":0,"indices":[0]}
+{"seq":895,"by":884,"type":"counter","counter":"coins","delta":-1,"value":3}
+{"seq":896,"by":884,"type":"counter","counter":"0/debt","delta":-1,"value":0}
+{"seq":897,"by":884,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":1,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":2,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":3,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":4,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":5,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":6,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":7,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":8,"group":0,"action":"buy","label":"Buy Black Market ($3)","card":"Black Market","cost":{"coins":3}},{"index":9,"group":0,"action":"buy","label":"Buy Ruined Library ($0)","card":"Ruined Library","cost":{"coins":0}},{"index":10,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":898,"by":884,"type":"answer","seat":0,"indices":[7]}
+{"seq":899,"by":884,"type":"buy","player":0,"card":"Shop"}
+{"seq":900,"by":899,"type":"counter","counter":"buys","delta":-1,"value":0}
+{"seq":901,"by":899,"type":"counter","counter":"coins","delta":-3,"value":0}
+{"seq":902,"by":899,"type":"counter","counter":"bought","delta":1,"value":1}
+{"seq":903,"by":899,"type":"gain","player":0,"cards":["Shop"],"from":"pile/Shop","to":"0/discard"}
+{"seq":904,"by":903,"type":"derived","costs":{"Fisherman":{"coins":5}}}
+{"seq":905,"by":873,"type":"phase","phase":"night"}
+{"seq":906,"by":873,"type":"phase","phase":"cleanup"}
+{"seq":907,"by":906,"type":"discard","player":0,"cards":["Mountain Shrine","Copper"],"from":"0/play","to":"0/discard"}
+{"seq":908,"by":906,"type":"discard","player":0,"cards":["Estate","Estate"],"from":"0/hand","to":"0/discard"}
+{"seq":909,"by":906,"type":"draw","player":0,"cards":["Copper","Copper","Copper","Mountain Shrine","Copper"],"from":"0/deck","to":"0/hand"}
+{"seq":910,"by":873,"type":"turn-end","player":0}
+{"seq":911,"type":"turn","player":1,"number":7,"kind":"regular"}
+{"seq":912,"by":911,"type":"derived","costs":{"Fisherman":{"coins":2}}}
+{"seq":913,"by":911,"type":"phase","phase":"action"}
+{"seq":914,"by":913,"type":"ask","seat":1,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":2,"group":0,"action":"end-phase","label":"End your Action phase"}]}
+{"seq":915,"by":913,"type":"answer","seat":1,"indices":[0]}
+{"seq":916,"by":913,"type":"play","player":1,"card":"Mountain Shrine","from":"1/hand","to":"1/play"}
+{"seq":917,"by":916,"type":"counter","counter":"actions","delta":-1,"value":0}
+{"seq":918,"by":916,"type":"counter","counter":"coins","delta":2,"value":2}
+{"seq":919,"by":916,"type":"ask","seat":1,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Mountain Shrine","card":"Mountain Shrine","zone":"hand"}]}
+{"seq":920,"by":916,"type":"answer","seat":1,"indices":[2]}
+{"seq":921,"by":916,"type":"trash","player":1,"cards":["Copper"],"from":"1/hand","to":"trash"}
+{"seq":922,"by":913,"type":"ask","seat":1,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"end-phase","label":"End your Action phase"}]}
+{"seq":923,"by":913,"type":"answer","seat":1,"indices":[1]}
+{"seq":924,"by":911,"type":"phase","phase":"buy"}
+{"seq":925,"by":924,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":3,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":926,"by":924,"type":"answer","seat":1,"indices":[1]}
+{"seq":927,"by":924,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
+{"seq":928,"by":927,"type":"counter","counter":"coins","delta":1,"value":3}
+{"seq":929,"by":924,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":2,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":930,"by":924,"type":"answer","seat":1,"indices":[0]}
+{"seq":931,"by":924,"type":"play","player":1,"card":"Copper","from":"1/hand","to":"1/play"}
+{"seq":932,"by":931,"type":"counter","counter":"coins","delta":1,"value":4}
+{"seq":933,"by":924,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"pay-debt","label":"Pay off 1 Debt with $1","value":1},{"index":1,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":934,"by":924,"type":"answer","seat":1,"indices":[0]}
+{"seq":935,"by":924,"type":"counter","counter":"coins","delta":-1,"value":3}
+{"seq":936,"by":924,"type":"counter","counter":"1/debt","delta":-1,"value":0}
+{"seq":937,"by":924,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":1,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":2,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":3,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":4,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":5,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":6,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":7,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":8,"group":0,"action":"buy","label":"Buy Black Market ($3)","card":"Black Market","cost":{"coins":3}},{"index":9,"group":0,"action":"buy","label":"Buy Ruined Library ($0)","card":"Ruined Library","cost":{"coins":0}},{"index":10,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":938,"by":924,"type":"answer","seat":1,"indices":[8]}
+{"seq":939,"by":924,"type":"buy","player":1,"card":"Black Market"}
+{"seq":940,"by":939,"type":"counter","counter":"buys","delta":-1,"value":0}
+{"seq":941,"by":939,"type":"counter","counter":"coins","delta":-3,"value":0}
+{"seq":942,"by":939,"type":"counter","counter":"bought","delta":1,"value":1}
+{"seq":943,"by":939,"type":"gain","player":1,"cards":["Black Market"],"from":"pile/Black Market","to":"1/discard"}
+{"seq":944,"by":943,"type":"derived","costs":{"Fisherman":{"coins":5}}}
+{"seq":945,"by":911,"type":"phase","phase":"night"}
+{"seq":946,"by":911,"type":"phase","phase":"cleanup"}
+{"seq":947,"by":946,"type":"discard","player":1,"cards":["Mountain Shrine","Copper","Copper"],"from":"1/play","to":"1/discard"}
+{"seq":948,"by":946,"type":"discard","player":1,"cards":["Mountain Shrine"],"from":"1/hand","to":"1/discard"}
+{"seq":949,"by":946,"type":"draw","player":1,"cards":["Estate","Estate","Copper","Copper","Mountain Shrine"],"from":"1/deck","to":"1/hand"}
+{"seq":950,"by":911,"type":"turn-end","player":1}
+{"seq":951,"type":"turn","player":0,"number":8,"kind":"regular"}
+{"seq":952,"by":951,"type":"phase","phase":"action"}
+{"seq":953,"by":952,"type":"ask","seat":0,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"end-phase","label":"End your Action phase"}]}
+{"seq":954,"by":952,"type":"answer","seat":0,"indices":[0]}
+{"seq":955,"by":952,"type":"play","player":0,"card":"Mountain Shrine","from":"0/hand","to":"0/play"}
+{"seq":956,"by":955,"type":"counter","counter":"actions","delta":-1,"value":0}
+{"seq":957,"by":955,"type":"counter","counter":"coins","delta":2,"value":2}
+{"seq":958,"by":955,"type":"ask","seat":0,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"}]}
+{"seq":959,"by":955,"type":"answer","seat":0,"indices":[2]}
+{"seq":960,"by":955,"type":"trash","player":0,"cards":["Copper"],"from":"0/hand","to":"trash"}
+{"seq":961,"by":951,"type":"phase","phase":"buy"}
+{"seq":962,"by":961,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":4,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":5,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":6,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":7,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":8,"group":0,"action":"buy","label":"Buy Ruined Library ($0)","card":"Ruined Library","cost":{"coins":0}},{"index":9,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":963,"by":961,"type":"answer","seat":0,"indices":[1]}
+{"seq":964,"by":961,"type":"play","player":0,"card":"Copper","from":"0/hand","to":"0/play"}
+{"seq":965,"by":964,"type":"counter","counter":"coins","delta":1,"value":3}
+{"seq":966,"by":961,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":3,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":4,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":5,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":6,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":7,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":8,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":9,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":10,"group":0,"action":"buy","label":"Buy Black Market ($3)","card":"Black Market","cost":{"coins":3}},{"index":11,"group":0,"action":"buy","label":"Buy Ruined Library ($0)","card":"Ruined Library","cost":{"coins":0}},{"index":12,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":967,"by":961,"type":"answer","seat":0,"indices":[1]}
+{"seq":968,"by":961,"type":"play","player":0,"card":"Copper","from":"0/hand","to":"0/play"}
+{"seq":969,"by":968,"type":"counter","counter":"coins","delta":1,"value":4}
+{"seq":970,"by":961,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":2,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":3,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":4,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":5,"group":0,"action":"buy","label":"Buy Jack of All Trades ($4)","card":"Jack of All Trades","cost":{"coins":4}},{"index":6,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":7,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":8,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":9,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":10,"group":0,"action":"buy","label":"Buy Black Market ($3)","card":"Black Market","cost":{"coins":3}},{"index":11,"group":0,"action":"buy","label":"Buy Potion ($4)","card":"Potion","cost":{"coins":4}},{"index":12,"group":0,"action":"buy","label":"Buy Ruined Library ($0)","card":"Ruined Library","cost":{"coins":0}},{"index":13,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":971,"by":961,"type":"answer","seat":0,"indices":[0]}
+{"seq":972,"by":961,"type":"play","player":0,"card":"Copper","from":"0/hand","to":"0/play"}
+{"seq":973,"by":972,"type":"counter","counter":"coins","delta":1,"value":5}
+{"seq":974,"by":961,"type":"ask","seat":0,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":1,"group":0,"action":"buy","label":"Buy Silver ($3)","card":"Silver","cost":{"coins":3}},{"index":2,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":3,"group":0,"action":"buy","label":"Buy Duchy ($5)","card":"Duchy","cost":{"coins":5}},{"index":4,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":5,"group":0,"action":"buy","label":"Buy Stash ($5)","card":"Stash","cost":{"coins":5}},{"index":6,"group":0,"action":"buy","label":"Buy Jack of All Trades ($4)","card":"Jack of All Trades","cost":{"coins":4}},{"index":7,"group":0,"action":"buy","label":"Buy Urchin ($3)","card":"Urchin","cost":{"coins":3}},{"index":8,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":9,"group":0,"action":"buy","label":"Buy Archive ($5)","card":"Archive","cost":{"coins":5}},{"index":10,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":11,"group":0,"action":"buy","label":"Buy Pilgrim ($5)","card":"Pilgrim","cost":{"coins":5}},{"index":12,"group":0,"action":"buy","label":"Buy Shop ($3)","card":"Shop","cost":{"coins":3}},{"index":13,"group":0,"action":"buy","label":"Buy Black Market ($3)","card":"Black Market","cost":{"coins":3}},{"index":14,"group":0,"action":"buy","label":"Buy Potion ($4)","card":"Potion","cost":{"coins":4}},{"index":15,"group":0,"action":"buy","label":"Buy Ruined Library ($0)","card":"Ruined Library","cost":{"coins":0}},{"index":16,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":975,"by":961,"type":"answer","seat":0,"indices":[11]}
+{"seq":976,"by":961,"type":"buy","player":0,"card":"Pilgrim"}
+{"seq":977,"by":976,"type":"counter","counter":"buys","delta":-1,"value":0}
+{"seq":978,"by":976,"type":"counter","counter":"coins","delta":-5,"value":0}
+{"seq":979,"by":976,"type":"counter","counter":"bought","delta":1,"value":1}
+{"seq":980,"by":976,"type":"gain","player":0,"cards":["Pilgrim"],"from":"pile/Pilgrim","to":"0/discard"}
+{"seq":981,"by":951,"type":"phase","phase":"night"}
+{"seq":982,"by":951,"type":"phase","phase":"cleanup"}
+{"seq":983,"by":982,"type":"discard","player":0,"cards":["Mountain Shrine","Copper","Copper","Copper"],"from":"0/play","to":"0/discard"}
+{"seq":984,"by":982,"type":"derived","costs":{"Fisherman":{"coins":2}}}
+{"seq":985,"by":982,"type":"shuffle","player":0,"cards":["Mountain Shrine","Estate","Copper","Mountain Shrine","Copper","Shop","Copper","Estate","Copper","Pilgrim"],"from":"0/discard","to":"0/deck","at":"bottom","pos":[3,4,0,5,0,4,0,1,1,0]}
+{"seq":986,"by":982,"type":"draw","player":0,"cards":["Mountain Shrine","Estate","Copper","Mountain Shrine","Copper"],"from":"0/deck","to":"0/hand"}
+{"seq":987,"by":951,"type":"turn-end","player":0}
+{"seq":988,"by":987,"type":"derived","costs":{"Fisherman":{"coins":5}}}
+{"seq":989,"type":"turn","player":1,"number":8,"kind":"regular"}
+{"seq":990,"by":989,"type":"phase","phase":"action"}
+{"seq":991,"by":990,"type":"ask","seat":1,"prompt":"Action phase: choose a move","kind":"turn","purpose":"turn","phase":"action","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Mountain Shrine","card":"Mountain Shrine","zone":"hand"},{"index":1,"group":0,"action":"end-phase","label":"End your Action phase"}]}
+{"seq":992,"by":990,"type":"answer","seat":1,"indices":[0]}
+{"seq":993,"by":990,"type":"play","player":1,"card":"Mountain Shrine","from":"1/hand","to":"1/play"}
+{"seq":994,"by":993,"type":"counter","counter":"actions","delta":-1,"value":0}
+{"seq":995,"by":993,"type":"counter","counter":"coins","delta":2,"value":2}
+{"seq":996,"by":993,"type":"ask","seat":1,"prompt":"Mountain Shrine: choose up to 1 card to trash","kind":"cards","purpose":"trash","source":"Mountain Shrine","min":0,"max":1,"options":[{"index":0,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":1,"group":0,"action":"select","label":"Estate","card":"Estate","zone":"hand"},{"index":2,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"},{"index":3,"group":0,"action":"select","label":"Copper","card":"Copper","zone":"hand"}]}
+{"seq":997,"by":993,"type":"answer","seat":1,"indices":[1]}
+{"seq":998,"by":993,"type":"trash","player":1,"cards":["Estate"],"from":"1/hand","to":"trash"}
+{"seq":999,"by":989,"type":"phase","phase":"buy"}
+{"seq":1000,"by":999,"type":"ask","seat":1,"prompt":"Buy phase: choose a move","kind":"turn","purpose":"turn","phase":"buy","min":1,"max":1,"options":[{"index":0,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":1,"group":0,"action":"play","label":"Play Copper","card":"Copper","zone":"hand"},{"index":2,"group":0,"action":"buy","label":"Buy Copper ($0)","card":"Copper","cost":{"coins":0}},{"index":3,"group":0,"action":"buy","label":"Buy Estate ($2)","card":"Estate","cost":{"coins":2}},{"index":4,"group":0,"action":"buy","label":"Buy Curse ($0)","card":"Curse","cost":{"coins":0}},{"index":5,"group":0,"action":"buy","label":"Buy Druid ($2)","card":"Druid","cost":{"coins":2}},{"index":6,"group":0,"action":"buy","label":"Buy Settlers ($2)","card":"Settlers","cost":{"coins":2}},{"index":7,"group":0,"action":"buy","label":"Buy Ruined Library ($0)","card":"Ruined Library","cost":{"coins":0}},{"index":8,"group":0,"action":"end-phase","label":"End your Buy phase"}]}
+{"seq":1001,"by":999,"type":"answer","seat":1,"indices":[7]}
+{"seq":1002,"by":999,"type":"buy","player":1,"card":"Ruined Library"}
+{"seq":1003,"by":1002,"type":"counter","counter":"buys","delta":-1,"value":0}
+{"seq":1004,"by":1002,"type":"counter","counter":"bought","delta":1,"value":1}
+{"seq":1005,"by":1002,"type":"gain","player":1,"cards":["Ruined Library"],"from":"pile/Ruins","to":"1/discard"}
+{"seq":1006,"by":989,"type":"phase","phase":"night"}
+{"seq":1007,"by":989,"type":"phase","phase":"cleanup"}
+{"seq":1008,"by":1007,"type":"discard","player":1,"cards":["Mountain Shrine"],"from":"1/play","to":"1/discard"}
+{"seq":1009,"by":1007,"type":"discard","player":1,"cards":["Estate","Copper","Copper"],"from":"1/hand","to":"1/discard"}
+{"seq":1010,"by":1007,"type":"derived","costs":{"Fisherman":{"coins":2}}}
+{"seq":1011,"by":1007,"type":"shuffle","player":1,"cards":["Estate","Copper","Mountain Shrine","Copper","Ruined Library","Mountain Shrine","Copper","Black Market","Copper","Mountain Shrine"],"from":"1/discard","to":"1/deck","at":"bottom","pos":[2,0,1,0,0,0,0,2,0,0]}
+{"seq":1012,"by":1007,"type":"draw","player":1,"cards":["Copper","Estate","Copper","Mountain Shrine","Copper"],"from":"1/deck","to":"1/hand"}
+{"seq":1013,"by":989,"type":"turn-end","player":1}
+{"seq":1014,"by":1013,"type":"derived","costs":{"Fisherman":{"coins":5}}}
+{"seq":1015,"type":"game-ending","reason":"turn-limit"}
+{"seq":1016,"type":"game-end","reason":"turn-limit","result":[{"seat":0,"vp":2,"turns":8,"rank":1},{"seat":1,"vp":1,"turns":8,"rank":2}]}
