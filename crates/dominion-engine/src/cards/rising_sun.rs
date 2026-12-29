@@ -385,12 +385,11 @@ impl SetRules for Rules {
                 }
             }
             Occasion::StartCleanup { player } => {
-                if active(Card::BidingTime) && !g.hand(player).is_empty() {
-                    out.push(Trigger::new(
-                        player,
-                        Card::BidingTime,
-                        BIDING_TIME_SET_ASIDE,
-                    ));
+                if active(Card::BidingTime) {
+                    out.push(
+                        Trigger::new(player, Card::BidingTime, BIDING_TIME_SET_ASIDE)
+                            .idle_if(g.hand(player).is_empty()),
+                    );
                 }
                 if g.turn.gained_in_buy_phase.is_empty() && player == turn {
                     for l in this_turn(g, Card::RiverShrine, player) {

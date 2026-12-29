@@ -333,7 +333,7 @@ fn gladiator_trashes_from_ferrymans_pile() {
 }
 
 /// A 2-player game in which `by` set aside or added `pile` in setup.
-fn with_setup_choice(kingdom: &[Card], by: Card, pile: Card) -> Game {
+pub(super) fn with_setup_choice(kingdom: &[Card], by: Card, pile: Card) -> Game {
     let mut config = GameConfig {
         colonies: Some(false),
         shelters: Some(false),

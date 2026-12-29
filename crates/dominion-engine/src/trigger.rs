@@ -156,6 +156,9 @@ pub struct Trigger {
     /// part of what the trigger is.
     #[serde(default)]
     pub plays: bool,
+    /// Resolving it now does nothing. Like `plays`, not part of its identity.
+    #[serde(default)]
+    pub idle: bool,
 }
 
 impl PartialEq for Trigger {
@@ -176,6 +179,7 @@ impl PartialEq for Trigger {
             reaction,
             game_wide,
             plays: _,
+            idle: _,
         } = self;
         (owner, card, ability, source, lasting, optional, first)
             == (
@@ -220,6 +224,7 @@ impl Trigger {
             reaction: false,
             game_wide: false,
             plays: false,
+            idle: false,
         }
     }
 
@@ -255,6 +260,11 @@ impl Trigger {
 
     pub(crate) fn first(mut self) -> Trigger {
         self.first = true;
+        self
+    }
+
+    pub(crate) fn idle_if(mut self, idle: bool) -> Trigger {
+        self.idle = idle;
         self
     }
 
@@ -363,8 +373,13 @@ impl Window {
                     return self.run(g, t);
                 }
                 _ => {
-                    let declined = self.offered.iter().filter(|(_, t)| t.optional);
-                    self.declined.extend(declined.cloned());
+                    for t in self.offered.drain(..) {
+                        if t.1.idle {
+                            self.done.push(t);
+                        } else {
+                            self.declined.push(t);
+                        }
+                    }
                 }
             }
         }
@@ -394,11 +409,15 @@ impl Window {
             .expect("every trigger has an owner");
         let mine: Vec<(usize, Trigger)> =
             all.into_iter().filter(|(_, t)| t.owner == owner).collect();
+        if mine.iter().all(|(_, t)| t.idle) {
+            self.done.extend(mine);
+            return Flow::Continue;
+        }
         // A mandatory one that only makes its player unaffected (Lighthouse) needs no
         // order either: the others that would do the same drop out.
         if let Some(t) = mine
             .iter()
-            .find(|(_, t)| (t.quiet || t.protects) && !t.optional)
+            .find(|(_, t)| (t.quiet || t.protects) && !t.optional && !t.idle)
         {
             return self.run(g, t.clone());
         }
@@ -432,11 +451,11 @@ impl Window {
             })
             .collect();
         let plays = (asked.iter().zip(&options))
-            .filter(|((_, t), _)| t.plays)
+            .filter(|((_, t), _)| t.plays && !t.idle)
             .map(|(_, &o)| o)
             .collect();
-        let all_optional = mine.iter().all(|(_, t)| t.optional);
-        if all_optional {
+        let can_decline = mine.iter().all(|(_, t)| t.optional || t.idle);
+        if can_decline {
             options.push(Opt::No);
             labels.push(
                 if asked.len() == 1 {
@@ -447,9 +466,9 @@ impl Window {
                 .to_string(),
             );
         }
-        let ask = if all_optional && asked.len() == 1 {
+        let ask = if can_decline && asked.len() == 1 {
             "you may use this ability"
-        } else if all_optional {
+        } else if can_decline {
             "choose an ability to use next, or decline all"
         } else if (asked.iter()).any(|(_, t)| lasting_owner(g, t).is_some_and(|o| o != owner)) {
             "choose which ability resolves next (the others stay pending)"
@@ -513,6 +532,10 @@ impl Window {
     }
 
     fn run(&mut self, g: &mut Game, (i, t): (usize, Trigger)) -> Flow {
+        if t.idle {
+            self.done.push((i, t));
+            return Flow::Continue;
+        }
         // "If another player uses a Reaction, any previous players in turn order get
         // another chance to react": only to react, and only until everyone has declined.
         if t.reaction {
@@ -575,7 +598,8 @@ fn same_effect(g: &Game, a: &Trigger, b: &Trigger) -> bool {
                 (l.card, l.owner, rest, cards, l.data.pick.as_ref().map(look))
             })
     };
-    (a.card, a.ability, a.data, a.optional) == (b.card, b.ability, b.data, b.optional)
+    a.idle == b.idle
+        && (a.card, a.ability, a.data, a.optional) == (b.card, b.ability, b.data, b.optional)
         && a.source.as_ref().map(look) == b.source.as_ref().map(look)
         && lasting(a) == lasting(b)
 }
@@ -600,10 +624,14 @@ fn alike(g: &Game, a: &Occasion, b: &Occasion) -> bool {
 /// card is if not in play, its lasting effect's other cards, and its count (a Garrison's
 /// tokens).
 fn label(g: &Game, t: &Trigger, detail: bool) -> String {
-    match lasting_owner(g, t).filter(|&o| o != t.owner) {
+    let mut name = match lasting_owner(g, t).filter(|&o| o != t.owner) {
         Some(o) => format!("{o}'s {}", core_label(g, t, detail)),
         None => core_label(g, t, detail),
+    };
+    if t.idle {
+        name.push_str(" (does nothing now)");
     }
+    name
 }
 
 /// Who made the lasting effect `t` comes from, if any.

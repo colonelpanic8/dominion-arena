@@ -18,7 +18,7 @@ use super::{
 use crate::decision::{Opt, Purpose};
 use crate::event::{Dest, Event};
 use crate::frame::{Flow, Frame, Input, Value};
-use crate::game::{ExtraLimit, GainState, Lasting, Phase, Pos, Scratch, Until, Zone};
+use crate::game::{ExtraLimit, GainState, Lasting, Mat, Phase, Pos, Scratch, Until, Zone};
 use crate::setup::{self, Setup, add_shuffled_pile};
 use crate::trigger::{Occasion, Trigger};
 use crate::{Card, CardId, Cost, Game, Kind, Note, PileId, PlayerId, Set, Trace, Types};
@@ -413,8 +413,15 @@ impl SetRules for Rules {
                 }
             }
             Occasion::StartTurn { player } => {
-                if setup::in_game(g, |c| c == Card::Shaman) && !shaman_cards(g).is_empty() {
-                    out.push(Trigger::new(player, Card::Shaman, SHAMAN_GAIN).game_wide());
+                if setup::in_game(g, |c| c == Card::Shaman) {
+                    let idle = shaman_cards(g).is_empty();
+                    if !idle || start_may_trash(g, player) {
+                        out.push(
+                            Trigger::new(player, Card::Shaman, SHAMAN_GAIN)
+                                .game_wide()
+                                .idle_if(idle),
+                        );
+                    }
                 }
                 if !traited_in_hand(g, player, Card::Shy).is_empty() {
                     out.push(
@@ -876,8 +883,11 @@ fn gain_triggers(g: &Game, gainer: PlayerId, card: CardId, out: &mut Vec<Trigger
                     .plays_one_of(g, &g.playable(gainer, Types::ACTION)),
             );
         }
-        Card::WealthyVillage if treasure_names_in_play(g, gainer) >= 3 => {
-            out.push(on(Trigger::new(gainer, kind, GAINED)));
+        Card::WealthyVillage => {
+            out.push(
+                on(Trigger::new(gainer, kind, GAINED))
+                    .idle_if(treasure_names_in_play(g, gainer) < 3),
+            );
         }
         _ => {}
     }
@@ -1021,16 +1031,12 @@ fn after_play_triggers(g: &Game, player: PlayerId, card: CardId, out: &mut Vec<T
             {
                 out.push(via(WAITED));
             }
-            Card::Frigate
-                if l.owner != player
-                    && action
-                    && in_mask(l.data.n, player)
-                    && g.hand(player).len() > 4 =>
-            {
+            Card::Frigate if l.owner != player && action && in_mask(l.data.n, player) => {
                 out.push(
                     Trigger::new(player, Card::Frigate, THIS_TURN)
                         .via_lasting(l.id)
-                        .doing("discard down to 4 cards in hand"),
+                        .doing("discard down to 4 cards in hand")
+                        .idle_if(g.hand(player).len() <= 4),
                 );
             }
             _ => {}
@@ -1547,7 +1553,9 @@ fn gained(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
             _ => Flow::done(),
         },
         Card::Doubloons => once(f, |g, _| gain_basic(g, player, Card::Gold), g),
-        Card::WealthyVillage => once(f, |g, _| gain_loot(g, player, Dest::Discard), g),
+        Card::WealthyVillage if treasure_names_in_play(g, player) >= 3 => {
+            once(f, |g, _| gain_loot(g, player, Dest::Discard), g)
+        }
         Card::Cursed => match f.pc {
             0 => {
                 f.pc = 1;
@@ -1843,6 +1851,24 @@ fn fated(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
             Flow::done()
         }
     }
+}
+
+/// Whether an ability `p` may have at the start of their turn could put a card in the
+/// trash, by the text of the cards it can come from.
+fn start_may_trash(g: &Game, p: PlayerId) -> bool {
+    let pl = g.player(p);
+    let effects = g.lasting().iter().filter(|l| l.owner == p).flat_map(|l| {
+        let held = l.data.cards.iter().chain(&l.data.pick);
+        std::iter::once(l.card).chain(held.map(|&c| g.card(c)))
+    });
+    let tavern = pl.mat(Mat::Tavern);
+    effects
+        .chain(pl.projects.iter().chain(&pl.states).copied())
+        .chain(tavern.iter().map(|&c| g.card(c)))
+        .any(|c| {
+            let text = c.text().to_lowercase();
+            ["trash", "play", "boon"].iter().any(|w| text.contains(w))
+        })
 }
 
 /// The cards in the trash Shaman's ability can gain.

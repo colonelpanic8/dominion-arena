@@ -3806,3 +3806,119 @@ fn duration_play_stamps_do_not_create_an_order_between_identical_effects() {
         }
     }
 }
+
+fn buy_wealthy_village_with_charm() -> Game {
+    let mut g = setup(&[Card::WealthyVillage, Card::BuriedTreasure, Card::Charm]);
+    hand(&mut g, P0, &[Card::Platinum, Card::Charm]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Platinum);
+    play(&mut g, Card::Charm);
+    mode(&mut g, 1);
+    g.turn.buys = 2;
+    buy(&mut g, Card::WealthyVillage);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        ["Charm", "Wealthy Village (does nothing now)"]
+    );
+    g
+}
+
+#[test]
+fn wealthy_village_resolved_before_charms_buried_treasure_gains_no_loot() {
+    let mut g = buy_wealthy_village_with_charm();
+    let i = trigger_index(&g, Card::WealthyVillage);
+    respond(&mut g, Response::option(Opt::Trigger(i)));
+    choose_pile(&mut g, Card::BuriedTreasure);
+    assert!(in_play_kinds(&g, P0).contains(&Card::BuriedTreasure));
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert_eq!(loot_gained(&g, P0), 0);
+}
+
+#[test]
+fn wealthy_village_resolved_after_charms_buried_treasure_gains_a_loot() {
+    let mut g = buy_wealthy_village_with_charm();
+    let i = trigger_index(&g, Card::Charm);
+    respond(&mut g, Response::option(Opt::Trigger(i)));
+    choose_pile(&mut g, Card::BuriedTreasure);
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert_eq!(loot_gained(&g, P0), 1);
+}
+
+#[test]
+fn an_idle_ability_alone_is_settled_without_a_question_or_a_log_line() {
+    let mut g = setup(&[Card::WealthyVillage]);
+    hand(&mut g, P0, &[Card::Platinum]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Platinum);
+    money(&mut g, 0, 2);
+    buy(&mut g, Card::WealthyVillage);
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert!(!g.log().iter().any(|e| matches!(
+        e,
+        Event::Resolved {
+            card: Card::WealthyVillage,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn declining_the_optional_abilities_settles_the_idle_ones() {
+    let mut g = setup(&[Card::WealthyVillage, Card::RoyalSeal]);
+    hand(&mut g, P0, &[Card::Platinum, Card::RoyalSeal]);
+    g.start();
+    to_buy(&mut g);
+    play(&mut g, Card::Platinum);
+    play(&mut g, Card::RoyalSeal);
+    money(&mut g, 0, 2);
+    buy(&mut g, Card::WealthyVillage);
+    assert_eq!(trigger_cards(&g), [Card::RoyalSeal, Card::WealthyVillage]);
+    no(&mut g);
+    assert_eq!(phase(&g), Some(Phase::Buy));
+    assert_eq!(discard_kinds(&g, P0), [Card::WealthyVillage]);
+}
+
+#[test]
+fn frigate_can_be_resolved_before_citadels_replay() {
+    let mut g = setup_l(&[Card::Frigate, Card::Smithy], &[Card::Citadel]);
+    g.players[1].projects.push(Card::Citadel);
+    hand(&mut g, P0, &[Card::Frigate]);
+    hand(&mut g, P1, &[Card::Smithy, Card::Copper]);
+    deck(&mut g, P1, &[Card::Estate; 10]);
+    g.start();
+    play(&mut g, Card::Frigate);
+    next_turn(&mut g);
+    play(&mut g, Card::Smithy);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        [
+            "Citadel (Smithy)",
+            "P1's Frigate: discard down to 4 cards in hand (does nothing now)"
+        ]
+    );
+    let i = trigger_index(&g, Card::Frigate);
+    respond(&mut g, Response::option(Opt::Trigger(i)));
+    // The replay's own.
+    choose_kinds(&mut g, &[Card::Estate; 3]);
+    assert_eq!(g.hand(P1).len(), 4);
+    assert!(matches!(
+        g.pending().unwrap().kind,
+        DecisionKind::Turn { .. }
+    ));
+}
+
+#[test]
+fn shaman_can_be_resolved_before_cathedral_fills_the_trash() {
+    for (first, curses) in [(Card::Shaman, 0), (Card::Cathedral, 1)] {
+        let mut g = setup_l(&[Card::Shaman], &[Card::Cathedral]);
+        g.players[0].projects.push(Card::Cathedral);
+        hand(&mut g, P0, &[Card::Curse]);
+        g.trash.clear();
+        g.start();
+        let i = trigger_index(&g, first);
+        respond(&mut g, Response::option(Opt::Trigger(i)));
+        assert_eq!(g.count_owned(P0, Card::Curse), curses, "{first} first");
+    }
+}

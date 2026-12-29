@@ -3150,3 +3150,51 @@ fn family_of_inventors_logs_the_pile_receiving_a_token() {
     let (a, b) = (world(Card::Smithy), world(Card::Silver));
     assert_ne!(a.log(), b.log());
 }
+
+#[test]
+fn league_of_shopkeepers_counts_the_favors_held_when_it_resolves() {
+    // Citadel's replay gives the fifth Favor, and is a play of its own.
+    for (first, coins) in [(Card::LeagueOfShopkeepers, 1), (Card::Citadel, 2)] {
+        let mut g = setup_with(GameConfig {
+            colonies: Some(false),
+            shelters: Some(false),
+            landscapes: vec![Card::LeagueOfShopkeepers, Card::Citadel],
+            ..GameConfig::new(2, vec![Card::Underling], 7)
+        });
+        g.players[0].projects.push(Card::Citadel);
+        set_favors(&mut g, P0, 3);
+        hand(&mut g, P0, &[Card::Underling]);
+        deck(&mut g, P0, &[Card::Copper; 5]);
+        g.start();
+        play(&mut g, Card::Underling);
+        super::intrigue::trigger(&mut g, first);
+        assert_eq!(favors(&g, P0), 5);
+        assert_eq!(g.turn().coins, coins, "{first} first");
+    }
+}
+
+#[test]
+fn league_of_bankers_with_few_favors_is_idle() {
+    let mut g = setup_with(GameConfig {
+        colonies: Some(false),
+        shelters: Some(false),
+        landscapes: vec![Card::LeagueOfBankers, Card::Arena],
+        ..GameConfig::new(2, vec![Card::Underling], 7)
+    });
+    set_favors(&mut g, P0, 3);
+    hand(&mut g, P0, &[Card::Underling]);
+    g.start();
+    end_phase(&mut g);
+    assert_eq!(
+        super::intrigue::trigger_labels(&g),
+        [
+            "Arena: discard an Action card to take 2 VP from Arena (optional)",
+            "League of Bankers (does nothing now)",
+            "Decline all"
+        ]
+    );
+    super::intrigue::trigger(&mut g, Card::LeagueOfBankers);
+    set_favors(&mut g, P0, 4);
+    super::intrigue::trigger(&mut g, Card::Arena);
+    assert_eq!(g.turn().coins, 0);
+}
