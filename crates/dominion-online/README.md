@@ -5,12 +5,12 @@ browser. It has no dependency on `dominion-engine`. The official server decides
 all game outcomes; Arena's local card data is used only for glossary text.
 `dominion serve` and existing hosted-game APIs are unchanged.
 
-The live adapter uses **client 2.6.0**, guarded by the SHA-256 of
+The live adapter uses **client 2.6.1**, guarded by the SHA-256 of
 its public body bundle. `dominion online sync` downloads that bundle into the
 cache and validates it; it is parsed as data, never executed or bundled in Git.
 Another version or changed bytes at the same URL require a protocol update.
-Replays of 2.3.7, 2.3.8, 2.4.0, 2.5.0 and 2.5.1 recordings still use their verified
-catalogs. Clients 2.5.0 to 2.5.7 had the previewed Arcana cards and message formats of
+Replays of 2.3.7, 2.3.8, 2.4.0, 2.5.0, 2.5.1 and 2.6.0 recordings still use their
+verified catalogs. Clients 2.5.0 to 2.5.7 had the previewed Arcana cards and message formats of
 their own; 2.6.0 went back to those of 2.4.0.
 
 ## Setup
