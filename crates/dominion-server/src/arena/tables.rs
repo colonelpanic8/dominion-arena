@@ -8,7 +8,7 @@ use crate::hub::{self, ClockState, Meta, lock, seat_name};
 use dominion_engine::KINGDOM_PILES;
 use dominion_protocol::api::{DealRequest, SeatToken};
 use dominion_protocol::lobby::{
-    ChatKind, MyTable, NewTable, SeatEdit, SeatKind, Source, TableInfo, TableSeat, TableSpec,
+    ChatKind, MyTable, NewTable, Pool, SeatEdit, SeatKind, Source, TableInfo, TableSeat, TableSpec,
     UserKind,
 };
 use rand::seq::SliceRandom;
@@ -43,6 +43,8 @@ pub(super) struct Table {
     /// The host's account id.
     host: String,
     spec: TableSpec,
+    /// The current host set these rules in an admin session.
+    admin_rules: bool,
     seats: Vec<Seat>,
     /// Accounts at the table without a seat, who watch its game.
     spectators: Vec<String>,
@@ -87,6 +89,16 @@ impl Table {
             Seat::Agent { user, .. } => Some(user.as_str()),
             _ => None,
         })
+    }
+
+    pub(super) fn pool_changed(&mut self, id: Pool) {
+        if self.spec.rated
+            && self.spec.pool.is_none_or(|p| p == id)
+            && self.game.is_none()
+            && !self.starting
+        {
+            self.unready();
+        }
     }
 
     fn unready(&mut self) {
@@ -319,6 +331,7 @@ impl State {
             Some(next) => {
                 if table.host == user {
                     table.host = next;
+                    table.admin_rules = false;
                     table.tokens.clear();
                 }
                 if let Some(name) = name {
@@ -390,6 +403,7 @@ struct Start {
     /// Never dealt at random: what the agents can't play, and the players' Banned lists
     /// and what their Allowed lists leave out, when the table respects them.
     banned: BTreeSet<String>,
+    pool: Option<Pool>,
     rated: bool,
 }
 
@@ -407,9 +421,21 @@ impl Arena {
         Ok(())
     }
 
+    fn table_pool(
+        &self,
+        pools: &super::pool::Pools,
+        table: &Table,
+        banned: &BTreeSet<String>,
+    ) -> std::result::Result<Pool, Vec<String>> {
+        if !table.admin_rules && self.settings.table_seed.is_some() {
+            return Err(vec![]);
+        }
+        pools.of_table(&table.spec, banned, table.admin_rules)
+    }
+
     pub(super) fn info_of(&self, state: &State, table: &Table) -> TableInfo {
         let banned = self.banned_at(table, &self.users_at(table));
-        let (pool, missing) = match super::pool::of_table(&table.spec, &banned) {
+        let (pool, missing) = match self.table_pool(&state.pools, table, &banned) {
             Ok(pool) => (Some(pool), vec![]),
             Err(missing) => (None, missing),
         };
@@ -464,7 +490,10 @@ impl Arena {
             });
         }
         check_seats(&seats)?;
-        check_spec(&new.spec, seats.len())?;
+        let admin_rules = !ident.agent && self.is_admin(&host);
+        let mut spec = new.spec.clone();
+        state.pools.prepare_table(&mut spec, admin_rules)?;
+        check_spec(&spec, seats.len())?;
         if state.tables.len() >= MAX_TABLES {
             return conflict("the lobby is full of tables; join one");
         }
@@ -473,7 +502,8 @@ impl Arena {
         let table = Table {
             id: id.clone(),
             host: ident.user.clone(),
-            spec: new.spec.clone(),
+            spec,
+            admin_rules,
             seats,
             spectators: match new.watch {
                 true => vec![ident.user.clone()],
@@ -521,14 +551,18 @@ impl Arena {
     ) -> Result<TableInfo> {
         limited(&self.limits.lobby, ident.user.clone(), "changes to tables")?;
         let mut state = lock(&self.state);
+        let pools = state.pools.clone();
+        let admin_rules = !ident.agent && self.is_admin(&self.user(&ident.user)?);
         let table = state.hosted(id, &ident.user)?;
         let mut spec = table.spec.clone();
         change(&mut spec, table.seats.len())?;
+        pools.prepare_table(&mut spec, admin_rules)?;
         check_spec(&spec, table.seats.len())?;
         if !spec.watchable && !table.spectators.is_empty() {
             return conflict("people are watching the table: it must allow spectators");
         }
-        if table.spec != spec {
+        if table.spec != spec || table.admin_rules != admin_rules {
+            table.admin_rules = admin_rules;
             table.spec = spec;
             table.unready();
         }
@@ -814,6 +848,7 @@ impl Arena {
             return bad("the new host must be at the table");
         }
         table.host = target.into();
+        table.admin_rules = false;
         table.unready();
         let info = self.table_info(&state, id);
         drop(state);
@@ -845,6 +880,7 @@ impl Arena {
     pub fn ready(&self, ident: &Ident, id: &str, ready: bool) -> Result<TableInfo> {
         let start = {
             let mut state = lock(&self.state);
+            let pools = state.pools.clone();
             let launching = state.launching.contains(&ident.user);
             let table = state.table_of(id)?;
             if table.game.is_some() || table.starting {
@@ -868,7 +904,7 @@ impl Arena {
             table.idle_since = Instant::now();
             let start = table.all_ready().then(|| {
                 table.starting = true;
-                self.starting(table)
+                self.starting(&pools, table)
             });
             if let Some(start) = &start {
                 state
@@ -918,7 +954,7 @@ impl Arena {
         banned
     }
 
-    fn starting(&self, table: &Table) -> Start {
+    fn starting(&self, pools: &super::pool::Pools, table: &Table) -> Start {
         let users = self.users_at(table);
         let banned = self.banned_at(table, &users);
         // A bot against its owner, or two bots of one owner, play for no rating.
@@ -933,6 +969,7 @@ impl Arena {
             host: table.host.clone(),
             spec: table.spec.clone(),
             seats: table.seats.clone(),
+            pool: self.table_pool(pools, table, &banned).ok(),
             banned,
             rated,
         }
@@ -955,7 +992,6 @@ impl Arena {
                  play leave fewer than {KINGDOM_PILES} Kingdom piles to deal"
             ));
         }
-        let pool = super::pool::of_table(&start.spec, &start.banned).ok();
         config.colonies = start.spec.colonies;
         config.shelters = start.spec.shelters;
         config.turn_limit = start.spec.turn_limit;
@@ -1005,8 +1041,8 @@ impl Arena {
             source: Source::Table,
             host: Some(start.host.clone()),
             owners: owners.clone(),
-            rated: start.rated && pool.is_some(),
-            pool,
+            rated: start.rated && start.pool.is_some(),
+            pool: start.pool,
             watchable: start.spec.watchable,
             timed: start.spec.timed,
             clock: start.spec.clock.map(ClockState::new),

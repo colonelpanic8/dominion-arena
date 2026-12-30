@@ -31,6 +31,8 @@ pub enum Route {
     Leaderboard {},
     #[route("/leaderboard/pool/:pool")]
     PoolLeaderboard { pool: Pool },
+    #[route("/leaderboard/cards")]
+    CardCoverage {},
     #[route("/leaderboard/coachs-pick")]
     SeriesLeaderboard {},
     #[route("/leaderboard/dominion.games")]
@@ -198,6 +200,11 @@ fn Leaderboard() -> Element {
 #[component]
 fn PoolLeaderboard(pool: Pool) -> Element {
     rsx! { crate::lobby::LeaderboardTab { board: Board::Pool(pool) } }
+}
+
+#[component]
+fn CardCoverage() -> Element {
+    rsx! { crate::lobby::LeaderboardTab { board: Board::Cards } }
 }
 
 #[component]

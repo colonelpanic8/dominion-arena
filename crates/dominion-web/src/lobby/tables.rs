@@ -435,8 +435,8 @@ pub fn kingdom_code(game: &GameSummary) -> String {
 }
 
 /// What everyone sees of a table's rules, in a few words.
-pub fn spec_note(spec: &TableSpec) -> String {
-    let mut parts = vec![if spec.rated { "Rated" } else { "Unrated" }.to_string()];
+fn spec_note(spec: &TableSpec, rated: bool) -> String {
+    let mut parts = vec![if rated { "Rated" } else { "Unrated" }.to_string()];
     if let Some(clock) = spec.clock {
         parts.push(format!("clock {}", clock.label()));
     } else if !spec.timed {
@@ -525,7 +525,10 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             game: t.game.clone(),
             seats,
             status: TableStatus::of(t),
-            note: spec_note(&t.spec),
+            note: spec_note(
+                &t.spec,
+                summary.map_or(t.spec.rated && t.pool.is_some(), |g| g.rated),
+            ),
             action,
             official: None,
             started: summary.and_then(|g| g.started),

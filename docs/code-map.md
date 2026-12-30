@@ -148,11 +148,12 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           played each seat, kept in its record (an agent's `AgentRun` as
                           its runner reported it, else its setup as last offered; a bot's
                           owner) and shown as `PlayedBy`
-    pool.rs               which card pool (`Pool`) a game is in, from the cards it could be
+    pool.rs               the configurable leaderboard catalog and rated deal permissions,
+                          which card pool (`Pool`) a game is in, from the cards it could be
                           dealt (`of`, `of_table`), and who can be rated in one
                           (`open_to`). Decided when a game is made and kept in its `Meta`
                           and record; `of_dealt` judges a finished game by its cards
-    rerate.rs             sorting the rated games again at startup when the pools changed
+    rerate.rs             importing legacy ratings at startup
                           (`sort_past_games`); voiding rated games (`dominion games void`):
                           their records marked voided and taken off their players' tallies, every rating worked
                           out again from the rated records left, refused unless the
@@ -547,6 +548,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           Join / Open / Play / Watch
     assessments.rs        a model's view of its own game on Tables: `Lean`, the gauge on its
                           seat, and `Outlook`, the chart and notes beside the hovered cards
+    pools.rs              the admin editor for leaderboards and their card pools
+    coverage.rs           the Leaderboard tab's Cards board: how much of each expansion the
+                          bots and agents play
     leaderboard.rs        the Leaderboard tab, its boards (`Board`) each at an address of
                           its own, and a player's page (`/user/:name`): their
                           profile in a tab beside their games (the left pane is one or

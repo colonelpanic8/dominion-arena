@@ -1259,6 +1259,47 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-page .lb-board-line { box-sizing: border-box; }
 .lb-board :is(.lb-fieldset-title, .lb-board-filters, .lb-board-foot) { position: sticky; left: 0; }
 
+/* The Cards board: a square for each expansion a bot or agent plays, filled by its share. */
+.lb-cover { min-width: calc(24.6rem + var(--expansions) * 2.95rem); }
+.lb-cover-line {
+  display: grid;
+  grid-template-columns: minmax(12.4rem, 1fr) 3.2rem 3.2rem 3.3rem repeat(var(--expansions), 2.6rem);
+  align-items: center;
+  column-gap: .35rem;
+  padding: 0 .6rem;
+  box-sizing: border-box;
+}
+.lb-cover-line.lb-board-head { align-items: end; }
+.lb-cover-who { display: grid; min-width: 0; color: inherit; text-decoration: none; }
+.lb-cover-who:hover .lb-board-title { text-decoration: underline; }
+.lb-cover-sets { padding-right: .8rem; }
+.lb-cover-name { justify-self: center; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+.lb-cover-cell { display: grid; gap: .2rem; align-self: start; }
+.lb-cover-share {
+  display: grid;
+  place-items: center;
+  height: 1.9rem;
+  border: 1px solid var(--line);
+  border-radius: .25rem;
+  font: 600 .8rem var(--num);
+  color: var(--text);
+}
+.lb-cover-landscapes { height: 1.05rem; font-size: .68rem; }
+.lb-cover-share:is(.some, .most) { background: linear-gradient(90deg, color-mix(in srgb, var(--gold) 34%, transparent) var(--share), transparent var(--share)); }
+.lb-cover-share.most { border-color: var(--gold); }
+.lb-cover-share.all { border-color: var(--gold); background: var(--gold); color: var(--panel-2); font-weight: 700; }
+.lb-cover-share.none { color: var(--text-faint); }
+/* Arcana and the promos, which no card pool counts. */
+.lb-cover .aside { --gold: #7fa6c9; --line: color-mix(in srgb, var(--gold) 45%, transparent); }
+.lb-cover-name.aside { color: var(--gold); }
+@media (max-width: 56rem) {
+  /* The names stay, unlike the other boards' heads, and the players beside what they play. */
+  .lb-cover { min-width: calc(19.3rem + var(--expansions) * 2.95rem); }
+  .lb-board .lb-cover .lb-cover-line { display: grid; grid-template-columns: 9rem 2.6rem 2.8rem 2.9rem repeat(var(--expansions), 2.6rem); padding-inline: .3rem; }
+  .lb-cover .lb-cover-line > :first-child { position: sticky; left: 0; z-index: 1; align-self: stretch; align-content: center; background: var(--panel-2); box-shadow: -1.5rem 0 var(--panel-2); }
+  .lb-cover .lb-board-head > :first-child { align-content: end; }
+}
+
 .lb-board-visibility {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 4em auto;
@@ -3307,3 +3348,23 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   .lb-robin-player .lb-seat-mark { display: none; }
   .lb-robin-board .lb-robin-total { font-size: 1.12rem; }
 }
+
+.lb-page .lb-multibutton[data-pools], .lb-board-filters .lb-multibutton { flex-wrap: wrap; }
+.lb-pool-editor {
+  display: grid;
+  gap: var(--gap);
+  padding: var(--inset);
+  background: var(--panel-2);
+  border-block: 1px solid var(--line);
+  font: var(--ui-size) var(--ui);
+}
+.lb-pool-controls { display: flex; align-items: center; gap: var(--gap); flex-wrap: wrap; }
+.lb-pool-controls strong { color: var(--gold-pale); font: 700 1.2rem var(--title); margin-right: auto; }
+.lb-pool-controls .lb-input { min-width: 0; max-width: 100%; font: inherit; }
+.lb-pool-controls input.lb-input { flex: 1 1 12rem; }
+.lb-pool-editor .lb-button { font-size: 1rem; min-height: var(--control-height); padding-inline: 1rem; }
+.lb-pool-sets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .2rem var(--gap); }
+.lb-pool-sets label { display: flex; align-items: center; gap: .45rem; min-height: var(--control-height); cursor: pointer; border-bottom: 1px solid var(--line-soft); }
+.lb-pool-sets label:has(:checked) { color: var(--gold-pale); border-color: var(--gold-deep); }
+.lb-pool-editor input[type=checkbox] { width: 1rem; height: 1rem; accent-color: var(--ember); }
+.lb-pool-sets img { width: 1.35rem; height: 1.35rem; object-fit: contain; }

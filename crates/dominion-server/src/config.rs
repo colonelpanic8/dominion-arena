@@ -148,7 +148,11 @@ pub struct Config {
     /// Initial exclusions until the leaderboard file exists.
     #[serde(default)]
     pub leaderboard_hidden: Vec<String>,
+    /// Model IDs, without effort suffixes, and their successors.
+    #[serde(default)]
+    pub superseded_by: std::collections::BTreeMap<String, String>,
     pub leaderboard_file: Option<PathBuf>,
+    pub pools_file: Option<PathBuf>,
     /// The cards and sets each of the server's agents doesn't play, by its name, until
     /// `agent_cards_file` exists.
     #[serde(default)]
@@ -464,6 +468,10 @@ impl Config {
             guests: self.guests.unwrap_or(true),
             admins: self.admins.clone().unwrap_or_default(),
             leaderboard_hidden: self.leaderboard_hidden.clone(),
+            superseded_by: self.superseded_by.clone(),
+            pools_file: self.pools_file.clone().or_else(|| {
+                Some(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("dominion/pools.toml"))
+            }),
             leaderboard_file: self.leaderboard_file.clone().or_else(|| {
                 Some(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("dominion/leaderboard.toml"))
             }),

@@ -98,8 +98,11 @@ pub struct Settings {
     /// server's agents play. While there are any,
     /// an invite code lets someone register without `registration`.
     pub admins: Vec<String>,
+    pub pools_file: Option<std::path::PathBuf>,
     pub leaderboard_file: Option<std::path::PathBuf>,
     pub leaderboard_hidden: Vec<String>,
+    /// Model IDs, without effort suffixes, and their successors.
+    pub superseded_by: std::collections::BTreeMap<String, String>,
     /// Where the cards the server's agents don't play are kept once an admin changes them.
     pub agent_cards_file: Option<std::path::PathBuf>,
     /// The cards and sets each of the server's agents doesn't play, by its name, until
@@ -167,8 +170,10 @@ impl Default for Settings {
             registration: true,
             guests: true,
             admins: vec![],
+            pools_file: None,
             leaderboard_file: None,
             leaderboard_hidden: vec![],
+            superseded_by: Default::default(),
             agent_cards_file: None,
             agent_excluded_cards: Default::default(),
             banned_cards: vec![],
@@ -254,8 +259,12 @@ impl User {
 
     /// Their rating in `pool`. `scale` reads Wide ratings: its anchors' are.
     fn rating_info(&self, pool: Pool, scale: Option<&Scale>) -> RatingInfo {
+        self.rating_info_at(pool, scale, now_ms() / 1000)
+    }
+
+    fn rating_info_at(&self, pool: Pool, scale: Option<&Scale>, now: u64) -> RatingInfo {
         let s = self.standing(pool);
-        let deviation = s.rating.deviation_at(now_ms() / 1000);
+        let deviation = s.rating.deviation_at(now);
         RatingInfo {
             rating: s.rating.rating,
             deviation,
@@ -268,10 +277,21 @@ impl User {
         }
     }
 
+    fn other_pools(&self) -> impl Iterator<Item = Pool> {
+        let mut pools: Vec<Pool> = self
+            .standings
+            .keys()
+            .filter_map(|s| s.parse().ok())
+            .filter(|p| *p != Pool::Wide)
+            .collect();
+        pools.sort();
+        pools.into_iter()
+    }
+
     /// Their ratings in the pools but Wide that they have played in.
     fn pool_ratings(&self) -> Vec<PoolRating> {
-        (Pool::ALL.into_iter())
-            .filter(|p| *p != Pool::Wide && self.standing(*p).games > 0)
+        self.other_pools()
+            .filter(|p| self.standing(*p).games > 0)
             .map(|pool| PoolRating {
                 pool,
                 rating: self.rating_info(pool, None),
@@ -301,6 +321,7 @@ struct Chat {
 
 #[derive(Default)]
 struct State {
+    pools: Arc<pool::Pools>,
     tables: BTreeMap<String, tables::Table>,
     /// The table each account sits at.
     seated: HashMap<String, String>,
@@ -451,6 +472,7 @@ impl Arena {
     /// The accounts and records kept with `hub`'s games (in memory if it keeps none),
     /// with the hub told about them.
     pub fn open(hub: Arc<Hub>, settings: Settings) -> std::io::Result<Arc<Arena>> {
+        settings.validate_successors()?;
         let store = hub.store();
         let failed = |e: Error| std::io::Error::other(e.to_string());
         let db = Db::open(store.as_deref().map(|s| s.dir())).map_err(failed)?;
@@ -493,8 +515,11 @@ impl Arena {
             unpinned: OnceLock::new(),
             leaderboard: Mutex::new(records::Visibility::load(&settings)?),
             agent_cards: Mutex::new(agent_cards::Excluded::load(&settings)?),
+            state: Mutex::new(State {
+                pools: Arc::new(pool::Pools::load(&settings)?),
+                ..Default::default()
+            }),
             settings,
-            state: Mutex::default(),
             lobby: watch::channel(0).0,
             chat: watch::channel(0).0,
             official_transcripts: watch::channel(0).0,
@@ -738,6 +763,7 @@ impl Arena {
         let agents = state.queue.iter().filter(|e| e.agent).count() as u32;
         let mine = user.as_ref().map(|u| u.id.as_str());
         Lobby {
+            card_pools: state.pools.catalog.clone(),
             version,
             you,
             online: state.presence.keys().filter(|u| state.here(u)).count() as u32,

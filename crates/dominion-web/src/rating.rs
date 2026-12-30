@@ -578,6 +578,7 @@ pub fn ArenaRating(
     history: Vec<RatingChange>,
     stats: Option<Stats>,
 ) -> Element {
+    let pools = crate::lobby::use_card_pools();
     let r = rating;
     let (lo, hi) = interval(r.rating, r.deviation);
     let start = history.first().map(|c| (c.ended, c.before));
@@ -594,9 +595,9 @@ pub fn ArenaRating(
     rsx! {
         div { class: "rt rt-card",
             div { class: "rt-head",
-                Link { class: "rt-title", to: Board::Pool(pool).route(), title: pool.about(), "{pool.name()} rating" }
+                Link { class: "rt-title", to: Board::Pool(pool).route(), title: pools.about(pool), "{pools.name(pool)} rating" }
                 span { class: "rt-pill", "Glicko-2" }
-                if r.deviation > PROVISIONAL { span { class: "rt-pill rt-warn", "provisional" } }
+                if RatingInfo::provisional(r.games, r.deviation) { span { class: "rt-pill rt-warn", "provisional" } }
                 span { class: "rt-spacer" }
                 span { class: "rt-caption", "{r.games} rated games" }
             }
@@ -984,7 +985,7 @@ fn SeatArena(name: String, rating: RatingInfo) -> Element {
     }
     rsx! {
         div { class: "rt-seat-name", "{name}"
-            if r.deviation > PROVISIONAL { span { class: "rt-pill rt-warn", "provisional" } }
+            if RatingInfo::provisional(r.games, r.deviation) { span { class: "rt-pill rt-warn", "provisional" } }
         }
         Hero {
             value: format!("{:.0}", r.rating),

@@ -6,10 +6,11 @@ use dominion_protocol::api::{
     SeatView, ServerVersion, UndoAsk, WebSettings,
 };
 use dominion_protocol::lobby::{
-    BotKey, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    Invite, JoinTable, Leaderboard, LeaderboardVisibility, Lobby, LobbyChange, MatchRequest, Me,
-    MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX, OfficialPlayer, Pool,
-    Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec, Venue,
+    BotKey, CardCoverage, ChatLog, Credentials, GuestRequest, HeadToHead, HeadToHeadQuery, History,
+    HistoryQuery, Invite, JoinTable, Leaderboard, LeaderboardVisibility, Lobby, LobbyChange,
+    MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OFFICIAL_GAME_PREFIX,
+    OfficialPlayer, Pool, Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec,
+    Venue,
 };
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{
@@ -405,6 +406,7 @@ pub async fn leaderboard(
     pool: Pool,
     only: Option<Ranked>,
     include_hidden: bool,
+    include_superseded: bool,
     offset: u32,
     limit: usize,
 ) -> Result<Leaderboard> {
@@ -416,10 +418,21 @@ pub async fn leaderboard(
         Some(Ranked::Bots) => "&only=bots",
     };
     let url = format!(
-        "/api/leaderboard?pool={pool}&includeHidden={include_hidden}&offset={offset}\
+        "/api/leaderboard?pool={pool}&includeHidden={include_hidden}&includeSuperseded={include_superseded}&offset={offset}\
          &limit={limit}{only}"
     );
     imp::get(&url, None).await
+}
+
+/// How much of each expansion the bots and agents on the leaderboard play.
+pub async fn card_coverage() -> Result<CardCoverage> {
+    imp::get("/api/leaderboard/coverage", None).await
+}
+
+pub async fn edit_pool(
+    change: &dominion_protocol::lobby::PoolEdit,
+) -> Result<dominion_protocol::lobby::PoolCatalog> {
+    imp::send("PUT", "/api/leaderboard/pools", None, Some(change)).await
 }
 
 pub async fn set_leaderboard_visibility(change: &LeaderboardVisibility) -> Result<()> {

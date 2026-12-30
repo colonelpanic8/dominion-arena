@@ -1017,7 +1017,7 @@ fn agent_game(rated: bool, agents: &[Option<&str>]) -> dominion_server::hub::New
     dominion_server::hub::NewGame {
         players: agents.len() as u8,
         agents: agents.iter().map(|a| a.map(Into::into)).collect(),
-        seed: Some(7),
+        seed: (!rated).then_some(7),
         rated: Some(rated),
         ..Default::default()
     }
@@ -1064,6 +1064,7 @@ fn a_record_names_what_played_each_agent_seat_and_why_an_attempt_stopped() {
         .unwrap()
         .game_id;
     let hub = &arena.hub;
+    let seed = hub.configuration(&game).unwrap().seed;
     hub.agent_attempt(&game, 0, "a1".into(), setup("Opus", "v1"))
         .unwrap();
     hub.agent_attempt(&game, 1, "b1".into(), setup("Sol", "v1"))
@@ -1085,7 +1086,7 @@ fn a_record_names_what_played_each_agent_seat_and_why_an_attempt_stopped() {
         record.arranged,
         Some(dominion_protocol::lobby::Arranged::Agents)
     );
-    assert_eq!(record.seed, Some(7));
+    assert_eq!(record.seed, Some(seed));
     let opus = record.players.iter().find(|p| p.seat == 0).unwrap();
     assert!(opus.rating.is_some());
     let run = opus.agent.as_ref().unwrap();
@@ -1213,8 +1214,65 @@ fn leaderboard_visibility_follows_individual_agent_accounts_across_restarts() {
 }
 
 #[test]
-fn a_rated_agent_game_takes_the_arcana_preview_preset() {
-    let arena = arena(0);
+fn the_cards_board_has_agents_with_what_they_are_kept_from_but_no_hidden_ones() {
+    use dominion_protocol::lobby::LeaderboardVisibility;
+    let settings = Settings {
+        admins: vec!["Ada".into()],
+        leaderboard_hidden: vec!["Opus Coached High".into()],
+        agent_excluded_cards: [(
+            "opus low".into(),
+            vec!["Alchemy".into(), "Moat".into(), "Star Chart".into()],
+        )]
+        .into(),
+        ..Settings::default()
+    };
+    let arena = Arena::open(Arc::new(Hub::default()), settings).unwrap();
+    let _told = runner(&arena, &["Opus Coached High", "Opus Low"]);
+    let ada = register(&arena, "Ada");
+    let game = arena
+        .create_game(
+            Some(&ada),
+            &agent_game(true, &[Some("Opus Low"), Some("Opus Coached High")]),
+        )
+        .unwrap();
+    end(&arena, &game.game_id);
+
+    let coverage = arena.card_coverage().unwrap();
+    let [low] = &coverage.players[..] else {
+        panic!("{:?}", coverage.players);
+    };
+    assert_eq!(low.user.name, "Opus Low");
+    assert!(low.agent.is_some());
+    for (e, plays) in coverage.expansions.iter().zip(&low.plays) {
+        let mut left = e.cards;
+        match e.name.as_str() {
+            "Alchemy" => left = Default::default(),
+            "Base" => left.piles -= 1,
+            "Renaissance" => left.landscapes -= 1,
+            _ => {}
+        }
+        assert_eq!(*plays, left, "{}", e.name);
+    }
+
+    let show = LeaderboardVisibility {
+        name: "Opus Coached High".into(),
+        visible: true,
+    };
+    arena.set_leaderboard_visibility(&ada, &show).unwrap();
+    assert_eq!(arena.card_coverage().unwrap().players.len(), 2);
+}
+
+#[test]
+fn only_admins_can_choose_the_deal_for_rated_agent_games() {
+    let arena = Arena::open(
+        Arc::default(),
+        Settings {
+            admins: vec!["Ada".into()],
+            agent_seats_per_day: 0,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
     let _told = runner(&arena, &["GPT-6.3-Astra High", "Neon High"]);
     let ada = register(&arena, "Ada");
     let req: dominion_server::hub::NewGame = serde_json::from_value(serde_json::json!({
@@ -1224,6 +1282,54 @@ fn a_rated_agent_game_takes_the_arcana_preview_preset() {
         "featured": {"preset": "Arcana Preview"},
     }))
     .unwrap();
+    let bo = register(&arena, "Bo");
+    let mut random = req.clone();
+    random.featured = None;
+    random.pool = Some(dominion_protocol::lobby::Pool::Base);
+    let game = arena.create_game(Some(&bo), &random).unwrap().game_id;
+    assert_eq!(
+        arena.hub.meta(&game).unwrap().pool,
+        Some(dominion_protocol::lobby::Pool::Base)
+    );
+    assert!(
+        arena
+            .hub
+            .configuration(&game)
+            .unwrap()
+            .kingdom
+            .iter()
+            .all(|c| c.set() == dominion_engine::Set::Base)
+    );
+    end(&arena, &game);
+    let mut pinned = random.clone();
+    pinned.kingdom = vec!["Village".into()];
+    pinned.pool = Some(dominion_protocol::lobby::Pool::BasePlusFive);
+    assert!(matches!(
+        arena.create_game(Some(&bo), &pinned),
+        Err(Error::Forbidden(_))
+    ));
+    let game = arena.create_game(Some(&ada), &pinned).unwrap().game_id;
+    let meta = arena.hub.meta(&game).unwrap();
+    assert!(meta.rated);
+    assert_eq!(meta.pool, pinned.pool);
+    let config = arena.hub.configuration(&game).unwrap();
+    assert_eq!(config.kingdom.len(), 10);
+    assert!(config.kingdom.contains(&dominion_engine::Card::Village));
+    end(&arena, &game);
+    pinned.pool = Some(dominion_protocol::lobby::Pool::Base);
+    pinned.kingdom = vec!["Wharf".into()];
+    assert!(matches!(
+        arena.create_game(Some(&ada), &pinned),
+        Err(Error::BadRequest(_))
+    ));
+    random.seed = Some(7);
+    for custom in [&random, &req] {
+        assert!(
+            matches!(arena.create_game(Some(&bo), custom), Err(Error::Forbidden(e)) if e.contains("random deal"))
+        );
+    }
+    random.rated = Some(false);
+    assert!(arena.create_game(Some(&bo), &random).is_ok());
     let arcana = dominion_server::presets::Preset::find("Arcana Preview")
         .unwrap()
         .cards();
@@ -1323,6 +1429,7 @@ fn an_agent_is_never_dealt_the_cards_it_does_not_play() {
     let with = |spec: TableSpec| NewTable {
         spec: TableSpec {
             respect_banned: false,
+            rated: false,
             ..spec
         },
         ..with_agent("TGG Search")
@@ -1416,4 +1523,116 @@ fn an_agent_is_never_dealt_the_cards_it_does_not_play() {
     let all = arena.set_agent_cards(&ada, &change("TGG Search", &[]));
     assert!(all.unwrap().excluded.is_empty());
     assert!(excluded(&arena, "TGG Search").is_empty());
+}
+
+#[test]
+fn superseded_models_are_explicit_only_even_when_the_successor_is_on_demand() {
+    use dominion_protocol::lobby::{LeaderboardQuery, Ranked};
+    let arena = Arena::open(
+        Default::default(),
+        Settings {
+            superseded_by: [("gemini-4-hydrogen".into(), "gemini-helium".into())].into(),
+            agent_seats_per_day: 0,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let offer = |name: &str, id: &str, effort: &str, on_demand| Offer {
+        name: name.into(),
+        model: Some(OfferedModel {
+            program: "Antigravity".into(),
+            id: id.into(),
+            name: id.into(),
+            effort: Some(effort.into()),
+            fast_mode: false,
+            supports_clock_aware: false,
+            speeds: vec![],
+            supplements: vec![],
+        }),
+        on_demand,
+        ..Default::default()
+    };
+    let (send, mut told) = unbounded_channel();
+    let runner = arena.runner_connected(
+        vec![
+            offer("Hydrogen", "gemini-4-hydrogen", "high", false),
+            offer("Hydrogen Low", "gemini-4-hydrogen", "low", false),
+            offer("Helium", "gemini-helium", "high", true),
+        ],
+        send,
+    );
+    let ada = register(&arena, "Ada");
+    let house = arena.lobby(Some(&ada)).house;
+    assert_eq!(house.models[0].model, "gemini-helium");
+    assert_eq!(
+        house.models[1].superseded_by.as_deref(),
+        Some("gemini-helium")
+    );
+    assert_eq!(house.models[1].choices.len(), 2);
+    assert_eq!(house.agents.len(), 2);
+    assert!(
+        house
+            .agents
+            .iter()
+            .all(|a| a.superseded_by.as_deref() == Some("gemini-helium"))
+    );
+
+    for (agent, expected) in [(None, "Helium"), (Some("Hydrogen Low"), "Hydrogen Low")] {
+        let game = arena
+            .search(
+                &ada,
+                &MatchRequest {
+                    players: vec![2],
+                    opponents: Opponents::Agents,
+                    agent: agent.map(String::from),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .game_id
+            .unwrap();
+        assert_eq!(jobs(&mut told).unwrap()[0].agent, expected);
+        end(&arena, &game);
+    }
+
+    let game = arena
+        .create_game(
+            Some(&ada),
+            &agent_game(true, &[Some("Helium"), Some("Hydrogen")]),
+        )
+        .unwrap();
+    end(&arena, &game.game_id);
+    arena.runner_gone(runner);
+    let query = LeaderboardQuery {
+        only: Some(Ranked::Agents),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let board = arena.leaderboard(&query).unwrap();
+    assert_eq!(board.players[0].user.name, "Helium");
+    let all = arena
+        .leaderboard(&LeaderboardQuery {
+            include_superseded: true,
+            limit: None,
+            ..query
+        })
+        .unwrap();
+    assert!(
+        all.players
+            .iter()
+            .any(|p| p.user.name == "Hydrogen"
+                && p.superseded_by.as_deref() == Some("gemini-helium"))
+    );
+}
+
+#[test]
+fn a_successor_cycle_is_rejected() {
+    let result = Arena::open(
+        Default::default(),
+        Settings {
+            superseded_by: [("a".into(), "b".into()), ("b".into(), "a".into())].into(),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
 }

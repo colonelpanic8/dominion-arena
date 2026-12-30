@@ -22,6 +22,9 @@ pub struct NewGame {
     /// account and uses its agent-seat allowance.
     #[serde(default)]
     pub agents: Vec<Option<crate::lobby::AgentSelection>>,
+    /// Leaderboard ID. Deals from this pool. Only admins may choose cards for rated games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<crate::lobby::Pool>,
     /// Kingdom piles by name. Without it, a random kingdom is dealt from `sets`.
     #[serde(default)]
     pub kingdom: Vec<String>,

@@ -18,8 +18,8 @@ use crate::platform;
 use crate::session::{self, HeldSeat};
 use dioxus::prelude::*;
 use dominion_protocol::lobby::{
-    AgentSelection, House, HouseModel, LaunchOptions, MatchRequest, Opponents, Pool, QueueState,
-    house_choice,
+    AgentSelection, House, HouseModel, LaunchOptions, MatchRequest, Opponents, Pool, PoolCatalog,
+    QueueState, house_choice,
 };
 
 #[component]
@@ -58,14 +58,14 @@ pub fn elapsed(since: u64, now: u64) -> String {
 }
 
 /// What a search is for, in a few words: "2/3 players, agents only, Base cards".
-fn search_text(request: &MatchRequest, models: &[HouseModel]) -> String {
+fn search_text(request: &MatchRequest, models: &[HouseModel], pools: &PoolCatalog) -> String {
     let counts: Vec<String> = request.players.iter().map(|n| n.to_string()).collect();
     let who = match request.opponents {
         Opponents::Any => "",
         Opponents::Humans => ", people only",
         Opponents::Agents => ", agents only",
     };
-    let pool = (request.pool).map(|p| format!(", {} cards", p.name()));
+    let pool = (request.pool).map(|p| format!(", {} cards", pools.name(p)));
     let agent = request.agent.as_ref().map(|a| {
         let shown = dominion_protocol::lobby::house_display_name(models, a);
         format!(", against {shown}")
@@ -89,6 +89,15 @@ fn Automatch() -> Element {
     let mut request = use_signal(store::search);
     let mut now = use_signal(now_ms);
     let lobby = ctx.lobby.read();
+    if let Some(lobby) = lobby.as_ref()
+        && request
+            .peek()
+            .pool
+            .is_some_and(|id| !lobby.card_pools.active().any(|p| p.id == id))
+    {
+        request.write().pool = None;
+        store::set_search(&request.peek());
+    }
     let queue = lobby.as_ref().and_then(|l| l.queue.clone());
     let searching = queue
         .as_ref()
@@ -140,6 +149,7 @@ fn Automatch() -> Element {
             ctx.refresh().await;
         });
     };
+    let pools = super::use_card_pools();
     let r = request();
     let mut change = move |f: &dyn Fn(&mut MatchRequest)| {
         f(&mut request.write());
@@ -188,16 +198,16 @@ fn Automatch() -> Element {
                 }
             }
             OptionRow { label: "Card pool",
-                div { class: "lb-multibutton",
-                    for pool in [None].into_iter().chain(Pool::ALL.map(Some)) {
+                div { class: "lb-multibutton", "data-pools": "",
+                    for pool in [None].into_iter().chain(pools.active().map(|p| Some(p.id))) {
                         button {
                             key: "{pool:?}",
                             "aria-pressed": r.pool == pool,
                             class: if r.pool == pool { "lb-multi active" } else { "lb-multi" },
-                            "data-pool": pool.map_or("any", Pool::slug),
-                            title: pool.map_or("The widest you and your opponent both play".to_string(), Pool::about),
+                            "data-pool": pool.map_or_else(|| "any".into(), |p| p.slug()),
+                            title: pool.map_or("The widest you and your opponent both play".to_string(), |p| pools.about(p)),
                             onclick: move |_| change(&|r| r.pool = pool),
-                            {pool.map_or("Any", Pool::name)}
+                            {pool.map_or_else(|| "Any".into(), |p| pools.name(p))}
                         }
                     }
                 }
@@ -222,7 +232,7 @@ fn Automatch() -> Element {
                     Some(q) if q.state == QueueState::Searching => rsx! {
                         p { class: "lb-searching", role: "status", "data-searching": "1",
                             "Searching for a game... {elapsed(q.since, now())}"
-                            span { class: "lb-search-what", "{search_text(&q.request, &house.models)}" }
+                            span { class: "lb-search-what", "{search_text(&q.request, &house.models, &pools)}" }
                         }
                         button { class: "lb-button lb-copper lb-search-button", "data-action": "cancel-search", onclick: cancel, "Cancel" }
                     },
@@ -285,7 +295,7 @@ fn Automatch() -> Element {
                 }
             }
             if agents.len() > 1 {
-                AgentMatch { models: agents.clone(), left: house.left.unwrap_or(0), rated: r.rated }
+                AgentMatch { models: agents.clone(), left: house.left.unwrap_or(0), rated: r.rated, pool: r.pool }
             }
         }
     }
@@ -294,7 +304,10 @@ fn Automatch() -> Element {
 /// The first agent `models` offers but those `taken`.
 fn first_agent(models: &[HouseModel], taken: &[String]) -> Option<AgentSelection> {
     let models = without(models, taken);
-    let choice = models.first()?.default_choice()?;
+    let choice = models
+        .iter()
+        .find(|m| m.superseded_by.is_none())?
+        .default_choice()?;
     Some(AgentSelection::new(
         choice.agent.clone(),
         LaunchOptions::default(),
@@ -304,7 +317,7 @@ fn first_agent(models: &[HouseModel], taken: &[String]) -> Option<AgentSelection
 /// Two agents, the server's or connected bots, playing each other, watched: a table
 /// seating both, which starts at once.
 #[component]
-fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
+fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool, pool: Option<Pool>) -> Element {
     let ctx = use_lobby();
     let account = use_account();
     let toast = use_toast();
@@ -365,7 +378,7 @@ fn AgentMatch(models: Vec<HouseModel>, left: u32, rated: bool) -> Element {
                         };
                         busy.set(true);
                         spawn(async move {
-                            watch_agents(ctx, account, toast, nav, vec![a, b], rated).await;
+                            watch_agents(ctx, account, toast, nav, vec![a, b], rated, pool).await;
                             busy.set(false);
                         });
                     },

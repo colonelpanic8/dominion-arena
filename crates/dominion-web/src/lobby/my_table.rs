@@ -462,6 +462,7 @@ fn LandscapeSelector(index: usize, slot: LandscapeSlot) -> Element {
 /// The card pools, each turning on its own expansions.
 #[component]
 fn CardPools() -> Element {
+    let pools = super::use_card_pools();
     let ctx = use_lobby();
     let cards = use_cards();
     let all = expansions(&cards);
@@ -471,12 +472,13 @@ fn CardPools() -> Element {
     };
     rsx! {
         div { class: "lb-row", role: "group", "aria-label": "Card pool",
-            div { class: "lb-row-label", title: "Rated games count in the smallest pool with all their cards, each with ratings of its own", "Card Pool" }
+            div { class: "lb-row-label", title: "Reset card choices for a random deal from a leaderboard pool", "Card Pool" }
             div { class: "lb-row-rule" }
-            div { class: "lb-multibutton",
-                for pool in Pool::ALL {
+            div { class: "lb-multibutton", "data-pools": "",
+                for definition in pools.active().cloned() {
                     {
-                        let active = r.deals_from(pool, &all);
+                        let pool = definition.id;
+                        let active = r.deals_from(&definition, &all);
                         let all = all.clone();
                         rsx! {
                             button {
@@ -485,9 +487,9 @@ fn CardPools() -> Element {
                                 "data-pool": "{pool}",
                                 "aria-pressed": active,
                                 disabled: !host,
-                                title: pool.about(),
-                                onclick: move |_| { let all = all.clone(); ctx.edit(move |r| r.deal_from(pool, &all)); },
-                                {pool.name()}
+                                title: definition.about(),
+                                onclick: move |_| { ctx.edit(|r| r.deal_from(&definition, &all)); },
+                                {pools.name(pool)}
                             }
                         }
                     }
@@ -674,18 +676,19 @@ fn SpecialSelector(colonies: bool, value: Ternary) -> Element {
 /// The card pool a rated table's game counts in, or why it can't be rated.
 #[component]
 fn PoolNote(pool: Option<Pool>, missing: Vec<String>) -> Element {
+    let pools = super::use_card_pools();
     rsx! {
-        p { class: "lb-note", "data-pool": pool.map_or("none", Pool::slug),
+        p { class: "lb-note", "data-pool": pool.map_or_else(|| "none".into(), |p| p.slug()),
             match pool {
                 Some(pool) => rsx! {
                     "Rated in the "
-                    Link { class: "lb-seat-link", to: Board::Pool(pool).route(), title: pool.about(), {pool.name()} }
+                    Link { class: "lb-seat-link", to: Board::Pool(pool).route(), title: pools.about(pool), {pools.name(pool)} }
                     " card pool."
                 },
                 None => rsx! {
-                    "Won’t be rated: the cards fit no card pool. "
-                    span { title: "Left out by the table or a player’s card lists: {missing.join(\", \")}",
-                        "Pick one above, or leave out {Pool::Wide.may_miss()} expansions at most (now {missing.len()})."
+                    "Unrated. Choose a pool above to reset the deal. Exact pools require every pile and landscape."
+                    if !missing.is_empty() {
+                        span { " Missing from {pools.name(Pool::Wide)} • " {missing.join(", ")} }
                     }
                 },
             }
@@ -695,11 +698,15 @@ fn PoolNote(pool: Option<Pool>, missing: Vec<String>) -> Element {
 
 #[component]
 pub fn GameOptions() -> Element {
+    let pools = super::use_card_pools();
+    let account = use_account();
+    let admin = account.me.read().as_ref().is_some_and(|me| me.admin);
     let ctx = use_lobby();
     let host = ctx.is_host();
     let Some(r) = ctx.rules.read().clone() else {
         return rsx! {};
     };
+    let custom = !admin && !r.random_deal(&pools, &ctx.sets.read());
     rsx! {
         Fieldset { title: "Game Options", class: "lb-game-options",
             OptionRow { label: "Turn limit",
@@ -715,7 +722,10 @@ pub fn GameOptions() -> Element {
             label { class: "lb-row", "data-option": "rated", title: "The game counts for ratings when every seat is a different registered player or bot",
                 span { class: "lb-row-label", "Rated game" }
                 span { class: "lb-row-rule" }
-                Switch { on: r.rated, fixed: !host, onclick: move |_| ctx.edit(|r| r.rated = !r.rated) }
+                Switch { on: r.rated, fixed: !host || custom, onclick: move |_| ctx.edit(|r| r.rated = !r.rated) }
+            }
+            if custom && host {
+                p { class: "lb-note", "Custom deals are unrated. Select a card pool to reset the deal and enable ratings." }
             }
             if let Some(table) = ctx.table().filter(|_| r.rated) {
                 PoolNote { pool: table.pool, missing: table.missing }

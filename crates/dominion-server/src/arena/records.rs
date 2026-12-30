@@ -3,19 +3,19 @@
 use super::db::{self, Db, Tally};
 use super::history::{self, Ask, GameSource};
 use super::house::Setups;
-use super::{Arena, Error, Login, Result, User};
+use super::{Arena, Error, Login, Result, User, pool};
 use crate::hub::{Ended, Hub, lock, now_ms};
 use crate::rating::{self, Scale};
 use dominion_protocol::lobby::{
-    AgentRun, AgentSetup, Arranged, GameRecord, HeadToHead, HeadToHeadQuery, History, HistoryQuery,
-    KeptAccount, Leader, Leaderboard, LeaderboardQuery, LeaderboardVisibility, OfficialName,
-    OfficialPlayer, PastGame, PastPlayer, PlayedBy, Pool, Profile, RatingChange, RecordPlayer,
-    RecordedLevel, RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue,
-    split_model_effort,
+    AgentRun, AgentSetup, Arranged, CardCoverage, Expansion, GameRecord, HeadToHead,
+    HeadToHeadQuery, History, HistoryQuery, KeptAccount, Leader, Leaderboard, LeaderboardQuery,
+    LeaderboardVisibility, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
+    PlayerCoverage, Pool, Profile, RatingChange, RatingInfo, RecordPlayer, RecordedLevel,
+    RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue, split_model_effort,
 };
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 /// The most rating deviation an anchor may have here to count, and the least spread of
@@ -479,47 +479,95 @@ impl Arena {
     /// The rated players `q` asks for, best first.
     pub fn leaderboard(&self, q: &LeaderboardQuery) -> Result<Leaderboard> {
         let limit = q.limit.unwrap_or(50).clamp(1, 200);
-        let hidden: Vec<_> = lock(&self.leaderboard)
-            .hidden
-            .iter()
-            .map(|n| n.trim().to_lowercase())
-            .collect();
-        let excluded = if q.include_hidden {
-            &[][..]
-        } else {
-            &hidden[..]
-        };
-        let leaders = (self.db).leaders(q.pool, q.only, limit, q.offset, excluded)?;
-        let scale = self.skill_scale();
+        let hidden = self.hidden_leaders();
         let setups = self.agent_setups();
+        let superseded: HashMap<_, _> = setups
+            .iter()
+            .filter_map(|(name, setup)| {
+                let next = self.settings.successor(setup.model.as_deref()?)?;
+                Some((name, next))
+            })
+            .collect();
+        let mut excluded = if q.include_hidden {
+            vec![]
+        } else {
+            hidden.clone()
+        };
+        if !q.include_superseded {
+            excluded.extend(superseded.keys().copied().cloned());
+        }
+        let now = now_ms() / 1000;
+        let leaders = self
+            .db
+            .leaders(q.pool, q.only, limit, q.offset, &excluded, now)?;
+        let scale = self.skill_scale();
         let mut players = vec![];
         for (i, u) in leaders.iter().enumerate() {
-            let agent = match u.login {
-                Login::House => {
-                    // Their latest games say what played them once they are no longer offered.
-                    let recent = match setups.contains_key(&u.name.to_lowercase()) {
-                        true => vec![],
-                        false => {
-                            let ask = Ask {
-                                user: Some(&u.id),
-                                ..Ask::default()
-                            };
-                            self.history.find(&ask, u64::MAX, 5)?.games
-                        }
-                    };
-                    Some(agent_of(u, &setups, &recent))
-                }
-                _ => None,
-            };
+            let agent = self.leader_agent(u, &setups)?;
+            let rating = u.rating_info_at(q.pool, scale.as_ref(), now);
             players.push(Leader {
+                provisional: RatingInfo::provisional(rating.games, rating.deviation),
+                superseded_by: superseded.get(&u.name.to_lowercase()).copied().cloned(),
                 rank: q.offset + i as u32 + 1,
                 hidden: q.include_hidden && hidden.contains(&u.name.to_lowercase()),
                 user: self.user_ref(u),
-                rating: u.rating_info(q.pool, scale.as_ref()),
+                rating,
                 agent,
             });
         }
         Ok(Leaderboard { players })
+    }
+
+    /// The names left out of the default standings, in lower case.
+    fn hidden_leaders(&self) -> Vec<String> {
+        (lock(&self.leaderboard).hidden.iter())
+            .map(|n| n.trim().to_lowercase())
+            .collect()
+    }
+
+    /// What `u` is, if it is one of the server's agents.
+    fn leader_agent(&self, u: &User, setups: &Setups) -> Result<Option<SeatAgent>> {
+        if !matches!(u.login, Login::House) {
+            return Ok(None);
+        }
+        // Their latest games say what played them once they are no longer offered.
+        let recent = match setups.contains_key(&u.name.to_lowercase()) {
+            true => vec![],
+            false => {
+                let ask = Ask {
+                    user: Some(&u.id),
+                    ..Ask::default()
+                };
+                self.history.find(&ask, u64::MAX, 5)?.games
+            }
+        };
+        Ok(Some(agent_of(u, setups, &recent)))
+    }
+
+    /// How much of each expansion the bots and agents rated in any pool play.
+    pub fn card_coverage(&self) -> Result<CardCoverage> {
+        let rated = self.db.rated_machines(&self.hidden_leaders())?;
+        let setups = self.agent_setups();
+        let mut players = vec![];
+        for u in &rated {
+            let out = self.unplayable(u);
+            players.push(PlayerCoverage {
+                user: self.user_ref(u),
+                agent: self.leader_agent(u, &setups)?,
+                plays: pool::covered().map(|s| pool::count(s, &out)).collect(),
+            });
+        }
+        // Stable: ties stay in order of name.
+        players.sort_by_key(|p| std::cmp::Reverse(p.piles()));
+        let expansion = |s: dominion_engine::Set| Expansion {
+            name: s.name().to_string(),
+            counted: pool::counted(s),
+            cards: pool::count(s, &BTreeSet::new()),
+        };
+        Ok(CardCoverage {
+            expansions: pool::covered().map(expansion).collect(),
+            players,
+        })
     }
 
     /// Rate-limits stats requests per client IP.

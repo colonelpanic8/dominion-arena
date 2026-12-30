@@ -5,8 +5,8 @@
 use crate::cards::{CardDb, LANDSCAPE_KINDS};
 use dominion_protocol::api::{CardInfo, DealRequest, DealSlot, Dealt};
 use dominion_protocol::lobby::{
-    Clock, FeaturedPool, FeaturedPreset, Pool, SeatEdit, SeatKind, TableInfo, TableSeat, TableSpec,
-    UndoRule,
+    Clock, FeaturedPool, FeaturedPreset, Pool, PoolCatalog, PoolDefinition, SeatEdit, SeatKind,
+    TableInfo, TableSeat, TableSpec, UndoRule,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -214,6 +214,8 @@ pub enum Pick {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableRules {
+    #[serde(default)]
+    pub pool: Option<Pool>,
     pub randomize_order: bool,
     pub kingdom: Vec<Pick>,
     pub landscapes: Vec<String>,
@@ -427,10 +429,10 @@ impl Featured {
     }
 }
 
-fn pool_sets(pool: Pool, all: &[String]) -> BTreeSet<String> {
-    let sets = pool.sets();
+fn pool_sets(pool: &PoolDefinition, all: &[String]) -> BTreeSet<String> {
+    let sets = &pool.sets;
     (all.iter())
-        .filter(|s| sets.is_empty() || sets.contains(&s.as_str()))
+        .filter(|s| sets.is_empty() || sets.contains(s))
         .cloned()
         .collect()
 }
@@ -447,6 +449,7 @@ impl TableRules {
         let cards = spec.kingdom.iter().cloned().map(Pick::Card);
         let from_sets = spec.from_sets.iter().cloned().map(Pick::FromSet);
         TableRules {
+            pool: spec.pool,
             randomize_order: spec.randomize_order,
             kingdom: cards.chain(from_sets).collect(),
             landscapes: spec.landscapes.clone(),
@@ -484,6 +487,7 @@ impl TableRules {
         }
         let every = self.sets.len() == all.len() && all.iter().all(|s| self.sets.contains(s));
         Ok(TableSpec {
+            pool: self.pool,
             sets: if every {
                 vec![]
             } else {
@@ -522,6 +526,7 @@ impl TableRules {
     /// Back to ten random slots, the default landscape slots, Random and Random, and
     /// every expansion's current cards ("Clear Selection").
     pub fn clear_selection(&mut self, sets: &[String]) {
+        self.pool = None;
         self.kingdom.clear();
         self.landscapes.clear();
         self.slots = vec![LandscapeSlot::ANY, LandscapeSlot::NO_WAY];
@@ -639,12 +644,40 @@ impl TableRules {
     }
 
     /// Deals from `pool`'s expansions of `all`, and no others.
-    pub fn deal_from(&mut self, pool: Pool, all: &[String]) {
+    pub fn deal_from(&mut self, pool: &PoolDefinition, all: &[String]) {
+        self.clear_selection(all);
+        self.featured.clear();
+        self.pool = Some(pool.id);
         self.sets = pool_sets(pool, all);
-        self.removed_from.retain(|s| self.sets.contains(s));
     }
 
-    pub fn deals_from(&self, pool: Pool, all: &[String]) -> bool {
+    pub fn random_deal(&self, pools: &PoolCatalog, all: &[String]) -> bool {
+        self.kingdom.is_empty()
+            && self.landscapes.is_empty()
+            && self.slots == [LandscapeSlot::ANY, LandscapeSlot::NO_WAY]
+            && self.removed_from.is_empty()
+            && self.featured.cards.is_empty()
+            && self.featured.preset.is_none()
+            && self.colonies == Ternary::Random
+            && self.shelters == Ternary::Random
+            && pools.active().any(|p| self.deals_from(p, all))
+    }
+
+    pub fn apply_pool_rules(&mut self, pools: &PoolCatalog, all: &[String], admin: bool) {
+        if self.pool.is_some_and(|id| {
+            !pools
+                .active()
+                .any(|p| p.id == id && self.deals_from(p, all))
+        }) {
+            self.pool = None;
+        }
+        if !admin && !self.random_deal(pools, all) {
+            self.rated = false;
+            self.pool = None;
+        }
+    }
+
+    pub fn deals_from(&self, pool: &PoolDefinition, all: &[String]) -> bool {
         self.sets == pool_sets(pool, all)
     }
 

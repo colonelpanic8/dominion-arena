@@ -6,7 +6,9 @@ use super::pool::Standings;
 use super::{Error, Login, Result, User};
 use crate::hub::lock;
 use crate::rating::Rating;
-use dominion_protocol::lobby::{GameRecord, Pool, Ranked, Source, UserKind, UserRef, Venue};
+use dominion_protocol::lobby::{
+    GameRecord, Pool, Ranked, RatingInfo, Source, UserKind, UserRef, Venue,
+};
 use dominion_protocol::transcript::UsageLedger;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, params};
 use std::collections::HashMap;
@@ -334,7 +336,7 @@ fn standings(conn: &Connection, user: i64, wide: Standing) -> rusqlite::Result<S
     )?;
     let rows = query.query_map([user], |r| Ok((r.get(0)?, read_standing(r, 1)?)))?;
     let mut all: Standings = rows.collect::<rusqlite::Result<_>>()?;
-    all.insert(Pool::Wide.slug().into(), wide);
+    all.insert(Pool::Wide.slug(), wide);
     Ok(all)
 }
 
@@ -831,8 +833,8 @@ impl Db {
             UserRef {
                 kind: u.kind(),
                 rating: u.rounded(Pool::Wide),
-                pools: (Pool::ALL.into_iter())
-                    .filter(|p| *p != Pool::Wide)
+                pools: u
+                    .other_pools()
                     .filter_map(|p| Some((p, u.rounded(p)?)))
                     .collect(),
                 owner: owner.map(|o| o.name),
@@ -1319,6 +1321,19 @@ impl Db {
         )?)
     }
 
+    /// Visible bots and house agents rated in any pool, once each, in name order.
+    pub fn rated_machines(&self, excluded: &[String]) -> Result<Vec<User>> {
+        let conn = self.reader()?;
+        let mut query = conn.prepare_cached(&format!(
+            "SELECT {USER} FROM users WHERE kind = 'bot' \
+             AND (rated_games > 0 OR id IN (SELECT user FROM pool_ratings)) \
+             AND name_key NOT IN (SELECT value FROM json_each(?1)) ORDER BY name_key"
+        ))?;
+        let keys = serde_json::to_string(excluded).expect("account names serialize");
+        let rows = query.query_map([keys], |r| read_user(&conn, r))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The accounts rated in `pool`, best first.
     pub fn leaders(
         &self,
@@ -1327,8 +1342,10 @@ impl Db {
         limit: usize,
         offset: u32,
         excluded: &[String],
+        now: u64,
     ) -> Result<Vec<User>> {
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let only = match only {
             None => "",
             Some(Ranked::People) => " AND kind <> 'bot'",
@@ -1336,24 +1353,34 @@ impl Db {
             Some(Ranked::Agents) => " AND kind = 'bot' AND owner IS NULL",
             Some(Ranked::Bots) => " AND kind = 'bot' AND owner IS NOT NULL",
         };
-        let (rated, rating) = match pool {
-            Pool::Wide => ("rated_games > 0 AND ?4 = ?4", "rating"),
-            _ => (
-                "id IN (SELECT user FROM pool_ratings WHERE pool = ?4)",
-                "(SELECT p.rating FROM pool_ratings p WHERE p.user = users.id AND p.pool = ?4)",
-            ),
+        let source = match pool {
+            Pool::Wide => "SELECT id, rating, deviation, volatility, rated_at, rated_games, rated_wins, rated_ties
+                FROM users WHERE rated_games > 0 AND ?2 = ?2",
+            _ => "SELECT id, p.rating, p.deviation, p.volatility, p.rated_at, p.games, p.wins, p.ties
+                FROM users JOIN pool_ratings p ON p.user = users.id WHERE p.pool = ?2",
         };
         let sql = format!(
-            "SELECT {USER} FROM users WHERE {rated}{only} \
-             AND name_key NOT IN (SELECT value FROM json_each(?1)) \
-             ORDER BY {rating} DESC, id LIMIT ?2 OFFSET ?3"
+            "{source}{only} AND name_key NOT IN (SELECT value FROM json_each(?1))
+             ORDER BY 2 DESC, id"
         );
         let mut query = conn.prepare_cached(&sql)?;
         let keys = serde_json::to_string(excluded).expect("account names serialize");
-        let rows = query.query_map(params![keys, limit as i64, offset, pool.slug()], |r| {
-            read_user(&conn, r)
+        let rows = query.query_map(params![keys, pool.slug()], |r| {
+            let s = read_standing(r, 1)?;
+            let provisional = RatingInfo::provisional(s.games, s.rating.deviation_at(now));
+            Ok((provisional, r.get::<_, i64>(0)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        // Apply the same inactivity adjustment as the displayed rating before paging.
+        // Load full accounts only for the requested page.
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.sort_by_key(|&(provisional, _)| provisional);
+        let mut page = vec![];
+        for (_, id) in rows.into_iter().skip(offset as usize).take(limit) {
+            if let Some(u) = user(&conn, &id_of(id))? {
+                page.push(u);
+            }
+        }
+        Ok(page)
     }
 }
 
@@ -1384,7 +1411,7 @@ pub(super) fn tally(tx: &Transaction<'_>, t: &Tally<'_>) -> Result<()> {
             wins: s.wins + u32::from(t.win),
             ties: s.ties + u32::from(t.tie),
         };
-        set_rating(tx, t.user, pool.slug(), &now)?;
+        set_rating(tx, t.user, &pool.slug(), &now)?;
     }
     Ok(())
 }
@@ -1457,7 +1484,7 @@ pub(super) fn named_pools(tx: &Transaction<'_>) -> Result<HashMap<String, String
     let rows = query.query_map([], |r| {
         let pool: Option<String> = r.get(1)?;
         let pool = pool.filter(|p| p != "general");
-        Ok((r.get(0)?, pool.unwrap_or_else(|| Pool::Wide.slug().into())))
+        Ok((r.get(0)?, pool.unwrap_or_else(|| Pool::Wide.slug())))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -1476,7 +1503,7 @@ pub(super) fn seed_rating(tx: &Transaction<'_>, id: &str, rating: f64) -> Result
     set_rating(
         tx,
         id,
-        Pool::Wide.slug(),
+        &Pool::Wide.slug(),
         &Standing {
             rating: Rating {
                 rating,

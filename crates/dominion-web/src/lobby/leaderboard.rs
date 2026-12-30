@@ -14,7 +14,8 @@ use dioxus::prelude::*;
 use dominion_protocol::api::OnlineRatingType;
 use dominion_protocol::lobby::{
     Beyond, HouseModel, Leader, Leaderboard, LeaderboardVisibility, Matchup, OfficialPlayer,
-    OfficialSkill, PlayedBy, Pool, Profile, Ranked, RatingInfo, RecordedLevels, Sitter, UserKind,
+    OfficialSkill, PlayedBy, Pool, Profile, Ranked, RatingInfo, RecordedLevels, SeatAgent, Sitter,
+    UserKind, UserRef,
 };
 use dominion_protocol::series::Contestant;
 
@@ -22,7 +23,7 @@ const OFFICIAL_TITLE: &str =
     "Skill on dominion.games' scale (mu, not level), read off agents rated on both servers";
 
 /// The leaderboard's filters: which players it ranks.
-const RANKED: [(Option<Ranked>, &str, &str); 5] = [
+pub(super) const RANKED: [(Option<Ranked>, &str, &str); 5] = [
     (None, "Everyone", "Every rated player"),
     (
         Some(Ranked::People),
@@ -47,6 +48,8 @@ const RANKED: [(Option<Ranked>, &str, &str); 5] = [
 pub enum Board {
     /// Arena's players, by the card pool of the games that rated them.
     Pool(Pool),
+    /// Which expansions each bot and agent plays.
+    Cards,
     Series,
     Online,
 }
@@ -55,6 +58,7 @@ impl Board {
     fn label(self) -> &'static str {
         match self {
             Board::Pool(_) => "Arena",
+            Board::Cards => "Cards",
             Board::Series => "Coach’s Pick",
             Board::Online => "dominion.games",
         }
@@ -64,6 +68,7 @@ impl Board {
         match self {
             Board::Pool(Pool::Wide) => Route::Leaderboard {},
             Board::Pool(pool) => Route::PoolLeaderboard { pool },
+            Board::Cards => Route::CardCoverage {},
             Board::Series => Route::SeriesLeaderboard {},
             Board::Online => Route::OnlineLeaderboard {},
         }
@@ -76,7 +81,7 @@ pub fn LeaderboardTab(board: Board) -> Element {
     // dominion.games' board is offered when this server keeps an official account.
     let official = use_resource(|| async { api::online_accounts().await });
     let official = matches!(&*official.read(), Some(Ok(a)) if !a.is_empty());
-    let mut boards = vec![Board::Pool(Pool::Wide), Board::Series];
+    let mut boards = vec![Board::Pool(Pool::Wide), Board::Cards, Board::Series];
     if official || board == Board::Online {
         boards.push(Board::Online);
     }
@@ -101,6 +106,7 @@ pub fn LeaderboardTab(board: Board) -> Element {
                     },
                     match board {
                         Board::Pool(pool) => rsx! { ArenaBoard { key: "{pool}", pool } },
+                        Board::Cards => rsx! { super::coverage::CoverageBoard {} },
                         Board::Series => rsx! { SeriesBoard {} },
                         Board::Online => rsx! { super::online_board::OnlineBoard {} },
                     }
@@ -118,21 +124,26 @@ fn ArenaBoard(pool: Pool) -> Element {
     let mut only = use_signal(|| None::<Ranked>);
     let account = use_account();
     let admin = move || account.me.read().as_ref().is_some_and(|me| me.admin);
+    let pools = super::use_card_pools();
+    let mut editing_pools = use_signal(|| false);
     let mut edit = use_signal(|| false);
     let managing = admin() && edit();
     let mut show_hidden = use_signal(|| false);
+    let mut show_superseded = use_signal(|| false);
     let mut offset = use_signal(|| 0u32);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(String::new);
     let mut board = use_resource(move || {
         let include = show_hidden() || (edit() && admin());
+        let superseded = show_superseded() || (edit() && admin());
         let (only, offset) = (only(), offset());
         async move {
-            let board = api::leaderboard(pool, only, include, offset, PAGE + 1).await;
+            let board = api::leaderboard(pool, only, include, superseded, offset, PAGE + 1).await;
             if let Ok(board) = &board
                 && pool == Pool::Wide
                 && only.is_none()
                 && !include
+                && !superseded
                 && offset == 0
             {
                 store::set_opening_board(board);
@@ -158,14 +169,15 @@ fn ArenaBoard(pool: Pool) -> Element {
     rsx! {
         div { class: "lb-history-filters lb-board-filters",
             div { class: "lb-multibutton", role: "group", "aria-label": "Card pool",
-                for p in Pool::ALL {
+                for p in pools.pools.iter() {
                     Oval {
-                        key: "{p}",
-                        active: pool == p,
+                        key: "{p.id}",
+                        active: pool == p.id,
                         title: p.about(),
-                        "data-pool": "{p}",
-                        onclick: move |_| { nav.push(Board::Pool(p).route()); },
-                        {p.name()}
+                        "data-pool": "{p.id}",
+                        onclick: { let id = p.id; move |_| { nav.push(Board::Pool(id).route()); } },
+                        "{p.name}"
+                        if p.retired { " (retired)" }
                     }
                 }
             }
@@ -187,6 +199,11 @@ fn ArenaBoard(pool: Pool) -> Element {
                     onclick: move |_| { offset.set(0); show_hidden.toggle(); },
                     "Show hidden"
                 }
+                Oval {
+                    active: show_superseded(),
+                    onclick: move |_| { offset.set(0); show_superseded.toggle(); },
+                    "Show superseded"
+                }
             }
             if admin() {
                 Oval {
@@ -194,7 +211,18 @@ fn ArenaBoard(pool: Pool) -> Element {
                     onclick: move |_| { offset.set(0); error.set(String::new()); edit.toggle(); },
                     "Manage visibility"
                 }
+                Oval {
+                    active: editing_pools(),
+                    onclick: move |_| editing_pools.toggle(),
+                    "Manage pools"
+                }
             }
+        }
+        if admin() && editing_pools() {
+            super::pools::PoolEditor { pool, onclose: move |_| editing_pools.set(false) }
+        }
+        if pools.get(pool).is_some_and(|p| p.retired) {
+            p { class: "lb-note", "Retired. These standings are kept for past games." }
         }
         if managing {
             p { class: "lb-note", "Choose which accounts everyone sees by default. Changes save immediately. Ratings and games stay intact." }
@@ -251,7 +279,10 @@ fn VisibilityRow(
             span { class: "lb-board-text",
                 strong { title: "{account}", "{shown}" }
                 if let Some(agent) = leader.agent {
-                    span { class: "lb-caption", "{agent_title(&agent)}" }
+                    span { class: "lb-caption",
+                        if leader.superseded_by.is_some() { "Superseded · " }
+                        "{agent_title(&agent)}"
+                    }
                 }
             }
             span { class: "lb-board-num", if games == 1 { "1 game" } else { "{games} games" } }
@@ -266,6 +297,7 @@ fn VisibilityRow(
 /// The rated players' lines under their heading, and how to read them.
 #[component]
 fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
+    let pools = super::use_card_pools();
     let official = players.iter().any(|p| p.rating.official.is_some());
     let line = if official {
         "lb-board-line lb-board-official"
@@ -289,7 +321,7 @@ fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
             if players.is_empty() && filtered {
                 p { class: "lb-note", "No rated players to show in this group." }
             } else if players.is_empty() && pool != Pool::Wide {
-                p { class: "lb-note", "No rated games in this card pool yet. Pick it under Automatch or at your table to play one." }
+                p { class: "lb-note", "No rated games in this card pool yet." }
             } else if players.is_empty() {
                 p { class: "lb-note", "No rated players to show. A game is rated when its table or search says so and every seat is a different registered player or bot, or when it is made with a different one of the server's agents in every seat." }
             }
@@ -299,9 +331,9 @@ fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
         }
         p { class: "lb-board-foot",
             if filtered { "Ranked among the players shown. " }
-            strong { "{pool.name()}: " }
-            "{pool.about()}. Each card pool has ratings of its own, and a game counts in the smallest one with all its cards. "
-            "Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Faded players are provisional (deviation over 150)."
+            strong { "{pools.name(pool)} · " }
+            "{pools.about(pool)} Rated games use a random deal unless an admin sets the cards. "
+            "Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Players need at least five rated games in this pool and a deviation of 150 or less to rank. Provisional ratings appear last."
         }
     }
 }
@@ -347,7 +379,40 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
         rating,
         agent,
         hidden,
+        provisional,
+        superseded_by,
     } = leader;
+    rsx! {
+        Link {
+            class: if provisional { "{class} lb-board-player lb-board-provisional" } else { "{class} lb-board-player" },
+            to: Route::User { name: user.name.clone() },
+            title: "{user.name}",
+            "data-leader": "{user.name}",
+            if provisional {
+                span { class: "lb-board-rank", title: "Provisional", "—" }
+            } else {
+                span { class: place(rank as usize), "{rank}" }
+            }
+            Who { user, agent, hidden, superseded_by }
+            RatingSpan { rating, scale, provisional }
+            if official {
+                span { class: "lb-board-num", title: OFFICIAL_TITLE,
+                    {rating.official.as_ref().map(|o| official_skill(o, false)).unwrap_or_default()}
+                }
+            }
+            Record { rating }
+        }
+    }
+}
+
+/// Who a line is about: their picture, their name and what they are.
+#[component]
+pub(super) fn Who(
+    user: UserRef,
+    agent: Option<SeatAgent>,
+    #[props(default)] hidden: bool,
+    superseded_by: Option<String>,
+) -> Element {
     let (title, effort, caption) = match &agent {
         Some(a) => {
             let lines = leaderboard_lines(&user.name, a);
@@ -363,51 +428,39 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
             (user.name.clone(), None, caption)
         }
     };
-    let provisional = rating.deviation > crate::rating::PROVISIONAL;
+    let played_by = match agent {
+        Some(a) => Some(PlayedBy::Agent(a)),
+        None if user.kind == UserKind::Bot => Some(PlayedBy::Bot {
+            owner: user.owner.clone(),
+        }),
+        None => None,
+    };
     rsx! {
-        Link {
-            class: if provisional { "{class} lb-board-player lb-board-provisional" } else { "{class} lb-board-player" },
-            to: Route::User { name: user.name.clone() },
-            title: "{user.name}",
-            "data-leader": "{user.name}",
-            span { class: place(rank as usize), "{rank}" }
-            span { class: "lb-board-who",
-                Face {
-                    user: user.clone(),
-                    played_by: match &agent {
-                        Some(a) => Some(PlayedBy::Agent(a.clone())),
-                        None if user.kind == UserKind::Bot => Some(PlayedBy::Bot { owner: user.owner.clone() }),
-                        None => None,
-                    },
-                    size: "calc(4.4 * var(--lu))",
-                }
-                span { class: "lb-board-text",
-                    span { class: "lb-board-name",
-                        span { class: "lb-board-title", "{title}" }
-                        if let Some(e) = effort {
-                            span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
-                        }
-                    }
-                    span { class: "lb-caption lb-board-caption",
-                        if hidden { strong { "Hidden" } if !caption.is_empty() { " · " } }
-                        "{caption}"
+        span { class: "lb-board-who",
+            Face { user, played_by, size: "calc(4.4 * var(--lu))" }
+            span { class: "lb-board-text",
+                span { class: "lb-board-name",
+                    span { class: "lb-board-title", "{title}" }
+                    if let Some(e) = effort {
+                        span { class: "lb-board-effort", title: "Reasoning effort", "{e}" }
                     }
                 }
-            }
-            RatingSpan { rating, scale }
-            if official {
-                span { class: "lb-board-num", title: OFFICIAL_TITLE,
-                    {rating.official.as_ref().map(|o| official_skill(o, false)).unwrap_or_default()}
+                span { class: "lb-caption lb-board-caption",
+                    if hidden { strong { "Hidden" } if !caption.is_empty() { " · " } }
+                    if let Some(id) = superseded_by {
+                        strong { "Superseded by {dominion_protocol::lobby::format_model_id(&id)}" }
+                        if !caption.is_empty() { " · " }
+                    }
+                    "{caption}"
                 }
             }
-            Record { rating }
         }
     }
 }
 
 /// A line's rating, and where it lies among the others'.
 #[component]
-fn RatingSpan(rating: RatingInfo, scale: Scale) -> Element {
+fn RatingSpan(rating: RatingInfo, scale: Scale, provisional: bool) -> Element {
     let (r, d) = (rating.rating, rating.deviation);
     let bar = |lo: f64, hi: f64| {
         let (lo, hi) = (scale.at(lo), scale.at(hi));
@@ -415,7 +468,6 @@ fn RatingSpan(rating: RatingInfo, scale: Scale) -> Element {
     };
     let (outer, inner) = (bar(r - 2.0 * d, r + 2.0 * d), bar(r - d, r + d));
     let tick = format!("left: {:.2}%", scale.at(r));
-    let provisional = d > crate::rating::PROVISIONAL;
     let (lo, hi) = crate::rating::interval(r, d);
     let (r, d) = (r.round(), d.round());
     rsx! {
@@ -518,7 +570,7 @@ fn SeriesStanding(
                     span { class: "lb-caption lb-board-caption", "{shown.coaching}" }
                 }
             }
-            RatingSpan { rating, scale }
+            RatingSpan { rating, scale, provisional }
             Record { rating }
         }
     }

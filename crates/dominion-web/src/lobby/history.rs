@@ -836,7 +836,7 @@ pub fn reason(code: &str) -> String {
 const VOIDED: &str = "Voided: taken out of the record, it counts for no rating or tally";
 
 /// Where and how a game was played, in a few words.
-fn how(game: &PastGame) -> String {
+fn how(game: &PastGame, pools: &dominion_protocol::lobby::PoolCatalog) -> String {
     let mut parts = vec![];
     match game.venue {
         Venue::Arena => parts.push("Arena".to_string()),
@@ -855,7 +855,7 @@ fn how(game: &PastGame) -> String {
     match (game.rated, game.voided) {
         (_, Some(_)) => {}
         (true, None) => parts.push(match narrow_pool(game) {
-            Some(pool) => format!("Rated in {}", pool.name()),
+            Some(pool) => format!("Rated in {}", pools.name(pool)),
             None => "Rated".into(),
         }),
         (false, None) => parts.push("Unrated".into()),
@@ -1191,6 +1191,7 @@ fn RatingCard(rating: SeatRating, style: String) -> Element {
 /// it was rated and where it was played, and under them how they came together.
 #[component]
 fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
+    let pools = super::use_card_pools();
     let seated = by_seat(&game);
     let class = if on {
         "lb-history-entry on"
@@ -1311,7 +1312,7 @@ fn Entry(game: PastGame, on: bool, onpick: EventHandler<()>) -> Element {
                             (_, Some(_)) => rsx! { span { class: "lb-history-rated void", title: VOIDED, "Voided" } },
                             (true, None) => match narrow_pool(&game) {
                                 Some(pool) => rsx! {
-                                    span { class: "lb-history-rated", title: "Rated in the {pool.name()} card pool: {pool.about()}", {pool.name()} }
+                                    span { class: "lb-history-rated", title: pools.about(pool), {pools.name(pool)} }
                                 },
                                 None => rsx! { span { class: "lb-history-rated", "Rated" } },
                             },
@@ -1620,7 +1621,13 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
         ending.push_str(&format!(", turn {turns}"));
     }
     let minutes = game.ended.saturating_sub(game.started) / 60_000;
-    let mut meta = format!("{} {} · {}", day(game.ended), clock(game.ended), how(&game));
+    let pools = super::use_card_pools();
+    let mut meta = format!(
+        "{} {} · {}",
+        day(game.ended),
+        clock(game.ended),
+        how(&game, &pools)
+    );
     if minutes > 0 {
         meta.push_str(&format!(" · {minutes} min"));
     }
