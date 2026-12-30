@@ -12,6 +12,7 @@ use dominion_protocol::lobby::{
     OfficialPlayer, Pool, Profile, QueueStatus, Ranked, Ready, Say, SeatEdit, TableInfo, TableSpec,
     Venue,
 };
+use dominion_protocol::matches::{MatchList, MatchQuery, MatchSummary, MatchView};
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{
     COACHES_PREFIX, NewSeries, SeriesLeaderboard, SeriesList, SeriesView,
@@ -822,6 +823,48 @@ mod imp {
     ) -> std::result::Result<(), ()> {
         std::future::pending().await
     }
+}
+
+// Table matches.
+
+/// The server's clock differs from this browser's: times to come are read by this one.
+fn here(mut m: MatchSummary) -> MatchSummary {
+    let now = crate::lobby::now_ms();
+    m.next_at = m.next_at.map(|at| now + at.saturating_sub(m.now));
+    m.now = now;
+    m
+}
+
+/// `table` with its match's next game timed by this browser's clock.
+pub fn timed_here(table: &mut TableInfo) {
+    table.match_played = table.match_played.take().map(here);
+}
+
+pub async fn matches(ask: &MatchQuery) -> Result<MatchList> {
+    let mut parts = vec![];
+    for (key, value) in [("user", &ask.user), ("vs", &ask.vs)] {
+        if let Some(value) = value {
+            parts.push(format!("{key}={}", encode(value)));
+        }
+    }
+    if ask.running {
+        parts.push("running=true".into());
+    }
+    imp::get(&format!("/api/matches?{}", parts.join("&")), None).await
+}
+
+pub async fn match_view(id: &str) -> Result<MatchView> {
+    let view: MatchView = imp::get(&format!("/api/matches/{}", encode(id)), None).await?;
+    Ok(MatchView {
+        summary: here(view.summary),
+        ..view
+    })
+}
+
+/// Does `what` to match `id`: `pause`, `concede` or `cancel`.
+pub async fn change_match(id: &str, what: &str) -> Result<MatchView> {
+    let url = format!("/api/matches/{}/{what}", encode(id));
+    imp::send("POST", &url, None, None::<&()>).await
 }
 
 // Coached series.

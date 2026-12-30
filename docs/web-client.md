@@ -158,7 +158,8 @@ Edit Table and Leave Table, as dominion.games has.
 watch, and ten seconds after that ends opens the next they have started, however it was
 arranged (Watch now goes at once, Stay waits). Between games it says it is waiting. Over
 the game stands the score of those they have played in a row, with no more than half an
-hour between one and the next. **Follow both players** in a watched game's Game tab goes
+hour between one and the next. A [match](lobby.md#matches)'s game shows the match's own
+score, and its next game opens three seconds after it starts. **Follow both players** in a watched game's Game tab goes
 there, as does **Watch Their Games** on a head-to-head. A coached series' games are
 neither shown nor counted there: the Game tab of one links to the series' page instead.
 

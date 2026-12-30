@@ -166,6 +166,8 @@ pub struct GameSummary {
     /// `direct` (create_game), `table` or `automatch`.
     #[serde(default)]
     pub source: Source,
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_game: Option<crate::matches::MatchGame>,
     /// It counts for its players' ratings.
     #[serde(default)]
     pub rated: bool,

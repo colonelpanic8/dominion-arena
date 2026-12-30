@@ -81,14 +81,19 @@ capacity or a game is waiting for snapshot recovery) or 500.
 | `GET /api/lobby` | | `{version, you, online, searching, tables, table, queue, games, house, bots?, official?}`: the lobby as the asker sees it; `bots` lists the players' bots connected now that the asker may play (`{user, offer, playing}`); `official` lists the dominion.games accounts the server keeps connected and their games |
 | `GET /api/lobby/events` | | server-sent `change` events with `{version, chat}`; while it is open the account counts as connected |
 | `POST /api/tables` | `{spec?, seats?, watch?}` | 201, the new table, hosted by the asker; with `watch` the host watches instead of sitting (the table must allow spectators), and `seats` are all its seats (default two open ones), so the server's agents may fill every one |
-| `GET /api/tables/{id}` | | the table: `{id, host, spec, seats, spectators?, hostReady?, game?, lastGame?}`; an agent seat's `by` names who seated it |
+| `GET /api/tables/{id}` | | the table: `{id, host, spec, seats, spectators?, hostReady?, game?, lastGame?, match?}`; `match` is the one it plays or played last; an agent seat's `by` names who seated it |
 | `PUT /api/tables/{id}/spec` | a `TableSpec` | the table, with its new rules (host) |
 | `PUT /api/tables/{id}/seats` | `[{"player": name} \| "open" \| {"token": name}, ...]` | the table, with those seats (host) |
 | `PUT /api/tables/{id}/seats/{seat}` | `{"agent": name}` \| `"open"` | the table, with one of the server's agents in that open seat (anyone at the table who may seat them), or an agent seat open again (whoever seated it, or the host) |
 | `POST /api/tables/{id}/join` | `{seat?}` | the table, with the asker seated (also from watching it) |
 | `POST /api/tables/{id}/spectate` | | the table, with the asker watching it: joined from the lobby, or their seat given up (it opens) |
 | `POST /api/tables/{id}/ready` | `{ready}` | the table; its `game` once that has started |
-| `POST /api/tables/{id}/leave` | | 204 |
+| `POST /api/tables/{id}/leave` | | 204; a player of a running match concedes it by leaving |
+| `GET /api/matches[?user=name][&vs=name][&running=true]` | | `{matches}`: the latest [table matches](lobby.md#matches), newest first |
+| `GET /api/matches/{id}` | | a match with its `games`: who went first, the kingdom and the result of each |
+| `POST /api/matches/{id}/pause` | | the match, paused before its next game until everyone is ready (a player or the host) |
+| `POST /api/matches/{id}/concede` | | the match, lost by the asker, who also resigns its running game |
+| `POST /api/matches/{id}/cancel` | | the match, ended with no winner (its host); a running game is played on |
 | `POST /api/automatch` | `{players?, opponents?, pool?, rated?}` | the search: `{state, since, request, gameId?}` |
 | `DELETE /api/automatch` | | 204 |
 | `GET /api/chat/{channel}[?after=N]` | | `{messages: [{seq, at, from, kind, text}]}`; channels are `lobby`, `table-<id>` and `game-<id>` |

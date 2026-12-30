@@ -29,6 +29,7 @@ use dominion_protocol::lobby::{
     Clock, House, HouseModel, Pool, SeatEdit, SeatKind, TableInfo, TableSeat, UndoRule,
     house_choice,
 };
+use dominion_protocol::matches::{MAX_GAMES, MIN_GAMES, MatchSettings, MatchStage};
 
 /// The table's game as `/api/games` lists it, asked again every few seconds while the
 /// game runs.
@@ -709,6 +710,7 @@ pub fn GameOptions() -> Element {
     let custom = !admin && !r.random_deal(&pools, &ctx.sets.read());
     rsx! {
         Fieldset { title: "Game Options", class: "lb-game-options",
+            MatchOptions {}
             OptionRow { label: "Turn limit",
                 input {
                     class: "lb-rule-input",
@@ -782,6 +784,87 @@ pub fn GameOptions() -> Element {
                 }
             }
             FeaturedCards {}
+        }
+    }
+}
+
+/// Whether the table's two players play a match, and how long a one.
+#[component]
+fn MatchOptions() -> Element {
+    let ctx = use_lobby();
+    let host = ctx.is_host();
+    let table = ctx.table();
+    let Some(r) = ctx.rules.read().clone() else {
+        return rsx! {};
+    };
+    let two = table.as_ref().is_some_and(|t| t.seats.len() == 2);
+    let agents = table.as_ref().map_or(0, |t| {
+        let house = |s: &&TableSeat| {
+            s.kind == SeatKind::Agent && s.user.as_ref().is_some_and(|u| u.owner.is_none())
+        };
+        t.seats.iter().filter(house).count() as u32
+    });
+    let left = (ctx.lobby.read().as_ref())
+        .and_then(|l| l.house.left)
+        .filter(|left| *left != House::UNLIMITED);
+    let set = move |change: fn(&mut MatchSettings)| {
+        ctx.edit(move |r| {
+            if let Some(m) = &mut r.match_settings {
+                change(m);
+                *m = m.with_games(m.games);
+            }
+        });
+    };
+    rsx! {
+        label { class: "lb-row", "data-option": "match", title: "The two players play a number of games in a row, taking turns going first, with a score",
+            span { class: "lb-row-label", "Play a match" }
+            span { class: "lb-row-rule" }
+            Switch {
+                on: r.match_settings.is_some(),
+                fixed: !host || (!two && r.match_settings.is_none()),
+                onclick: move |_| ctx.edit(|r| {
+                    r.match_settings = match r.match_settings {
+                        Some(_) => None,
+                        None => Some(MatchSettings::default()),
+                    };
+                }),
+            }
+        }
+        if let Some(m) = r.match_settings {
+            div { class: "lb-match-options",
+                label { class: "lb-row", "data-option": "match-games",
+                    span { class: "lb-row-label", "Games" }
+                    span { class: "lb-row-rule" }
+                    input {
+                        key: "{m.games}",
+                        class: "lb-rule-input",
+                        r#type: "number",
+                        min: "{MIN_GAMES}",
+                        max: "{MAX_GAMES}",
+                        step: if m.mirrored { "2" } else { "1" },
+                        "data-field": "match-games",
+                        readonly: !host,
+                        value: "{m.games}",
+                        onchange: move |e| {
+                            let games = e.value().trim().parse::<u32>().unwrap_or(m.games);
+                            ctx.edit(move |r| r.match_settings = Some(m.with_games(games)));
+                        },
+                    }
+                }
+                label { class: "lb-row", "data-option": "match-mirrored", title: "Each kingdom is played a second time with the other player first",
+                    span { class: "lb-row-label", "Play each kingdom twice" }
+                    span { class: "lb-row-rule" }
+                    Switch { on: m.mirrored, fixed: !host, onclick: move |_| set(|m| m.mirrored = !m.mirrored) }
+                }
+                label { class: "lb-row", "data-option": "match-stop", title: "The match ends once whoever is behind can't catch up",
+                    span { class: "lb-row-label", "Stop when decided" }
+                    span { class: "lb-row-rule" }
+                    Switch { on: m.stop_when_decided, fixed: !host, onclick: move |_| set(|m| m.stop_when_decided = !m.stop_when_decided) }
+                }
+                if let Some(left) = left.filter(|left| host && agents * m.games > *left) {
+                    p { class: "lb-note", "You have {left} agent seats left today and this match takes {agents * m.games}. It will wait for more." }
+                }
+            }
         }
     }
 }
@@ -1575,6 +1658,10 @@ pub fn ReadyButton() -> Element {
     let Some(t) = ctx.table() else {
         return rsx! {};
     };
+    // Between its games a match goes on by itself.
+    if super::match_running(&t).is_some_and(|m| m.stage != MatchStage::Paused) {
+        return rsx! {};
+    }
     let mine = |s: &&TableSeat| {
         s.kind == SeatKind::Player && s.user.as_ref().map(|u| &u.name) == me.as_ref()
     };
@@ -1629,10 +1716,15 @@ fn TableButtons(table: TableInfo) -> Element {
     let note = waiting_for(&table, me.as_deref().unwrap_or_default());
     let watching = ctx.spectating();
     let open = table.seats.iter().any(|s| s.kind == SeatKind::Open);
-    let can_watch = table.game.is_none() && !watching && table.spec.watchable;
+    let in_match = super::match_running(&table).cloned();
+    let can_watch = table.game.is_none() && in_match.is_none() && !watching && table.spec.watchable;
     rsx! {
         div { class: "lb-table-buttons",
-            p { class: "lb-table-note", role: "status", {note.unwrap_or_default()} }
+            if let Some(played) = in_match {
+                crate::matches::Between { played, lobby: true }
+            } else {
+                p { class: "lb-table-note", role: "status", {note.unwrap_or_default()} }
+            }
             if let Some(game) = table.game.clone() {
                 button {
                     class: "lb-button lb-gold",
@@ -1661,17 +1753,19 @@ fn TableButtons(table: TableInfo) -> Element {
                     "Spectate"
                 }
             }
-            button {
-                class: "lb-button lb-copper",
-                "data-action": "leave-table",
-                onclick: move |_| {
-                    // These buttons go with the table.
-                    dioxus::core::spawn_forever(async move {
-                        ctx.leave_table().await;
-                        nav.push(Route::Lobby {});
-                    });
-                },
-                "Leave Table"
+            if !ctx.plays_match() {
+                button {
+                    class: "lb-button lb-copper",
+                    "data-action": "leave-table",
+                    onclick: move |_| {
+                        // These buttons go with the table.
+                        dioxus::core::spawn_forever(async move {
+                            ctx.leave_table().await;
+                            nav.push(Route::Lobby {});
+                        });
+                    },
+                    "Leave Table"
+                }
             }
         }
     }

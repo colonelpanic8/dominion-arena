@@ -11,7 +11,7 @@ pub mod avatar;
 mod cardlists;
 mod chat;
 pub mod coverage;
-mod history;
+pub mod history;
 mod home;
 mod leaderboard;
 mod matchup;
@@ -38,8 +38,9 @@ use dioxus::router::Navigator;
 use dominion_protocol::api::SeatToken;
 use dominion_protocol::lobby::{
     AgentSelection, Lobby, LobbyChange, Me, NewTable, Pool, QueueState, SeatEdit, TableInfo,
-    TableSpec, UserKind, UserRef,
+    TableSeat, TableSpec, UserKind, UserRef,
 };
+use dominion_protocol::matches::MatchSummary;
 use futures_util::StreamExt;
 use rules::TableRules;
 
@@ -132,6 +133,15 @@ fn hosts(lobby: &Lobby) -> bool {
     my_table(lobby).is_some_and(|t| Some(t.host.as_str()) == you)
 }
 
+/// The match `table` is playing.
+pub fn match_running(table: &TableInfo) -> Option<&MatchSummary> {
+    table.match_played.as_ref().filter(|m| m.stage.running())
+}
+
+fn may_change(lobby: &Lobby) -> bool {
+    hosts(lobby) && my_table(lobby).is_none_or(|t| match_running(t).is_none())
+}
+
 /// The tokens of the table's game that its host hands out: the token seats not played
 /// at this screen.
 pub fn handed_out(lobby: &Lobby) -> Vec<SeatToken> {
@@ -178,13 +188,25 @@ impl LobbyCtx {
         self.lobby.peek().as_ref().and_then(my_table).cloned()
     }
 
-    /// Whether this account hosts the table it sits at.
+    /// Whether this account hosts the table it sits at and may change it: not while the
+    /// table plays a match.
     pub fn is_host(&self) -> bool {
-        self.lobby.read().as_ref().is_some_and(hosts)
+        self.lobby.read().as_ref().is_some_and(may_change)
     }
 
     fn is_host_now(&self) -> bool {
-        self.lobby.peek().as_ref().is_some_and(hosts)
+        self.lobby.peek().as_ref().is_some_and(may_change)
+    }
+
+    /// Whether this account is playing a match at its table, which leaving would lose.
+    pub fn plays_match(&self) -> bool {
+        let lobby = self.lobby.read();
+        let you = lobby.as_ref().and_then(|l| l.you.as_ref());
+        let table = lobby.as_ref().and_then(my_table);
+        table.zip(you).is_some_and(|(t, you)| {
+            let sits = |s: &TableSeat| s.user.as_ref().is_some_and(|u| u.name == you.user.name);
+            match_running(t).is_some() && t.seats.iter().any(sits)
+        })
     }
 
     /// Whether this account's table started `game`, now or last.
@@ -194,7 +216,8 @@ impl LobbyCtx {
         })
     }
 
-    fn take(mut self, lobby: Lobby) {
+    fn take(mut self, mut lobby: Lobby) {
+        lobby.tables.iter_mut().for_each(api::timed_here);
         let held = self.lobby.peek().as_ref().map(|l| l.version);
         if held.is_some_and(|v| lobby.version < v) {
             return;
@@ -224,7 +247,8 @@ impl LobbyCtx {
     }
 
     /// Puts a table the server answered with in the lobby held.
-    fn took_table(mut self, info: TableInfo) {
+    fn took_table(mut self, mut info: TableInfo) {
+        api::timed_here(&mut info);
         if let Some(lobby) = self.lobby.write().as_mut() {
             match lobby.tables.iter_mut().find(|t| t.id == info.id) {
                 Some(t) => *t = info,
@@ -616,6 +640,7 @@ pub async fn watch_agents(
             TableSpec {
                 rated,
                 watchable: true,
+                match_settings: None,
                 ..spec
             }
         },

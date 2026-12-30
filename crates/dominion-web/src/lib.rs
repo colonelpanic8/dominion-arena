@@ -11,6 +11,7 @@ pub mod follow;
 pub mod gallery;
 pub mod game;
 pub mod lobby;
+pub mod matches;
 pub mod notes;
 pub mod online;
 pub mod platform;

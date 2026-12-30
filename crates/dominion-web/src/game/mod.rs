@@ -771,7 +771,7 @@ pub fn GameShell(title: String, who: Element, extra: Element) -> Element {
     rsx! {
         div { class: "game-page",
             GameBar { title, table_on, {who} }
-            crate::follow::Strip {}
+            crate::matches::Strip {}
             {extra}
             WaitingNotice {}
             model::HeldNotice {}

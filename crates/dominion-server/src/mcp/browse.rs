@@ -11,6 +11,7 @@ use dominion_protocol::lobby::{
     Lobby, Me, MyGame, OfficialPlayer, Pool, PoolRating, Profile, Ranked, TableInfo, Venue,
     house_display_name,
 };
+use dominion_protocol::matches::MatchSummary;
 use dominion_protocol::round_robin::{RoundRobinList, RoundRobinSummary, RoundRobinView};
 use dominion_protocol::series::{
     SeriesLeaderboard, SeriesList, SeriesStage, SeriesSummary, SeriesView,
@@ -1555,6 +1556,24 @@ pub fn render_my_games(me: &Me, games: &[MyGame]) -> (Value, String) {
     (value, text)
 }
 
+/// A table's match in one line.
+pub fn match_line(m: &MatchSummary) -> String {
+    let names: Vec<&str> = m.players.iter().map(|p| p.name.as_str()).collect();
+    let [a, b] = m.score;
+    let mut line = format!(
+        "match {} ({}): {a}-{b}, game {} of {}, {:?}",
+        m.id,
+        names.join(" v. "),
+        m.number,
+        m.settings.games,
+        m.stage
+    );
+    if let Some(why) = &m.waiting {
+        let _ = write!(line, " ({why})");
+    }
+    line
+}
+
 pub fn render_table_info(table: &TableInfo) -> (Value, String) {
     let mut text = format!(
         "TABLE {} (host {}, rated={}, running={})",
@@ -1565,6 +1584,9 @@ pub fn render_table_info(table: &TableInfo) -> (Value, String) {
     );
     for (i, s) in table.seats.iter().enumerate() {
         let _ = write!(text, "\n  seat {i}: {:?} (ready={})", s.kind, s.ready);
+    }
+    if let Some(m) = &table.match_played {
+        let _ = write!(text, "\n  {}", match_line(m));
     }
     let value = serde_json::to_value(table).expect("TableInfo serializes");
     (value, text)

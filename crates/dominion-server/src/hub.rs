@@ -21,7 +21,8 @@ use dominion_protocol::lobby::{
     AgentAttempt, AgentRun, AgentSetup, Clock, ClockInfo, ClockStatus, ClockView, FeaturedPool,
     GameMeta, MyGame, Pool, RatingInfo, SeatAgent, Source, UndoRule, UserRef,
 };
-use dominion_protocol::view::GameInfo;
+use dominion_protocol::matches::MatchGame;
+use dominion_protocol::view::{GameInfo, GameResult};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -117,6 +118,9 @@ pub struct Meta {
     /// The series it is a game of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series: Option<dominion_protocol::series::SeriesGame>,
+    /// The match it is a game of.
+    #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_game: Option<MatchGame>,
     /// Per seat: the id of the account playing it.
     pub owners: Vec<Option<String>>,
     pub rated: bool,
@@ -1442,6 +1446,7 @@ fn result_summary(table: &Table, meta: &Meta, joined: Vec<bool>) -> GameSummary 
             .map(|c| c.name().to_string())
             .collect(),
         source: meta.source,
+        match_game: meta.match_game.clone(),
         rated: meta.rated,
         watchable,
         users: vec![],
@@ -2070,6 +2075,25 @@ impl Hub {
             .collect()
     }
 
+    /// The hosted games of matches, with which each is.
+    pub(crate) fn match_games(&self) -> Vec<(String, MatchGame)> {
+        let games: Vec<_> = (lock(&self.index).games.iter())
+            .map(|(id, game)| (id.clone(), game.clone()))
+            .collect();
+        (games.into_iter())
+            .filter_map(|(id, game)| Some((id, lock(&game.meta).match_game.clone()?)))
+            .collect()
+    }
+
+    /// How finished game `id` went, with what the server knows about it.
+    pub(crate) fn outcome(&self, id: &str) -> Result<(Option<GameResult>, Meta), HubError> {
+        let game = self.read(id)?;
+        let table = lock(&game.table);
+        let result = engine(|| table.view(PlayerId(0)).game.result)?;
+        let meta = lock(&game.meta).clone();
+        Ok((result, meta))
+    }
+
     /// Whether account `user` plays in a timed or clocked game that is still running.
     pub fn in_timed_game(&self, user: &str) -> bool {
         let games: Vec<Arc<Hosted>> = {
@@ -2468,6 +2492,7 @@ impl Hub {
         let shown = GameMeta {
             source: meta.source,
             series: meta.series.clone(),
+            match_game: meta.match_game.clone(),
             rated: meta.rated,
             voided: meta.voided.is_some(),
             pool: meta.pool,
@@ -3233,6 +3258,24 @@ impl Hub {
             }
             game.writable(&table)?;
             self.resign_locked(&game, &mut table, PlayerId(0), "cancelled")?
+        };
+        self.ended(ended);
+        Ok(())
+    }
+
+    /// Account `user` resigns its seat in game `id`, if that still runs.
+    pub(crate) fn resign_account(&self, id: &str, user: &str) -> Result<(), HubError> {
+        let Some(seat) = self.owned_in(id, user).into_iter().next() else {
+            return Ok(());
+        };
+        let game = self.game(id)?;
+        let ended = {
+            let mut table = lock(&game.table);
+            if table.is_over() {
+                return Ok(());
+            }
+            game.writable(&table)?;
+            self.resign_locked(&game, &mut table, seat.seat, "resigned")?
         };
         self.ended(ended);
         Ok(())

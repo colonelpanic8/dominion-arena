@@ -1,7 +1,7 @@
 //! Following two players: `/watch/<one>/<two>` shows the game they are playing and moves
 //! on to each new one they start, however it was arranged, with the running score of the
 //! games they have played in a row. It follows games rather than a table, since an
-//! automatched game has none. A coached series' games are left to its own page: two are
+//! automatched game has none. A match's games show its own score. A coached series' games are left to its own page: two are
 //! played at once, and the series keeps its own score.
 
 use crate::api;
@@ -18,6 +18,8 @@ use dominion_protocol::series::SeriesGame;
 const POLL: u32 = 3;
 /// How long a finished game stays up once the next has started, in seconds.
 const LINGER: u32 = 10;
+/// The same between two games of a match.
+const SOON: u32 = 3;
 /// Two games are of the same run when one started this soon after the other ended.
 const BREAK_MS: u64 = 30 * 60 * 1000;
 /// How many finished games are asked for at once: the most the server gives.
@@ -174,6 +176,11 @@ pub struct Follow {
 }
 
 impl Follow {
+    /// Their next game has started.
+    pub fn has_next(self) -> bool {
+        self.next.read().is_some()
+    }
+
     fn go(mut self) {
         let next = self.next.take();
         if next.is_some() {
@@ -233,7 +240,12 @@ pub fn FollowPage(one: String, two: String) -> Element {
                     (Some(g), Some(_)) if over => {
                         if follow.next.peek().as_ref() != Some(&g.game_id) {
                             if !*follow.stay.peek() && follow.left.peek().is_none() {
-                                follow.left.set(Some(LINGER));
+                                // A match gave its own time to look the result over.
+                                let linger = match g.match_game {
+                                    Some(_) => SOON,
+                                    None => LINGER,
+                                };
+                                follow.left.set(Some(linger));
                             }
                             follow.next.set(Some(g.game_id.clone()));
                         }
@@ -331,7 +343,7 @@ pub fn FollowPage(one: String, two: String) -> Element {
 
 /// The run's score, a name on each side.
 #[component]
-fn Score() -> Element {
+pub fn Score() -> Element {
     let follow = use_context::<Follow>();
     let run = follow.run.read();
     let [a, b] = follow.pair.read().clone();
@@ -374,23 +386,6 @@ fn Results() -> Element {
                         Link { to: Route::GameReplay { id: g.id.clone() }, "Replay" }
                     }
                 }
-            }
-        }
-    }
-}
-
-/// Over a game followed: the run's score, and once the game has ended, the next one.
-/// Nothing on a game's own page.
-#[component]
-pub fn Strip() -> Element {
-    let Some(follow) = try_use_context::<Follow>() else {
-        return rsx! {};
-    };
-    rsx! {
-        div { class: "follow-strip", "data-follow": "1",
-            Score {}
-            if (follow.over)() {
-                Next {}
             }
         }
     }

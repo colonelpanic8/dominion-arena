@@ -8,6 +8,7 @@ use dominion_protocol::lobby::{
     Clock, FeaturedPool, FeaturedPreset, Pool, PoolCatalog, PoolDefinition, SeatEdit, SeatKind,
     TableInfo, TableSeat, TableSpec, UndoRule,
 };
+use dominion_protocol::matches::MatchSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -246,6 +247,7 @@ pub struct TableRules {
     /// Cards some of the kingdom is dealt from first.
     #[serde(default)]
     pub featured: Featured,
+    pub match_settings: Option<MatchSettings>,
 }
 
 fn no_undo() -> UndoRule {
@@ -476,6 +478,7 @@ impl TableRules {
             clock: spec.clock,
             undo: spec.undo,
             featured: Featured::of(spec.featured.as_ref()),
+            match_settings: spec.match_settings,
         }
     }
 
@@ -520,6 +523,7 @@ impl TableRules {
             clock: self.clock,
             undo: self.undo,
             featured: self.featured.spec(self.slots.len())?,
+            match_settings: self.match_settings,
         })
     }
 
@@ -941,6 +945,7 @@ impl TableStatus {
 
     pub fn of(table: &TableInfo) -> TableStatus {
         match (&table.game, &table.last_game) {
+            _ if super::match_running(table).is_some() => TableStatus::Running,
             (Some(_), _) => TableStatus::Running,
             (None, Some(_)) => TableStatus::PostGame,
             (None, None) => TableStatus::New,
@@ -996,9 +1001,13 @@ pub fn free_seat_name(seats: &[TableSeat], stem: &str) -> String {
 /// What a table that isn't playing waits for, as told to `me`: its empty slots to be
 /// taken, then `me` to be ready, then the others, then a host watching to start it.
 pub fn waiting_for(table: &TableInfo, me: &str) -> Option<String> {
-    if table.game.is_some() {
+    if table.game.is_some() || super::match_running(table).is_some() {
         return None;
     }
+    let what = match table.spec.match_settings {
+        Some(_) => "match",
+        None => "game",
+    };
     let open = (table.seats.iter())
         .filter(|s| s.kind == SeatKind::Open)
         .count();
@@ -1017,10 +1026,10 @@ pub fn waiting_for(table: &TableInfo, me: &str) -> Option<String> {
     });
     match (others.as_slice(), unready.len() > others.len()) {
         ([], false) if host_sits || table.host_ready => None,
-        ([], false) if table.host == me => Some("The game starts when you start it.".into()),
-        ([], false) => Some(format!("Waiting for {} to start the game.", table.host)),
-        ([], true) => Some("The game starts when you are ready.".into()),
-        (_, true) => Some("The game starts when everyone is ready.".into()),
+        ([], false) if table.host == me => Some(format!("The {what} starts when you start it.")),
+        ([], false) => Some(format!("Waiting for {} to start the {what}.", table.host)),
+        ([], true) => Some(format!("The {what} starts when you are ready.")),
+        (_, true) => Some(format!("The {what} starts when everyone is ready.")),
         (others, false) => Some(format!("Waiting for {} to be ready.", others.join(", "))),
     }
 }

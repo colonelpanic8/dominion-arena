@@ -297,6 +297,7 @@ impl Arena {
         if state.launching.contains(&user.id) || self.hub.in_timed_game(&user.id) {
             return conflict("finish or resign the game you are in first");
         }
+        state.may_leave(&user.id)?;
         state.leave_all(&self.db, &user.id);
         state.touch(&user.id);
         let entry = Entry {

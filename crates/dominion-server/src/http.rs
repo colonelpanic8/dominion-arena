@@ -27,6 +27,7 @@ use dominion_protocol::lobby::{
     MatchRequest, Me, MyGame, NewBot, NewInvite, NewPassword, NewTable, OfficialPlayer,
     PoolCatalog, PoolEdit, Profile, QueueStatus, Ready, Say, SeatEdit, TableInfo, TableSpec,
 };
+use dominion_protocol::matches::{MatchList, MatchQuery, MatchView};
 use dominion_protocol::round_robin::{NewRoundRobin, RoundRobinList, RoundRobinView};
 use dominion_protocol::series::{NewSeries, SeriesLeaderboard, SeriesList, SeriesView};
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
@@ -147,6 +148,11 @@ pub fn router(
         .route("/tables/{id}/join", post(join_table))
         .route("/tables/{id}/spectate", post(spectate_table))
         .route("/tables/{id}/leave", post(leave_table))
+        .route("/matches", get(match_list))
+        .route("/matches/{id}", get(match_view))
+        .route("/matches/{id}/pause", post(pause_match))
+        .route("/matches/{id}/concede", post(concede_match))
+        .route("/matches/{id}/cancel", post(cancel_match))
         .route("/tables/{id}/ready", post(ready))
         .route("/automatch", post(search).delete(cancel_search))
         .route("/chat/{channel}", get(chat_log).post(say))
@@ -1835,8 +1841,52 @@ async fn leave_table(
     headers: HeaderMap,
 ) -> Result<StatusCode> {
     let ident = api.signed_in(&headers)?;
-    api.arena.leave_table(&ident);
+    blocking(move || api.arena.leave_table(&ident)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn match_list(State(api): State<Api>, q: Queried<MatchQuery>) -> Json<MatchList> {
+    let q = query(q)?;
+    Ok(axum::Json(blocking(move || api.arena.matches(&q)).await?))
+}
+
+async fn match_view(State(api): State<Api>, Path(id): Path<String>) -> Json<MatchView> {
+    Ok(axum::Json(
+        blocking(move || api.arena.match_view(&id)).await?,
+    ))
+}
+
+async fn pause_match(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<MatchView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.pause_match(&ident, &id)).await?,
+    ))
+}
+
+async fn concede_match(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<MatchView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.concede_match(&ident, &id)).await?,
+    ))
+}
+
+async fn cancel_match(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Json<MatchView> {
+    let ident = api.signed_in(&headers)?;
+    Ok(axum::Json(
+        blocking(move || api.arena.cancel_match(&ident, &id)).await?,
+    ))
 }
 
 async fn ready(

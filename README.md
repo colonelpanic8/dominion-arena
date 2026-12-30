@@ -41,6 +41,7 @@ builds and serves the same thing. The commands below are written as `dominion`, 
 | Play in the browser | `dominion serve` | [Web client](docs/web-client.md) |
 | Let a model play over MCP | `claude mcp add --transport http dominion http://127.0.0.1:7317/mcp` | [Playing over MCP](docs/mcp.md) |
 | Seat Claude, GPT and Gemini as opponents | `dominion agents` | [The server's agents](docs/agents.md) |
+| Play a scored match of several games | **Play a match** in a table's options | [Matches](docs/lobby.md#matches) |
 | Match coached agents against each other | **Coach's Pick** in the web client | [Coached series](docs/series.md) |
 | Connect a bot you wrote | [`examples/bots/big_money.py`](examples/bots/big_money.py) | [Writing a bot](docs/bots.md) |
 | Play on dominion.games without a browser | `dominion online mcp` | [Official backend](crates/dominion-online/README.md) |

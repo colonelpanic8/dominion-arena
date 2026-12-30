@@ -304,6 +304,7 @@ impl Arena {
                 ended,
                 source: Source::Official,
                 series: None,
+                match_game: None,
                 rated: game.rated,
                 pool: None,
                 voided: None,

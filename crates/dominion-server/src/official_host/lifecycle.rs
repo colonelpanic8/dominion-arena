@@ -746,8 +746,7 @@ impl Session {
                         "only your current membership can be left".into(),
                     ))
                 } else {
-                    self.arena.leave_table(&ident);
-                    Ok(())
+                    self.arena.leave_table(&ident)
                 }
             }
             LifecycleCommand::ChangeHost { table, player } => self

@@ -26,6 +26,7 @@ The other crate prefixes work the same way. Paths starting with `crates/` or
 | A local answer, undo or replay | `server/hub.rs` for admission, `server/hub/persistence.rs` for commits, `agent/table.rs` for the answer history, `engine/game.rs` for execution. | Read [recording and replay](docs/recording.md) before changing how play is saved or randomness is consumed. |
 | Official games | [Official protocol](docs/code-map.md#official-protocol). `server/online/` connects **to** dominion.games. | `server/official_host/` goes the other way, serving Arena games to a compatible client. Check `online/catalog.rs` for the separate live and host pins. |
 | HTTP, lobby, history or stats | [Server map](docs/code-map.md#server). `server/http.rs` routes to `server/arena/` and the hub. Wire types live in `protocol/{api,lobby,stats}.rs`. | `web/api.rs` and `web/lobby/`. Use `server/arena/history.rs` for finished games. Bump `STATS_VERSION` when changing what `extract` in `server/stats.rs` stores. |
+| Table matches | [Matches](docs/lobby.md#matches). `server/arena/matches.rs` drives one and `server/arena/tables.rs` locks its table. Wire types are in `protocol/matches.rs`. | `web/matches.rs`, `web/lobby/my_table.rs` for its options and `cargo test -p dominion-server --test matches`. |
 | Coached series | [Coached series](docs/series.md). `server/arena/series.rs` drives one, `server/arena/series/` has its saved state, boards and coach's tools, and `server/runner/coach.rs` runs its coaches. Wire types are in `protocol/series.rs`. | `web/lobby/series.rs` and `server/mcp/browse.rs`. What coaches read is `server/arena/series/coach.md` and the playbook's `coach-series` skill. |
 | Players' own bots | [Bot guide](docs/bots.md). `server/arena/bots.rs` keeps the connections and `bot_events` in `server/http.rs` is their feed. | `server/arena/{tables,matching}.rs` seat them. Run `examples/bots/big_money.py` against a throwaway server. |
 | MCP play or sharing a seat | Put shared tool behavior in `server/mcp/play/seat.rs` over `PlaySeat`. `server/model_control.rs` owns who holds a shared seat and who may answer. | Check Arena and official adapters. `server/arena/house.rs` assigns jobs, `server/house.rs` carries them over the socket, `server/runner.rs` runs them. |
@@ -68,7 +69,8 @@ meet at the view contract, MCP play tools and web game shell.
   including reads waiting on table locks. Keep long waits and SSE async.
   Check deadlines and apply forfeits under the same table lock.
 - **Lock order.** Read [arena/mod.rs](crates/dominion-server/src/arena/mod.rs)
-  before changing callbacks. Acquire Arena state, then SQLite, then hub locks.
+  before changing callbacks. Acquire series or matches, then Arena state,
+  then SQLite, then hub locks.
   Release hub locks before end callbacks. Never call a hub operation that
   can end a game while holding Arena state.
 

@@ -585,6 +585,7 @@ impl Db {
         conn.busy_timeout(BUSY)?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::series::SCHEMA)?;
+        conn.execute_batch(super::matches::SCHEMA)?;
         if !conn
             .prepare("SELECT 1 FROM pragma_table_info('series') WHERE name = 'weight'")?
             .exists([])?
@@ -2004,6 +2005,7 @@ mod venue_tests {
             ended,
             source,
             series: None,
+            match_game: None,
             rated: false,
             pool: None,
             voided: None,

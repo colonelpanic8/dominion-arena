@@ -74,6 +74,8 @@ pub enum Route {
     GameReplay { id: String },
     #[route("/game/:id")]
     Game { id: String },
+    #[route("/match/:id")]
+    Match { id: String },
     #[route("/watch/:one/:two")]
     Follow { one: String, two: String },
     #[route("/online")]
@@ -222,6 +224,11 @@ fn OnlineLeaderboard() -> Element {
 #[component]
 fn Stats(player: Option<String>, vs: Option<String>, vs_model: Option<String>) -> Element {
     rsx! { crate::lobby::StatsTab { player, vs, vs_model } }
+}
+
+#[component]
+fn Match(id: String) -> Element {
+    rsx! { crate::matches::MatchPage { id } }
 }
 
 #[component]

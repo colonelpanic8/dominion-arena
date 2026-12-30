@@ -414,6 +414,9 @@ impl Arena {
     /// Deletes an account that is in no game, taking it out of the lobby.
     fn delete_account(&self, id: &str) -> Result<()> {
         let mut state = lock(&self.state);
+        if state.plays_match(id) {
+            return conflict("the account is playing a match");
+        }
         state.leave_all(&self.db, id);
         state.presence.remove(id);
         state.bots.close(id, BotClosed::Revoked);

@@ -329,7 +329,7 @@ pub fn Column(
                     }
                 }
             }
-            crate::follow::Strip {}
+            crate::matches::Strip {}
             // Kept while another tab shows: it holds which turns are open.
             div { class: "dt-side-pane", hidden: current != Tab::Log,
                 Log {
@@ -751,6 +751,7 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                     if let Some(h) = headline {
                         div { class: "dt-score-label", "{h}" }
                     }
+                    crate::matches::ScoreLine {}
                     div { class: "dt-score-summary",
                         for p in players.iter() {
                             div { key: "{p.index}", class: "dt-fieldset-title dt-score-summary-row",
@@ -848,22 +849,24 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                 }
             }
             div { class: "lb-score-buttons",
-                crate::follow::Next { lobby: true }
+                crate::matches::Onward { lobby: true }
                 if at_table {
                     crate::lobby::my_table::ReadyButton {}
                 }
-                button {
-                    class: "lb-button lb-copper",
-                    "data-action": "leave-table",
-                    onclick: move |_| {
-                        spawn(async move {
-                            if at_table {
-                                lobby.leave_table().await;
-                            }
-                            nav.push(Route::Lobby {});
-                        });
-                    },
-                    "Leave Table"
+                if !(at_table && lobby.plays_match()) {
+                    button {
+                        class: "lb-button lb-copper",
+                        "data-action": "leave-table",
+                        onclick: move |_| {
+                            spawn(async move {
+                                if at_table {
+                                    lobby.leave_table().await;
+                                }
+                                nav.push(Route::Lobby {});
+                            });
+                        },
+                        "Leave Table"
+                    }
                 }
                 button { class: "lb-button lb-stone", "data-action": "see-table", onclick: move |_| stage.set(2), "See the Table" }
             }
