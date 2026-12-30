@@ -1,4 +1,4 @@
-//! A seat a person and a model share (README "Sharing a seat with a model"). `Models`
+//! A seat a person and a model share (docs/shared-seats.md). `Models`
 //! keeps the game's such seats as the viewer may see them and tells the page's state who
 //! answers the seat shown. `SeatPane` lists them, the viewer's own first, each with whose
 //! it is and who plays it, and under the list is everything the viewer does with the one

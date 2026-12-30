@@ -130,7 +130,7 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           event files (`write_events`, `stream_state`) and backfill validation
   src/blocking.rs         bounded blocking work for HTTP and Arena MCP. An MCP wait
                           releases its slot until the tool can run again
-  src/arena/              who is playing (README "Accounts and the lobby"); its lock order
+  src/arena/              who is playing (docs/lobby.md); its lock order
                           is in mod.rs
     mod.rs                `Arena`: state, the lobby snapshot, the sweep that runs every 5 s
     db.rs                 the SQLite database of accounts, sessions and records: the only
@@ -177,7 +177,7 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           its jobs (every seat they hold in a running game, sent when they
                           change), each player's agent seats a day, and the agent
                           games an account `agent_limits` names (with its bots) has at once
-    series.rs             coached series (README "Coached series"): the API and the driver
+    series.rs             coached series (docs/series.md): the API and the driver
                           (`drive_series`, every second) that takes each from picking to
                           briefing to playing, saved before every step and safe to repeat.
                           Its games carry `Meta::series`, by which one made just before a
@@ -278,8 +278,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           matchups, derived at query time from cached turn counts
   src/stats/flow.rs       turn output from validated events, History patterns and highlights
   src/stats/economy.rs    Buy balances and gains by turn and game progress
-  src/bench/              `dominion bench`: dominion-bench's benchmarks (README
-                          "Benchmarks"), asking models through the harnesses and direct
+  src/bench/              `dominion bench`: dominion-bench's benchmarks
+                          (docs/bench.md), asking models through the harnesses and direct
                           agents above (`backend.rs`); a CLI answer whose shape is set
                           (`Harness::output_schema`) or that reads only the playbook
                           (`allow_playbook_tools`) goes through the same sandbox
@@ -294,6 +294,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           counterfactual patches (`transform.rs`: a read made again at its
                           lines, a direct agent's by its own `read_file`); grading and
                           reports (`grade.rs`)
+  src/client.rs           `dominion play`: a seat in the terminal, over MCP
+  src/presets.rs          featured pools offered by name (`GET /api/presets`)
   src/steps.rs            named steps (`play A, B; treasures; buy C; next`) for solo and the
                           MCP `steps` tool
   src/setup_cards.rs      what a finished game was set up with besides its Kingdom piles
@@ -305,6 +307,8 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           reconstructed one of a history the game no longer has)
   src/http.rs             the HTTP API (/api), asset cache (/assets) and web client routes
   src/mcp.rs              the MCP tools, one `Session` per MCP session
+  src/mcp/browse.rs       tools to browse history, statistics, the lobby and chat
+  src/mcp/inspect.rs      `game_transcript`, `game_watch` and `game_recording`
   src/mcp/play.rs         dominion/play@1 arguments and presentation. `NotesAsked`
                           tracks which notes this session asks for. The runner
                           publishes the notes in its transcript.
@@ -396,7 +400,7 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
                           the deciding seat's time, how the game ended (pure)
   src/game/chat.rs        the game's chat (`game-<id>`): the column's Chat tab, and on the
                           plain page; what was said since it was last in view
-  src/game/model.rs       a seat shared with a model (README "Sharing a seat with a model"):
+  src/game/model.rs       a seat shared with a model (docs/shared-seats.md):
                           `Models` (in `GameCtx`) keeps the game's such seats and tells the
                           state who answers the seat shown (`state::Hold`); `SeatPane`
                           lists every such seat the viewer may see, their own first
@@ -607,4 +611,12 @@ tools/finalize_web.py     final script and preload URLs after dx build
 tools/import_cards.py     one-off importer that produced data/cards (kept for reference)
 tools/parity/             `just parity`: our table scored against dominion.games' own 2.3.7
                           client drawing the same Arena games (see its README)
+tools/protocol-proof/     the original client's parsers and serializers run offline against
+                          our codecs (see its README)
+tools/tla/                `just model-check`: TLA+ models of the server's state machines, mapped
+                          to the Rust that implements them (see its README)
+data/rulings/             rulings as scenarios (docs/scenarios.md)
+examples/bots/            a whole bot in one file (docs/bots.md)
+examples/studies/         kingdom studies to copy (see its README)
+design/index.html         visual reference for DESIGN.md
 ```

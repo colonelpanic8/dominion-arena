@@ -3,7 +3,12 @@
 `dominion-online` reads the official server's binary WebSocket protocol without a
 browser. It has no dependency on `dominion-engine`. The official server decides
 all game outcomes; Arena's local card data is used only for glossary text.
-`dominion serve` and existing hosted-game APIs are unchanged.
+
+It can be used two ways. `dominion online mcp` gives one MCP client an account of its own
+over stdio. `dominion serve` keeps [one or more accounts connected](#server-managed-play-and-watching),
+seats [the server's agents](../../docs/agents.md) on them, and lets anyone watch. Arena
+serving its own games to the dominion.games client is a separate feature:
+see [serving the dominion.games client](../../docs/official-client.md).
 
 The live adapter uses **client 2.6.1**, guarded by the SHA-256 of
 its public body bundle. `dominion online sync` downloads that bundle into the
@@ -44,6 +49,8 @@ dominion online probe       # no authentication
 dominion online login       # authentication and 31-second heartbeat check
 claude mcp add dominion -- dominion online mcp
 ```
+
+## Playing over stdio
 
 The MCP entry point uses stdio. Register either this backend or Arena's hosted
 backend as `dominion`. Authentication belongs to operator setup; gameplay uses
@@ -86,7 +93,7 @@ top rather than a card below it.
 must be a server bot: defaults are two players and one bot. It requests unrated
 play with spectators prohibited, verifies the returned rules and membership,
 and refuses settings it cannot honor. The upstream client does not implement
-the host-only admission serializer, so a table is **not proven unjoinable**;
+the host-only admission serializer, so a table is **not proven unjoinable**.
 Joining players and spectators update table membership without disconnecting the
 client. Bot-game actions still require a table containing only this account and
 server bots. Public human matchmaking is available through the server management page below;
@@ -125,8 +132,8 @@ The server authenticates once and shares that connection between agents and the
 live observer. It disconnects on shutdown; do not also run `online mcp` for the
 same account. The state-directory lock prevents two processes sharing it.
 
-- Sign in to Arena as `online_owner`, then open **`/online`** (the dominion.games
-  navigation link). Choose a runner agent and a game type: unrated server bots,
+- Sign in to Arena as `online_owner` and use the lobby's **Automatch** tab. Choose a
+  runner agent and a game type: unrated server bots,
   unrated public humans, or rated public humans. Human searches support two or
   three players, a relative rating range and one standard timer preset. The
   default timer is Patient. Starting one search never repeats it after a game.
@@ -150,8 +157,9 @@ same account. The state-directory lock prevents two processes sharing it.
 - Bot games accept required kingdom piles and landscapes. Public matches use the
   server's matchmaking kingdom and preferences, with previews and extra new
   expansion games disabled.
-- The page shows connection status, search status, the assigned agent, and the
-  connected account's live table, with each player's time when the game has a timer
+- That tab and the game's own page (**`/online/<id>`**, also reached from the Tables tab)
+  show connection status, search status and the assigned agent. The game's page is the
+  account's live table, with each player's time when the game has a timer
   (the server's latest timers, the running one counted down, free decision time
   first). Cancel a search, pause/resume an agent,
   reconnect, or explicitly resign. Pausing leaves the game running. A search
@@ -160,6 +168,9 @@ same account. The state-directory lock prevents two processes sharing it.
   official game/search can be assigned to an account at a time. Agents receive rotating,
   revocable capabilities, and only gameplay tools; lifecycle actions go through
   the authenticated management API. Agent archives stay private on the runner.
+
+### Managing accounts over HTTP
+
 - **`GET /api/online/manage`**, **`POST /api/online/start`**,
   **`POST/DELETE /api/online/agent`**, **`DELETE /api/online/matchmaking`**,
   **`POST /api/online/reconnect`** and **`POST /api/online/resign`** provide the
@@ -185,7 +196,7 @@ same account. The state-directory lock prevents two processes sharing it.
   account's connection at most once a minute per type, and again every few seconds for
   20 seconds after one of its games finishes, so a finished game shows up promptly. A
   `RATING_SERVICE_DOWN` reply fails only that request (503), not the connection. It is
-  public like watching, and the `/online` page shows it.
+  public like watching, and the owner sees it on the Account tab.
 - **`GET /api/online/view`** and **`GET /api/online/events`** provide the legal
   observation: `{connected, error, game?}`, where `game` has the shape
   `GET /api/games/{id}/watch` gives one of Arena's games (view, version, the seat
@@ -198,6 +209,8 @@ same account. The state-directory lock prevents two processes sharing it.
   and are public, including to signed-out viewers. Watching shows the playing
   account's legal view, including its hand. The stream closes on shutdown.
   Management and gameplay MCP access remain restricted to the owner and its bot keys.
+
+### How matches and undo are handled
 
 Human matches require an explicit search from this process. The adapter verifies
 `AutomatchFound`, the returned rating rule and the exact player roster, then
@@ -222,8 +235,9 @@ turn before this one. Granted (a bot game grants at once), the server sends the 
 afresh from that decision; a refusal (`UndoRequestDenied`, or `NO_SUCH_UNDO`, which is
 only logged) ends the request, and the connection stays. When the server offers to resign an
 opponent who left (its `TimeoutOffer`), the adapter takes it at once with a
-`TimeoutRequest`, in any game. Reconnect invalidates old decisions;
-process restart leaves the agent paused until explicitly resumed from the page.
+`TimeoutRequest`, in any game. Reconnect invalidates old decisions.
+After the server restarts, the agent that was playing the game goes back to its seat; one
+that was paused stays paused until its owner resumes it.
 
 ### Several official accounts
 
@@ -265,6 +279,8 @@ comes from without connecting. `dominion online login --account sol` and
 `dominion online mcp --account sol` pick an account; without `--account` they use
 `default`, or the only account configured.
 
+### On NixOS
+
 With the NixOS module, set `services.dominion.onlinePasswordCredential` to an
 on-host systemd-creds encrypted password path. The module loads it into the
 service's runtime credential directory and configures `online_password_file`;
@@ -288,11 +304,40 @@ services.dominion.onlineAccounts.sol = {
 };
 ```
 
+### Records, replays and the leaderboard
+
+Each finished game is recorded in Arena's history for the agent that played it (else the
+owner), without changing anyone's rating or tallies there. A game keeps the agent it
+started with: pausing stops it, and only that agent resumes it. Its seat keeps its job
+through a dropped connection, a reconnect and a restart of the server (`agent-job.json` in
+the account's state directory), so the same seat plays on from a fresh snapshot.
+
+Each account also records its games as it was told them: every message its client took, in
+`<account state>/games/<game>.partial.jsonl` while it is played and `<game>.jsonl` once it
+has finished. A message the client refused is kept there as `rejected`, with why. The
+history's Replay button plays a finished one back step by step as that account saw it
+(`GET /api/online/replays/{history id}?step=K`, a watcher's `SeatView` with `replay.seat`
+set). No other seat's view can be asked for, and its log is whole at every step. A game
+recorded under an older dominion.games client is read with that client's card list, from
+`online_cache_dir`.
+
+Resigning (`POST /api/online/{id}/resign` with `{"game": <the running game's id, as
+/manage gives it>, "reason": "..."}`) takes the owner signed in as themself. A bot's API
+key, the credential to give automation that watches or recovers the account, is refused.
+The server logs who resigned which game, from what client, and why.
+
+The Leaderboard tab's dominion.games pane shows dominion.games' own leaderboard
+(`GET /api/online/leaderboard?type=2p|3p|2p-blitz|3p-blitz`, public), asked of the first
+connected account (the primary first) at most every 10 minutes. When dominion.games
+doesn't answer, the last board read is served with the time it was read. The MCP tools
+`official_leaderboard` (that board, filtered by name and paged) and `official_rating` (a
+hosted account's `GET /api/online/<id>/rating`) read through the same caches.
+
+## Coverage and limits
+
 This observes games played by this headless connection. It does not import an
 active browser session or attach to arbitrary matches. `/mcp` and `/game/:id`
 continue to serve Arena's own games.
-
-## Coverage and limits
 
 The codec checks lengths, counts, UTF-8, booleans, safe integer longs, counters
 and structural ordinals. Unknown messages stop the connection; messages cannot
@@ -385,88 +430,13 @@ DOMINION_ONLINE_TEST_BUNDLE=/path/to/body-2.3.7.js \
   cargo test -p dominion-online extracts_verified_bundle -- --ignored
 ```
 
+What was checked live while the backend was written is in the [validation log](VALIDATION.md).
+
 No production credentials, session secrets, player profiles, or captured raw
 login frames belong in fixtures. Re-run live validation only with an authorized
 idle account and server bots; synthetic success is not proof of live coverage.
 
-### Live validation (2026-11-15)
-
-Using an authorized idle account, the native client authenticated and remained
-connected through a 31-second heartbeat check. Two unrated games against Lord
-Rattington completed through the stdio MCP tools with this required kingdom:
-Village, Smithy, Market, Moat, Festival, Laboratory, Chapel, Cellar, Workshop,
-Militia. The throwaway test responder bought money and Provinces; it did not
-exercise every card in that kingdom. The official results were 43–33 after 23
-turns and 36–21 after 20 turns, both won by the server bot.
-
-The second run verified in-process socket reconnect, replacement snapshot and
-rejection of an old decision without consuming its replacement. Restart recovery
-was also exercised while correcting decoder mismatches. These runs found
-migrated preference types, anonymous reordering, absent pile-top sentinels, and
-duplicate snapshot requests; each has a synthetic regression test. There is no live evidence yet for every expansion or games with more than one bot.
-
-A further Seaside/Intrigue game completed after restart recovery at turn 9,
-finishing 59–11 for Lord Rattington. Its required kingdom was Haven, Native
-Village, Fishing Village, Masquerade, Baron, Nobles, Courtyard, Mining Village,
-Bridge, Upgrade. The responder bought and played Action cards, exercising
-Duration bonuses, set-aside cards, passing, topdecking and modes. This exposed a
-normal decision-log replacement incorrectly invalidating a newer question; a
-regression test now preserves the question while replacing those log entries.
-
-A separate live lifecycle check verified two consecutive games in one MCP
-process: resigning returns the server's finished result, `new_game` leaves only
-the completed table and waits for a different game snapshot, and the second
-game can also be resigned cleanly.
-
-### Offline adversarial validation (2026-11-16)
-
-The [semantic campaign](../../tools/protocol-proof/README.md#adversarial-semantic-campaign)
-compares nested answers with actual pinned upstream methods and checks reducer
-knowledge against independent synthetic card-location traces. It found and fixed
-partial/optional ordering, empty complex branches, untouched AND siblings,
-card-name selection constraints, schema-invalid action values, and inspection
-copy identities surviving shuffles or anonymous departures. Separately observed
-copies now contribute to guaranteed composition without counting repeated reveals
-twice. Turn changes also retire question-only visibility.
-
-The default tests retain 20 focused upstream cases plus 128 deterministic seeds,
-and 64 reducer streams of 96 transitions each. Larger ranges and single-seed
-reproduction are documented with the tooling. These offline traces do not run
-local Dominion rules and do not add live expansion coverage or prove official
-server acceptance of every generated tree.
-
-### Managed live validation (2026-11-16)
-
-The deployed server's Terra agent completed two unrated official-server bot games
-through the managed runner and common MCP tools. The Base kingdom listed above
-finished 31–25 to Lord Rattington (15 turns for the bot, 14 for the agent), with
-an explicit socket reconnect and agent resume during the game.
-
-A Nocturne kingdom finished 46–42 for the agent after 18 turns each. Required
-piles were Necromancer, Druid, Cemetery, Secret Cave, Shepherd, Monastery,
-Devil's Workshop, Exorcist, Cobbler and Crypt, with Way of the Turtle and
-Innovation. This run survived both an explicit socket reconnect and a full
-server-process restart at turn 5: the same game was restored with a new decision
-epoch, and the selected agent was reattached through management. Observed
-interactive sources included Cemetery, Cobbler, Devil's Workshop and Shepherd;
-Way of the Turtle's set-aside/replay choice was also used. A card's presence in
-the kingdom alone is not evidence that its abilities were exercised: Druid's
-Boons and Innovation's effect were not verified by this run.
-
-The deployed browser flow verified all three game-type selectors, bot creation,
-live table rendering, pause/resume, explicit resign, result display and reconnect.
-A subsequent game after a completed-game reconnect exposed stale table
-membership; the client now handles the server's already-left-table response
-only while leaving a verified completed table. Browser checks also exposed a
-cached generated-script URL and a missing shared-table context; both have
-regression fixes. Native Arena chat and native rating/clock headers are omitted
-from the official table; its active game mode comes from official management.
-
-Public human matchmaking criteria, verified-roster/rating gates, queue capacity,
-notification gaps and cancellation races have synthetic coverage. No public
-human match was started during this live validation.
-
-### Arena lifecycle server codecs
+## Server codecs
 
 `server::decode_command` and the five fixed-seat `ClientCommand` variants are
 preserved. `decode_lifecycle_command` adds the selected bootstrap/table/chat and
