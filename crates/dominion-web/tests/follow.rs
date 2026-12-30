@@ -103,3 +103,22 @@ fn old_games_with_a_third_player_end_the_search_for_a_run() {
         ["b"]
     );
 }
+
+#[test]
+fn a_page_without_their_games_ends_the_search_once_it_is_old() {
+    const MIN: u64 = 60_000;
+    let mut run = Run::default();
+    assert!(run.extend(&[], &pair(), 200 * MIN));
+    assert!(!run.is_cut_by(170 * MIN, 200 * MIN));
+    assert!(run.is_cut_by(169 * MIN, 200 * MIN));
+    // With games in the run, it is counted from the earliest of them.
+    let page = [past(
+        "a",
+        [("Ann", 9, 1), ("Bo", 5, 2)],
+        150 * MIN,
+        190 * MIN,
+    )];
+    assert!(run.extend(&page, &pair(), 200 * MIN));
+    assert!(!run.is_cut_by(120 * MIN, 200 * MIN));
+    assert!(run.is_cut_by(119 * MIN, 200 * MIN));
+}

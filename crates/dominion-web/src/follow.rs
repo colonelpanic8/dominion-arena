@@ -104,13 +104,18 @@ impl Run {
     pub fn extend(&mut self, page: &[PastGame], pair: &Pair, at: u64) -> bool {
         for g in page {
             // Checked for their games with others too, or those would be read to the first.
-            let next = self.games.last().map_or(at, |g| g.started);
-            if next.saturating_sub(g.ended) > BREAK_MS {
+            if self.is_cut_by(g.ended, at) {
                 return false;
             }
             self.games.extend(played(g, pair));
         }
         true
+    }
+
+    /// Whether games that ended by `ended` are too old to carry the run on from `at`.
+    pub fn is_cut_by(&self, ended: u64, at: u64) -> bool {
+        let next = self.games.last().map_or(at, |g| g.started);
+        next.saturating_sub(ended) > BREAK_MS
     }
 
     pub fn wins(&self, who: usize) -> usize {
@@ -134,10 +139,14 @@ async fn load_run(pair: &Pair, at: u64) -> api::Result<Run> {
     };
     for _ in 0..PAGES {
         let page = api::history(&ask).await?;
-        if !run.extend(&page.games, pair, at) || page.next.is_none() {
+        if !run.extend(&page.games, pair, at) {
             break;
         }
-        (ask.before, ask.after_id) = (page.next, page.next_id);
+        // A page may be empty though there are more: none of the games read were theirs.
+        let Some(next) = page.next.filter(|&next| !run.is_cut_by(next, at)) else {
+            break;
+        };
+        (ask.before, ask.after_id) = (Some(next), page.next_id);
     }
     Ok(run)
 }
@@ -249,15 +258,22 @@ pub fn FollowPage(one: String, two: String) -> Element {
                     match load_run(&two, at).await {
                         Ok(run) => {
                             let ended = follow.shown.peek().clone().filter(|_| over);
+                            // Until the game just over is in the history, the score stays:
+                            // without it, a long one would look like a break.
                             if ended.is_none_or(|id| run.games.iter().any(|g| g.id == id)) {
                                 tries = 0;
-                            }
-                            if *follow.run.peek() != run {
-                                follow.run.set(run);
+                                if *follow.run.peek() != run {
+                                    follow.run.set(run);
+                                }
                             }
                             trouble.set(None);
                         }
-                        Err(e) => trouble.set(Some(e.message)),
+                        Err(e) => {
+                            if e.status == 404 {
+                                tries = 0; // no such player
+                            }
+                            trouble.set(Some(e.message));
+                        }
                     }
                 }
                 looked.set(true);
@@ -424,14 +440,17 @@ pub fn FollowRow(game: Option<GameSummary>) -> Element {
     let following = try_use_context::<Follow>();
     let to = match (&following, &game) {
         (Some(f), _) => {
-            (f.shown.read().clone()).map(|id| (Route::Game { id }, "Stop at this game"))
+            let title = "Stay at this game when these two start another";
+            (f.shown.read().clone()).map(|id| (Route::Game { id }, "Stop at this game", title))
         }
-        (None, Some(g)) => {
-            pair_of(g).map(|[one, two]| (Route::Follow { one, two }, "Follow both players"))
+        // Only games anyone may watch are followed.
+        (None, Some(g)) if g.watchable => {
+            let title = "Open each new game these two start, with their running score";
+            pair_of(g).map(|[one, two]| (Route::Follow { one, two }, "Follow both players", title))
         }
-        (None, None) => None,
+        _ => None,
     };
-    let Some((to, label)) = to else {
+    let Some((to, label, title)) = to else {
         return rsx! {};
     };
     rsx! {
@@ -441,7 +460,7 @@ pub fn FollowRow(game: Option<GameSummary>) -> Element {
                 class: "button copper",
                 to,
                 "data-action": "follow",
-                title: "Open each new game these two start, with their running score",
+                title,
                 "{label}"
             }
         }
