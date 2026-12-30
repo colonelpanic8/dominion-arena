@@ -932,6 +932,7 @@ pub fn GamePage(id: String) -> Element {
         let st = state.read();
         st.gone.then(|| st.error.clone().unwrap_or_default())
     });
+    let series = use_memo(move || state.read().meta.series.clone());
     use_effect(move || {
         if gone().is_none() {
             return;
@@ -1109,7 +1110,7 @@ pub fn GamePage(id: String) -> Element {
                 who,
                 extra: rsx! {
                     if watching() {
-                        crate::follow::FollowRow { game: summary.read().clone() }
+                        crate::follow::FollowRow { game: summary.read().clone(), series: series() }
                     }
                     if let Some(e) = join_error() {
                         p { class: "error", "{e}" }

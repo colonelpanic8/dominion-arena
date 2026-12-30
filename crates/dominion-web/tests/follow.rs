@@ -1,7 +1,7 @@
 //! Following two players: which game is theirs, and the score of those played in a row.
 
 use dominion_protocol::api::GameSummary;
-use dominion_protocol::lobby::PastGame;
+use dominion_protocol::lobby::{PastGame, Source};
 use dominion_web::follow::{Pair, Run, next_game};
 use serde_json::json;
 
@@ -121,4 +121,30 @@ fn a_page_without_their_games_ends_the_search_once_it_is_old() {
     assert!(run.extend(&page, &pair(), 200 * MIN));
     assert!(!run.is_cut_by(120 * MIN, 200 * MIN));
     assert!(run.is_cut_by(119 * MIN, 200 * MIN));
+}
+
+#[test]
+fn a_coached_series_games_are_left_to_the_series() {
+    const MIN: u64 = 60_000;
+    let mut coached = running("coached", &["Ann", "Bo"], 90);
+    coached.source = Source::Series;
+    let games = [coached, running("own", &["Ann", "Bo"], 10)];
+    assert_eq!(
+        next_game(&games, &pair(), None).map(|g| g.game_id.as_str()),
+        Some("own")
+    );
+    assert_eq!(next_game(&games[..1], &pair(), Some("own")), None);
+
+    let seats = [("Ann", 9, 1), ("Bo", 5, 2)];
+    let mut coached = past("coached", seats, 180 * MIN, 199 * MIN);
+    coached.series =
+        Some(serde_json::from_value(json!({"id": "s1", "round": 1, "picker": 0})).unwrap());
+    let mut run = Run::default();
+    assert!(run.extend(
+        &[coached, past("own", seats, 160 * MIN, 175 * MIN)],
+        &pair(),
+        200 * MIN
+    ));
+    let ids: Vec<_> = run.games.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(ids, ["own"]);
 }

@@ -1,7 +1,8 @@
 //! Following two players: `/watch/<one>/<two>` shows the game they are playing and moves
 //! on to each new one they start, however it was arranged, with the running score of the
 //! games they have played in a row. It follows games rather than a table, since an
-//! automatched game has none.
+//! automatched game has none. A coached series' games are left to its own page: two are
+//! played at once, and the series keeps its own score.
 
 use crate::api;
 use crate::app::Route;
@@ -10,7 +11,8 @@ use crate::lobby::now_ms;
 use crate::platform;
 use dioxus::prelude::*;
 use dominion_protocol::api::GameSummary;
-use dominion_protocol::lobby::{HistoryQuery, PastGame, Venue};
+use dominion_protocol::lobby::{HistoryQuery, PastGame, Source, Venue};
+use dominion_protocol::series::SeriesGame;
 
 /// How often the running games are asked for, in seconds.
 const POLL: u32 = 3;
@@ -41,7 +43,8 @@ fn is_pair(pair: &Pair, a: &str, b: &str) -> bool {
     (is(&pair[0], a) && is(&pair[1], b)) || (is(&pair[0], b) && is(&pair[1], a))
 }
 
-/// The newest game `pair` is playing that anyone may watch, other than `shown`.
+/// The newest game `pair` is playing that anyone may watch, other than `shown` and a
+/// series' games.
 pub fn next_game<'a>(
     running: &'a [GameSummary],
     pair: &Pair,
@@ -49,7 +52,8 @@ pub fn next_game<'a>(
 ) -> Option<&'a GameSummary> {
     running
         .iter()
-        .filter(|g| g.running && g.watchable && Some(g.game_id.as_str()) != shown)
+        .filter(|g| g.running && g.watchable && g.source != Source::Series)
+        .filter(|g| Some(g.game_id.as_str()) != shown)
         .filter(|g| pair_of(g).is_some_and(|[a, b]| is_pair(pair, &a, &b)))
         .max_by_key(|g| g.started)
 }
@@ -66,8 +70,11 @@ pub struct Played {
     started: u64,
 }
 
-/// `g` as a game between `pair`, if that is what it was.
+/// `g` as a game between `pair` outside any series, if that is what it was.
 fn played(g: &PastGame, pair: &Pair) -> Option<Played> {
+    if g.series.is_some() {
+        return None;
+    }
     let [a, b] = g.players.as_slice() else {
         return None;
     };
@@ -312,7 +319,7 @@ pub fn FollowPage(one: String, two: String) -> Element {
             } else if !looked() {
                 p { class: "muted", "Looking for their game…" }
             } else {
-                p { role: "status", "They aren't in a game now. Their next one opens here when it starts." }
+                p { role: "status", "They have no game to show here now. Their next one opens when it starts." }
             }
             if !run.games.is_empty() {
                 Score {}
@@ -434,17 +441,32 @@ pub fn Next(#[props(default)] lobby: bool) -> Element {
     }
 }
 
-/// The Game tab's way into following a watched game's two players, and out of it.
+/// The Game tab's way into following a watched game's two players, and out of it. From a
+/// series' game it leads to the series.
 #[component]
-pub fn FollowRow(game: Option<GameSummary>) -> Element {
+pub fn FollowRow(game: Option<GameSummary>, series: Option<SeriesGame>) -> Element {
     let following = try_use_context::<Follow>();
+    if let Some(series) = series {
+        return rsx! {
+            div { class: "game-opt",
+                span { class: "game-opt-name", "Series" }
+                Link {
+                    class: "button copper",
+                    to: Route::Series { id: series.id },
+                    "data-action": "series",
+                    title: "Its score and its other games",
+                    "Round {series.round}"
+                }
+            }
+        };
+    }
     let to = match (&following, &game) {
         (Some(f), _) => {
             let title = "Stay at this game when these two start another";
             (f.shown.read().clone()).map(|id| (Route::Game { id }, "Stop at this game", title))
         }
         // Only games anyone may watch are followed.
-        (None, Some(g)) if g.watchable => {
+        (None, Some(g)) if g.watchable && g.source != Source::Series => {
             let title = "Open each new game these two start, with their running score";
             pair_of(g).map(|[one, two]| (Route::Follow { one, two }, "Follow both players", title))
         }

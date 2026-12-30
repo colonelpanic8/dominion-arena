@@ -1864,7 +1864,8 @@ watch, and ten seconds after that ends opens the next they have started, however
 arranged (Watch now goes at once, Stay waits). Between games it says it is waiting. Over
 the game stands the score of those they have played in a row, with no more than half an
 hour between one and the next. **Follow both players** in a watched game's Game tab goes
-there, as does **Watch Their Games** on a head-to-head.
+there, as does **Watch Their Games** on a head-to-head. A coached series' games are
+neither shown nor counted there: the Game tab of one links to the series' page instead.
 
 The client keeps the seat tokens it holds in the browser's localStorage; a seat link
 `/game/<id>#token=<token>` opens a seat in another browser. Cards are drawn like
