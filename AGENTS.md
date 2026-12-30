@@ -3,7 +3,9 @@
 This Rust workspace hosts games, connects to dominion.games, runs agents and
 serves a Dioxus web client. The headless rules engine is one of eight crates.
 Start with the task below, then read the relevant section of the [code map](docs/code-map.md).
-The [README](README.md) covers commands, server settings and user-facing behavior.
+The [README](README.md) introduces the repository and indexes its docs. User-facing
+behavior and settings are in [docs](docs), one page per subject: when you change either,
+update its page rather than the README.
 `CLAUDE.md` is a symlink to this file.
 For brand, UI or visual design work, read [DESIGN.md](DESIGN.md) first. Keep shared
 design decisions there and the values in `crates/dominion-web/assets/tokens.css`.
@@ -24,7 +26,7 @@ The other crate prefixes work the same way. Paths starting with `crates/` or
 | A local answer, undo or replay | `server/hub.rs` for admission, `server/hub/persistence.rs` for commits, `agent/table.rs` for the answer history, `engine/game.rs` for execution. | Read [recording and replay](docs/recording.md) before changing how play is saved or randomness is consumed. |
 | Official games | [Official protocol](docs/code-map.md#official-protocol). `server/online/` connects **to** dominion.games. | `server/official_host/` goes the other way, serving Arena games to a compatible client. Check `online/catalog.rs` for the separate live and host pins. |
 | HTTP, lobby, history or stats | [Server map](docs/code-map.md#server). `server/http.rs` routes to `server/arena/` and the hub. Wire types live in `protocol/{api,lobby,stats}.rs`. | `web/api.rs` and `web/lobby/`. Use `server/arena/history.rs` for finished games. Bump `STATS_VERSION` when changing what `extract` in `server/stats.rs` stores. |
-| Coached series | README "Coached series". `server/arena/series.rs` drives one, `server/arena/series/` has its saved state, boards and coach's tools, and `server/runner/coach.rs` runs its coaches. Wire types are in `protocol/series.rs`. | `web/lobby/series.rs` and `server/mcp/browse.rs`. What coaches read is `server/arena/series/coach.md` and the playbook's `coach-series` skill. |
+| Coached series | [Coached series](docs/series.md). `server/arena/series.rs` drives one, `server/arena/series/` has its saved state, boards and coach's tools, and `server/runner/coach.rs` runs its coaches. Wire types are in `protocol/series.rs`. | `web/lobby/series.rs` and `server/mcp/browse.rs`. What coaches read is `server/arena/series/coach.md` and the playbook's `coach-series` skill. |
 | Players' own bots | [Bot guide](docs/bots.md). `server/arena/bots.rs` keeps the connections and `bot_events` in `server/http.rs` is their feed. | `server/arena/{tables,matching}.rs` seat them. Run `examples/bots/big_money.py` against a throwaway server. |
 | MCP play or sharing a seat | Put shared tool behavior in `server/mcp/play/seat.rs` over `PlaySeat`. `server/model_control.rs` owns who holds a shared seat and who may answer. | Check Arena and official adapters. `server/arena/house.rs` assigns jobs, `server/house.rs` carries them over the socket, `server/runner.rs` runs them. |
 | Model behavior or transcripts | `server/runner/{strategy,provider}.rs` for openings and provider roles, `server/harness/` for native processes, `server/runner/direct.rs` for shared tool calls and `server/{openai,anthropic}.rs` for provider APIs. | `server/archive.rs` keeps the attempt locally. Follow published activity through `server/transcript.rs`, `server/arena/transcripts.rs` and `web/{transcript,notes}.rs`. |
@@ -169,7 +171,7 @@ cargo test -p dominion-web --test lobby --test style
   Arena session as `Authorization: Bearer ...`. Admin tools need an admin's session.
 - The server's `instructions` describe the play loop: call `state`, `step` with
   `decision`, `indices` and `expect`, and `wait` while `decision` is null, until
-  `view.game.running` is false. README "Playing over the agent protocol" has the
+  `view.game.running` is false. [Playing over MCP](docs/mcp.md) has the
   details. Don't start games on production to test something.
 - To investigate production without playing, start with `game_history`. Then use
   `game_report`, `game_transcript` (agent notes, tool calls and tokens), `game_watch`

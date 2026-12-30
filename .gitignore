@@ -2,5 +2,6 @@
 /result
 .direnv/
 .worktrees/
+.playwright-cli/
 .envrc.local
 .envrc.override

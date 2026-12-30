@@ -1,5 +1,5 @@
 # The server's agent profiles, unless `services.dominion.agents.profiles` says otherwise.
-# Each is an `[[agents]]` entry of the runner's settings (README "agents"). Their
+# Each is an `[[agents]]` entry of the runner's settings (docs/agents.md). Their
 # guidance comes from the playbook they start in, not from `instructions`.
 # A profile's name is an account bound to the model and effort it first played: never
 # point one at a new version (the server refuses it). A new version gets its own agents

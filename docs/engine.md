@@ -5,6 +5,36 @@ card scripts. Source paths are relative to `crates/dominion-engine/`. Card data 
 at the workspace root. For changes to moves, randomness or logged effects,
 also see [recording and replay](recording.md).
 
+## Using it as a library
+
+Card data (official text, cost, types) is available without a game:
+
+```rust,ignore
+use dominion_engine::{Card, Types};
+
+let card = Card::from_name("Throne Room").unwrap();
+println!("{} ({}, {}): {}", card, card.cost().unwrap(), card.types(), card.text());
+assert!(card.is(Types::ACTION));
+```
+
+A game is a loop of decisions and responses:
+
+```rust,ignore
+use dominion_engine::{Card, Game, GameConfig};
+
+let config = GameConfig::new(2, vec![Card::Smithy, Card::Village], 42);
+let mut game = Game::new(config)?;
+while let Some(decision) = game.pending().cloned() {
+    let view = game.view(decision.player); // what that seat may see
+    let response = my_agent.decide(&view, &decision);
+    game.respond(response)?;
+}
+println!("{:?}", game.outcome());
+```
+
+`dominion_engine::play` runs this loop over a set of `Agent`s. A `Game` can be cloned or
+serialized at any point, including mid-decision.
+
 ## Card data
 
 `data/cards/<set>.json` holds every card-shaped object: Kingdom and basic cards,

@@ -47,7 +47,7 @@ in {
         trust_proxy = true;
       };
       description = ''
-        The settings file, key by key (the README lists them). `state_dir` and
+        The settings file, key by key (docs/server.md lists them). `state_dir` and
         `assets_dir` default to the service's own directories under `/var/lib` and
         `/var/cache`.
       '';

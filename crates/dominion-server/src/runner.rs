@@ -191,8 +191,8 @@ pub struct AgentSpec {
     /// anthropic: the one holding its API key (default `ANTHROPIC_API_KEY`).
     pub api_key_env: Option<String>,
     /// openai, anthropic: the input tokens a conversation may reach before its old game
-    /// updates are left out (default: most of the model's context window, see the
-    /// README).
+    /// updates are left out (default: most of the model's context window, see
+    /// docs/agents.md).
     pub context_tokens: Option<u64>,
     /// openai, anthropic: the game updates kept when old ones are left out (default 60).
     pub context_results: Option<usize>,
