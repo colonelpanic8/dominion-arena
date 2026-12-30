@@ -177,6 +177,12 @@ crates/dominion-server/   the `dominion` binary: MCP server (rmcp, axum), termin
                           its jobs (every seat they hold in a running game, sent when they
                           change), each player's agent seats a day, and the agent
                           games an account `agent_limits` names (with its bots) has at once
+    matches.rs            table matches (docs/lobby.md): the API and the driver
+                          (`drive_matches`, every second) that hosts each game when it is due.
+                          A match is saved in the database before every step and its table is
+                          rebuilt from it after a restart. Its games carry `Meta::match_game`,
+                          by which one made just before a crash is found again. The score is
+                          always added up from the games' results
     series.rs             coached series (docs/series.md): the API and the driver
                           (`drive_series`, every second) that takes each from picking to
                           briefing to playing, saved before every step and safe to repeat.
@@ -358,6 +364,9 @@ crates/dominion-web/       the browser client (Dioxus 0.7, `web` feature for was
   src/gallery.rs          /gallery: every card through the renderer, with filters
   src/lobby/stats.rs      /stats (global overview, card meta explorer, player/agent comparison)
                           and the Stats pane tab on players' profile pages
+  src/matches.rs          table matches: the strip over a game with the match's score and the
+                          way on (`Strip`, `Onward`), what holds up its next game (`Between`)
+                          and the match's page at `/match/<id>`
   src/lobby/series.rs     Coach’s Pick format tabs, setup and contestant names (`Shown`)
   src/lobby/series/round_robin.rs
                           events, live standings and the round-by-round schedule

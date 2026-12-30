@@ -74,6 +74,27 @@ impl GameConfig {
         }
     }
 
+    /// This config with everything setup would decide at random decided as its seed has it:
+    /// Platinum and Colony, Shelters, the Ally or Prophecy and every setup choice. Under
+    /// another seed it makes the same game, shuffled differently.
+    pub fn settled(&self) -> Result<GameConfig, SetupError> {
+        let game = build_with(self.clone(), Some(crate::chance::Chance::default()))?;
+        let chance = game.chance.expect("the chance it was built with");
+        let mut config = game.config;
+        config.colonies = Some(chance.colonies);
+        config.shelters = Some(chance.shelters);
+        for (site, cards) in chance.drawn {
+            match site {
+                Site::Choice(by) if !cards.is_empty() => {
+                    config.setup_choices.insert(by, cards);
+                }
+                Site::Ally | Site::Prophecy => config.landscapes.extend(cards),
+                _ => {}
+            }
+        }
+        Ok(config)
+    }
+
     /// Deals a random kingdom from `sets`: 10 Kingdom piles plus up to two landscapes,
     /// dealt from one shuffled stack of randomizers, as in the rulebook.
     pub fn random(players: u8, sets: &[Set], seed: u64) -> GameConfig {

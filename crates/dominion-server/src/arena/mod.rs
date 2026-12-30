@@ -6,7 +6,7 @@
 //! Accounts, sessions and records are the database's ([`db`]); `state` holds only what
 //! is live: tables, the queue, who is connected, chat.
 //!
-//! Lock order: `series`, then `state`, then the database, then anything of the hub's. The hub calls
+//! Lock order: `series` or `matches`, then `state`, then the database, then anything of the hub's. The hub calls
 //! back (a game ended, naming accounts, describing agents) with no lock of its own held.
 //! A game's end and describing agents lock `state`, so no hub method that can end a game,
 //! list games or give a seat's view with its meta is called with `state` locked.
@@ -21,6 +21,7 @@ mod files;
 pub mod history;
 mod house;
 mod invites;
+mod matches;
 mod matching;
 mod official;
 mod pool;
@@ -442,6 +443,8 @@ pub struct Arena {
     coaching: Mutex<Vec<crate::house::CoachJob>>,
     /// Bumped whenever a series changes.
     series_changes: watch::Sender<u64>,
+    /// The table matches under way. Locked before `state`.
+    matches: Mutex<matches::Live>,
 }
 
 pub(crate) type StartCheck = dyn Fn(&dominion_engine::GameConfig, &crate::hub::Meta) -> std::result::Result<(), String>
@@ -536,6 +539,7 @@ impl Arena {
             series: Mutex::default(),
             coaching: Mutex::default(),
             series_changes: watch::channel(0).0,
+            matches: Mutex::default(),
         });
         let (on_end, users, ratings, announce, complete) = (
             Arc::downgrade(&arena),
@@ -579,6 +583,7 @@ impl Arena {
             }
         }
         arena.restore_series().map_err(failed)?;
+        arena.restore_matches().map_err(failed)?;
         arena.refresh_agent_limits().map_err(failed)?;
         for ended in hub.unrecorded() {
             arena.record(ended);

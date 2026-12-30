@@ -56,7 +56,7 @@ use tokio_util::sync::CancellationToken;
 
 /// How often forfeits, departures and matches are looked for.
 const SWEEP: Duration = Duration::from_secs(5);
-/// How often coached series are moved on.
+/// How often coached series and table matches are moved on.
 const SERIES_TICK: Duration = Duration::from_secs(1);
 
 /// How [`serve`] serves.
@@ -181,7 +181,11 @@ pub async fn serve(
                 _ = tick.tick() => {}
             }
             let arena = driver.clone();
-            let _ = tokio::task::spawn_blocking(move || arena.drive_series(hub::now_ms())).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                arena.drive_series(hub::now_ms());
+                arena.drive_matches(hub::now_ms());
+            })
+            .await;
         }
     });
     let config = StreamableHttpServerConfig::default()

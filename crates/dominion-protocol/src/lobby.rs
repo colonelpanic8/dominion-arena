@@ -467,6 +467,10 @@ pub struct TableSpec {
     /// Cards the kingdom features: some of its slots are dealt from them first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub featured: Option<FeaturedPool>,
+    /// The table's two players play a match: Ready starts all of its games. The first
+    /// player of the first game is random, and then they take turns going first.
+    #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_settings: Option<crate::matches::MatchSettings>,
 }
 
 /// Cards a random kingdom features: up to `kingdom` of its Kingdom piles and `landscapes`
@@ -659,6 +663,7 @@ impl Default for TableSpec {
             clock: None,
             undo: UndoRule::Off,
             featured: None,
+            match_settings: None,
         }
     }
 }
@@ -703,7 +708,7 @@ pub struct TableSeat {
 }
 
 /// A table in the lobby.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableInfo {
     pub id: String,
@@ -730,6 +735,9 @@ pub struct TableInfo {
     /// The game it started last, once that is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_game: Option<String>,
+    /// The match it is playing, or played last.
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_played: Option<crate::matches::MatchSummary>,
 }
 
 /// `POST /api/tables`.
@@ -1358,6 +1366,9 @@ pub struct GameMeta {
     /// The series it is a game of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<crate::series::SeriesGame>,
+    /// The match it is a game of.
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_game: Option<crate::matches::MatchGame>,
     pub rated: bool,
     /// It was to be rated, and was taken out of the rated record.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1943,6 +1954,9 @@ pub struct GameRecord {
     /// The series it was a game of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<crate::series::SeriesGame>,
+    /// The match it was a game of.
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_game: Option<crate::matches::MatchGame>,
     /// It counts for its players' ratings. A voided game doesn't.
     pub rated: bool,
     /// The card pool it is in: always in one when rated.
@@ -2377,6 +2391,9 @@ pub struct PastGame {
     /// The series it was a game of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<crate::series::SeriesGame>,
+    /// The match it was a game of.
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_game: Option<crate::matches::MatchGame>,
     /// dominion.games' own number for a game played there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub official_id: Option<String>,

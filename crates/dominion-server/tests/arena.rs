@@ -115,7 +115,7 @@ fn a_tables_featured_pool_deals_its_game_and_is_kept_in_the_record() {
         refused.to_string().contains("Estate can't be featured"),
         "{refused}"
     );
-    arena.leave_table(&ada);
+    arena.leave_table(&ada).unwrap();
 
     let game = start_table(&arena, spec, &ada, &[&bo]);
     let summary = arena
@@ -166,7 +166,7 @@ fn a_table_names_a_preset_and_its_record_keeps_the_name() {
             .contains("\"Nope\" is no featured-pool preset"),
         "{refused}"
     );
-    arena.leave_table(&ada);
+    arena.leave_table(&ada).unwrap();
 
     let game = start_table(&arena, spec, &ada, &[&bo]);
     let summary = arena
@@ -642,7 +642,7 @@ fn only_an_admin_host_can_rate_a_custom_deal() {
         Err(Error::Forbidden(_))
     ));
     assert_eq!(arena.table(&t.id).unwrap().spec, TableSpec::default());
-    arena.leave_table(&bo);
+    arena.leave_table(&bo).unwrap();
     let game = start_table(&arena, custom.clone(), &ada, &[&bo]);
     let meta = arena.hub.meta(&game).unwrap();
     assert!(meta.rated);
@@ -670,7 +670,7 @@ fn only_an_admin_host_can_rate_a_custom_deal() {
         .unwrap();
     arena.join_table(&bo, &table.id, None).unwrap();
     assert_eq!(table.pool, Some(Pool::BasePlusFive));
-    arena.leave_table(&ada);
+    arena.leave_table(&ada).unwrap();
     assert_eq!(arena.table(&table.id).unwrap().pool, None);
 }
 
@@ -919,7 +919,7 @@ fn the_host_arranges_the_seats_and_the_next_player_hosts_when_they_leave() {
         Err(Error::Forbidden(_))
     ));
     arena.join_table(&cy, &table.id, Some(0)).unwrap();
-    arena.leave_table(&ada);
+    arena.leave_table(&ada).unwrap();
     assert_eq!(arena.table(&table.id).unwrap().host, "Cy");
     // Sitting down elsewhere leaves this table, which goes with its last player.
     arena.new_table(&cy, &NewTable::default()).unwrap();

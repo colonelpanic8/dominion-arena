@@ -2455,6 +2455,7 @@ mod tests {
             venue: Venue::Arena,
             arranged: Some(Arranged::Table),
             series: None,
+            match_game: None,
             official_id: None,
             open: false,
             replayable: false,

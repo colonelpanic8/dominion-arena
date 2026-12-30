@@ -235,6 +235,7 @@ impl Arena {
             for id in games {
                 self.hub.void(id, at);
             }
+            self.revise_matches(games);
             self.invalidate_stats();
             self.bump();
         }
@@ -405,6 +406,7 @@ impl Arena {
                 self.hub
                     .rate(id, owners.get(id).map(Vec::as_slice).unwrap_or_default());
             }
+            self.revise_matches(games);
             self.invalidate_stats();
             self.bump();
         }
@@ -709,6 +711,7 @@ mod tests {
                         ended,
                         source: Source::Direct,
                         series: None,
+                        match_game: None,
                         rated: true,
                         pool: None,
                         voided: None,

@@ -423,7 +423,7 @@ fn anyone_at_a_table_may_seat_an_agent_and_it_counts_as_theirs() {
         Err(Error::Forbidden(_))
     ));
     // Leaving takes the agent away with Bo; sitting down again brings nothing back.
-    arena.leave_table(&bo);
+    arena.leave_table(&bo).unwrap();
     assert_eq!(
         arena.table(&table.id).unwrap().seats[2].kind,
         SeatKind::Open
@@ -464,7 +464,7 @@ fn agents_play_concurrently_without_global_cap_within_each_players_daily_limit()
     end(&arena, &game_b);
     assert_eq!(jobs(&mut told), Some(vec![]));
     // Ada filled her one seat of the day.
-    arena.leave_table(&ada);
+    arena.leave_table(&ada).unwrap();
     let third = arena.new_table(&ada, &with_agent("Codex")).unwrap();
     assert!(matches!(
         arena.ready(&ada, &third.id, true),
@@ -626,7 +626,7 @@ fn no_daily_limit_when_seats_per_day_is_zero() {
         let game = arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
         end(&arena, &game);
         jobs(&mut told);
-        arena.leave_table(&ada);
+        arena.leave_table(&ada).unwrap();
     }
 }
 
@@ -792,7 +792,7 @@ fn a_seat_may_ask_only_for_the_speeds_its_model_offers() {
     arena
         .new_table(&ada, &seat("Terra High", Standard))
         .unwrap();
-    arena.leave_table(&ada);
+    arena.leave_table(&ada).unwrap();
     let table = arena.new_table(&ada, &seat("Sol High", Ultrafast)).unwrap();
     arena.ready(&ada, &table.id, true).unwrap().game.unwrap();
     let jobs = jobs(&mut told).unwrap();

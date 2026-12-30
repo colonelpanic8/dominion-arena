@@ -8,7 +8,7 @@ use browse::{
     CancelRoundRobinParams, CancelSeriesParams, ChatLogParams, GlobalStatsParams, HeadToHeadParams,
     HistoryParams, LeaderboardParams, ListCardsParams, MatchupStatsParams,
     OfficialLeaderboardParams, OfficialRatingParams, PlayerStatsParams, ProfileParams,
-    RoundRobinParams, SendChatParams, SeriesParams, TableInfoParams,
+    RoundRobinParams, SendChatParams, SeriesParams, TableInfoParams, match_line,
 };
 use inspect::{RecordingParams, TranscriptParams, WatchParams};
 use play::{Play, PlaySeat, failure, structured};
@@ -1202,8 +1202,16 @@ impl Session {
                     Some(game) => format!("playing {game}"),
                     None => "waiting".to_string(),
                 };
+                let playing = (t.match_played.as_ref())
+                    .filter(|m| m.stage.running())
+                    .map(|m| format!("; {}", match_line(m)))
+                    .or_else(|| {
+                        let m = t.spec.match_settings?;
+                        Some(format!("; for a match of {} games", m.games))
+                    })
+                    .unwrap_or_default();
                 format!(
-                    "{}: host {}; seats {}; {state}",
+                    "{}: host {}; seats {}; {state}{playing}",
                     t.id,
                     t.host,
                     seats.join(", ")
@@ -1262,16 +1270,18 @@ impl Session {
         Ok(self.game_result(game, "No game has started for you yet."))
     }
 
-    #[tool(description = "Leave the lobby table you sit at.")]
+    #[tool(
+        description = "Leave the lobby table you sit at. If it is playing a match, you lose the match."
+    )]
     async fn leave_table(
         &self,
         Parameters(NoParams {}): Parameters<NoParams>,
     ) -> Result<CallToolResult, ErrorData> {
         Ok(match self.ident() {
-            Ok(ident) => {
-                self.arena.leave_table(&ident);
-                CallToolResult::success(vec![ContentBlock::text("You left the table.")])
-            }
+            Ok(ident) => match self.arena.leave_table(&ident) {
+                Ok(()) => CallToolResult::success(vec![ContentBlock::text("You left the table.")]),
+                Err(e) => failure(e.to_string()),
+            },
             Err(e) => failure(e),
         })
     }

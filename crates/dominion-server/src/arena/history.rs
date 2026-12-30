@@ -329,6 +329,7 @@ mod tests {
             venue,
             arranged: None,
             series: None,
+            match_game: None,
             official_id: None,
             open: false,
             replayable: false,

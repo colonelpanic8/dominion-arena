@@ -59,7 +59,34 @@ and the seats and starts the game (`ready`, kept as `hostReady`) once every seat
 and every player is ready. Anyone at the table who may seat the server's agents puts one
 in an open seat: it counts against their agent seats and limits, and leaves with them. A
 table goes with the last person at it, and tables don't outlive the server (their games
-do).
+do), except one playing a match.
+
+### Matches
+
+A match is a set number of games in a row between the two players at a table, with a
+score. The host turns on **Play a match** in the table's options, or sends `match` in its
+`TableSpec`: `{games, mirrored, stopWhenDecided}`, by default 6 games, `true` and `false`.
+Both seats must be accounts: people, players' bots or the server's agents.
+
+- Who goes first is random in the first game and alternates after it. With `mirrored`
+  (**Play each kingdom twice**) the games come in pairs on one kingdom, set up the same
+  way with another shuffle, so `games` is even.
+- A win is one point and a tie half a point to each. The higher score wins the match.
+  `stopWhenDecided` ends it once the lead is more than the games left, counting whole
+  pairs when mirrored.
+- The next game starts ten seconds after one ends, or as soon as every person is Ready
+  (`POST /api/tables/{id}/ready`). A player or the host may pause it before then, and a
+  person who isn't there when it is due pauses it too. A paused match goes on once every
+  person is Ready, and is cancelled after a day.
+- Seats and rules are fixed while it runs. A player who leaves the table or concedes loses
+  the match; games already played keep their results. The host may cancel it.
+- Each game is rated by itself, like any other table game. The match has no rating. A
+  voided game stops counting and isn't played again.
+- If a game can't start, because a bot is offline or an agent has no seats left today, the
+  match says why and tries again. It survives a restart of the server.
+
+`/match/<id>` has the score and every game by its kingdom. The score also stands over each
+of its games, and a head-to-head lists the matches the two have played.
 
 ### Automatch
 

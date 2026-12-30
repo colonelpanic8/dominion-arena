@@ -140,7 +140,7 @@ fn a_departing_spectators_agent_plays_out_only_the_current_game() {
         .set_table_seat(&bo, &id, 1, &SeatEdit::Agent("Agent".into()))
         .unwrap();
     let game = arena.ready(&host, &id, true).unwrap().game.unwrap();
-    arena.leave_table(&bo);
+    arena.leave_table(&bo).unwrap();
     let seat = arena.hub.owned_in(&game, &host.user).pop().unwrap();
     assert!(arena.hub.meta(&game).unwrap().agents.contains(&true));
     arena.hub.resign(&seat, "resigned").unwrap();

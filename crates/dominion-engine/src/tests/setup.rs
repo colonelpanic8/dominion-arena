@@ -1019,3 +1019,54 @@ fn nothing_adds_an_excluded_card_at_random() {
         assert!(cards.len() >= 10 && cards.into_iter().all(allowed));
     }
 }
+
+#[test]
+fn a_settled_config_makes_the_same_game_under_any_seed() {
+    let made = |config: &GameConfig| {
+        let g = crate::setup::build(config.clone()).unwrap();
+        let mut piles: Vec<_> = (g.piles().iter())
+            .map(|p| {
+                let mut cards: Vec<Card> = p.cards.iter().map(|&c| g.printed(c)).collect();
+                cards.sort();
+                if p.card == Card::Ruins {
+                    cards = vec![Card::Ruins; cards.len()];
+                }
+                (p.card, cards, p.in_supply, p.traits.clone())
+            })
+            .collect();
+        piles.sort();
+        let mut landscapes = g.landscapes().to_vec();
+        landscapes.sort();
+        let mut notes: Vec<_> = (crate::cards::notes(&g).into_iter())
+            .map(|n| (n.source, n.pile.map(|p| g.pile(p).card), n.card, n.count))
+            .collect();
+        notes.sort();
+        (piles, landscapes, g.prophecy(), notes)
+    };
+    let mut chosen = 0;
+    let deciders = [
+        Card::YoungWitch,
+        Card::Ferryman,
+        Card::BlackMarket,
+        Card::Druid,
+        Card::Riverboat,
+    ];
+    for seed in 0..400 {
+        let mut dealt = GameConfig::random(2, IMPLEMENTED, seed);
+        let by = deciders[seed as usize % deciders.len()];
+        if !dealt.kingdom.contains(&by) {
+            dealt.kingdom[0] = by;
+        }
+        let settled = dealt.settled().unwrap();
+        chosen += settled.setup_choices.len();
+        let first = made(&dealt);
+        for other in [seed, seed + 10_000] {
+            let again = GameConfig {
+                seed: other,
+                ..settled.clone()
+            };
+            assert!(made(&again) == first, "seed {seed}: {settled:?}");
+        }
+    }
+    assert!(chosen >= 400, "{chosen}");
+}
