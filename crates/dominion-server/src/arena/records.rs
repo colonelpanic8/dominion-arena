@@ -10,8 +10,8 @@ use dominion_protocol::lobby::{
     AgentRun, AgentSetup, Arranged, CardCoverage, Expansion, GameRecord, HeadToHead,
     HeadToHeadQuery, History, HistoryQuery, KeptAccount, Leader, Leaderboard, LeaderboardQuery,
     LeaderboardVisibility, OfficialName, OfficialPlayer, PastGame, PastPlayer, PlayedBy,
-    PlayerCoverage, Pool, Profile, RatingChange, RecordPlayer, RecordedLevel, RecordedLevels,
-    SeatAgent, Sitter, Source, UserKind, UserRef, Venue, split_model_effort,
+    PlayerCoverage, Pool, Profile, RatingChange, RatingInfo, RecordPlayer, RecordedLevel,
+    RecordedLevels, SeatAgent, Sitter, Source, UserKind, UserRef, Venue, split_model_effort,
 };
 use dominion_protocol::stats::{CardStat, GlobalStats, PlayerStats, StatsQuery};
 use rusqlite::Transaction;
@@ -480,22 +480,38 @@ impl Arena {
     pub fn leaderboard(&self, q: &LeaderboardQuery) -> Result<Leaderboard> {
         let limit = q.limit.unwrap_or(50).clamp(1, 200);
         let hidden = self.hidden_leaders();
-        let excluded = if q.include_hidden {
-            &[][..]
-        } else {
-            &hidden[..]
-        };
-        let leaders = (self.db).leaders(q.pool, q.only, limit, q.offset, excluded)?;
-        let scale = self.skill_scale();
         let setups = self.agent_setups();
+        let superseded: HashMap<_, _> = setups
+            .iter()
+            .filter_map(|(name, setup)| {
+                let next = self.settings.successor(setup.model.as_deref()?)?;
+                Some((name, next))
+            })
+            .collect();
+        let mut excluded = if q.include_hidden {
+            vec![]
+        } else {
+            hidden.clone()
+        };
+        if !q.include_superseded {
+            excluded.extend(superseded.keys().copied().cloned());
+        }
+        let now = now_ms() / 1000;
+        let leaders = self
+            .db
+            .leaders(q.pool, q.only, limit, q.offset, &excluded, now)?;
+        let scale = self.skill_scale();
         let mut players = vec![];
         for (i, u) in leaders.iter().enumerate() {
             let agent = self.leader_agent(u, &setups)?;
+            let rating = u.rating_info_at(q.pool, scale.as_ref(), now);
             players.push(Leader {
+                provisional: RatingInfo::provisional(rating.games, rating.deviation),
+                superseded_by: superseded.get(&u.name.to_lowercase()).copied().cloned(),
                 rank: q.offset + i as u32 + 1,
                 hidden: q.include_hidden && hidden.contains(&u.name.to_lowercase()),
                 user: self.user_ref(u),
-                rating: u.rating_info(q.pool, scale.as_ref()),
+                rating,
                 agent,
             });
         }

@@ -6,7 +6,9 @@ use super::pool::Standings;
 use super::{Error, Login, Result, User};
 use crate::hub::lock;
 use crate::rating::Rating;
-use dominion_protocol::lobby::{GameRecord, Pool, Ranked, Source, UserKind, UserRef, Venue};
+use dominion_protocol::lobby::{
+    GameRecord, Pool, Ranked, RatingInfo, Source, UserKind, UserRef, Venue,
+};
 use dominion_protocol::transcript::UsageLedger;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, params};
 use std::collections::HashMap;
@@ -1340,8 +1342,10 @@ impl Db {
         limit: usize,
         offset: u32,
         excluded: &[String],
+        now: u64,
     ) -> Result<Vec<User>> {
-        let conn = self.reader()?;
+        let reader = self.reader()?;
+        let conn = reader.unchecked_transaction()?;
         let only = match only {
             None => "",
             Some(Ranked::People) => " AND kind <> 'bot'",
@@ -1349,24 +1353,34 @@ impl Db {
             Some(Ranked::Agents) => " AND kind = 'bot' AND owner IS NULL",
             Some(Ranked::Bots) => " AND kind = 'bot' AND owner IS NOT NULL",
         };
-        let (rated, rating) = match pool {
-            Pool::Wide => ("rated_games > 0 AND ?4 = ?4", "rating"),
-            _ => (
-                "id IN (SELECT user FROM pool_ratings WHERE pool = ?4)",
-                "(SELECT p.rating FROM pool_ratings p WHERE p.user = users.id AND p.pool = ?4)",
-            ),
+        let source = match pool {
+            Pool::Wide => "SELECT id, rating, deviation, volatility, rated_at, rated_games, rated_wins, rated_ties
+                FROM users WHERE rated_games > 0 AND ?2 = ?2",
+            _ => "SELECT id, p.rating, p.deviation, p.volatility, p.rated_at, p.games, p.wins, p.ties
+                FROM users JOIN pool_ratings p ON p.user = users.id WHERE p.pool = ?2",
         };
         let sql = format!(
-            "SELECT {USER} FROM users WHERE {rated}{only} \
-             AND name_key NOT IN (SELECT value FROM json_each(?1)) \
-             ORDER BY {rating} DESC, id LIMIT ?2 OFFSET ?3"
+            "{source}{only} AND name_key NOT IN (SELECT value FROM json_each(?1))
+             ORDER BY 2 DESC, id"
         );
         let mut query = conn.prepare_cached(&sql)?;
         let keys = serde_json::to_string(excluded).expect("account names serialize");
-        let rows = query.query_map(params![keys, limit as i64, offset, pool.slug()], |r| {
-            read_user(&conn, r)
+        let rows = query.query_map(params![keys, pool.slug()], |r| {
+            let s = read_standing(r, 1)?;
+            let provisional = RatingInfo::provisional(s.games, s.rating.deviation_at(now));
+            Ok((provisional, r.get::<_, i64>(0)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        // Apply the same inactivity adjustment as the displayed rating before paging.
+        // Load full accounts only for the requested page.
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.sort_by_key(|&(provisional, _)| provisional);
+        let mut page = vec![];
+        for (_, id) in rows.into_iter().skip(offset as usize).take(limit) {
+            if let Some(u) = user(&conn, &id_of(id))? {
+                page.push(u);
+            }
+        }
+        Ok(page)
     }
 }
 

@@ -1620,7 +1620,7 @@ impl Session {
     }
 
     #[tool(
-        description = "Get an Arena leaderboard of rated players, best first. Each card pool has ratings of its own. Use its leaderboard ID as `pool` (default `wide`). Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Set `include_hidden` to list hidden accounts too."
+        description = "Get an Arena leaderboard of rated players, best first. Each card pool has ratings of its own. Use its leaderboard ID as `pool` (default `wide`). Filter with `only` (`people`, `machines`, `agents`, `bots`), `limit` and `offset`. Provisional players follow ranked players. Set `include_hidden` for hidden accounts and `include_superseded` for superseded models."
     )]
     async fn leaderboard(
         &self,
@@ -2965,6 +2965,7 @@ mod tests {
             .leaderboard(Parameters(LeaderboardParams {
                 pool: Default::default(),
                 include_hidden: false,
+                include_superseded: false,
                 offset: 0,
                 only: None,
                 limit: Some(10),

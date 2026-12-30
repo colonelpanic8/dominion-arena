@@ -284,6 +284,15 @@ pub struct RatingInfo {
     pub official: Option<OfficialSkill>,
 }
 
+impl RatingInfo {
+    pub const MIN_GAMES: u32 = 5;
+    pub const MAX_RANKED_DEVIATION: f64 = 150.0;
+
+    pub fn provisional(games: u32, deviation: f64) -> bool {
+        games < Self::MIN_GAMES || deviation > Self::MAX_RANKED_DEVIATION
+    }
+}
+
 /// A rating as dominion.games skill (its mu, not its level), read off a line through
 /// players rated on both servers (`official_skill_anchors`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -958,6 +967,7 @@ impl Lobby {
     pub fn agents_to_seat(&self) -> Vec<HouseModel> {
         let house = self.house.left.map(|_| self.house.models.clone());
         let bots = self.bots.iter().map(|b| HouseModel {
+            superseded_by: None,
             program: HouseModel::PLAYERS_BOTS.into(),
             model: b.user.name.clone(),
             name: match b.playing >= b.offer.games {
@@ -1068,6 +1078,9 @@ impl House {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HouseAgent {
+    /// The model ID that replaced this one for automatic matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
     pub user: UserRef,
     /// What plays it ("Claude Code, model opus").
     pub about: String,
@@ -1082,6 +1095,9 @@ pub struct HouseAgent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HouseModel {
+    /// The model ID that replaced this one for automatic matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
     /// What runs it ("Claude Code").
     pub program: String,
     /// The provider's id for it ("claude-opus-5-5").
@@ -2085,9 +2101,16 @@ pub struct Sitter {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Leader {
+    /// The model ID that replaced this one for automatic matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
     /// Omitted from the default standings.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Provisional rows follow the ranked players and show no place.
+    #[serde(default)]
+    pub provisional: bool,
+    /// One-based position in this filtered list, including provisional rows.
     pub rank: u32,
     pub user: UserRef,
     /// Over rated games only.
@@ -2211,6 +2234,8 @@ pub struct LeaderboardQuery {
     pub pool: Pool,
     #[serde(default)]
     pub include_hidden: bool,
+    #[serde(default)]
+    pub include_superseded: bool,
     #[serde(default)]
     pub offset: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]

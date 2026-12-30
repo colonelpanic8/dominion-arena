@@ -304,7 +304,10 @@ fn Automatch() -> Element {
 /// The first agent `models` offers but those `taken`.
 fn first_agent(models: &[HouseModel], taken: &[String]) -> Option<AgentSelection> {
     let models = without(models, taken);
-    let choice = models.first()?.default_choice()?;
+    let choice = models
+        .iter()
+        .find(|m| m.superseded_by.is_none())?
+        .default_choice()?;
     Some(AgentSelection::new(
         choice.agent.clone(),
         LaunchOptions::default(),

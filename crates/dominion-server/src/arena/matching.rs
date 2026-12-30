@@ -380,7 +380,10 @@ impl Arena {
         };
         let named = entry.request.agent.as_deref();
         let house = (state.house.agents().iter())
-            .filter(|a| named.is_none_or(|n| n == a.name))
+            .filter(|a| match named {
+                Some(n) => n == a.name,
+                None => a.superseded_by.is_none(),
+            })
             .filter_map(|a| self.db.user(&a.user).ok().flatten())
             .map(|user| opponent(user, false));
         let bots = match (self.user(&entry.user), named) {
@@ -408,7 +411,7 @@ impl Arena {
     /// seats and games at once, or a connected bot with room for a game. Searches that may
     /// not have one go on waiting for other agents.
     fn match_house(&self) {
-        // With no agent's account made yet, a search for any of them gets the default one.
+        // The current model may still be on demand even when older accounts exist.
         let fallback = {
             let state = lock(&self.state);
             let waiting = state.queue.iter().any(|e| {
@@ -417,9 +420,14 @@ impl Arena {
                     && e.request.players.contains(&2)
                     && e.request.agent.is_none()
             });
-            (waiting && state.house.agents().is_empty())
-                .then(|| state.house.default_agent())
-                .flatten()
+            (waiting
+                && !state
+                    .house
+                    .agents()
+                    .iter()
+                    .any(|a| a.superseded_by.is_none()))
+            .then(|| state.house.default_agent(&self.settings))
+            .flatten()
         };
         if let Some(name) = fallback
             && let Err(e) = self.summon(&name)

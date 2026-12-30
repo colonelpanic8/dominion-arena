@@ -101,6 +101,8 @@ pub struct Settings {
     pub pools_file: Option<std::path::PathBuf>,
     pub leaderboard_file: Option<std::path::PathBuf>,
     pub leaderboard_hidden: Vec<String>,
+    /// Model IDs, without effort suffixes, and their successors.
+    pub superseded_by: std::collections::BTreeMap<String, String>,
     /// Where the cards the server's agents don't play are kept once an admin changes them.
     pub agent_cards_file: Option<std::path::PathBuf>,
     /// The cards and sets each of the server's agents doesn't play, by its name, until
@@ -171,6 +173,7 @@ impl Default for Settings {
             pools_file: None,
             leaderboard_file: None,
             leaderboard_hidden: vec![],
+            superseded_by: Default::default(),
             agent_cards_file: None,
             agent_excluded_cards: Default::default(),
             banned_cards: vec![],
@@ -256,8 +259,12 @@ impl User {
 
     /// Their rating in `pool`. `scale` reads Wide ratings: its anchors' are.
     fn rating_info(&self, pool: Pool, scale: Option<&Scale>) -> RatingInfo {
+        self.rating_info_at(pool, scale, now_ms() / 1000)
+    }
+
+    fn rating_info_at(&self, pool: Pool, scale: Option<&Scale>, now: u64) -> RatingInfo {
         let s = self.standing(pool);
-        let deviation = s.rating.deviation_at(now_ms() / 1000);
+        let deviation = s.rating.deviation_at(now);
         RatingInfo {
             rating: s.rating.rating,
             deviation,
@@ -465,6 +472,7 @@ impl Arena {
     /// The accounts and records kept with `hub`'s games (in memory if it keeps none),
     /// with the hub told about them.
     pub fn open(hub: Arc<Hub>, settings: Settings) -> std::io::Result<Arc<Arena>> {
+        settings.validate_successors()?;
         let store = hub.store();
         let failed = |e: Error| std::io::Error::other(e.to_string());
         let db = Db::open(store.as_deref().map(|s| s.dir())).map_err(failed)?;
