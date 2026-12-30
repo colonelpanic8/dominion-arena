@@ -443,7 +443,7 @@ waiting for snapshot recovery) or 500.
 | `GET /api/users/{name}` | | a player's page: rating, tallies, latest games and `ratingHistory`, what every rated game did to their rating (`{ended, before, after}`, oldest first); both are of the Wide card pool, and `pools` has the others (`[{pool, rating, history}]`) |
 | `GET /api/users/{name}/avatar` | | their picture; `UserRef.avatar` is the `v` that versions its URL |
 | `GET /api/users/{name}/opponents[?venue=arena\|official][&rated=true]` | | their record against everyone they played, most games together first: `{opponents}`, each a `Matchup` (a win is finishing ahead of them, a loss behind); one of the server's agents that played under more than one model is a `Matchup` for each, its `model` saying which |
-| `GET /api/leaderboard[?pool=ID][&limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true]` | | Rated accounts ranked within the selected group on one card pool's leaderboard (`wide` unless asked; see "Card pools"). Hidden accounts are excluded before ranking and paging unless requested. The default limit is 50 and the maximum is 200. |
+| `GET /api/leaderboard[?pool=ID][&limit=N][&offset=N][&only=people\|machines\|agents\|bots][&includeHidden=true][&includeSuperseded=true]` | | Rated accounts ranked within the selected group on one card pool's leaderboard (`wide` unless asked; see "Card pools"). Hidden accounts and superseded models are filtered independently before ranking and paging. The default limit is 50 and the maximum is 200. |
 | `GET /api/leaderboard/pools` | | The current catalog, including retired leaderboards. Each pool has a stable `id`, display `name`, `sets`, `may_miss` and `retired` flag. |
 | `PUT /api/leaderboard/pools` | `{previous, pool}` | Admin session only. Send the previous catalog and one new or updated pool. A stale catalog returns 409. |
 | `GET /api/leaderboard/coverage` | | how much of each expansion the bots and agents with a rating play: `{expansions, players}`, each expansion, Arcana and the promos last, with whether Wide counts it (`counted`) and all its `cards` (`{piles, landscapes}`) and each player with what it `plays` of them, in the same order. It follows Allowed cards lists and what agents exclude, not Banned lists. Hidden accounts are left out |
@@ -609,12 +609,17 @@ played by token, by whoever holds it. The lobby makes games between accounts:
   and net card change stay unknown. The background indexer rebuilds older stats
   from retained snapshots after startup.
 - **Leaderboard visibility.** An account enters the standings after its first rated
-  finish. A named agent profile gets its own account when offered, and an on-demand
+  finish. Each pool lists ranked players first, then provisional players in rating
+  order. Ranking requires at least five rated games in that pool and a current Glicko-2
+  deviation of at most 150. The API keeps `rank` as the one-based list position for
+  compatibility. When `provisional` is true, show a dash in place of a rank.
+  A named agent profile gets its own account when offered, and an on-demand
   catalog agent gets one when seated. Two names can run the same model and keep
   separate ratings. In **Leaderboard → Arena → Manage visibility**, admins can hide or
-  restore each account. **Show hidden** reveals all rated accounts for the current
-  view, in every card pool. Visibility has no effect on profiles, games, ratings or seat selection.
-  The MCP tool `leaderboard` accepts `pool`, `include_hidden`, `only`, `offset` and `limit`.
+  restore each account. **Show hidden** includes those accounts. **Show superseded**
+  includes older models. Use both for the full list. These filters leave profiles,
+  games and ratings intact. The MCP tool `leaderboard` accepts `pool`, `include_hidden`,
+  `include_superseded`, `only`, `offset` and `limit`.
   Call `set_leaderboard_visibility` with the same JSON as the HTTP update and send an
   admin's Arena session as the request's bearer token. A bot key or guest session
   cannot edit the board.
@@ -690,6 +695,14 @@ under a new name if it should have a short one. An agent no longer offered plays
 games it has. The runner reads the catalogs again every 10 minutes, so a new model appears
 once its CLI lists it; one it can't read keeps what it listed last. The lobby picks a
 model, then its effort (high by default).
+
+The server setting `superseded_by` maps model IDs to their direct successors, across
+programs and efforts. Use IDs from `house.models` in `GET /api/lobby` without effort
+suffixes. Chains are allowed, cycles are rejected. An unnamed agent search skips
+every listed predecessor, even if its successor is offline. Players can still request
+one by name. The lobby puts superseded models last and reports `supersededBy` on
+both models and agents. External matchmakers can skip entries with that field.
+Leaderboard rows for these agents also carry it when included.
 
 `agents` has one entry per player; `null` creates a token seat. The creator receives
 only those token seats. A profile may play multiple seats. Existing game options
@@ -1581,6 +1594,7 @@ trust_proxy = false            # serve: take clients' addresses from X-Forwarded
 registration = true            # serve: new accounts can be registered
 guests = true                  # serve: people can play without an account
 admins = []                    # serve: registered accounts that manage invites, leaderboard visibility and the agents' cards
+superseded_by = { "gemini-4-hydrogen" = "gemini-helium", "gpt-6.2-astra" = "gpt-6.3-astra" }
 leaderboard_hidden = []        # initial list of account names until leaderboard_file exists
 # pools_file = "/path/to/pools.toml"  # defaults to $XDG_CONFIG_HOME/dominion/pools.toml
 # leaderboard_file = "/path/to/leaderboard.toml"  # defaults to $XDG_CONFIG_HOME/dominion/leaderboard.toml

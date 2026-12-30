@@ -83,6 +83,9 @@ pub struct LeaderboardParams {
     /// Include accounts hidden from the default leaderboard.
     #[serde(default)]
     pub include_hidden: bool,
+    /// Include agents whose model has been superseded.
+    #[serde(default)]
+    pub include_superseded: bool,
     /// Skip this many ranked accounts.
     #[serde(default)]
     pub offset: u32,
@@ -97,6 +100,7 @@ impl LeaderboardParams {
         LeaderboardQuery {
             pool: self.pool,
             include_hidden: self.include_hidden,
+            include_superseded: self.include_superseded,
             offset: self.offset,
             limit: self.limit,
             only: self.only,
@@ -439,10 +443,15 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
             .filter(|m| !m.eq_ignore_ascii_case(&l.user.name))
             .map(|m| format!(" [{m}]"))
             .unwrap_or_default();
+        let place = if l.provisional {
+            "—".to_string()
+        } else {
+            format!("#{}", l.rank)
+        };
         let _ = writeln!(
             text,
-            "  #{:<3} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T){}{model}",
-            l.rank,
+            "  {:<4} {:<24} {:>4.0} (±{:<2.0})  {}g ({}W-{}L-{}T){}{model}{}{}",
+            place,
             l.user.name,
             l.rating.rating,
             l.rating.deviation,
@@ -451,6 +460,11 @@ pub fn render_leaderboard(board: &Leaderboard) -> (Value, String) {
             l.rating.games.saturating_sub(l.rating.wins + l.rating.ties),
             l.rating.ties,
             if l.hidden { " [hidden]" } else { "" },
+            if l.provisional { " [provisional]" } else { "" },
+            l.superseded_by
+                .as_ref()
+                .map(|id| format!(" [superseded by {id}]"))
+                .unwrap_or_default(),
         );
     }
     let value = serde_json::to_value(board).expect("Leaderboard serializes");
@@ -1472,7 +1486,15 @@ pub fn render_lobby(lobby: &Lobby, banned: &[String], allowed: &[String]) -> (Va
                     true => String::new(),
                     false => format!("; doesn't play {}", a.excluded.join(", ")),
                 };
-                format!("{}{model} ({} playing{cards})", a.user.name, a.playing)
+                let successor = a
+                    .superseded_by
+                    .as_ref()
+                    .map(|id| format!(" [superseded by {id}]"))
+                    .unwrap_or_default();
+                format!(
+                    "{}{model}{successor} ({} playing{cards})",
+                    a.user.name, a.playing
+                )
             })
             .collect();
         let _ = writeln!(text, "  house agents: {}", names.join(", "));

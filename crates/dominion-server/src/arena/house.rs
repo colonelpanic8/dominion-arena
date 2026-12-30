@@ -70,12 +70,54 @@ pub(super) struct Agent {
     pub user: String,
     pub name: String,
     pub about: String,
+    pub superseded_by: Option<String>,
+}
+
+impl Agent {
+    fn new(user: User, offer: &Offer, settings: &super::Settings) -> Self {
+        Self {
+            user: user.id,
+            name: user.name,
+            about: offer.about.clone(),
+            superseded_by: offer
+                .model
+                .as_ref()
+                .and_then(|m| settings.successor(&m.id))
+                .cloned(),
+        }
+    }
 }
 
 impl Runner {
     /// Every agent with seats it may be playing: those offered and those retired.
     fn playing(&self) -> Vec<Agent> {
         self.agents.iter().chain(&self.retired).cloned().collect()
+    }
+}
+
+impl super::Settings {
+    pub(super) fn validate_successors(&self) -> std::io::Result<()> {
+        for start in self.superseded_by.keys() {
+            let mut seen = HashSet::new();
+            let mut id = start;
+            loop {
+                if id.is_empty() || lobby::split_model_effort(id).0 != *id || !seen.insert(id) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("invalid model ID or cycle in superseded_by at {id:?}"),
+                    ));
+                }
+                let Some(next) = self.superseded_by.get(id) else {
+                    break;
+                };
+                id = next;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn successor(&self, id: &str) -> Option<&String> {
+        self.superseded_by.get(&lobby::split_model_effort(id).0)
     }
 }
 
@@ -157,13 +199,16 @@ impl House {
     }
 
     /// The agent seated for a model alone: the first model's default effort.
-    pub(super) fn default_agent(&self) -> Option<String> {
-        let models = self.models();
-        Some(models.first()?.default_choice()?.agent.clone())
+    pub(super) fn default_agent(&self, settings: &super::Settings) -> Option<String> {
+        self.models(settings)
+            .iter()
+            .find(|m| m.superseded_by.is_none())?
+            .default_choice()
+            .map(|c| c.agent.clone())
     }
 
-    /// Every offer, by model, in the order offered.
-    fn models(&self) -> Vec<HouseModel> {
+    /// Every offer grouped by model, with superseded models last.
+    fn models(&self, settings: &super::Settings) -> Vec<HouseModel> {
         let mut models: Vec<HouseModel> = vec![];
         for offer in self.runner.iter().flat_map(|r| &r.offers) {
             let choice = HouseChoice {
@@ -182,6 +227,7 @@ impl House {
             };
             let Some(m) = &offer.model else {
                 models.push(HouseModel {
+                    superseded_by: None,
                     program: offer.about.clone(),
                     model: offer.name.clone(),
                     name: offer.name.clone(),
@@ -192,6 +238,7 @@ impl House {
             match (models.iter_mut()).find(|h| h.program == m.program && h.model == m.id) {
                 Some(model) => model.choices.push(choice),
                 None => models.push(HouseModel {
+                    superseded_by: settings.successor(&m.id).cloned(),
                     program: m.program.clone(),
                     model: m.id.clone(),
                     name: m.name.clone(),
@@ -199,6 +246,7 @@ impl House {
                 }),
             }
         }
+        models.sort_by_key(|m| m.superseded_by.is_some());
         models
     }
 
@@ -697,11 +745,7 @@ impl Arena {
             match account {
                 Ok(account) => {
                     if let Some(user) = account {
-                        agents.push(Agent {
-                            user: user.id,
-                            name: user.name,
-                            about: offer.about.clone(),
-                        });
+                        agents.push(Agent::new(user, &offer, &self.settings));
                     }
                     admitted.push(offer);
                 }
@@ -732,11 +776,7 @@ impl Arena {
         self.pin_model(&user, &offer)?;
         if let Some(runner) = state.house.runner.as_mut() {
             runner.retired.retain(|a| a.user != user.id);
-            runner.agents.push(Agent {
-                user: user.id,
-                name: user.name,
-                about: offer.about,
-            });
+            runner.agents.push(Agent::new(user, &offer, &self.settings));
         }
         Ok(())
     }
@@ -947,10 +987,11 @@ impl Arena {
         };
         let jobs = self.jobs(&runner.playing(), &state.house.official);
         lobby::House {
-            models: state.house.models(),
+            models: state.house.models(&self.settings),
             agents: (runner.agents.iter())
                 .filter_map(|a| {
                     Some(HouseAgent {
+                        superseded_by: a.superseded_by.clone(),
                         user: self.db.user_ref(&a.user)?,
                         about: a.about.clone(),
                         playing: jobs.iter().filter(|j| j.agent == a.name).count() as u32,
@@ -972,7 +1013,7 @@ impl Arena {
             .flat_map(|r| &r.offers)
             .map(|o| o.name.clone())
             .collect();
-        (names, state.house.models())
+        (names, state.house.models(&self.settings))
     }
     /// Checks that official account `account` may be assigned `agent` with `options`.
     pub(crate) fn reserve_official(

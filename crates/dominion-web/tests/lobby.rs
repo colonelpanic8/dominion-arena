@@ -1135,6 +1135,7 @@ fn versioned_model_names_carry_through_history_and_tables() {
         games: vec![],
         house: House {
             models: vec![HouseModel {
+                superseded_by: None,
                 program: "OpenAI".into(),
                 model: "gpt-6.2-astra".into(),
                 name: "GPT-6.2-Astra".into(),

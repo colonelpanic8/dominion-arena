@@ -15,7 +15,7 @@ const SEARCH: &str = "dominion.search";
 const TABLES_SORT: &str = "dominion.tablesSort";
 const ENTERED: &str = "dominion.entered";
 const STATS: &str = "dominion.stats";
-const LEADERBOARD: &str = "dominion.leaderboard";
+const LEADERBOARD: &str = "dominion.leaderboard.v2";
 
 /// The rules of the table hosted here last, to start the next one from.
 pub fn rules() -> Option<TableRules> {

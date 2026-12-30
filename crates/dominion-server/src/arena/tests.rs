@@ -254,3 +254,51 @@ fn a_player_cannot_also_match_while_their_table_is_starting() {
     assert_eq!(games[0].game_id, game);
     assert!(arena.queue_status(&bo).is_none());
 }
+
+#[test]
+fn provisional_ratings_follow_ranked_players_before_paging_in_each_pool() {
+    use dominion_protocol::lobby::LeaderboardQuery;
+
+    let arena = Arena::open(Default::default(), Settings::default()).unwrap();
+    let ada = player(&arena, "Ada");
+    let bo = player(&arena, "Bo");
+    let cy = player(&arena, "Cy");
+    for pool in [Pool::Wide, Pool::BasePlusFive] {
+        for (id, rating, games, deviation) in [
+            (&ada.user, 2000., 4, 100.),
+            (&bo.user, 1900., 20, 151.),
+            (&cy.user, 1500., 5, 150.),
+        ] {
+            let standing = db::Standing {
+                rating: crate::rating::Rating {
+                    rating,
+                    deviation,
+                    ..Default::default()
+                },
+                games,
+                ..Default::default()
+            };
+            arena
+                .db
+                .transaction(|tx| db::set_rating(tx, id, &pool.slug(), &standing))
+                .unwrap();
+        }
+        for (offset, expected, provisional) in [(0, "Cy", false), (1, "Ada", true), (2, "Bo", true)]
+        {
+            let board = arena
+                .leaderboard(&LeaderboardQuery {
+                    pool,
+                    offset,
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(board.players.len(), 1);
+            let row = &board.players[0];
+            assert_eq!(
+                (row.user.name.as_str(), row.provisional),
+                (expected, provisional)
+            );
+        }
+    }
+}

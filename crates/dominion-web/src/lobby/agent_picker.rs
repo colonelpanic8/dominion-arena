@@ -141,6 +141,9 @@ pub fn AgentPicker(
                                     value: "{i}",
                                     selected: current.as_ref() == Some(&(m.program.clone(), m.model.clone())),
                                     "{shown}"
+                                    if let Some(id) = &m.superseded_by {
+                                        " (superseded by {dominion_protocol::lobby::format_model_id(id)})"
+                                    }
                                 }
                             }
                         }

@@ -406,6 +406,7 @@ pub async fn leaderboard(
     pool: Pool,
     only: Option<Ranked>,
     include_hidden: bool,
+    include_superseded: bool,
     offset: u32,
     limit: usize,
 ) -> Result<Leaderboard> {
@@ -417,7 +418,7 @@ pub async fn leaderboard(
         Some(Ranked::Bots) => "&only=bots",
     };
     let url = format!(
-        "/api/leaderboard?pool={pool}&includeHidden={include_hidden}&offset={offset}\
+        "/api/leaderboard?pool={pool}&includeHidden={include_hidden}&includeSuperseded={include_superseded}&offset={offset}\
          &limit={limit}{only}"
     );
     imp::get(&url, None).await

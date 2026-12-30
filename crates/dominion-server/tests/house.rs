@@ -1524,3 +1524,115 @@ fn an_agent_is_never_dealt_the_cards_it_does_not_play() {
     assert!(all.unwrap().excluded.is_empty());
     assert!(excluded(&arena, "TGG Search").is_empty());
 }
+
+#[test]
+fn superseded_models_are_explicit_only_even_when_the_successor_is_on_demand() {
+    use dominion_protocol::lobby::{LeaderboardQuery, Ranked};
+    let arena = Arena::open(
+        Default::default(),
+        Settings {
+            superseded_by: [("gemini-4-hydrogen".into(), "gemini-helium".into())].into(),
+            agent_seats_per_day: 0,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let offer = |name: &str, id: &str, effort: &str, on_demand| Offer {
+        name: name.into(),
+        model: Some(OfferedModel {
+            program: "Antigravity".into(),
+            id: id.into(),
+            name: id.into(),
+            effort: Some(effort.into()),
+            fast_mode: false,
+            supports_clock_aware: false,
+            speeds: vec![],
+            supplements: vec![],
+        }),
+        on_demand,
+        ..Default::default()
+    };
+    let (send, mut told) = unbounded_channel();
+    let runner = arena.runner_connected(
+        vec![
+            offer("Hydrogen", "gemini-4-hydrogen", "high", false),
+            offer("Hydrogen Low", "gemini-4-hydrogen", "low", false),
+            offer("Helium", "gemini-helium", "high", true),
+        ],
+        send,
+    );
+    let ada = register(&arena, "Ada");
+    let house = arena.lobby(Some(&ada)).house;
+    assert_eq!(house.models[0].model, "gemini-helium");
+    assert_eq!(
+        house.models[1].superseded_by.as_deref(),
+        Some("gemini-helium")
+    );
+    assert_eq!(house.models[1].choices.len(), 2);
+    assert_eq!(house.agents.len(), 2);
+    assert!(
+        house
+            .agents
+            .iter()
+            .all(|a| a.superseded_by.as_deref() == Some("gemini-helium"))
+    );
+
+    for (agent, expected) in [(None, "Helium"), (Some("Hydrogen Low"), "Hydrogen Low")] {
+        let game = arena
+            .search(
+                &ada,
+                &MatchRequest {
+                    players: vec![2],
+                    opponents: Opponents::Agents,
+                    agent: agent.map(String::from),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .game_id
+            .unwrap();
+        assert_eq!(jobs(&mut told).unwrap()[0].agent, expected);
+        end(&arena, &game);
+    }
+
+    let game = arena
+        .create_game(
+            Some(&ada),
+            &agent_game(true, &[Some("Helium"), Some("Hydrogen")]),
+        )
+        .unwrap();
+    end(&arena, &game.game_id);
+    arena.runner_gone(runner);
+    let query = LeaderboardQuery {
+        only: Some(Ranked::Agents),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let board = arena.leaderboard(&query).unwrap();
+    assert_eq!(board.players[0].user.name, "Helium");
+    let all = arena
+        .leaderboard(&LeaderboardQuery {
+            include_superseded: true,
+            limit: None,
+            ..query
+        })
+        .unwrap();
+    assert!(
+        all.players
+            .iter()
+            .any(|p| p.user.name == "Hydrogen"
+                && p.superseded_by.as_deref() == Some("gemini-helium"))
+    );
+}
+
+#[test]
+fn a_successor_cycle_is_rejected() {
+    let result = Arena::open(
+        Default::default(),
+        Settings {
+            superseded_by: [("a".into(), "b".into()), ("b".into(), "a".into())].into(),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+}

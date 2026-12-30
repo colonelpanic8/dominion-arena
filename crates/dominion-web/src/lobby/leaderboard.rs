@@ -129,18 +129,21 @@ fn ArenaBoard(pool: Pool) -> Element {
     let mut edit = use_signal(|| false);
     let managing = admin() && edit();
     let mut show_hidden = use_signal(|| false);
+    let mut show_superseded = use_signal(|| false);
     let mut offset = use_signal(|| 0u32);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(String::new);
     let mut board = use_resource(move || {
         let include = show_hidden() || (edit() && admin());
+        let superseded = show_superseded() || (edit() && admin());
         let (only, offset) = (only(), offset());
         async move {
-            let board = api::leaderboard(pool, only, include, offset, PAGE + 1).await;
+            let board = api::leaderboard(pool, only, include, superseded, offset, PAGE + 1).await;
             if let Ok(board) = &board
                 && pool == Pool::Wide
                 && only.is_none()
                 && !include
+                && !superseded
                 && offset == 0
             {
                 store::set_opening_board(board);
@@ -195,6 +198,11 @@ fn ArenaBoard(pool: Pool) -> Element {
                     active: show_hidden(),
                     onclick: move |_| { offset.set(0); show_hidden.toggle(); },
                     "Show hidden"
+                }
+                Oval {
+                    active: show_superseded(),
+                    onclick: move |_| { offset.set(0); show_superseded.toggle(); },
+                    "Show superseded"
                 }
             }
             if admin() {
@@ -271,7 +279,10 @@ fn VisibilityRow(
             span { class: "lb-board-text",
                 strong { title: "{account}", "{shown}" }
                 if let Some(agent) = leader.agent {
-                    span { class: "lb-caption", "{agent_title(&agent)}" }
+                    span { class: "lb-caption",
+                        if leader.superseded_by.is_some() { "Superseded · " }
+                        "{agent_title(&agent)}"
+                    }
                 }
             }
             span { class: "lb-board-num", if games == 1 { "1 game" } else { "{games} games" } }
@@ -322,7 +333,7 @@ fn Standings(players: Vec<Leader>, pool: Pool, filtered: bool) -> Element {
             if filtered { "Ranked among the players shown. " }
             strong { "{pools.name(pool)} · " }
             "{pools.about(pool)} Rated games use a random deal unless an admin sets the cards. "
-            "Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Faded players are provisional (deviation over 150)."
+            "Ratings are Glicko-2: the thick bar spans each rating ± its deviation, the thin line ± twice it (95% likely), and both narrow the more rated games a player has played. Players need at least five rated games in this pool and a deviation of 150 or less to rank. Provisional ratings appear last."
         }
     }
 }
@@ -368,17 +379,22 @@ fn Standing(leader: Leader, class: &'static str, scale: Scale, official: bool) -
         rating,
         agent,
         hidden,
+        provisional,
+        superseded_by,
     } = leader;
-    let provisional = rating.deviation > crate::rating::PROVISIONAL;
     rsx! {
         Link {
             class: if provisional { "{class} lb-board-player lb-board-provisional" } else { "{class} lb-board-player" },
             to: Route::User { name: user.name.clone() },
             title: "{user.name}",
             "data-leader": "{user.name}",
-            span { class: place(rank as usize), "{rank}" }
-            Who { user, agent, hidden }
-            RatingSpan { rating, scale }
+            if provisional {
+                span { class: "lb-board-rank", title: "Provisional", "—" }
+            } else {
+                span { class: place(rank as usize), "{rank}" }
+            }
+            Who { user, agent, hidden, superseded_by }
+            RatingSpan { rating, scale, provisional }
             if official {
                 span { class: "lb-board-num", title: OFFICIAL_TITLE,
                     {rating.official.as_ref().map(|o| official_skill(o, false)).unwrap_or_default()}
@@ -395,6 +411,7 @@ pub(super) fn Who(
     user: UserRef,
     agent: Option<SeatAgent>,
     #[props(default)] hidden: bool,
+    superseded_by: Option<String>,
 ) -> Element {
     let (title, effort, caption) = match &agent {
         Some(a) => {
@@ -430,6 +447,10 @@ pub(super) fn Who(
                 }
                 span { class: "lb-caption lb-board-caption",
                     if hidden { strong { "Hidden" } if !caption.is_empty() { " · " } }
+                    if let Some(id) = superseded_by {
+                        strong { "Superseded by {dominion_protocol::lobby::format_model_id(&id)}" }
+                        if !caption.is_empty() { " · " }
+                    }
                     "{caption}"
                 }
             }
@@ -439,7 +460,7 @@ pub(super) fn Who(
 
 /// A line's rating, and where it lies among the others'.
 #[component]
-fn RatingSpan(rating: RatingInfo, scale: Scale) -> Element {
+fn RatingSpan(rating: RatingInfo, scale: Scale, provisional: bool) -> Element {
     let (r, d) = (rating.rating, rating.deviation);
     let bar = |lo: f64, hi: f64| {
         let (lo, hi) = (scale.at(lo), scale.at(hi));
@@ -447,7 +468,6 @@ fn RatingSpan(rating: RatingInfo, scale: Scale) -> Element {
     };
     let (outer, inner) = (bar(r - 2.0 * d, r + 2.0 * d), bar(r - d, r + d));
     let tick = format!("left: {:.2}%", scale.at(r));
-    let provisional = d > crate::rating::PROVISIONAL;
     let (lo, hi) = crate::rating::interval(r, d);
     let (r, d) = (r.round(), d.round());
     rsx! {
@@ -550,7 +570,7 @@ fn SeriesStanding(
                     span { class: "lb-caption lb-board-caption", "{shown.coaching}" }
                 }
             }
-            RatingSpan { rating, scale }
+            RatingSpan { rating, scale, provisional }
             Record { rating }
         }
     }
