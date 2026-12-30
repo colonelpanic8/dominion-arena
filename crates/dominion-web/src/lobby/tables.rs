@@ -10,7 +10,7 @@ use super::home::TableStarter;
 use super::rules::TableStatus;
 use super::store;
 use super::who::{Face, agent_title};
-use super::{LobbyFrame, Oval, Tab, join_table, use_lobby, use_toast};
+use super::{LobbyFrame, Oval, Tab, join_table, match_running, use_lobby, use_toast};
 use crate::account::use_account;
 use crate::api;
 use crate::app::{Route, use_cards};
@@ -435,8 +435,11 @@ pub fn kingdom_code(game: &GameSummary) -> String {
 }
 
 /// What everyone sees of a table's rules, in a few words.
-fn spec_note(spec: &TableSpec, rated: bool) -> String {
+fn spec_note(spec: &TableSpec, rated: bool, playing: bool) -> String {
     let mut parts = vec![if rated { "Rated" } else { "Unrated" }.to_string()];
+    if let Some(m) = spec.match_settings.filter(|_| !playing) {
+        parts.insert(0, format!("Match of {} games", m.games));
+    }
     if let Some(clock) = spec.clock {
         parts.push(format!("clock {}", clock.label()));
     } else if !spec.timed {
@@ -525,10 +528,17 @@ pub fn listing(lobby: &Lobby, games: &[GameSummary], held: &dyn Fn(&str) -> bool
             game: t.game.clone(),
             seats,
             status: TableStatus::of(t),
-            note: spec_note(
-                &t.spec,
-                summary.map_or(t.spec.rated && t.pool.is_some(), |g| g.rated),
-            ),
+            note: {
+                let rated = summary.map_or(t.spec.rated && t.pool.is_some(), |g| g.rated);
+                match match_running(t) {
+                    Some(m) => format!(
+                        "{} · {}",
+                        crate::matches::line(m),
+                        spec_note(&t.spec, rated, true)
+                    ),
+                    None => spec_note(&t.spec, rated, false),
+                }
+            },
             action,
             official: None,
             started: summary.and_then(|g| g.started),

@@ -3259,6 +3259,49 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   .lb-match-notebooks { grid-template-columns: 1fr; }
 }
 
+/* A table's match: each kingdom beside the games played on it. */
+.lb-match > .follow-next { padding-bottom: 1.4rem; }
+.lb-mt-kingdom {
+  display: grid;
+  grid-template-columns: minmax(0, 26rem) minmax(0, 1fr);
+  gap: clamp(1rem, 3cqw, 3rem);
+  align-items: center;
+  padding-block: 1.6rem;
+  border-top: 1px solid var(--line-soft);
+}
+.lb-mt-kingdom .lb-match-board { position: static; grid-area: auto; }
+.lb-mt-kingdom .lb-setup-cards { margin-top: 0; }
+.lb-mt-games { list-style: none; margin: 0; padding: 0; }
+.lb-mt-games li {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr) 5rem minmax(0, 1.2fr) auto;
+  gap: .3rem 1rem;
+  align-items: center;
+  padding-block: .8rem;
+}
+.lb-mt-games li + li { border-top: 1px solid var(--line-soft); }
+.lb-mt-number { font-weight: 700; }
+.lb-mt-first, .lb-mt-won small { color: var(--text-soft); }
+.lb-mt-vp { font: 700 1.2rem/1 var(--num); font-feature-settings: "lnum"; white-space: nowrap; }
+.lb-mt-won { font-weight: 700; color: var(--side, var(--text)); }
+.lb-mt-won small { display: block; font-weight: 400; font-size: .88rem; }
+@container (width < 64rem) {
+  .lb-mt-kingdom { grid-template-columns: minmax(0, 1fr); }
+}
+@container (width < 40rem) {
+  .lb-mt-games li { grid-template: "number vp link" auto "won won link" auto "first first link" auto / auto 1fr auto; }
+  .lb-mt-number { grid-area: number; }
+  .lb-mt-vp { grid-area: vp; }
+  .lb-mt-won { grid-area: won; }
+  .lb-mt-first { grid-area: first; }
+  .lb-mt-games .lb-button { grid-area: link; }
+}
+.lb-match-options { padding-left: 1.2rem; }
+.lb-mt-meetings h4 { margin: 0 0 .3rem; font: 700 1rem var(--ui); }
+.lb-mt-meeting { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem 1rem; padding-block: .4rem; border-top: 1px solid var(--line-soft); color: var(--text); text-decoration: none; }
+.lb-mt-meeting:hover { color: var(--gold-pale); }
+.lb-score-match { padding: var(--gap) 0; border-bottom: 1px solid var(--line-soft); }
+
 /* Coach’s Pick formats and round robins. */
 .lb-series .lb-pane-tabs { flex: none; margin-bottom: var(--gap); }
 .lb-series-entry h4, .lb-robin-size, .lb-robin-line strong, .lb-robin-entrants {

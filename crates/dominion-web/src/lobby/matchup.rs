@@ -83,6 +83,7 @@ pub fn MatchupHead(versus: Versus, overview: GameShapeStats) -> Element {
         if let (Some(one), Some(two)) = (versus.player.account.clone(), versus.opponent.account.clone())
             && !one.eq_ignore_ascii_case(&two)
         {
+            crate::matches::Meetings { one: one.clone(), two: two.clone() }
             Link { class: "lb-button lb-copper lb-mu-follow", to: Route::Follow { one, two }, "Watch Their Games" }
         }
         div { class: "lb-h2h-bar lb-mu-bar",

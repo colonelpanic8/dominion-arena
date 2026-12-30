@@ -340,6 +340,7 @@ fn info(id: &str, seats: Vec<TableSeat>) -> TableInfo {
         host_ready: false,
         game: None,
         last_game: None,
+        match_played: None,
     }
 }
 
@@ -433,6 +434,7 @@ fn game(id: &str, names: &[&str], running: bool, watchable: bool) -> GameSummary
         agents: vec![],
         started: None,
         progress: None,
+        match_game: None,
     }
 }
 
@@ -1129,6 +1131,7 @@ fn versioned_model_names_carry_through_history_and_tables() {
             host_ready: false,
             game: None,
             last_game: None,
+            match_played: None,
         }],
         table: None,
         queue: None,

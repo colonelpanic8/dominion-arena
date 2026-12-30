@@ -1519,11 +1519,7 @@ pub fn featured_counts(pool: &dominion_protocol::lobby::FeaturedPool) -> String 
 /// and what else it was set up with under them, headed "Also in the game"; each card in
 /// full while hovered.
 #[component]
-pub(super) fn KingdomCards(
-    kingdom: Vec<String>,
-    landscapes: Vec<String>,
-    others: Vec<String>,
-) -> Element {
+pub fn KingdomCards(kingdom: Vec<String>, landscapes: Vec<String>, others: Vec<String>) -> Element {
     rsx! {
         div { class: "lb-setup-cards",
             div { class: "lb-sheet-kingdom",
@@ -1770,6 +1766,9 @@ fn Sheet(game: PastGame, side: Option<String>) -> Element {
                     Link { class: "lb-button lb-copper", "data-action": "replay", to: Route::GameReplay { id: game.id.clone() }, "Replay" }
                 }
                 button { class: "lb-button lb-copper", "data-action": "play-kingdom", onclick: replay, "Play this kingdom" }
+                if let Some(of) = &game.match_game {
+                    Link { class: "lb-button lb-copper", to: Route::Match { id: of.id.clone() }, "Match, game {of.number}" }
+                }
                 if let Some(series) = &game.series {
                     Link { class: "lb-button lb-copper", to: Route::Series { id: series.id.clone() }, "Series, round {series.round}" }
                 }
@@ -1859,6 +1858,7 @@ mod tests {
             venue,
             arranged: None,
             series: None,
+            match_game: None,
             official_id: None,
             open: false,
             replayable: false,
