@@ -2041,7 +2041,7 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   display: flex;
   justify-content: center;
 }
-.lb-score-buttons > .lb-button { box-sizing: border-box; min-height: var(--control-height); margin: 0; padding: .45em 1em; font-size: var(--ui-size); }
+.lb-score-buttons .lb-button { box-sizing: border-box; min-height: var(--control-height); margin: 0; padding: .45em 1em; font-size: var(--ui-size); }
 
 
 @media (max-aspect-ratio: 6/5) {
@@ -2054,7 +2054,7 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   .lb-score-page .lb-tab-button { font-size: 1rem; }
   .lb-score-page :is(.lb-score-panel, .lb-score-table, .lb-score-side) { position: static; flex: none; width: auto; height: auto; padding: var(--gap); }
   .lb-score-page .lb-score-buttons { position: sticky; bottom: 0; margin-top: auto; width: auto; padding: var(--gap); height: auto; z-index: 4; flex-wrap: wrap; }
-  .lb-score-buttons > .lb-button { padding-inline: .6rem; font-size: .9rem; }
+  .lb-score-buttons .lb-button { padding-inline: .6rem; font-size: .9rem; }
   .lb-score-side .lb-chat { flex: none; max-height: 35vh; }
   .lb-score-side .lb-chat-log { flex: auto; }
 }
@@ -2683,6 +2683,7 @@ span.lb-history-rated { font: 700 .95vh var(--ui); letter-spacing: .12em; text-t
   align-items: center;
   gap: 1.5vh;
 }
+.lb-mu-follow { justify-self: center; align-self: center; text-decoration: none; }
 .lb-mu-side {
   display: flex;
   align-items: center;

@@ -329,6 +329,7 @@ pub fn Column(
                     }
                 }
             }
+            crate::follow::Strip {}
             // Kept while another tab shows: it holds which turns are open.
             div { class: "dt-side-pane", hidden: current != Tab::Log,
                 Log {
@@ -847,6 +848,7 @@ pub fn GameOver(board: Rc<Board>) -> Element {
                 }
             }
             div { class: "lb-score-buttons",
+                crate::follow::Next { lobby: true }
                 if at_table {
                     crate::lobby::my_table::ReadyButton {}
                 }

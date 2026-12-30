@@ -219,6 +219,21 @@ input[type=range] { accent-color: var(--accent-2); padding: 0; border: none; bac
 .game-opt-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .45em; }
 .game-page > .game-opt { max-width: 30em; }
 .game-leave { display: flex; gap: .5em; align-items: center; }
+
+/* Following two players (follow.rs): their running score over the game shown, and the
+   way on to the next. */
+.follow-score { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: .8em; align-items: center; }
+.follow-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; text-align: right; }
+.follow-tally ~ .follow-name { text-align: left; }
+.follow-tally { font: 700 1.35em/1 var(--num); font-feature-settings: "lnum"; color: var(--gold-pale); white-space: nowrap; }
+.follow-ties { margin: .2em 0 0; text-align: center; color: var(--text-muted); }
+.follow-strip { flex: none; padding: .5em .8em; background: var(--panel); border-bottom: 1px solid var(--line); }
+.game-page > .follow-strip { max-width: 34em; margin-bottom: var(--gap); border: 1px solid var(--line); border-radius: var(--radius); }
+.follow-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .4em .6em; }
+.follow-strip .follow-next { margin-top: .5em; }
+.follow-wait { max-width: 40em; margin-inline: auto; }
+.follow-games { list-style: none; margin: var(--gap) 0 0; padding: 0; }
+.follow-games li { display: grid; grid-template-columns: 5.5em 5em minmax(0, 1fr) auto; gap: .6em; align-items: center; min-height: 2.4em; border-top: 1px solid var(--line-soft); }
 .watch-as { display: inline-flex; gap: .3em; align-items: center; flex-wrap: wrap; }
 .plain-game { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); gap: var(--inset); align-items: start; }
 @media (max-width: 1000px) { .plain-game { grid-template-columns: minmax(0, 1fr); }

@@ -771,6 +771,7 @@ pub fn GameShell(title: String, who: Element, extra: Element) -> Element {
     rsx! {
         div { class: "game-page",
             GameBar { title, table_on, {who} }
+            crate::follow::Strip {}
             {extra}
             WaitingNotice {}
             model::HeldNotice {}
@@ -931,6 +932,7 @@ pub fn GamePage(id: String) -> Element {
         let st = state.read();
         st.gone.then(|| st.error.clone().unwrap_or_default())
     });
+    let series = use_memo(move || state.read().meta.series.clone());
     use_effect(move || {
         if gone().is_none() {
             return;
@@ -1107,6 +1109,9 @@ pub fn GamePage(id: String) -> Element {
                 title,
                 who,
                 extra: rsx! {
+                    if watching() {
+                        crate::follow::FollowRow { game: summary.read().clone(), series: series() }
+                    }
                     if let Some(e) = join_error() {
                         p { class: "error", "{e}" }
                     }

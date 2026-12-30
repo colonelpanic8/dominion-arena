@@ -522,6 +522,12 @@ fn stats_query_string(q: &StatsQuery) -> String {
     if !q.cards.is_empty() {
         parts.push(format!("cards={}", encode(&terms::to_param(&q.cards))));
     }
+    if let Some(vs) = &q.vs {
+        parts.push(format!("vs={}", encode(vs)));
+    }
+    if let Some(model) = &q.vs_model {
+        parts.push(format!("vsModel={}", encode(model)));
+    }
     parts.join("&")
 }
 
