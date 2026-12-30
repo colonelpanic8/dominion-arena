@@ -1086,9 +1086,11 @@ a.lb-user-name:hover { text-decoration: underline; }
 .lb-person .lb-user-rating { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A bot that hosts or joins by itself has its rating on a second line. */
 .lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) { flex-wrap: wrap; row-gap: 0; width: 100%; font-size: 2vh; line-height: 1.15; }
-.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) .lb-user-name { max-width: calc(100% - 3em); }
+.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) .lb-user-name { max-width: calc(100% - 4.5em); }
 .lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) .lb-user-rating { flex-basis: 100%; }
-/* Whose bot it is and who seated it go on a line of their own. */
+/* Whose bot it is and who seated it go on a line of their own, under the choices of model,
+   effort, speed and strategy, which share one. */
+.lb-agent-picks { display: flex; max-width: 100%; }
 .lb-person[data-kind="Agent"] .lb-person-name { flex-direction: column; align-items: flex-start; font-size: 2vh; line-height: 1.15; }
 .lb-person[data-kind="Agent"] .lb-agent-select { box-sizing: border-box; min-width: 0; max-width: 100%; padding: 0 .3em; line-height: 1.15; }
 .lb-person[data-kind="Agent"] .lb-person-away {

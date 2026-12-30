@@ -1150,17 +1150,19 @@ pub fn Players() -> Element {
                                             });
                                             rsx! {
                                                 if pickable {
-                                                    AgentPicker {
-                                                        models,
-                                                        value: dominion_protocol::lobby::AgentSelection::new(user_name.clone(), seat.options),
-                                                        class: "lb-agent-select",
-                                                        action: "change-agent",
-                                                        title: "{user_name}: it plays when the game starts",
-                                                        onpick: move |name: Option<dominion_protocol::lobby::AgentSelection>| {
-                                                            if let Some(name) = name {
-                                                                spawn(ctx.set_seat(toast, i as u8, SeatEdit::Agent(name)));
-                                                            }
-                                                        },
+                                                    div { class: "lb-agent-picks",
+                                                        AgentPicker {
+                                                            models,
+                                                            value: dominion_protocol::lobby::AgentSelection::new(user_name.clone(), seat.options),
+                                                            class: "lb-agent-select",
+                                                            action: "change-agent",
+                                                            title: "{user_name}: it plays when the game starts",
+                                                            onpick: move |name: Option<dominion_protocol::lobby::AgentSelection>| {
+                                                                if let Some(name) = name {
+                                                                    spawn(ctx.set_seat(toast, i as u8, SeatEdit::Agent(name)));
+                                                                }
+                                                            },
+                                                        }
                                                     }
                                                 } else if let Some(u) = shown_user {
                                                     UserName { user: u }
