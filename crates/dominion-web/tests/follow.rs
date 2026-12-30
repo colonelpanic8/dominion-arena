@@ -78,3 +78,28 @@ fn a_run_counts_back_to_the_first_long_break() {
     assert!(!none.extend(&page, &pair(), 300 * MIN));
     assert_eq!(none, Run::default());
 }
+
+#[test]
+fn old_games_with_a_third_player_end_the_search_for_a_run() {
+    const MIN: u64 = 60_000;
+    let three = |id, started, ended| {
+        let mut g = past(id, [("Ann", 9, 1), ("Bo", 5, 2)], started, ended);
+        let mut cy = g.players[1].clone();
+        (cy.seat, cy.name, cy.account) = (2, "Cy".into(), Some("Cy".into()));
+        g.players.push(cy);
+        g
+    };
+    let last = past("b", [("Ann", 10, 2), ("Bo", 50, 1)], 160 * MIN, 175 * MIN);
+    // One between the pair's games is passed over; one from before the break is the end.
+    let mut run = Run::default();
+    assert!(run.extend(
+        &[three("c", 176 * MIN, 199 * MIN), last.clone()],
+        &pair(),
+        200 * MIN
+    ));
+    assert!(!run.extend(&[three("a", 100 * MIN, 120 * MIN)], &pair(), 200 * MIN));
+    assert_eq!(
+        run.games.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+        ["b"]
+    );
+}

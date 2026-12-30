@@ -80,7 +80,9 @@ pub fn MatchupHead(versus: Versus, overview: GameShapeStats) -> Element {
                 SeatIcon { played_by: versus.opponent.played_by.clone() }
             }
         }
-        if let (Some(one), Some(two)) = (versus.player.account.clone(), versus.opponent.account.clone()) {
+        if let (Some(one), Some(two)) = (versus.player.account.clone(), versus.opponent.account.clone())
+            && !one.eq_ignore_ascii_case(&two)
+        {
             Link { class: "lb-button lb-copper lb-mu-follow", to: Route::Follow { one, two }, "Watch Their Games" }
         }
         div { class: "lb-h2h-bar lb-mu-bar",

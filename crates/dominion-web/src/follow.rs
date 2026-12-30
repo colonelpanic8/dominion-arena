@@ -18,8 +18,10 @@ const POLL: u32 = 3;
 const LINGER: u32 = 10;
 /// Two games are of the same run when one started this soon after the other ended.
 const BREAK_MS: u64 = 30 * 60 * 1000;
-/// How many finished games are asked for at once.
-const PAGE: usize = 20;
+/// How many finished games are asked for at once: the most the server gives.
+const PAGE: usize = 100;
+/// How many times, for one run: a longer one is counted from its latest games.
+const PAGES: usize = 10;
 /// How often a game that has just ended is looked for in the history.
 const TRIES: u32 = 10;
 
@@ -59,7 +61,6 @@ pub struct Played {
     pub vp: [i32; 2],
     /// Which of the two won; neither when they tied.
     pub winner: Option<usize>,
-    pub turns: u32,
     /// Its recording can be opened.
     pub replayable: bool,
     started: u64,
@@ -86,7 +87,6 @@ fn played(g: &PastGame, pair: &Pair) -> Option<Played> {
             std::cmp::Ordering::Greater => Some(1),
             std::cmp::Ordering::Equal => None,
         },
-        turns: first.turns.max(second.turns),
         replayable: g.open || g.replayable,
         started: g.started,
     })
@@ -103,12 +103,12 @@ impl Run {
     /// `at`, when the game after them started (or now). Whether all of them did.
     pub fn extend(&mut self, page: &[PastGame], pair: &Pair, at: u64) -> bool {
         for g in page {
-            let Some(p) = played(g, pair) else { continue };
+            // Checked for their games with others too, or those would be read to the first.
             let next = self.games.last().map_or(at, |g| g.started);
             if next.saturating_sub(g.ended) > BREAK_MS {
                 return false;
             }
-            self.games.push(p);
+            self.games.extend(played(g, pair));
         }
         true
     }
@@ -132,13 +132,14 @@ async fn load_run(pair: &Pair, at: u64) -> api::Result<Run> {
         venue: Some(Venue::Arena),
         ..HistoryQuery::default()
     };
-    loop {
+    for _ in 0..PAGES {
         let page = api::history(&ask).await?;
         if !run.extend(&page.games, pair, at) || page.next.is_none() {
-            return Ok(run);
+            break;
         }
         (ask.before, ask.after_id) = (page.next, page.next_id);
     }
+    Ok(run)
 }
 
 /// What the page following a pair tells the game shown in it.
@@ -181,6 +182,8 @@ pub fn FollowPage(one: String, two: String) -> Element {
         stay: Signal::new(false),
     });
     let mut looked = use_signal(|| false);
+    // Why the running games, and the finished ones, can't be read.
+    let mut lost = use_signal(|| None::<String>);
     let mut trouble = use_signal(|| None::<String>);
 
     use_future(move || async move {
@@ -190,7 +193,12 @@ pub fn FollowPage(one: String, two: String) -> Element {
         let mut read = None;
         let mut tries = 0;
         loop {
-            if let Ok(running) = api::running_games().await {
+            let running = api::running_games().await;
+            let why = running.as_ref().err().map(|e| e.message.clone());
+            if *lost.peek() != why {
+                lost.set(why);
+            }
+            if let Ok(running) = running {
                 let shown = follow.shown.peek().clone();
                 let on = running.iter().find(|g| Some(&g.game_id) == shown.as_ref());
                 if let Some(g) = on {
@@ -258,7 +266,10 @@ pub fn FollowPage(one: String, two: String) -> Element {
                 platform::sleep(1000).await;
                 let left = *follow.left.peek();
                 match left {
-                    Some(0 | 1) => follow.go(),
+                    Some(0 | 1) => {
+                        follow.go();
+                        break;
+                    }
                     Some(n) => follow.left.set(Some(n - 1)),
                     None => {}
                 }
@@ -280,7 +291,7 @@ pub fn FollowPage(one: String, two: String) -> Element {
     rsx! {
         section { class: "panel follow-wait", "data-follow-wait": "1",
             h2 { "Watching {a} and {b}" }
-            if let Some(e) = trouble() {
+            if let Some(e) = lost().or(trouble()) {
                 p { class: "error", "{e}" }
             } else if !looked() {
                 p { class: "muted", "Looking for their game…" }
