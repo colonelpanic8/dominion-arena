@@ -23,11 +23,15 @@ const PREV_2_5_0_BODY_SHA256: &str =
 const PREV_2_5_1_VERSION: &str = "2.5.1";
 const PREV_2_5_1_BODY_SHA256: &str =
     "037dabab1c26af2b4e3012fc8d4ac5a76f0c4746d766de333848cd7651430801";
-pub const LIVE_VERSION: &str = "2.6.0";
-pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.6.0.min.js";
-const LIVE_BODY_SHA256: &str = "6e86d03511c191c2dd6d64eaaff89e185710d9f032189e82031e54e51b9ea5c5";
+const PREV_2_6_0_VERSION: &str = "2.6.0";
+const PREV_2_6_0_BODY_SHA256: &str =
+    "6e86d03511c191c2dd6d64eaaff89e185710d9f032189e82031e54e51b9ea5c5";
+pub const LIVE_VERSION: &str = "2.6.1";
+pub const LIVE_BODY_URL: &str = "https://dominion.games/js/dominion-webclient-body-2.6.1.min.js";
+const LIVE_BODY_SHA256: &str = "4ef8acc6f0ba1625a0c0f4953eb999e4307c1925711f80a01dc70072cc40ec86";
 /// Earlier client versions whose verified bundles still read their recordings.
-pub const PREVIOUS_VERSIONS: [&str; 4] = [
+pub const PREVIOUS_VERSIONS: [&str; 5] = [
+    PREV_2_6_0_VERSION,
     PREV_2_5_1_VERSION,
     PREV_2_5_0_VERSION,
     PREV_2_4_0_VERSION,
@@ -78,6 +82,7 @@ impl Catalog {
             PREV_2_4_0_VERSION => (PREV_2_4_0_BODY_SHA256, (881, 35)),
             PREV_2_5_0_VERSION => (PREV_2_5_0_BODY_SHA256, (952, 36)),
             PREV_2_5_1_VERSION => (PREV_2_5_1_BODY_SHA256, (952, 36)),
+            PREV_2_6_0_VERSION => (PREV_2_6_0_BODY_SHA256, (881, 35)),
             LIVE_VERSION => (LIVE_BODY_SHA256, (881, 35)),
             _ => return Err(Error::Unsupported(format!("client version {version}"))),
         };
@@ -563,6 +568,7 @@ mod tests {
             PREV_2_4_0_VERSION,
             PREV_2_5_0_VERSION,
             PREV_2_5_1_VERSION,
+            PREV_2_6_0_VERSION,
             LIVE_VERSION,
         ] {
             let err = Catalog::from_bundle_for(version, b"CardNames={}").unwrap_err();
