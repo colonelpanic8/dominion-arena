@@ -1079,20 +1079,31 @@ a.lb-user-name:hover { text-decoration: underline; }
 
 .lb-person .lb-user { font-size: inherit; }
 .lb-person-away { margin-left: 1vh; font: italic 400 1.6vh var(--ui); color: var(--gold); }
-/* The name comes first: a long rating or note is cut short before it. */
+/* The name comes first: the card pool of a rating, then a note, is cut short before it. */
 .lb-person:not(:has(> .lb-order)) .lb-person-name { grid-column: 1 / span 2; }
 .lb-person .lb-user { max-width: 100%; }
 .lb-person .lb-user-kind { flex-shrink: 0; }
-.lb-person .lb-user-rating { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* A bot that hosts or joins by itself has its rating on a second line. */
-.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) { flex-wrap: wrap; row-gap: 0; width: 100%; font-size: 2vh; line-height: 1.15; }
-.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) .lb-user-name { max-width: calc(100% - 4.5em); }
-.lb-person[data-kind="Player"] .lb-user:has(.lb-user-kind) .lb-user-rating { flex-basis: 100%; }
+.lb-person .lb-user-rating { display: contents; }
+.lb-person .lb-user-pool { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A bot that hosts, joins or watches by itself has its rating on a second line. */
+.lb-person:not([data-kind="Agent"]) .lb-user:has(.lb-user-kind) {
+  display: inline-grid;
+  grid-template-columns: minmax(0, max-content) auto 1fr;
+  row-gap: 0;
+  font-size: 2vh;
+  line-height: 1.15;
+}
+.lb-person:not([data-kind="Agent"]) .lb-user-kind ~ .lb-user-rating { display: block; grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; }
 /* Whose bot it is and who seated it go on a line of their own, under the choices of model,
-   effort, speed and strategy, which share one. */
-.lb-agent-picks { display: flex; max-width: 100%; }
+   effort, speed and strategy, which make the row taller when they need a second line. */
+.lb-person:has(.lb-agent-picks) { height: auto; min-height: 4vh; }
+.lb-agent-picks { display: flex; flex-wrap: wrap; gap: .3vh .6vh; max-width: 100%; }
+.lb-agent-picks .lb-effort-select { margin-left: 0; }
+.lb-person .lb-agent-select { box-sizing: border-box; field-sizing: content; min-width: 0; max-width: 100%; padding: 0 .3em; line-height: 1.15; }
+.lb-person .lb-agent-picks .lb-agent-select { font: 400 1.7vh/1.15 var(--ui); }
+/* A select is as wide as its longest option there: two to a line. */
+@supports not (field-sizing: content) { .lb-person .lb-agent-picks .lb-agent-select { max-width: calc(50% - .3vh); } }
 .lb-person[data-kind="Agent"] .lb-person-name { flex-direction: column; align-items: flex-start; font-size: 2vh; line-height: 1.15; }
-.lb-person[data-kind="Agent"] .lb-agent-select { box-sizing: border-box; min-width: 0; max-width: 100%; padding: 0 .3em; line-height: 1.15; }
 .lb-person[data-kind="Agent"] .lb-person-away {
   max-width: 100%;
   margin-left: 0;

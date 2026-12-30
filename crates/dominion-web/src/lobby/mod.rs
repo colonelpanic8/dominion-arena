@@ -738,7 +738,10 @@ pub fn UserName(user: UserRef, #[props(default)] link: bool) -> Element {
             match user.main_rating() {
                 Some((Pool::Wide, r)) => rsx! { span { class: "lb-user-rating", "{r}" } },
                 Some((pool, r)) => rsx! {
-                    span { class: "lb-user-rating", title: pools.about(pool), "{r} in {pools.name(pool)}" }
+                    span { class: "lb-user-rating", title: pools.about(pool),
+                        "{r} "
+                        span { class: "lb-user-pool", "in {pools.name(pool)}" }
+                    }
                 },
                 None => rsx! {},
             }
