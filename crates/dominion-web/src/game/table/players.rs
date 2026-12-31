@@ -100,7 +100,10 @@ fn PlayerBar(player: PlayerEntry, at: Rect, you: bool, active: bool, cubes: usiz
                 }
                 match (&p.rating, &account) {
                     (Some(rating), _) => rsx! {
-                        RatingChip { rating: rating.clone(), seat, away, kind: account.as_ref().map(|a| a.kind_tag()).unwrap_or_default() }
+                        // It keeps to the room the counters leave (table.css).
+                        span { class: "dt-bar-rating-room",
+                            RatingChip { rating: rating.clone(), seat, away, kind: account.as_ref().map(|a| a.kind_tag()).unwrap_or_default() }
+                        }
                     },
                     (None, Some(a)) => rsx! {
                         span { class: "dt-bar-who", title: "{a.title()}",
@@ -192,9 +195,15 @@ fn RatingChip(rating: SeatRating, seat: u8, away: bool, kind: String) -> Element
             ),
         ),
     };
+    // How much is said before the number decides when it must go (table.css).
+    let said = match (away, kind.as_str()) {
+        (false, "" | "bot") => "",
+        (true, "") | (false, _) => "dt-bar-rating-said",
+        (true, _) => "dt-bar-rating-said-more",
+    };
     rsx! {
         button {
-            class,
+            class: "{class} {said}",
             "data-level": if matches!(rating, SeatRating::Online(_)) { "{seat}" },
             "data-rating": "{seat}",
             title,

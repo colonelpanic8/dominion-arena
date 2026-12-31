@@ -561,6 +561,9 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
     let treasures = column(bw, shape.treasures);
 
     let r = (LEFT_COLUMN * vw).min(2.0 * bw);
+    // A phone's bars are small for a name, counters and a rating: there they are as wide as
+    // the piles between them.
+    let bar_w = if stacked { r.max(12.5 * vw) } else { 12.5 * vw };
     let right = (100.0 - RIGHT_COLUMN) * vw;
     let spec = shape.spectator;
     let top = match (shape.lowered, opps > 0, spec) {
@@ -627,7 +630,7 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
         hand_right: 76.0 * vw,
         hand_y: 99.0 * vh - hand_h,
         hand_h,
-        your_bar: Rect::new(0.0, your_bar_y, 12.5 * vw, 6.0 * vh),
+        your_bar: Rect::new(0.0, your_bar_y, bar_w, 6.0 * vh),
         your_discard: Rect::new(0.5 * vw, your_piles_y, your_card_w, your_card_h),
         your_deck: Rect::new(
             1.0 * vw + your_card_w,
@@ -636,7 +639,7 @@ pub fn geometry(width: f64, height: f64, shape: &Shape) -> Geometry {
             your_card_h,
         ),
         opponent_bars: (0..opps)
-            .map(|i| Rect::new(0.0, 4.0 * vh + i as f64 * bar_h, 12.5 * vw, bar_h))
+            .map(|i| Rect::new(0.0, 4.0 * vh + i as f64 * bar_h, bar_w, bar_h))
             .collect(),
         opp_discard: Rect::new(16.0 * vw, opp_y, opp_card_w, opp_card_h),
         opp_deck: Rect::new(16.5 * vw + opp_card_w, opp_y, opp_card_w, opp_card_h),
@@ -947,6 +950,10 @@ mod tests {
             assert!(g.hand_y + g.hand_h < g.side.y);
             assert!(g.your_deck.right() <= g.hand_x);
             assert!(g.your_deck.bottom() <= g.side.y);
+            // The bars reach as far as the piles between them, and nothing beside them.
+            assert!(g.your_bar.w >= 14.0 * g.vw && g.your_bar.right() <= g.hand_x);
+            assert_eq!(g.opponent_bars[0].w, g.your_bar.w);
+            assert!(g.opponent_bars[0].right() <= g.opp_discard.x.min(g.kingdom_box.x));
             assert!(g.end_button.x - g.status.x >= 30.0 * g.vh);
             assert!(g.status.right() <= w && g.status.bottom() <= g.hand_y);
         }

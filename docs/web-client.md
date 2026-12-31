@@ -140,7 +140,8 @@ clicking it keeps that window open, with every player's side by side a click awa
 the status bar counts down to their forfeit ("Bo has left: forfeits in 0:47"), as it does
 for anyone's last minute, your own included. In a game with a chess clock each bar shows
 that player's time, ticking for whoever must decide and coloured once under a minute and
-under ten seconds.
+under ten seconds. Where the counters leave little room for a rating, as on a phone, it
+goes without its deviation, then without `guest` or `bot`, rather than being cut off.
 
 **Tabs.** The right-hand column is a strip of tabs, each a pane at the column's whole
 height: **Log** (with Undo and Decks under it), **Chat** (the lines of those watching
