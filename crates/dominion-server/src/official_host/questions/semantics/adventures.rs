@@ -84,6 +84,7 @@ pub(super) fn binding(
         (ScoutingParty, P::TopDeck) if ordered => ("ORDER_CARDS", "SCOUTING_PARTY_TOPDECK"),
         (Seaway, P::Gain) => ("GAIN", "SEAWAY"),
         (Soldier, P::Discard) => ("DISCARD", "SOLDIER"),
+        (Storyteller, P::Other) => ("HOW_MUCH_REPAY", "PAY_OFF_DEBT_BEFORE_STORYTELLER"),
         (Storyteller, P::Play) => (
             "PLAY",
             match counter {
@@ -456,9 +457,11 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
             AbilityNames.SOLDIER_EXCHANGE,
         ],
         Storyteller => symbols![
+            QuestionIds.PAY_OFF_DEBT_BEFORE_STORYTELLER,
             QuestionIds.STORYTELLER_FIRST,
             QuestionIds.STORYTELLER_SECOND,
             QuestionIds.STORYTELLER_THIRD,
+            QuestionTypes.HOW_MUCH_REPAY,
             QuestionTypes.PLAY,
         ],
         SwampHag => symbols![AbilityNames.SWAMP_HAG_DURATION],

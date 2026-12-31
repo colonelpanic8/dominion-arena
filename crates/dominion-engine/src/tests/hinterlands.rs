@@ -550,6 +550,41 @@ fn souk_loses_a_coin_per_card_in_hand_but_not_below_zero() {
     assert_eq!(g.turn().coins, 0);
 }
 
+/// Debt can be paid off between the +$7 and the -$1 per card in hand.
+#[test]
+fn souk_lets_debt_be_paid_off_before_it_loses_coins() {
+    let play_souk = |debt, others: usize| {
+        let mut g = setup(&[Card::Souk]);
+        let mut cards = vec![Card::Souk];
+        cards.extend(vec![Card::Estate; others]);
+        hand(&mut g, P0, &cards);
+        g.players[0].debt = debt;
+        g.start();
+        play(&mut g, Card::Souk);
+        g
+    };
+    let left = |g: &Game| (g.player(P0).debt, g.turn().coins);
+
+    let mut g = play_souk(8, 4);
+    let d = g.pending().unwrap();
+    assert_eq!(d.kind, DecisionKind::Number { min: 0, max: 7 });
+    assert_eq!(d.source, Some(Card::Souk));
+    respond(&mut g, Response::Number(7));
+    assert_eq!(left(&g), (1, 0));
+
+    let mut g = play_souk(5, 4);
+    respond(&mut g, Response::Number(2));
+    assert_eq!(left(&g), (3, 1));
+
+    let mut g = play_souk(5, 4);
+    respond(&mut g, Response::Number(0));
+    assert_eq!(left(&g), (5, 3));
+
+    // What is left after the loss pays all of it anyway, or nothing is lost.
+    assert_eq!(left(&play_souk(3, 4)), (3, 3));
+    assert_eq!(left(&play_souk(8, 0)), (8, 7));
+}
+
 #[test]
 fn souk_trashes_up_to_two_when_gained() {
     let mut g = setup(&[Card::Souk]);

@@ -1109,7 +1109,7 @@ fn spend_coffers(g: &mut Game, p: PlayerId, n: u32) {
     g.add_coins(p, n);
 }
 
-fn pay_debt(g: &mut Game, p: PlayerId, n: u32) {
+pub(crate) fn pay_debt(g: &mut Game, p: PlayerId, n: u32) {
     g.players[p.index()].debt -= n;
     g.turn.coins -= n;
 }

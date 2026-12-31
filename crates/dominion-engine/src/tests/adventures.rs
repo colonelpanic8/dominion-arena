@@ -1517,6 +1517,20 @@ fn storyteller_plays_treasures_and_turns_all_coins_into_cards() {
 }
 
 #[test]
+fn storyteller_lets_debt_be_paid_off_before_it_takes_the_coins() {
+    let mut g = game(&[Card::Storyteller], &[]);
+    hand(&mut g, P0, &[Card::Storyteller, Card::Gold]);
+    deck(&mut g, P0, &[Card::Copper; 10]);
+    g.players[0].debt = 2;
+    g.start();
+    play(&mut g, Card::Storyteller);
+    choose_kinds(&mut g, &[Card::Gold]);
+    respond(&mut g, Response::Number(2));
+    assert_eq!((g.player(P0).debt, g.turn().coins), (0, 0));
+    assert_eq!(g.hand(P0).len(), 1 + 1);
+}
+
+#[test]
 fn treasure_trove_gains_a_gold_and_a_copper() {
     let mut g = game(&[Card::TreasureTrove], &[]);
     hand(&mut g, P0, &[Card::TreasureTrove]);

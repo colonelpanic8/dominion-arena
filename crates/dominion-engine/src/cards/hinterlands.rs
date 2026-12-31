@@ -6,7 +6,7 @@ use super::cornucopia_guilds::{
 use super::{CardFrame, Hook, SetRules, looking, mode_mask, names, put_back, whose};
 use crate::decision::{Opt, Purpose};
 use crate::event::{Dest, Event};
-use crate::frame::{Flow, Frame, Input};
+use crate::frame::{Flow, Frame, Input, pay_debt};
 use crate::game::{Phase, Pos, Scratch, Until, Zone};
 use crate::trigger::{Occasion, Trigger};
 use crate::{Card, CardId, Cost, Game, Kind, PileId, PlayerId, Types};
@@ -336,13 +336,7 @@ impl SetRules for Rules {
             (Card::JackOfAllTrades, _) => jack_of_all_trades(g, f, input),
             (Card::Margrave, _) => margrave(g, f, input),
             (Card::Oasis, _) => discard_n(g, f, input, 1),
-            (Card::Souk, _) => {
-                let lose = (g.hand(f.player).len() as u32).min(g.turn.coins);
-                if f.player == g.turn.player {
-                    g.turn.coins -= lose;
-                }
-                Flow::done()
-            }
+            (Card::Souk, _) => souk(g, f, input),
             (Card::SpiceMerchant, _) => spice_merchant(g, f, input),
             (Card::Stables, _) => stables(g, f, input),
             (Card::Trader, _) => trader(g, f, input),
@@ -883,6 +877,23 @@ fn margrave(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
             Flow::Continue
         }
     }
+}
+
+fn souk(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
+    let p = f.player;
+    let loss = g.hand(p).len() as u32;
+    if f.pc == 0 {
+        f.pc = 1;
+        if let Some(ask) = f.ask_debt_before_loss(g, loss) {
+            return ask;
+        }
+    } else {
+        pay_debt(g, p, input.number().unwrap_or(0).max(0) as u32);
+    }
+    if p == g.turn.player {
+        g.turn.coins = g.turn.coins.saturating_sub(loss);
+    }
+    Flow::done()
 }
 
 fn spice_merchant(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {

@@ -32,7 +32,17 @@ impl Rng {
 
 /// Plays a random game with `card` in it, leaning towards playing and buying it, until
 /// `stop` holds for the pending decision.
-fn drive(card: Card, seed: u64, mut stop: impl FnMut(&Game) -> bool) -> Option<Game> {
+fn drive(card: Card, seed: u64, stop: impl FnMut(&Game) -> bool) -> Option<Game> {
+    drive_beside(card, &[], seed, stop)
+}
+
+/// `drive` with `beside` in the Kingdom too.
+fn drive_beside(
+    card: Card,
+    beside: &[Card],
+    seed: u64,
+    mut stop: impl FnMut(&Game) -> bool,
+) -> Option<Game> {
     let mut kingdom = vec![
         Card::Village,
         Card::Smithy,
@@ -49,6 +59,7 @@ fn drive(card: Card, seed: u64, mut stop: impl FnMut(&Game) -> bool) -> Option<G
     } else {
         kingdom.push(Card::Moat);
     }
+    kingdom[..beside.len()].copy_from_slice(beside);
     let mut cfg = GameConfig::new(2, kingdom, seed);
     cfg.colonies = Some(false);
     cfg.shelters = Some(false);
@@ -429,4 +440,29 @@ fn transport_exiles_the_pile_picked_with_its_choice() {
             .map_or(0, <[_]>::len)
     };
     assert_eq!(exiled(&next), exiled(&game) + 1);
+}
+
+/// Debt paid off between a card's +$ and the $ it takes.
+#[test]
+fn debt_is_repaid_before_a_card_takes_coins() {
+    for (card, asked) in [
+        (Card::Souk, "MAY_PAY_OFF_EXTRA_DEBT"),
+        (Card::PoorHouse, "MAY_PAY_OFF_EXTRA_DEBT"),
+        (Card::Storyteller, "PAY_OFF_DEBT_BEFORE_STORYTELLER"),
+    ] {
+        let game = (0..200)
+            .find_map(|seed| {
+                drive_beside(card, &[Card::RootCellar], seed, |g| {
+                    let d = g.pending().unwrap();
+                    d.source == Some(card) && matches!(d.kind, DecisionKind::Number { .. })
+                })
+            })
+            .unwrap_or_else(|| panic!("no game asked {card}'s Debt question"));
+        let q = question(&game);
+        assert_eq!(
+            q.description.question_type,
+            symbol("QuestionTypes", "HOW_MUCH_REPAY")
+        );
+        assert_eq!(story(&q), symbol("QuestionIds", asked));
+    }
 }
