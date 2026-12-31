@@ -400,6 +400,24 @@ button.dt-bar-rating {
 button.dt-bar-rating:hover { border-color: #f0cf7a; background: rgba(240, 207, 122, 0.14); }
 .dt-bar-rating-value { font-weight: 700; color: #f0cf7a; }
 .dt-bar-rating-sub, .dt-bar-rating-kind { font-size: 0.8em; color: #c9c1b0; }
+/* What the counters leave of the row is the rating's. On a phone that can be less than it
+   needs, so it goes without its deviation, then without "bot" or "guest", then without
+   its frame, and is never cut off. The widths are those of the texts, in the pill's em. */
+.dt-bar-rating-room {
+  flex: 1 1 0; min-width: 0; container-type: inline-size;
+  display: flex; align-items: center; justify-content: flex-end;
+  font-family: var(--num); font-size: calc(1.5 * var(--vh)); line-height: 1.6;
+}
+@container (max-width: 5.7em) { .dt-bar-rating-sub { display: none; } }
+@container (max-width: 6.5em) { .dt-bar-rating-online .dt-bar-rating-sub { display: none; } }
+@container (max-width: 7em) { .dt-bar-rating-kind ~ .dt-bar-rating-sub { display: none; } }
+@container (max-width: 8.3em) { .dt-bar-rating-said .dt-bar-rating-sub { display: none; } }
+@container (max-width: 10.7em) { .dt-bar-rating-said-more .dt-bar-rating-sub { display: none; } }
+@container (max-width: 4.7em) { .dt-bar-rating-kind { display: none; } }
+@container (max-width: 6.1em) { .dt-bar-rating-said .dt-bar-rating-kind { display: none; } }
+@container (max-width: 8.5em) { .dt-bar-rating-said-more .dt-bar-rating-kind { display: none; } }
+@container (max-width: 3.8em) { button.dt-bar-rating { padding: 0; border-color: transparent; background: none; } }
+@container (max-width: 2.4em) { button.dt-bar-rating { visibility: hidden; } }
 .dt-bar-rating-online { border-color: rgba(124, 198, 214, 0.5); }
 .dt-bar-rating-online:hover { border-color: #7cc6d6; background: rgba(124, 198, 214, 0.14); }
 .dt-bar-rating-online .dt-bar-rating-value { color: #9adbe8; }
