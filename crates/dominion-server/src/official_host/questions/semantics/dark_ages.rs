@@ -47,6 +47,7 @@ pub(super) fn binding(
         (Mercenary, P::Discard) => ("DISCARD", "MERCENARY_DISCARD"),
         (Mystic, P::Name) => ("WISH", "MYSTIC"),
         (Pillage, P::Discard) => ("DISCARD", "PILLAGE"),
+        (PoorHouse, P::Other) => ("HOW_MUCH_REPAY", "MAY_PAY_OFF_EXTRA_DEBT"),
         (Procession, P::Play) => ("PLAY", "PROCESSION_PLAY"),
         (Procession, P::Gain) => ("GAIN", "PROCESSION_GAIN"),
         (Rats, P::Trash) => ("TRASH", "RATS_TRASH_OTHER"),
@@ -313,6 +314,10 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         ],
         Mystic => symbols![QuestionIds.MYSTIC, QuestionTypes.WISH],
         Pillage => symbols![QuestionIds.PILLAGE, QuestionTypes.DISCARD],
+        PoorHouse => symbols![
+            QuestionIds.MAY_PAY_OFF_EXTRA_DEBT,
+            QuestionTypes.HOW_MUCH_REPAY,
+        ],
         Procession => symbols![
             QuestionIds.PROCESSION_PLAY,
             QuestionIds.PROCESSION_GAIN,

@@ -4,7 +4,7 @@
 use super::{CardFrame, Hook, SetRules, looking, mode_mask, put_back, take_mode};
 use crate::decision::Purpose;
 use crate::event::{Dest, Event};
-use crate::frame::{Flow, Frame, Input};
+use crate::frame::{Flow, Frame, Input, pay_debt};
 use crate::game::{Pos, Scratch, Until, Zone};
 use crate::setup::{self, Setup, add_pile, add_shuffled_pile};
 use crate::trigger::{Occasion, Trigger};
@@ -96,10 +96,7 @@ impl SetRules for Rules {
             (Card::Mercenary, _) => mercenary(g, f, input),
             (Card::Mystic, _) => mystic(g, f, input),
             (Card::Pillage, _) => pillage(g, f, input),
-            (Card::PoorHouse, _) => {
-                poor_house(g, f);
-                Flow::done()
-            }
+            (Card::PoorHouse, _) => poor_house(g, f, input),
             (Card::Procession, _) => play_twice_and_trash(g, f, input, Types::ACTION),
             (Card::Rats, _) => rats(g, f, input),
             (Card::Rebuild, _) => rebuild(g, f, input),
@@ -1169,14 +1166,23 @@ fn pillage(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
     }
 }
 
-fn poor_house(g: &mut Game, f: &mut CardFrame) {
+fn poor_house(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
     let p = f.player;
-    let cards = g.hand(p).iter().map(|&c| g.card(c)).collect();
-    g.emit(Event::RevealedHand { player: p, cards });
     let treasures = g.cards_in_hand_where(p, Types::TREASURE).len() as u32;
-    if p == g.turn.player {
-        g.turn.coins -= treasures.min(g.turn.coins);
+    if f.pc == 0 {
+        let cards = g.hand(p).iter().map(|&c| g.card(c)).collect();
+        g.emit(Event::RevealedHand { player: p, cards });
+        f.pc = 1;
+        if let Some(ask) = f.ask_debt_before_loss(g, treasures) {
+            return ask;
+        }
+    } else {
+        pay_debt(g, p, input.number().unwrap_or(0).max(0) as u32);
     }
+    if p == g.turn.player {
+        g.turn.coins = g.turn.coins.saturating_sub(treasures);
+    }
+    Flow::done()
 }
 
 fn rats(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {

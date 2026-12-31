@@ -928,4 +928,14 @@ impl CardFrame {
     pub(crate) fn ask_number(&self, min: i32, max: i32, purpose: Purpose) -> Flow {
         self.ask(self.player, DecisionKind::Number { min, max }, purpose)
     }
+
+    /// Asks how much Debt to pay off before losing `loss` $. Debt can be paid off at any time
+    /// in the player's turn, but it is only asked where paying after the loss would pay less.
+    pub(crate) fn ask_debt_before_loss(&self, g: &Game, loss: u32) -> Option<Flow> {
+        let (debt, coins) = (g.player(self.player).debt, g.funds(self.player).0);
+        (coins > 0 && loss > 0 && debt > coins.saturating_sub(loss)).then(|| {
+            self.ask_number(0, debt.min(coins) as i32, Purpose::Other)
+                .question("pay off how much Debt first?")
+        })
+    }
 }

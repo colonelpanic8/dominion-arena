@@ -46,6 +46,7 @@ pub(super) fn binding(
         (Oracle, P::Discard) if choosing => return Some(oracle(view, d, c)),
         (Oracle, P::TopDeck) if ordered => ("ORDER_CARDS", "ORACLE_TOPDECK"),
         (Scheme, P::TopDeck) => ("TOPDECK", "SCHEME"),
+        (Souk, P::Other) => ("HOW_MUCH_REPAY", "MAY_PAY_OFF_EXTRA_DEBT"),
         (Souk, P::Trash) => ("TRASH", "SOUK"),
         (SpiceMerchant, P::Trash) => ("TRASH", "SPICE_MERCHANT_TRASH"),
         (SpiceMerchant, P::Mode) => ("CHOOSE_MODE", "SPICE_MERCHANT_MODE"),
@@ -297,7 +298,9 @@ pub(super) fn symbols(card: Card) -> &'static [(&'static str, &'static str)] {
         ],
         Souk => &[
             ("AbilityNames", "SOUK"),
+            ("QuestionIds", "MAY_PAY_OFF_EXTRA_DEBT"),
             ("QuestionIds", "SOUK"),
+            ("QuestionTypes", "HOW_MUCH_REPAY"),
             ("QuestionTypes", "TRASH"),
         ],
         SpiceMerchant => &[

@@ -144,6 +144,21 @@ fn poor_house_loses_a_coin_per_treasure_but_not_below_zero() {
 }
 
 #[test]
+fn poor_house_lets_debt_be_paid_off_before_it_loses_coins() {
+    let mut g = setup(&[Card::PoorHouse]);
+    hand(
+        &mut g,
+        P0,
+        &[Card::PoorHouse, Card::Copper, Card::Copper, Card::Copper],
+    );
+    g.players[0].debt = 3;
+    g.start();
+    play(&mut g, Card::PoorHouse);
+    respond(&mut g, Response::Number(3));
+    assert_eq!((g.player(P0).debt, g.turn().coins), (0, 0));
+}
+
+#[test]
 fn beggar_gains_three_coppers_to_hand() {
     let mut g = setup(&[Card::Beggar]);
     hand(&mut g, P0, &[Card::Beggar]);

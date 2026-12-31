@@ -8,7 +8,7 @@ use super::{
 use crate::Note;
 use crate::decision::{Opt, Purpose};
 use crate::event::{Dest, Event};
-use crate::frame::{Flow, Frame, Input, Value};
+use crate::frame::{Flow, Frame, Input, Value, pay_debt};
 use crate::game::{ExtraLimit, Lasting, Mat, Pos, Scratch, Token, Until, Zone};
 use crate::setup::{self, Setup, add_pile};
 use crate::trigger::{Occasion, Trigger};
@@ -1677,7 +1677,15 @@ fn storyteller(g: &mut Game, f: &mut CardFrame, input: Input) -> Flow {
             f.pc = 0;
             Flow::Call(Frame::play(p, c, true, vec![]))
         }
-        2 => {
+        2 | 4 => {
+            if f.pc == 2 {
+                if let Some(ask) = f.ask_debt_before_loss(g, g.funds(p).0) {
+                    f.pc = 4;
+                    return ask;
+                }
+            } else {
+                pay_debt(g, p, input.number().unwrap_or(0).max(0) as u32);
+            }
             let mut paid = 0;
             if p == g.turn.player {
                 paid = std::mem::take(&mut g.turn.coins) as usize;
