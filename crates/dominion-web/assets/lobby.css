@@ -178,7 +178,9 @@ body:has(.lb-page) .topbar { display: none; }
 .lb-profile-card-head { display: flex; align-items: center; gap: .9vh; min-width: 0; }
 .lb-profile-card-picture { flex-shrink: 0; display: flex; padding: 0; border: none; background: none; cursor: pointer; border-radius: 50%; }
 .lb-profile-card-picture:hover .lb-avatar { box-shadow: 0 0 0 .25vh var(--gold-pale), 0 .3vh .8vh rgba(0, 0, 0, .6); }
-.lb-profile-card-head .lb-user { font: 700 1.8vh var(--ui); color: #fff; min-width: 0; }
+/* The rating has its own line, so a name that fits the card isn't broken to make room for it. */
+.lb-profile-card-head .lb-user { flex-wrap: wrap; row-gap: .2vh; font: 700 1.8vh var(--ui); color: #fff; min-width: 0; }
+.lb-profile-card-head .lb-user-rating { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb-profile-card-head .lb-user-name {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -536,7 +538,8 @@ a.lb-user-name:hover { text-decoration: underline; }
   .lb-tab-button svg { display: none; }
   .lb-who { position: static; width: auto; flex: none; flex-direction: row; padding: 0 1rem; }
   .lb-who .lb-profile-card { width: auto; padding: 0; background: none; border: 0; box-shadow: none; }
-  .lb-profile-card .lb-profile-card-head .lb-user { font-size: 1rem; }
+  .lb-profile-card .lb-profile-card-head .lb-user { flex-wrap: nowrap; font-size: 1rem; }
+  .lb-profile-card-head .lb-user-rating { flex-basis: auto; }
   .lb-profile-card-rating { display: none; }
   .lb-window-container { top: var(--nav-height); height: calc(100% - var(--nav-height)); width: 100%; }
   .lb-window { width: calc(100% - 2 * var(--gap)); height: calc(100% - 2 * var(--gap)); padding: var(--gap); }
