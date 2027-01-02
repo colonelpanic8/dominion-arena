@@ -4,7 +4,7 @@
 
 use super::agent_cards::leave_out;
 use super::db::Db;
-use super::{Arena, Error, Ident, Login, Result, State, User, bad, conflict, limited};
+use super::{Arena, Error, Ident, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, ClockState, Meta, lock, seat_name};
 use dominion_engine::{GameConfig, KINGDOM_PILES};
 use dominion_protocol::api::{DealRequest, SeatToken};
@@ -1141,10 +1141,10 @@ impl Arena {
         let bots = bots(&table.seats);
         let mut banned: BTreeSet<String> = BTreeSet::new();
         for user in users {
-            let bot = bots.iter().any(|(bot, _)| *bot == user.id);
-            if table.spec.respect_banned && (bot || table.sits(&user.id)) {
+            let connected = bots.iter().any(|(bot, _)| *bot == user.id);
+            if table.spec.respect_banned && (connected || table.sits(&user.id)) {
                 banned.extend(self.excluded(user));
-            } else if bot || matches!(user.login, Login::House) {
+            } else if user.kind() == UserKind::Bot {
                 banned.extend(self.unplayable(user));
             }
         }
@@ -1209,8 +1209,11 @@ impl Arena {
         config.colonies = start.spec.colonies;
         config.shelters = start.spec.shelters;
         config.turn_limit = start.spec.turn_limit;
+        // A bot may also have sat down itself, as a player does.
+        let bot = |user: &str| self.user(user).is_ok_and(|u| u.kind() == UserKind::Bot);
         let agents = start.seats.iter().filter_map(|s| match s {
             Seat::Agent { user, .. } => Some(user.as_str()),
+            Seat::Player { user, .. } if bot(user) => Some(user.as_str()),
             _ => None,
         });
         self.hold_to_players(agents, &mut config)?;

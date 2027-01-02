@@ -1057,6 +1057,23 @@ fn a_game_goes_on_with_what_is_left_when_most_cards_are_excluded() {
 }
 
 #[test]
+fn a_settled_config_names_the_only_card_left() {
+    use Card::*;
+    let left = [Poet, Underling, DivineWind, CityState];
+    let excluded = (Card::ALL.iter().copied())
+        .filter(|c| (c.def().kingdom || c.kind().is_landscape()) && !left.contains(c));
+    let settled = GameConfig {
+        excluded: excluded.collect(),
+        ..config(&[Poet, Underling], &[], &[])
+    }
+    .settled()
+    .unwrap();
+    let mut landscapes = settled.landscapes;
+    landscapes.sort_by_key(|c| c.name());
+    assert_eq!(landscapes, [CityState, DivineWind]);
+}
+
+#[test]
 fn a_settled_config_makes_the_same_game_under_any_seed() {
     let made = |config: &GameConfig| {
         let g = crate::setup::build(config.clone()).unwrap();

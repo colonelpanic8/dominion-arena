@@ -10,7 +10,7 @@
 
 use super::{CardFrame, Hook, SUN, SetRules, due_durations, duration_trigger, turn_durations};
 use crate::Note;
-use crate::chance::Site;
+use crate::chance::{Among, Site};
 use crate::decision::Purpose;
 use crate::event::{Dest, Event};
 use crate::frame::{Flow, Frame, Input, Value};
@@ -523,7 +523,7 @@ impl SetRules for Rules {
                         .copied()
                         .filter(|c| c.kind() == Kind::Prophecy)
                         .collect();
-                    let card = g.chance_pick(Site::Prophecy, &setup::preferred(g, all));
+                    let card = g.chance_pick(Site::Prophecy, &all);
                     g.landscapes.push(card);
                     card
                 })
@@ -602,7 +602,7 @@ fn gain_where(
 /// Kingdom cards not used in this game that a random kingdom can have.
 fn unused_kingdom_cards(g: &Game) -> Vec<Card> {
     Card::kingdom_cards()
-        .filter(|&c| !c.def().removed && !setup::excluded(g, c) && setup::unused(g, c))
+        .filter(|&c| !c.def().removed && setup::unused(g, c))
         .collect()
 }
 
@@ -714,13 +714,17 @@ fn divine_wind(g: &mut Game) {
         let id = PileId(i as u8);
         g.ext.allies.inventors.retain(|&(pile, _)| pile != id);
     }
-    let mut pool = unused_kingdom_cards(g);
-    let want = pool.len().min(10);
-    let eligible = pool.clone();
-    let fits = |out: &[Card]| crate::chance::picks(out, &eligible, want);
-    let pool = g.chance_of(Site::Kingdom, fits, eligible.clone(), move |g| {
+    let free = unused_kingdom_cards(g);
+    let mut pool = free.clone();
+    pool.retain(|&c| !setup::excluded(g, c));
+    let from = Among {
+        pool: pool.clone(),
+        legal: free.clone(),
+        free,
+    };
+    let pool = g.chance_among(Site::Kingdom, from, 0..=10, move |g| {
         g.rng_shuffle(&mut pool);
-        pool.truncate(want);
+        pool.truncate(10);
         pool
     });
     let since = setup::mark(g);

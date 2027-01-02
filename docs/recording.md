@@ -185,7 +185,10 @@ Every random outcome is drawn at a named `chance::Site`: `shuffle_for` (a shuffl
 a deck's or the Boons'/Hexes' discard pile's is shown by its `shuffle` event),
 `chance_of` (a random procedure: what it decided, which a game given its outcomes takes
 instead if it fits) or `chance_pick`. Never call `rng_shuffle` / `rng_index` outside
-the procedure of a site. Outcomes no shuffle shows are journaled (`Step::Chance`) and
+the procedure of a site. The config's `excluded` may hold players' own card lists, so it
+is never written: a choice it narrows goes through `chance_among`, which records what was
+left even when that is one card or none, and on replay takes any outcome some exclusions
+explain. Outcomes no shuffle shows are journaled (`Step::Chance`) and
 written as `setup`'s `chance` or a `chance` event. A question a seat is asked is
 journaled when `run` stops at it (`Step::Asked`, always the journal's last step: record
 after every answer) and its answer by `respond` (`Step::Answered`); the recorder writes
@@ -198,7 +201,7 @@ which copy a "when you shuffle" choice takes must change nothing, so it ends wit
 (nothing: the order stands): the cards left are shuffled again through the chance seam
 (a shuffle of the deck into itself, under the cards over them; a card with a back of
 its own keeps its place, as Stash placed by its own ability must). A site asked to shuffle or draw from fewer than two cards draws,
-takes and records nothing, and replay reads no outcome from a shuffle of fewer than
+takes and records nothing (unless the config's `excluded` left so few), and replay reads no outcome from a shuffle of fewer than
 two: never ask chance for something with one outcome elsewhere. What players are shown
 reaches the stream from the trace (`g.show`, `g.show_to`, `g.reveal`,
 `look_over_shuffled`, a hand revealed: a `show` event; `g.mixed`: a `mix`, unless a

@@ -1,7 +1,7 @@
 //! Game configuration and setup.
 
 use crate::cards::{self, Ext};
-use crate::chance::Site;
+use crate::chance::{Among, Site};
 use crate::event::Event;
 use crate::game::{CardDeck, Pile, Player, Turn, Zone};
 use crate::{
@@ -689,8 +689,17 @@ impl Setup {
         n: RangeInclusive<usize>,
         random: impl Fn(Card) -> bool,
     ) -> Vec<Card> {
-        let pool = candidates.iter().copied().filter(|&c| random(c)).collect();
-        self.pick(g, by, &candidates, pool, n)
+        let free: Vec<Card> = (candidates.iter().copied())
+            .filter(|&c| random(c) && !never_free(g, c))
+            .collect();
+        let from = Among {
+            pool: (free.iter().copied())
+                .filter(|&c| !never_at_random(g, c))
+                .collect(),
+            legal: free.clone(),
+            free,
+        };
+        self.pick(g, by, &candidates, from, n)
     }
 
     /// Like [`Setup::choose`], with a random choice made among the candidates `prefer`
@@ -702,17 +711,22 @@ impl Setup {
         candidates: Vec<Card>,
         prefer: impl Fn(Card) -> bool,
     ) -> Option<Card> {
-        let preferred: Vec<Card> = candidates
-            .iter()
-            .copied()
-            .filter(|&c| prefer(c) && !never_at_random(g, c))
-            .collect();
-        let pool = if preferred.is_empty() {
-            candidates.clone()
-        } else {
-            preferred
+        let among = |barred: &dyn Fn(Card) -> bool| {
+            let open = candidates.iter().copied().filter(|&c| !barred(c));
+            let (preferred, rest): (Vec<Card>, Vec<Card>) = open.partition(|&c| prefer(c));
+            match preferred.is_empty() {
+                true => rest,
+                false => preferred,
+            }
         };
-        self.pick(g, by, &candidates, pool, 1..=1).pop()
+        let from = Among {
+            pool: among(&|c| never_at_random(g, c)),
+            free: among(&|c| never_free(g, c)),
+            legal: (candidates.iter().copied())
+                .filter(|&c| !never_free(g, c))
+                .collect(),
+        };
+        self.pick(g, by, &candidates, from, 1..=1).pop()
     }
 
     /// Rejects the configured choice `choice` of `by`, which breaks a rule between choices.
@@ -730,17 +744,16 @@ impl Setup {
         candidates: Vec<Card>,
         n: RangeInclusive<usize>,
     ) -> Vec<Card> {
-        let pool = candidates.clone();
-        self.pick(g, by, &candidates, pool, n)
+        self.choose_or_random(g, by, candidates, n, |_| true)
     }
 
-    /// The configured choice of `by` if it is among `legal`, or random cards from `pool`.
+    /// The configured choice of `by` if it is among `legal`, or random cards from `from`.
     fn pick(
         &mut self,
         g: &mut Game,
         by: Card,
         legal: &[Card],
-        mut pool: Vec<Card>,
+        from: Among,
         n: RangeInclusive<usize>,
     ) -> Vec<Card> {
         self.made.push(by);
@@ -763,13 +776,10 @@ impl Setup {
                 }
             }
         }
-        pool.retain(|&c| !never_at_random(g, c));
-        let want = pool.len().min(*n.end());
-        let eligible = pool.clone();
-        let fits = |out: &[Card]| crate::chance::picks(out, &eligible, want);
-        g.chance_of(Site::Choice(by), fits, eligible.clone(), move |g| {
+        let (mut pool, most) = (from.pool.clone(), *n.end());
+        g.chance_among(Site::Choice(by), from, 0..=most, move |g| {
             g.rng_shuffle(&mut pool);
-            pool.truncate(want);
+            pool.truncate(most);
             pool
         })
     }
@@ -794,9 +804,13 @@ pub(crate) fn preferred(g: &Game, cards: Vec<Card>) -> Vec<Card> {
 /// (as no random kingdom has one) and none the config excludes, and a card configured for
 /// another choice isn't free for it.
 fn never_at_random(g: &Game, card: Card) -> bool {
+    never_free(g, card) || g.home_pile(card).is_none() && excluded(g, card)
+}
+
+/// Whether a random choice couldn't add `card` even if the config excluded nothing.
+fn never_free(g: &Game, card: Card) -> bool {
     g.home_pile(card).is_none()
         && (card.def().removed
-            || excluded(g, card)
             || g.config
                 .setup_choices
                 .values()

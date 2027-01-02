@@ -370,18 +370,74 @@ fn what_joins_a_table_s_game_later_keeps_to_its_players_lists() {
         assert!(new.iter().all(|c| allowed.contains(c)), "{new:?}");
         end(&arena, &game);
 
-        // So do the piles setup adds: the Bane, Ferryman's and the Prophecy.
+        // So does what setup adds: the Bane, Ferryman's pile and the Prophecy.
         let game = play(&["Young Witch", "Ferryman", "Poet"], &[], respect_banned);
         let all = piles(&arena, &game);
         assert_eq!(all.len(), 11, "the Bane is an eleventh pile");
         assert!(all.iter().all(|c| allowed.contains(c)), "{all:?}");
         let shown = view(&arena, &game, 0);
+        let ferryman: Vec<&String> = (shown.non_supply.iter())
+            .map(|p| &p.card)
+            .filter(|c| dominion_engine::Card::from_name(c).is_some_and(|c| c.def().kingdom))
+            .collect();
+        assert_eq!(ferryman.len(), 1, "{ferryman:?}");
+        assert!(allowed.contains(ferryman[0]), "{ferryman:?}");
         assert!(shown.landscapes.iter().all(|l| allowed.contains(&l.card)));
         end(&arena, &game);
         arena.set_allowed_cards(who, &[]).unwrap();
+        arena.set_banned_cards(who, &[]).unwrap();
     }
-    let game = play(&["Poet"], &["Divine Wind"], false);
-    assert!(arena.hub.configuration(&game).unwrap().excluded.is_empty());
+    // A person's lists don't, where the table doesn't respect them.
+    for bans in [false, true] {
+        allow_divine_wind(&arena, &bo, &[]);
+        if bans {
+            ban_the_rest(&arena, &bo);
+        }
+        let game = play(&["Poet"], &["Divine Wind"], false);
+        assert!(arena.hub.configuration(&game).unwrap().excluded.is_empty());
+        end(&arena, &game);
+    }
+}
+
+#[test]
+fn a_bot_that_sits_down_itself_keeps_its_allowed_cards() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let key = arena.new_bot(&ada, "Adabot").unwrap();
+    let bot = arena.identify(&key.key).unwrap();
+    arena.set_allowed_cards(&bot, &["Base".into()]).unwrap();
+    for respect_banned in [false, true] {
+        let start = |kingdom: &[&str]| {
+            let new = NewTable {
+                spec: TableSpec {
+                    rated: false,
+                    respect_banned,
+                    kingdom: kingdom.iter().map(|c| c.to_string()).collect(),
+                    ..TableSpec::default()
+                },
+                ..NewTable::default()
+            };
+            let table = arena.new_table(&bo, &new).unwrap();
+            arena.join_table(&bot, &table.id, None).unwrap();
+            arena.ready(&bot, &table.id, true).unwrap();
+            let started = arena.ready(&bo, &table.id, true);
+            (table.id, started)
+        };
+        let (_, started) = start(&["Pirate Ship"]);
+        assert_eq!(conflict(started), "Adabot doesn't play Pirate Ship");
+        arena.leave_table(&bot).unwrap();
+        arena.leave_table(&bo).unwrap();
+
+        let (_, started) = start(&[]);
+        let game = started.unwrap().game.unwrap();
+        let config = arena.hub.configuration(&game).unwrap();
+        let base = |c: &dominion_engine::Card| c.set() == dominion_engine::Set::Base;
+        assert!(config.kingdom.iter().all(base), "{:?}", config.kingdom);
+        assert!(!config.excluded.is_empty());
+        end(&arena, &game);
+        arena.leave_table(&bot).ok();
+        arena.leave_table(&bo).ok();
+    }
 }
 
 #[test]
@@ -421,6 +477,7 @@ fn what_joins_an_automatched_game_later_keeps_to_its_players_lists() {
         assert!(new.iter().all(|c| allowed.contains(c)), "{new:?}");
         end(&arena, &game);
         arena.set_allowed_cards(who, &[]).unwrap();
+        arena.set_banned_cards(who, &[]).unwrap();
     }
 }
 
