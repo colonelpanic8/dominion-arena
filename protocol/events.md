@@ -1543,6 +1543,10 @@ Every chance outcome is recorded once, at its site:
 | The Ally, the Prophecy, when none was given | `chance` `ally` or `prophecy` |
 | Divine Wind's new Kingdom | `chance` `kingdom`: the Kingdom piles, in the order they are set up. What their setup then draws follows as more `chance` events |
 
+A host may keep cards out of these choices without the stream saying which. An outcome may
+then have fewer cards than the rules ask for, or none, and a choice left one card is
+recorded too.
+
 As an event: **Fold:** nothing changes; the `pile`, `add`, `landscape` and move events that
 follow change the table. Today only Divine Wind draws chance during play that no shuffle
 shows: its new Kingdom and what that Kingdom's setup draws. From

@@ -21,6 +21,7 @@ pub(crate) mod tools;
 pub use coach::CoachReply;
 pub(super) use store::SCHEMA;
 
+use super::agent_cards::with_bringers;
 use super::db::{id_of, row_of};
 use super::{Arena, Error, Ident, Result, bad, conflict};
 use crate::house::CoachJob;
@@ -234,11 +235,14 @@ impl Arena {
 
     /// The cards one of `sides`' players doesn't play.
     fn series_excluded(&self, sides: &[Contender]) -> Vec<Card> {
-        let cards: BTreeSet<Card> = (sides.iter())
+        let cards: BTreeSet<String> = (sides.iter())
             .filter_map(|s| self.user(&s.player.user).ok())
             .flat_map(|user| self.agent_excluded_cards(&user))
+            .map(|card| card.name().to_string())
             .collect();
-        cards.into_iter().collect()
+        (with_bringers(cards).iter())
+            .filter_map(|name| Card::from_name(name))
+            .collect()
     }
 
     /// The server's agent `name`, to play with `options` or, without any, to coach.

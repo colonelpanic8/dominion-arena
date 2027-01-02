@@ -203,6 +203,30 @@ fn a_finished_game_converts_to_the_stream_it_would_have_recorded() {
 }
 
 #[test]
+fn a_game_with_excluded_cards_converts() {
+    use Card::*;
+    for left in [&[DivineWind][..], &[DivineWind, Moat, Market], &[]] {
+        let kingdom = [Poet, YoungWitch, BlackMarket, Underling];
+        let mut config = GameConfig::new(2, kingdom.to_vec(), 5);
+        config.landscapes = vec![WayOfTheOx];
+        config.turn_limit = Some(20);
+        config.excluded = (Card::ALL.iter().copied())
+            .filter(|c| c.def().kingdom || c.kind().is_landscape())
+            .filter(|c| !kingdom.contains(c) && !left.contains(c))
+            .collect();
+        let names = vec!["Ann".to_string(), "Bo".to_string()];
+        let mut twins = Twins {
+            old: Table::new("g1", config.clone(), names.clone()).unwrap(),
+            live: Table::new_recorded("g1", config, names).unwrap(),
+            given: vec![],
+        };
+        twins.finish(5);
+        let converted = convert(&twins.saved(&Meta::default()), "g1").unwrap();
+        check_stream(&converted.events, &twins);
+    }
+}
+
+#[test]
 fn a_resigned_game_ends_as_it_did() {
     let mut twins = Twins::new("g1", 2);
     twins.play(2, 40).resign(1);

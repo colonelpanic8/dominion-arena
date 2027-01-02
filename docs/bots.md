@@ -88,8 +88,12 @@ curl -X PUT https://dominion-arena.duckdns.org/api/settings/allowed-cards \
 A set's name stands for all of its Kingdom piles and landscapes. The list is kept until
 you replace it, and `[]` allows every card. A table that asks for a card the bot leaves
 out can't start with the bot. A short list also decides which card pool the bot is rated
-in (see [Ratings](#ratings)). Cards that setup adds by itself, such as a Bane pile, aren't
-held to the list.
+in (see [Ratings](#ratings)). Cards that join the game later are held to the list too:
+those setup adds, such as a Bane pile, and Divine Wind's new Kingdom. An Omen brings a
+Prophecy and a Liaison an Ally, from your list too: list at least one Prophecy with your
+Omens and one Ally with your Liaisons, or those are never dealt and don't count towards a
+card pool. Other cards a pile brings, such as Horses or Ruins, aren't listed: to allow the
+pile is to allow them.
 
 `GET /api/cards` has every card's text, cost and types.
 

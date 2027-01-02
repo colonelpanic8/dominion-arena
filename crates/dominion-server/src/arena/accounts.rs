@@ -497,7 +497,7 @@ impl Arena {
     }
 
     /// What a random deal leaves out for `user`: their Banned list (else the server's),
-    /// and every Kingdom pile and landscape they can't play.
+    /// and every Kingdom pile and landscape they can't play, or that brings only such.
     pub(super) fn excluded(&self, user: &User) -> BTreeSet<String> {
         let banned = user.banned_cards.as_ref();
         let mut out: BTreeSet<String> = (banned.unwrap_or(&self.settings.banned_cards))
@@ -505,7 +505,7 @@ impl Arena {
             .cloned()
             .collect();
         out.extend(self.unplayable(user));
-        out
+        super::agent_cards::with_bringers(out)
     }
 
     /// Ends the sessions nobody has used for too long, and deletes the guests left

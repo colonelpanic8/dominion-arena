@@ -11,6 +11,7 @@ use rand::Rng;
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 
 /// What a chance outcome decides. An outcome is cards: in order, top first for a deck or
 /// pile.
@@ -131,6 +132,16 @@ pub(crate) fn picks(out: &[Card], pool: &[Card], want: usize) -> bool {
         && out.iter().enumerate().all(|(i, c)| !out[..i].contains(c))
 }
 
+/// What a random choice is made from.
+pub(crate) struct Among {
+    /// What the game draws from.
+    pub pool: Vec<Card>,
+    /// What it would draw from if its config excluded nothing.
+    pub free: Vec<Card>,
+    /// Every card it could draw from under some exclusions.
+    pub legal: Vec<Card>,
+}
+
 impl Game {
     /// Starts a journaled game whose chance outcomes are `outcomes` rather than drawn.
     pub fn new_given(
@@ -172,6 +183,12 @@ impl Game {
     fn next_given(&mut self, site: Site) -> Option<Result<Given, ()>> {
         let given = self.chance.as_mut()?.given.as_mut()?;
         Some(given.take(site).ok_or(()))
+    }
+
+    /// Whether an outcome is given for `site`.
+    fn is_given(&self, site: Site) -> bool {
+        let given = self.chance.as_ref().and_then(|c| c.given.as_ref());
+        given.is_some_and(|o| o.queues.iter().any(|(s, q)| *s == site && !q.is_empty()))
     }
 
     fn refuse(&mut self, site: Site, given: Option<Given>, drawing: Vec<Card>) {
@@ -248,6 +265,17 @@ impl Game {
         if drawing.len() < 2 {
             return draw(self);
         }
+        self.chance_drawn(site, fits, drawing, draw)
+    }
+
+    /// The outcome of `draw` for `site`, given or drawn, and recorded.
+    fn chance_drawn(
+        &mut self,
+        site: Site,
+        fits: impl Fn(&[Card]) -> bool,
+        drawing: Vec<Card>,
+        draw: impl FnOnce(&mut Game) -> Vec<Card>,
+    ) -> Vec<Card> {
         let cards = match self.next_given(site) {
             None => draw(self),
             Some(Ok(given)) if fits(&given.cards) => given.cards,
@@ -262,14 +290,43 @@ impl Game {
         cards
     }
 
-    /// One of `cards` (at least one) at random, for `site`.
-    pub(crate) fn chance_pick(&mut self, site: Site, cards: &[Card]) -> Card {
-        if let [card] = cards {
-            return *card;
+    /// The outcome of `draw`, which takes up to `n.end()` different cards of `from.pool` for
+    /// `site`. What the config excludes isn't in a game's stream, so an outcome it may have
+    /// changed is recorded even when one card or none was left, and a game given its
+    /// outcomes takes any that some exclusions explain: at least `n.start()` of `from.legal`.
+    pub(crate) fn chance_among(
+        &mut self,
+        site: Site,
+        from: Among,
+        n: RangeInclusive<usize>,
+        draw: impl FnOnce(&mut Game) -> Vec<Card>,
+    ) -> Vec<Card> {
+        let Among { pool, free, legal } = from;
+        let narrowed = pool.len() != free.len() || pool.iter().any(|c| !free.contains(c));
+        // With one card free, only a game that excluded it has an outcome to give.
+        let waiting = free.len() == 1 && self.is_given(site);
+        if free.len() < 2 && !narrowed && !waiting {
+            return draw(self);
         }
-        let fits = |out: &[Card]| picks(out, cards, 1);
-        let picked = self.chance_of(site, fits, cards.to_vec(), |g| {
-            vec![cards[g.rng_index(cards.len())]]
+        let most = (*n.end()).min(free.len());
+        let fits = |out: &[Card]| {
+            (*n.start()..=most).contains(&out.len()) && picks(out, &legal, out.len())
+        };
+        self.chance_drawn(site, fits, pool, draw)
+    }
+
+    /// One of `cards` (at least one) at random, for `site`: one the config doesn't exclude,
+    /// unless it excludes every one.
+    pub(crate) fn chance_pick(&mut self, site: Site, cards: &[Card]) -> Card {
+        let pool = crate::setup::preferred(self, cards.to_vec());
+        let from = Among {
+            pool: pool.clone(),
+            free: cards.to_vec(),
+            legal: cards.to_vec(),
+        };
+        let picked = self.chance_among(site, from, 1..=1, |g| match pool[..] {
+            [card] => vec![card],
+            _ => vec![pool[g.rng_index(pool.len())]],
         });
         picked[0]
     }

@@ -36,6 +36,13 @@ piles and landscapes dealt to the account at random (empty, the default: every o
 bot that knows only some cards. It applies wherever the Banned list does; a table
 respecting the lists refuses to start when they leave fewer than ten Kingdom piles.
 
+Cards the lists leave out of the deal don't join the game later either: setup chooses the
+Bane, Ferryman's pile, the Black Market deck and the like among the others, and so does
+Divine Wind, which sets up fewer than ten piles when fewer are left. An Ally or a Prophecy
+is one of the others too. When the lists leave out every Prophecy, no Omen is dealt or
+joins later, and when they leave out every Ally, no Liaison. A table that names one anyway
+gets any Prophecy or Ally, but doesn't start with a bot that may not play it.
+
 ## Making a game
 
 Games made by `create_game` / `POST /api/games` stay what they were: their seats are
@@ -108,7 +115,7 @@ A bot that keeps `GET /api/bot/events` open with its API key is offered as an op
 (`GET /api/lobby`'s `bots`): anyone signed in may seat it at a table by name (`{"agent":
 name}`) or ask for it in a search of agents, which also finds one by itself. It says how
 many games it plays at once, in how large a game, and whether only its owner may play it;
-its games are timed, deal only cards on its Allowed list, and take none of anyone's agent
+its games are timed, keep to its [Allowed list](#banned-and-allowed-cards), and take none of anyone's agent
 seats. It runs wherever its owner runs it and is told its seats over the stream. [Writing
 a bot](bots.md) is the guide, with an example bot.
 

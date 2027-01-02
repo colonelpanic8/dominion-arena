@@ -1021,6 +1021,87 @@ fn nothing_adds_an_excluded_card_at_random() {
 }
 
 #[test]
+fn a_game_goes_on_with_what_is_left_when_most_cards_are_excluded() {
+    use Card::*;
+    let kingdom = [BlackMarket, YoungWitch, Ferryman, Riverboat, TeaHouse];
+    for left in [&[][..], &[Moat], &[Moat, Market, Smithy]] {
+        let allowed = [&kingdom[..], left].concat();
+        let excluded = (Card::ALL.iter().copied())
+            .filter(|c| (c.def().kingdom || c.kind().is_landscape()) && !allowed.contains(c));
+        let mut g = setup_with(GameConfig {
+            excluded: excluded.collect(),
+            ..config(&kingdom, &[WayOfTheMouse, DivineWind], &[])
+        });
+        let joined = |g: &Game| -> Vec<Card> {
+            (g.piles.iter().map(|p| p.card))
+                .filter(|c| c.def().kingdom && !kingdom.contains(c))
+                .collect()
+        };
+        assert!(
+            joined(&g).iter().all(|c| left.contains(c)),
+            "{:?}",
+            joined(&g)
+        );
+        g.prophecy = Some((DivineWind, 1));
+        hand(&mut g, P0, &[TeaHouse]);
+        g.start();
+        play(&mut g, TeaHouse);
+        // Divine Wind sets up what it may, fewer than ten piles here.
+        assert!(
+            joined(&g).iter().all(|c| left.contains(c)),
+            "{:?}",
+            joined(&g)
+        );
+        assert!(g.pending().is_some());
+    }
+}
+
+#[test]
+fn a_given_choice_may_be_empty_only_where_cards_can_be_excluded() {
+    use crate::chance::{Outcomes, Site};
+    use Card::*;
+    let boons: Vec<Card> = (Card::ALL.iter().copied())
+        .filter(|c| c.kind() == Kind::Boon)
+        .collect();
+    let refused = |by: Card, landscapes: &[Card]| {
+        let mut outcomes = Outcomes::default();
+        outcomes.push(Site::Fates { hexes: false }, boons.clone(), None);
+        outcomes.push(Site::Choice(by), vec![], None);
+        let kingdom = match landscapes {
+            [] => vec![by, Village],
+            _ => vec![Village],
+        };
+        let g = Game::new_given(config(&kingdom, landscapes, &[]), outcomes).unwrap();
+        // The opening decks, which weren't given, are refused when nothing before them is.
+        g.chance_refused().unwrap().site == Site::Choice(by)
+    };
+    assert!(refused(Druid, &[]));
+    assert!(refused(Obelisk, &[Obelisk]));
+    assert!(refused(Fated, &[Fated]));
+    for by in [YoungWitch, Ferryman, Riverboat, BlackMarket] {
+        assert!(!refused(by, &[]), "{by:?}");
+    }
+    assert!(!refused(WayOfTheMouse, &[WayOfTheMouse]));
+}
+
+#[test]
+fn a_settled_config_names_the_only_card_left() {
+    use Card::*;
+    let left = [Poet, Underling, DivineWind, CityState];
+    let excluded = (Card::ALL.iter().copied())
+        .filter(|c| (c.def().kingdom || c.kind().is_landscape()) && !left.contains(c));
+    let settled = GameConfig {
+        excluded: excluded.collect(),
+        ..config(&[Poet, Underling], &[], &[])
+    }
+    .settled()
+    .unwrap();
+    let mut landscapes = settled.landscapes;
+    landscapes.sort_by_key(|c| c.name());
+    assert_eq!(landscapes, [CityState, DivineWind]);
+}
+
+#[test]
 fn a_settled_config_makes_the_same_game_under_any_seed() {
     let made = |config: &GameConfig| {
         let g = crate::setup::build(config.clone()).unwrap();

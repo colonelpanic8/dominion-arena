@@ -6,6 +6,7 @@
 //! effort the runner finds), when it is first seated. Registered players fill seats with
 //! them, a few a day each.
 
+use super::agent_cards::with_bringers;
 use super::db::HouseModelPin;
 use super::{Arena, Error, Login, Result, State, User, conflict};
 use crate::house::{CoachJob, Job, Offer, ToRunner};
@@ -439,6 +440,7 @@ impl Arena {
         for agent in agents.iter().flatten() {
             unplayable.extend(self.unplayable(&self.user(&agent.user)?));
         }
+        let unplayable = with_bringers(unplayable);
         let banned: Vec<String> = unplayable.iter().cloned().collect();
         let mut config = crate::hub::config_without(&req, &banned)?;
         if req.kingdom.is_empty()

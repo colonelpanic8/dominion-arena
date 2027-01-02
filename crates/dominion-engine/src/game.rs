@@ -628,6 +628,10 @@ pub struct Game {
     /// Turns started since a player was last asked anything (see [`EndReason::Stalled`]).
     #[serde(default)]
     pub(crate) quiet_turns: u32,
+    /// The cards whose setup choice the config's exclusions left nothing to choose: they
+    /// don't choose again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) chose_nothing: Vec<Card>,
     pub(crate) ext: Ext,
     /// While a step of an ability runs whose +$ its player gets as +Cards instead (Way of
     /// the Chameleon): that player, and the +$ the step has given so far.
@@ -1430,6 +1434,7 @@ impl Game {
             last_put: Default::default(),
             emptied_depth: 0,
             quiet_turns: 0,
+            chose_nothing: self.chose_nothing.clone(),
             ext: self.ext.clone(),
             coins_as_cards: None,
             stack: vec![],

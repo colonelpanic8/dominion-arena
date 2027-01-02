@@ -1,6 +1,7 @@
 //! Automatch: players search for a game, and the server pairs those whose searches fit
 //! each other, closest in rating first, into a game with a random kingdom.
 
+use super::agent_cards::{leave_out, with_bringers};
 use super::pool::{self, Standings};
 use super::{Arena, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, Meta, lock, now_ms};
@@ -105,10 +106,8 @@ fn nearer(x: (usize, f64), y: (usize, f64)) -> std::cmp::Ordering {
 
 /// What no player of `group` is dealt at random.
 fn excluded<'a>(group: impl IntoIterator<Item = &'a Entry>) -> BTreeSet<String> {
-    group
-        .into_iter()
-        .flat_map(|e| e.excluded.iter().cloned())
-        .collect()
+    let lists = group.into_iter().flat_map(|e| e.excluded.iter().cloned());
+    with_bringers(lists.collect())
 }
 
 impl State {
@@ -274,6 +273,7 @@ impl Arena {
             };
             let mut excluded = self.excluded(&user);
             excluded.extend(self.excluded_by(&opponent));
+            let excluded = with_bringers(excluded);
             if super::accounts::kingdom_left(&excluded) < KINGDOM_PILES {
                 return conflict(format!(
                     "your Banned and Allowed cards lists and the cards {} doesn't play leave \
@@ -498,6 +498,7 @@ impl Arena {
             ..DealRequest::default()
         };
         let (mut config, _) = hub::deal_config(&request)?;
+        leave_out(&mut config, &out);
         self.hold_to_players(house.map(|(_, agent)| agent), &mut config)?;
         let names: Vec<String> = (group.iter())
             .map(|e| self.user(&e.user).map(|u| u.name))
