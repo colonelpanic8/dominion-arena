@@ -1810,7 +1810,7 @@ fn a_game_with_excluded_cards_replays_without_naming_them() {
     use Card::*;
     use dominion_protocol::view::Answer;
     let listable = |c: &Card| c.def().kingdom || c.kind().is_landscape();
-    let kingdom = [
+    let all = [
         Poet,
         YoungWitch,
         Ferryman,
@@ -1818,29 +1818,69 @@ fn a_game_with_excluded_cards_replays_without_naming_them() {
         Riverboat,
         Underling,
     ];
-    let landscapes = [WayOfTheMouse];
-    let lefts: [&[Card]; 9] = [
-        &[],
-        &[DivineWind],
-        &[DivineWind, Moat],
-        &[DivineWind, Moat, Market, Smithy, CraftersGuild],
-        &[DivineWind, Moat, Village, Market, Festival, Witch, Smithy],
-        &[ApproachingArmy],
-        &[ApproachingArmy, Witch, CityState],
-        &[ApproachingArmy, Witch, Militia, CraftersGuild, CityState],
+    let mouse = [WayOfTheMouse];
+    // A Bane is from the kingdom's sets, which have one left here: Hamlet.
+    let hamlet: Vec<Card> = Card::kingdom_cards()
+        .filter(|c| c.set() == YoungWitch.set() && !c.def().removed && *c != Hamlet)
+        .filter(|c| c.cost().is_some_and(|k| (2..=3).contains(&k.coins)))
+        .chain([YoungWitch, Poet])
+        .collect();
+    // The kingdom, the landscapes and what isn't excluded besides.
+    let cases: [(&[Card], &[Card], &[Card]); 14] = [
+        (&all, &mouse, &[]),
+        (&all, &mouse, &[DivineWind]),
+        (&all, &mouse, &[DivineWind, Moat]),
+        (
+            &all,
+            &mouse,
+            &[DivineWind, Moat, Market, Smithy, CraftersGuild],
+        ),
+        (
+            &all,
+            &mouse,
+            &[DivineWind, Moat, Village, Market, Festival, Witch],
+        ),
+        // The new Kingdom's cards choose too.
+        (
+            &[Poet],
+            &[],
+            &[DivineWind, YoungWitch, Underling, CityState],
+        ),
+        (
+            &[Poet],
+            &[],
+            &[
+                DivineWind,
+                YoungWitch,
+                Ferryman,
+                BlackMarket,
+                Riverboat,
+                Moat,
+            ],
+        ),
+        (&all, &mouse, &[ApproachingArmy]),
+        (&all, &mouse, &[ApproachingArmy, Witch, CityState]),
+        (
+            &all,
+            &mouse,
+            &[ApproachingArmy, Witch, Militia, CraftersGuild, CityState],
+        ),
         // The Bane comes from another set than the kingdom's.
-        &[GreatLeader, Vagrant, Village],
+        (&all, &mouse, &[GreatLeader, Vagrant, Village]),
+        (&hamlet, &[], &[GreatLeader, Hamlet]),
+        (&hamlet, &[], &[GreatLeader, Vagrant]),
+        (&hamlet, &[], &[GreatLeader]),
     ];
-    let mut winds = [0; 9];
-    for (i, left) in lefts.into_iter().enumerate() {
-        for seed in 0..4 {
+    let mut winds = [0; 14];
+    for (i, (kingdom, landscapes, left)) in cases.into_iter().enumerate() {
+        for seed in 0..3 {
             let what = format!("case {i}, seed {seed}");
             let mut config = GameConfig::new(2, kingdom.to_vec(), seed);
             config.landscapes = landscapes.to_vec();
             config.turn_limit = Some(40);
             config.excluded = (Card::ALL.iter().copied())
                 .filter(listable)
-                .filter(|c| !left.contains(c) && !kingdom.contains(c) && !landscapes.contains(c))
+                .filter(|c| ![kingdom, landscapes, left].iter().any(|l| l.contains(c)))
                 .collect();
             let names = vec!["Ann".to_string(), "Bo".to_string()];
             let mut table = dominion_agent::Table::new_recorded("g", config, names).unwrap();
@@ -1870,6 +1910,18 @@ fn a_game_with_excluded_cards_replays_without_naming_them() {
                 .unwrap_or_else(|d| panic!("{what}: {d}"));
             assert_eq!(replay.game.outcome(), game.outcome(), "{what}");
             assert_eq!(replay.game.log(), game.log(), "{what}");
+            // Each choice is made once.
+            let chances = table.unwritten().iter().flat_map(|e| match &e.what {
+                What::Setup(setup) => setup.chance.clone(),
+                What::Chance(chance) => vec![chance.clone()],
+                _ => vec![],
+            });
+            let mut sites: Vec<String> = chances
+                .map(|c| format!("{:?} {:?}", c.site, c.card))
+                .collect();
+            let (made, _) = (sites.len(), sites.sort());
+            sites.dedup();
+            assert_eq!(made, sites.len(), "{what}");
             let all = serde_json::to_string(table.unwritten()).unwrap();
             assert!(
                 !all.contains("Torturer"),
@@ -1878,7 +1930,7 @@ fn a_game_with_excluded_cards_replays_without_naming_them() {
         }
     }
     // It came with none, one and a few piles left for the new Kingdom.
-    assert!(winds[1..5].iter().all(|&n| n > 0), "{winds:?}");
+    assert!(winds[1..7].iter().all(|&n| n > 0), "{winds:?}");
 }
 
 /// Buys Star Chart and Stashes, and resolves Stash's ability before Star Chart's: a Stash

@@ -504,6 +504,7 @@ pub(crate) fn build_with(
         last_put: Default::default(),
         emptied_depth: 0,
         quiet_turns: 0,
+        chose_nothing: vec![],
         ext: Ext::default(),
         coins_as_cards: None,
         stack: vec![],
@@ -776,12 +777,25 @@ impl Setup {
                 }
             }
         }
+        if g.chose_nothing.contains(&by) {
+            return vec![];
+        }
         let (mut pool, most) = (from.pool.clone(), *n.end());
-        g.chance_among(Site::Choice(by), from, 0..=most, move |g| {
+        let some = !from.free.is_empty();
+        // Exclusions can leave too few only of what isn't in the game yet.
+        let least = match from.legal.iter().any(|&c| excludable(g, c)) {
+            true => 0,
+            false => most.min(from.free.len()),
+        };
+        let chosen = g.chance_among(Site::Choice(by), from, least..=most, move |g| {
             g.rng_shuffle(&mut pool);
             pool.truncate(most);
             pool
-        })
+        });
+        if some && chosen.is_empty() {
+            g.chose_nothing.push(by);
+        }
+        chosen
     }
 }
 
@@ -790,6 +804,13 @@ impl Setup {
 pub(crate) fn excluded(g: &Game, card: Card) -> bool {
     let home = card.def().pile.unwrap_or(card);
     g.config.excluded.iter().any(|&c| c == card || c == home)
+}
+
+/// Whether a config could keep `card` from being added at random: a Kingdom card or
+/// landscape whose pile isn't in the game.
+fn excludable(g: &Game, card: Card) -> bool {
+    let home = card.def().pile.unwrap_or(card);
+    g.home_pile(card).is_none() && (home.def().kingdom || card.kind().is_landscape())
 }
 
 /// Those of `cards` the config doesn't exclude, or all of them when it excludes every one.
