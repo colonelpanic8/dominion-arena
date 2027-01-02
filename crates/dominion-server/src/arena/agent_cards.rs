@@ -4,9 +4,10 @@
 use super::accounts::{listable, unlisted};
 use super::{Arena, Error, Ident, Login, Result, Settings, User, conflict};
 use crate::hub::lock;
-use dominion_engine::{Card, GameConfig};
+use dominion_engine::{Card, GameConfig, Kind, Types};
 use dominion_protocol::lobby::AgentCards;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 /// What `agent_cards_file` holds.
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
@@ -42,6 +43,45 @@ impl Excluded {
             .find(|(name, _)| name.trim().to_lowercase() == key)
             .map_or(&[], |(_, names)| names)
     }
+}
+
+/// Kingdom piles that bring a landscape into the game, whichever the lists allow.
+struct Bringers {
+    piles: Vec<Card>,
+    landscapes: Vec<Card>,
+    /// The landscape, with its article.
+    a: &'static str,
+}
+
+/// An Omen's pile brings a Prophecy, and a Liaison's an Ally.
+static BRINGERS: LazyLock<[Bringers; 2]> = LazyLock::new(|| {
+    let bringers = |types: Types, kind: Kind, a| Bringers {
+        piles: Card::kingdom_cards()
+            .filter(|&k| {
+                let mut all = Card::ALL.iter();
+                all.any(|c| (*c == k || c.def().pile == Some(k)) && c.is(types))
+            })
+            .collect(),
+        landscapes: (Card::ALL.iter().copied())
+            .filter(|c| c.kind() == kind)
+            .collect(),
+        a,
+    };
+    [
+        bringers(Types::OMEN, Kind::Prophecy, "a Prophecy"),
+        bringers(Types::LIAISON, Kind::Ally, "an Ally"),
+    ]
+});
+
+/// `out`, what a deal leaves out, with the Omens when it has every Prophecy, and the
+/// Liaisons when it has every Ally: the game would get one that is left out.
+pub(super) fn with_bringers(mut out: BTreeSet<String>) -> BTreeSet<String> {
+    for b in BRINGERS.iter() {
+        if b.landscapes.iter().all(|c| out.contains(c.name())) {
+            out.extend(b.piles.iter().map(|c| c.name().to_string()));
+        }
+    }
+    out
 }
 
 /// Keeps `cards`, which the deal left out for the game's players, from being added to it at
@@ -92,12 +132,14 @@ impl Arena {
     }
 
     /// Refuses a game with cards `players` (the server's agents and connected bots) can't
-    /// play, and keeps those from being added to it later.
+    /// play, or that would get one, and keeps those from being added to it later. `config`
+    /// excludes what the other players' lists leave out already.
     pub(super) fn hold_to_players<'a>(
         &self,
         players: impl IntoIterator<Item = &'a str>,
         config: &mut GameConfig,
     ) -> Result<()> {
+        let mut all: BTreeSet<String> = BTreeSet::new();
         for id in players {
             let user = self.user(id)?;
             let unplayable = self.unplayable(&user);
@@ -127,6 +169,23 @@ impl Arena {
                 ));
             }
             leave_out(config, &unplayable);
+            all.extend(unplayable);
+        }
+        for b in BRINGERS.iter() {
+            let bringer = (config.kingdom.iter())
+                .chain(config.setup_choices.values().flatten())
+                .find(|c| b.piles.contains(c));
+            if let Some(bringer) = bringer
+                && !config.landscapes.iter().any(|c| b.landscapes.contains(c))
+                && b.landscapes.iter().any(|c| all.contains(c.name()))
+                && b.landscapes.iter().all(|c| config.excluded.contains(c))
+            {
+                return conflict(format!(
+                    "{} needs {}, and the cards the players play include none",
+                    bringer.name(),
+                    b.a
+                ));
+            }
         }
         Ok(())
     }

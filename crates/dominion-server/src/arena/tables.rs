@@ -2,7 +2,7 @@
 //! ready, and the game starts once every seat is taken and everyone is. Tables live in
 //! memory only: a restart empties the lobby, and the games go on.
 
-use super::agent_cards::leave_out;
+use super::agent_cards::{leave_out, with_bringers};
 use super::db::Db;
 use super::{Arena, Error, Ident, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, ClockState, Meta, lock, seat_name};
@@ -1148,7 +1148,7 @@ impl Arena {
                 banned.extend(self.unplayable(user));
             }
         }
-        banned
+        with_bringers(banned)
     }
 
     fn starting(&self, pools: &super::pool::Pools, table: &Table) -> Start {
@@ -1209,6 +1209,7 @@ impl Arena {
         config.colonies = start.spec.colonies;
         config.shelters = start.spec.shelters;
         config.turn_limit = start.spec.turn_limit;
+        leave_out(&mut config, &start.banned);
         // A bot may also have sat down itself, as a player does.
         let bot = |user: &str| self.user(user).is_ok_and(|u| u.kind() == UserKind::Bot);
         let agents = start.seats.iter().filter_map(|s| match s {
@@ -1217,7 +1218,6 @@ impl Arena {
             _ => None,
         });
         self.hold_to_players(agents, &mut config)?;
-        leave_out(&mut config, &start.banned);
         Ok(config)
     }
 

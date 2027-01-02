@@ -441,6 +441,93 @@ fn a_bot_that_sits_down_itself_keeps_its_allowed_cards() {
 }
 
 #[test]
+fn omens_and_liaisons_need_a_landscape_the_lists_allow() {
+    use dominion_engine::{Card, Types};
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let key = arena.new_bot(&ada, "Adabot").unwrap();
+    let _bot = connect(&arena, &key, BotOffer::default());
+    let bot = arena.identify(&key.key).unwrap();
+    let bringers: Vec<&str> = Card::kingdom_cards()
+        .filter(|c| c.is(Types::OMEN | Types::LIAISON) || *c == Card::Wizards)
+        .map(Card::name)
+        .collect();
+    let allow = |who: &Ident, more: &[&str]| {
+        let cards = bringers.iter().chain(more).map(|c| c.to_string());
+        arena.set_allowed_cards(who, &cards.collect::<Vec<_>>())
+    };
+    let start = |kingdom: &[&str], respect_banned: bool| {
+        let new = NewTable {
+            spec: TableSpec {
+                rated: false,
+                respect_banned,
+                kingdom: kingdom.iter().map(|c| c.to_string()).collect(),
+                ..TableSpec::default()
+            },
+            ..seats(&["Adabot"])
+        };
+        let table = arena.new_table(&bo, &new).unwrap();
+        let started = arena.ready(&bo, &table.id, true);
+        started.map(|t| {
+            let game = t.game.unwrap();
+            let config = arena.hub.configuration(&game).unwrap();
+            end(&arena, &game);
+            arena.leave_table(&bo).ok();
+            config
+        })
+    };
+    let brings = |c: &Card| bringers.contains(&c.name());
+
+    // Without a Prophecy or an Ally, none that needs one is dealt or joins later.
+    allow(&bot, &["Base"]).unwrap();
+    for respect_banned in [true, false] {
+        let config = start(&[], respect_banned).unwrap();
+        assert!(!config.kingdom.iter().any(brings), "{:?}", config.kingdom);
+        for c in [Card::Poet, Card::Underling, Card::Wizards] {
+            assert!(config.excluded.contains(&c), "{c:?}");
+        }
+        for (card, needs) in [("Poet", "a Prophecy"), ("Wizards", "an Ally")] {
+            let why = format!("{card} needs {needs}, and the cards the players play include none");
+            assert_eq!(conflict(start(&[card], respect_banned)), why);
+        }
+    }
+    let found = arena.search(&bo, &against(Some("Adabot"))).unwrap();
+    let game = found.game_id.unwrap();
+    let config = arena.hub.configuration(&game).unwrap();
+    assert!(!config.kingdom.iter().any(brings), "{:?}", config.kingdom);
+    assert!(config.excluded.contains(&Card::Poet));
+    end(&arena, &game);
+
+    // One of them is enough, and each needs only its own.
+    allow(&bot, &["Base", "Divine Wind"]).unwrap();
+    let config = start(&["Poet"], true).unwrap();
+    assert!(!config.excluded.contains(&Card::TeaHouse));
+    assert!(config.excluded.contains(&Card::Underling));
+    conflict(start(&["Underling"], true));
+
+    // Two lists may leave none together.
+    arena
+        .set_banned_cards(&bo, &["Divine Wind".into()])
+        .unwrap();
+    conflict(start(&["Poet"], true));
+    assert!(!start(&[], true).unwrap().kingdom.contains(&Card::Poet));
+    start(&["Poet"], false).unwrap();
+    arena.set_banned_cards(&bo, &[]).unwrap();
+
+    // Those that can't be dealt don't count towards the ten piles.
+    let base = ["Moat", "Market", "Smithy", "Village", "Festival", "Witch"];
+    allow(&bot, &base).unwrap();
+    assert!(conflict(start(&[], true)).contains("fewer than 10"));
+    conflict(arena.search(&bo, &against(Some("Adabot"))));
+
+    // A table may name one all the same when only people play.
+    arena.set_allowed_cards(&bot, &[]).unwrap();
+    allow(&bo, &["Base"]).unwrap();
+    assert!(!start(&[], true).unwrap().kingdom.iter().any(brings));
+    start(&["Poet"], true).unwrap();
+}
+
+#[test]
 fn what_joins_an_automatched_game_later_keeps_to_its_players_lists() {
     let arena = arena();
     let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));

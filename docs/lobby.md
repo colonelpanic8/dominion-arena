@@ -39,8 +39,9 @@ respecting the lists refuses to start when they leave fewer than ten Kingdom pil
 Cards the lists leave out of the deal don't join the game later either: setup chooses the
 Bane, Ferryman's pile, the Black Market deck and the like among the others, and so does
 Divine Wind, which sets up fewer than ten piles when fewer are left. An Ally or a Prophecy
-is one of the others too, unless the lists leave out every one: a kingdom with a Liaison or
-an Omen then gets any.
+is one of the others too. When the lists leave out every Prophecy, no Omen is dealt or
+joins later, and when they leave out every Ally, no Liaison. A table that names one anyway
+gets any Prophecy or Ally, but doesn't start with a bot that may not play it.
 
 ## Making a game
 
