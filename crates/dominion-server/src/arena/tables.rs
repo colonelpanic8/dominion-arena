@@ -2,6 +2,7 @@
 //! ready, and the game starts once every seat is taken and everyone is. Tables live in
 //! memory only: a restart empties the lobby, and the games go on.
 
+use super::agent_cards::leave_out;
 use super::db::Db;
 use super::{Arena, Error, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, ClockState, Meta, lock, seat_name};
@@ -477,8 +478,9 @@ pub(super) struct Start {
     pub spec: TableSpec,
     pub admin_rules: bool,
     pub seats: Vec<Seat>,
-    /// Never dealt at random: what the agents can't play, and the players' Banned lists
-    /// and what their Allowed lists leave out, when the table respects them.
+    /// Never dealt at random, nor added later: what the agents can't play, and the
+    /// players' Banned lists and what their Allowed lists leave out, when the table
+    /// respects them.
     pub banned: BTreeSet<String>,
     pub pool: Option<Pool>,
     pub rated: bool,
@@ -1212,6 +1214,7 @@ impl Arena {
             _ => None,
         });
         self.hold_to_players(agents, &mut config)?;
+        leave_out(&mut config, &start.banned);
         Ok(config)
     }
 

@@ -242,6 +242,188 @@ fn a_table_holds_to_what_its_bot_can_play() {
     assert!(config.kingdom.iter().all(|c| c.set().to_string() == "Base"));
 }
 
+/// What `ident` allows in the tests of cards that join a game later: Base, every Omen and
+/// the one Prophecy that brings a new kingdom.
+fn allow_divine_wind(arena: &Arena, ident: &Ident, more: &[&'static str]) -> Vec<String> {
+    use dominion_engine::{Card, Types};
+    let omens = Card::kingdom_cards().filter(|c| c.is(Types::OMEN));
+    let cards: Vec<String> = (omens.map(Card::name))
+        .chain(["Base", "Divine Wind"])
+        .chain(more.iter().copied())
+        .map(String::from)
+        .collect();
+    arena.set_allowed_cards(ident, &cards).unwrap()
+}
+
+/// Turns `ident`'s Allowed list into a Banned list of everything else.
+fn ban_the_rest(arena: &Arena, ident: &Ident) {
+    let allowed = arena.allowed_cards(Some(ident));
+    let rest: Vec<String> = (dominion_engine::Card::ALL.iter())
+        .filter(|c| c.def().kingdom || c.kind().is_landscape())
+        .map(|c| c.name().to_string())
+        .filter(|c| !allowed.contains(c))
+        .collect();
+    arena.set_banned_cards(ident, &rest).unwrap();
+    arena.set_allowed_cards(ident, &[]).unwrap();
+}
+
+fn view(arena: &Arena, game: &str, seat: u8) -> dominion_protocol::view::AgentView {
+    let seat = dominion_server::hub::Seat {
+        game: game.into(),
+        seat: dominion_engine::PlayerId(seat),
+        model: false,
+    };
+    arena.hub.seat_view(&seat, None).unwrap().view
+}
+
+/// The Kingdom piles in `game`'s Supply.
+fn piles(arena: &Arena, game: &str) -> Vec<String> {
+    let supply = view(arena, game, 0).supply.into_iter();
+    supply.filter(|p| p.kingdom).map(|p| p.card).collect()
+}
+
+/// Both seats of `game` buy and play Omens until Divine Wind has come: the new Kingdom
+/// piles.
+fn after_divine_wind(arena: &Arena, game: &str) -> Vec<String> {
+    use dominion_protocol::view::Answer;
+    let before = piles(arena, game);
+    let omen = |card: Option<&String>| {
+        card.and_then(|c| dominion_engine::Card::from_name(c))
+            .is_some_and(|c| c.is(dominion_engine::Types::OMEN))
+    };
+    for _ in 0..2_000 {
+        let shown = view(arena, game, 0);
+        let prophecy = shown.landscapes.iter().find(|l| l.suns.is_some());
+        let prophecy = prophecy.expect("an Omen brings a Prophecy");
+        assert_eq!(prophecy.card, "Divine Wind");
+        if prophecy.suns == Some(0) {
+            let after = piles(arena, game);
+            assert!(after.iter().all(|c| !before.contains(c)), "{after:?}");
+            return after;
+        }
+        let seat = (0..2).find(|&s| view(arena, game, s).decision.is_some());
+        let seat = seat.expect("the game goes on");
+        let d = view(arena, game, seat).decision.unwrap();
+        let best = d.options.iter().min_by_key(|o| match o.action.as_str() {
+            "play" if omen(o.card.as_ref()) => 0,
+            "play" if d.phase.as_deref() == Some("buy") => 1,
+            "buy" if omen(o.card.as_ref()) => 2,
+            "end-phase" => 3,
+            _ => 4,
+        });
+        let indices = match d.kind.as_str() {
+            "turn" => vec![best.unwrap().index],
+            _ => d
+                .options
+                .iter()
+                .take(d.min.unwrap_or(1) as usize)
+                .map(|o| o.index)
+                .collect(),
+        };
+        let seat = dominion_server::hub::Seat {
+            game: game.into(),
+            seat: dominion_engine::PlayerId(seat),
+            model: false,
+        };
+        (arena.hub.answer(&seat, &Answer::indices(d.id, indices))).unwrap();
+    }
+    panic!("no Divine Wind in 2000 answers");
+}
+
+#[test]
+fn what_joins_a_table_s_game_later_keeps_to_its_players_lists() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let key = arena.new_bot(&ada, "Adabot").unwrap();
+    let _bot = connect(&arena, &key, BotOffer::default());
+    let bot = arena.identify(&key.key).unwrap();
+    let play = |kingdom: &[&str], landscapes: &[&str], respect_banned: bool| {
+        let new = NewTable {
+            spec: TableSpec {
+                rated: false,
+                respect_banned,
+                kingdom: kingdom.iter().map(|c| c.to_string()).collect(),
+                landscapes: landscapes.iter().map(|c| c.to_string()).collect(),
+                ..TableSpec::default()
+            },
+            ..seats(&["Adabot"])
+        };
+        let table = arena.new_table(&bo, &new).unwrap();
+        let game = arena.ready(&bo, &table.id, true).unwrap().game.unwrap();
+        arena.leave_table(&bo).ok();
+        game
+    };
+    // What a bot allows always holds, a person's lists where the table respects them.
+    for (who, respect_banned, bans) in [
+        (&bot, true, false),
+        (&bot, false, false),
+        (&bo, true, false),
+        (&bo, true, true),
+    ] {
+        let allowed = allow_divine_wind(&arena, who, &["Young Witch", "Ferryman"]);
+        if bans {
+            ban_the_rest(&arena, who);
+        }
+        let game = play(&["Poet"], &["Divine Wind"], respect_banned);
+        let new = after_divine_wind(&arena, &game);
+        assert!(new.len() >= 10, "a Bane is one more: {new:?}");
+        assert!(new.iter().all(|c| allowed.contains(c)), "{new:?}");
+        end(&arena, &game);
+
+        // So do the piles setup adds: the Bane, Ferryman's and the Prophecy.
+        let game = play(&["Young Witch", "Ferryman", "Poet"], &[], respect_banned);
+        let all = piles(&arena, &game);
+        assert_eq!(all.len(), 11, "the Bane is an eleventh pile");
+        assert!(all.iter().all(|c| allowed.contains(c)), "{all:?}");
+        let shown = view(&arena, &game, 0);
+        assert!(shown.landscapes.iter().all(|l| allowed.contains(&l.card)));
+        end(&arena, &game);
+        arena.set_allowed_cards(who, &[]).unwrap();
+    }
+    let game = play(&["Poet"], &["Divine Wind"], false);
+    assert!(arena.hub.configuration(&game).unwrap().excluded.is_empty());
+}
+
+#[test]
+fn what_joins_an_automatched_game_later_keeps_to_its_players_lists() {
+    let arena = arena();
+    let (ada, bo) = (register(&arena, "Ada"), register(&arena, "Bo"));
+    let key = arena.new_bot(&ada, "Adabot").unwrap();
+    let _bot = connect(&arena, &key, BotOffer::default());
+    let bot = arena.identify(&key.key).unwrap();
+    for (who, bans) in [(&bot, false), (&bo, false), (&bo, true)] {
+        // Too little of Base for its pool, which deals no Omen: 16 piles and the 6 Omens.
+        let all = allow_divine_wind(&arena, who, &[]);
+        let base = |c: &&String| {
+            let card = dominion_engine::Card::from_name(c).unwrap();
+            card.set() == dominion_engine::Set::Base
+        };
+        let drop: Vec<&String> = all.iter().filter(base).skip(16).collect();
+        let few: Vec<String> = all.iter().filter(|c| !drop.contains(c)).cloned().collect();
+        let allowed = arena.set_allowed_cards(who, &few).unwrap();
+        if bans {
+            ban_the_rest(&arena, who);
+        }
+        let (game, new) = loop {
+            let search = arena.search(&bo, &against(Some("Adabot"))).unwrap();
+            let game = search.game_id.expect("the bot is free");
+            let omen = view(&arena, &game, 0)
+                .landscapes
+                .iter()
+                .any(|l| l.suns.is_some());
+            if omen {
+                let new = after_divine_wind(&arena, &game);
+                break (game, new);
+            }
+            end(&arena, &game);
+        };
+        assert!(new.len() >= 10, "a Bane is one more: {new:?}");
+        assert!(new.iter().all(|c| allowed.contains(c)), "{new:?}");
+        end(&arena, &game);
+        arena.set_allowed_cards(who, &[]).unwrap();
+    }
+}
+
 #[test]
 fn a_search_of_agents_finds_a_connected_bot_but_not_ones_own_unasked() {
     let arena = arena();

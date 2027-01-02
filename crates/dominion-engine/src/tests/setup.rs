@@ -1021,6 +1021,42 @@ fn nothing_adds_an_excluded_card_at_random() {
 }
 
 #[test]
+fn a_game_goes_on_with_what_is_left_when_most_cards_are_excluded() {
+    use Card::*;
+    let kingdom = [BlackMarket, YoungWitch, Ferryman, Riverboat, TeaHouse];
+    for left in [&[][..], &[Moat], &[Moat, Market, Smithy]] {
+        let allowed = [&kingdom[..], left].concat();
+        let excluded = (Card::ALL.iter().copied())
+            .filter(|c| (c.def().kingdom || c.kind().is_landscape()) && !allowed.contains(c));
+        let mut g = setup_with(GameConfig {
+            excluded: excluded.collect(),
+            ..config(&kingdom, &[WayOfTheMouse, DivineWind], &[])
+        });
+        let joined = |g: &Game| -> Vec<Card> {
+            (g.piles.iter().map(|p| p.card))
+                .filter(|c| c.def().kingdom && !kingdom.contains(c))
+                .collect()
+        };
+        assert!(
+            joined(&g).iter().all(|c| left.contains(c)),
+            "{:?}",
+            joined(&g)
+        );
+        g.prophecy = Some((DivineWind, 1));
+        hand(&mut g, P0, &[TeaHouse]);
+        g.start();
+        play(&mut g, TeaHouse);
+        // Divine Wind sets up what it may, fewer than ten piles here.
+        assert!(
+            joined(&g).iter().all(|c| left.contains(c)),
+            "{:?}",
+            joined(&g)
+        );
+        assert!(g.pending().is_some());
+    }
+}
+
+#[test]
 fn a_settled_config_makes_the_same_game_under_any_seed() {
     let made = |config: &GameConfig| {
         let g = crate::setup::build(config.clone()).unwrap();

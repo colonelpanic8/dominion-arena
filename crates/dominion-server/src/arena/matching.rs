@@ -1,6 +1,7 @@
 //! Automatch: players search for a game, and the server pairs those whose searches fit
 //! each other, closest in rating first, into a game with a random kingdom.
 
+use super::agent_cards::leave_out;
 use super::pool::{self, Standings};
 use super::{Arena, Ident, Login, Result, State, User, bad, conflict, limited};
 use crate::hub::{self, Meta, lock, now_ms};
@@ -499,6 +500,7 @@ impl Arena {
         };
         let (mut config, _) = hub::deal_config(&request)?;
         self.hold_to_players(house.map(|(_, agent)| agent), &mut config)?;
+        leave_out(&mut config, &out);
         let names: Vec<String> = (group.iter())
             .map(|e| self.user(&e.user).map(|u| u.name))
             .collect::<Result<_>>()?;

@@ -44,6 +44,15 @@ impl Excluded {
     }
 }
 
+/// Keeps `cards`, which the deal left out for the game's players, from being added to it at
+/// random later: by setup (the Bane, the Black Market deck, the Ally or Prophecy, ...) or
+/// by Divine Wind.
+pub(super) fn leave_out(config: &mut GameConfig, cards: &BTreeSet<String>) {
+    let mut excluded: BTreeSet<Card> = std::mem::take(&mut config.excluded).into_iter().collect();
+    excluded.extend(cards.iter().filter_map(|name| Card::from_name(name)));
+    config.excluded = excluded.into_iter().collect();
+}
+
 /// The card or set called `name`, as it is printed, and the cards that stands for.
 fn named(name: &str) -> Result<(&'static str, Vec<Card>)> {
     if let Some(card) = Card::from_name(name).filter(listable) {
@@ -83,7 +92,7 @@ impl Arena {
     }
 
     /// Refuses a game with cards `players` (the server's agents and connected bots) can't
-    /// play, and keeps what the agents exclude from being added to it later.
+    /// play, and keeps those from being added to it later.
     pub(super) fn hold_to_players<'a>(
         &self,
         players: impl IntoIterator<Item = &'a str>,
@@ -117,11 +126,7 @@ impl Arena {
                     user.name
                 ));
             }
-            for card in self.agent_excluded_cards(&user) {
-                if !config.excluded.contains(&card) {
-                    config.excluded.push(card);
-                }
-            }
+            leave_out(config, &unplayable);
         }
         Ok(())
     }
